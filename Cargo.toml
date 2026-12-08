@@ -39,7 +39,7 @@ oxc_syntax = "=0.160.0"
 oxc_transformer = "=0.160.0"
 oxc_traverse = "=0.160.0"
 # Released from separate oxc-project repositories with their own version lines; pinned exactly too.
-oxc_resolver = "=11.24.3"
+oxc_resolver = "=11.25.0"
 oxc_sourcemap = "=10.0.1"
 
 # tsrs is not on crates.io: a git dependency pinned to one commit (PLAN D10). Only trioxide_types may use it.
