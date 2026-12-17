@@ -1,0 +1,11 @@
+# `uvx zizmor --offline .github`. Dependabot's cooldown is 1 day, the same as
+# pnpm's `minimumReleaseAge`.
+rules:
+  dependabot-cooldown:
+    config:
+      days: 1
+  # Every action is pinned to a full commit SHA, with its version in a comment.
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
