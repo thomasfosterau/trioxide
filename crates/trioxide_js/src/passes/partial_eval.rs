@@ -38,8 +38,7 @@ use oxc_ast::ast::{
     Argument, ArrayExpressionElement, AssignmentOperator, AssignmentTarget, BinaryOperator,
     BindingPattern, CallExpression, Expression, ForStatementInit, ForStatementLeft, Function,
     Ident, IdentifierReference, LogicalOperator, ObjectPropertyKind, Program, PropertyKey,
-    PropertyKind, SimpleAssignmentTarget, Statement, Str, UnaryOperator, UpdateOperator,
-    VariableDeclarationKind,
+    SimpleAssignmentTarget, Statement, Str, UnaryOperator, UpdateOperator, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -880,13 +879,16 @@ impl<'a> Interpreter<'_, '_, '_, '_, 'a> {
             Expression::ObjectExpression(object) => {
                 let mut properties: Vec<(String, Value)> = Vec::new();
                 for property in &object.properties {
-                    let ObjectPropertyKind::ObjectProperty(property) = property else {
-                        return unsupported("object spread");
+                    let property = match property {
+                        ObjectPropertyKind::ObjectProperty(property) => property,
+                        ObjectPropertyKind::SpreadProperty(_) => {
+                            return unsupported("object spread");
+                        }
+                        ObjectPropertyKind::MethodProperty(_) => {
+                            return unsupported("accessors, methods or computed keys");
+                        }
                     };
-                    if property.kind != PropertyKind::Init
-                        || property.method
-                        || property.key.is_computed()
-                    {
+                    if property.key.is_computed() {
                         return unsupported("accessors, methods or computed keys");
                     }
                     let key = match &property.key {
@@ -1813,15 +1815,7 @@ fn build<'a>(literal: &Literal, span: Span, ctx: &mut TraverseCtx<'a, ()>) -> Ex
                     };
                     let value = build(value, span, ctx);
                     ObjectPropertyKind::ObjectProperty(ctx.alloc(
-                        oxc_ast::ast::ObjectProperty::new(
-                            span,
-                            PropertyKind::Init,
-                            key,
-                            value,
-                            false,
-                            false,
-                            ctx,
-                        ),
+                        oxc_ast::ast::ObjectProperty::new(span, key, value, false, ctx),
                     ))
                 })
                 .collect::<Vec<_>>();

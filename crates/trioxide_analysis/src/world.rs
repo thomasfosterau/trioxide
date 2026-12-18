@@ -961,6 +961,7 @@ fn binding_name(module: &Module<'_>, node: NodeId) -> Option<String> {
             .get_binding_identifier()
             .map(|id| id.name.to_string()),
         AstKind::ObjectProperty(property) => static_key(&property.key),
+        AstKind::ObjectMethodProperty(property) => static_key(&property.key),
         AstKind::PropertyDefinition(property) => static_key(&property.key),
         _ => None,
     }

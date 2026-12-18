@@ -458,7 +458,11 @@ impl<'a> Cx<'_, '_, 'a> {
             }
             BindingPattern::ArrayPattern(array) => {
                 let element = self.iterate(&value, array.node_id.get());
-                for item in array.elements.iter().flatten() {
+                for item in array
+                    .elements
+                    .iter()
+                    .filter_map(|el| el.as_binding_pattern())
+                {
                     self.bind_pattern(item, element.join(&Val::proven(Type::Undefined)));
                 }
                 if let Some(rest) = &array.rest {

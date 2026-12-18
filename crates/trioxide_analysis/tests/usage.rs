@@ -397,7 +397,7 @@ fn user_iterators_are_not_summarised_from_declared_types() {
     let mut checked = 0;
     for node in semantic.nodes().iter() {
         let protocol = match semantic.nodes().parent_kind(node.id()) {
-            AstKind::ObjectProperty(property) if property.method => {
+            AstKind::ObjectMethodProperty(property) => {
                 property.key.is_computed()
                     || property
                         .key

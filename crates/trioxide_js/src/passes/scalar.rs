@@ -39,9 +39,9 @@
 use oxc_allocator::{ArenaVec, TakeIn};
 use oxc_ast::ast::{
     ArrayExpressionElement, AssignmentTarget, BindingPattern, ComputedMemberExpression, Expression,
-    Ident, IdentifierReference, ObjectPropertyKind, Program, PropertyKey, PropertyKind,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, VariableDeclaration,
-    VariableDeclarationKind, VariableDeclarator,
+    Ident, IdentifierReference, ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget,
+    Statement, StaticMemberExpression, VariableDeclaration, VariableDeclarationKind,
+    VariableDeclarator,
 };
 use oxc_ast::builder::AstBuilder;
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
@@ -276,12 +276,15 @@ fn literal_keys(init: &Expression<'_>) -> Result<Vec<String>, &'static str> {
     match init {
         Expression::ObjectExpression(object) => {
             for property in &object.properties {
-                let ObjectPropertyKind::ObjectProperty(property) = property else {
-                    return Err("the literal spreads another object");
+                let property = match property {
+                    ObjectPropertyKind::ObjectProperty(property) => property,
+                    ObjectPropertyKind::SpreadProperty(_) => {
+                        return Err("the literal spreads another object");
+                    }
+                    ObjectPropertyKind::MethodProperty(_) => {
+                        return Err("the literal has accessors or methods");
+                    }
                 };
-                if property.kind != PropertyKind::Init || property.method {
-                    return Err("the literal has accessors or methods");
-                }
                 if property.key.is_computed() {
                     return Err("the literal has a computed key");
                 }
@@ -1127,7 +1130,8 @@ impl<'a> VisitMut<'a> for Rewrite<'_, 'a> {
                             static_key(&property.key).unwrap_or_default(),
                             property.value.take_in(&self.ast),
                         )),
-                        ObjectPropertyKind::SpreadProperty(_) => None,
+                        ObjectPropertyKind::MethodProperty(_)
+                        | ObjectPropertyKind::SpreadProperty(_) => None,
                     })
                     .collect(),
                 Expression::ArrayExpression(array) => array

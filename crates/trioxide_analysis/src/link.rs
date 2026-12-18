@@ -57,6 +57,7 @@ impl Links {
                                 name.name.as_str(),
                                 &mut FxHashSet::default(),
                             ),
+                            ImportImportName::Source(_) => Target::Unresolved,
                         }
                     }
                     _ => Target::External,
@@ -119,7 +120,7 @@ pub fn resolve_export(
                 resolve_export(world, target, imported.name.as_str(), visiting)
             }
             ExportImportName::All | ExportImportName::AllButDefault => Target::Namespace(target.id),
-            ExportImportName::Null => Target::Unresolved,
+            ExportImportName::Null | ExportImportName::Source(_) => Target::Unresolved,
         };
     }
     if name == "default" {
@@ -174,6 +175,7 @@ fn follow_local(
             ImportImportName::Name(imported) => {
                 resolve_export(world, target, imported.name.as_str(), visiting)
             }
+            ImportImportName::Source(_) => Target::Unresolved,
         };
     }
     Target::Unresolved

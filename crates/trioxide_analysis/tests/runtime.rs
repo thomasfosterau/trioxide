@@ -179,13 +179,10 @@ fn must_not_wrap(nodes: &AstNodes<'_>, id: NodeId) -> bool {
     let span = nodes.kind(id).span();
     // A method's function is part of its definition.
     if matches!(nodes.kind(id), AstKind::Function(_))
-        && match nodes.parent_kind(id) {
-            AstKind::ObjectProperty(property) => {
-                property.method || property.kind != oxc_ast::ast::PropertyKind::Init
-            }
-            AstKind::MethodDefinition(_) => true,
-            _ => false,
-        }
+        && matches!(
+            nodes.parent_kind(id),
+            AstKind::ObjectMethodProperty(_) | AstKind::MethodDefinition(_)
+        )
     {
         return true;
     }

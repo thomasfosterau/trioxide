@@ -1645,8 +1645,14 @@ impl<'a> FnCx<'_, '_, 'a> {
         let mut fields = Vec::new();
         let mut values = Vec::new();
         for property in &o.properties {
-            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                return self.fail(o.span, "spreads an object");
+            let property = match property {
+                ObjectPropertyKind::ObjectProperty(property) => property,
+                ObjectPropertyKind::SpreadProperty(_) => {
+                    return self.fail(o.span, "spreads an object");
+                }
+                ObjectPropertyKind::MethodProperty(property) => {
+                    return self.fail(property.span, "defines a getter, setter or method");
+                }
             };
             let name = match &property.key {
                 PropertyKey::StaticIdentifier(id) => id.name.to_string(),
@@ -1657,9 +1663,6 @@ impl<'a> FnCx<'_, '_, 'a> {
                     );
                 }
             };
-            if property.kind != PropertyKind::Init || property.method {
-                return self.fail(property.span, "defines a getter, setter or method");
-            }
             if fields.contains(&name) {
                 return self.fail(property.span, format!("defines `{name}` twice"));
             }
