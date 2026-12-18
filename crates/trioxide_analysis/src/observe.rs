@@ -138,7 +138,11 @@ fn has_object_rest(pattern: &BindingPattern<'_>) -> bool {
                     .any(|property| has_object_rest(&property.value))
         }
         BindingPattern::ArrayPattern(array) => {
-            array.elements.iter().flatten().any(has_object_rest)
+            array
+                .elements
+                .iter()
+                .filter_map(|el| el.as_binding_pattern())
+                .any(has_object_rest)
                 || array
                     .rest
                     .as_ref()

@@ -3,7 +3,7 @@
 use oxc_ast::ast::{
     ArrayExpressionElement, AssignmentTarget, AssignmentTargetMaybeDefault,
     AssignmentTargetProperty, BinaryExpression, Class, ClassElement, Expression, MemberExpression,
-    ObjectPropertyKind, PropertyKind, SimpleAssignmentTarget, TemplateLiteral, UnaryExpression,
+    ObjectMethodKind, ObjectPropertyKind, SimpleAssignmentTarget, TemplateLiteral, UnaryExpression,
     UpdateExpression,
 };
 use oxc_span::GetSpan;
@@ -594,10 +594,49 @@ impl<'a> Cx<'_, '_, 'a> {
                         static_key(&property.key)
                     };
                     let value = self.expr(&property.value);
+                    match key {
+                        Some(key) if key != "__proto__" || property.shorthand => {
+                            self.store_prop(site, &key, &value, true);
+                            keys.push(key);
+                        }
+                        _ => {
+                            // `__proto__: x` sets the prototype, whose accessors then run on
+                            // property accesses. A computed key may name an accessor, or a
+                            // protocol method the engine calls (`[Symbol.iterator]`,
+                            // `[Symbol.toPrimitive]`): its value is open either way.
+                            let prototype = key.is_some();
+                            self.escape_value(&value, Escape::Unknown);
+                            dynamic = true;
+                            accessors |= prototype;
+                        }
+                    }
+                }
+                ObjectPropertyKind::MethodProperty(property) => {
+                    let key = if property.key.is_computed() {
+                        let key = property.key.as_expression().map(|key| self.expr(key));
+                        match &property.key {
+                            key if static_key(key).is_some()
+                                && matches!(
+                                    key,
+                                    oxc_ast::ast::PropertyKey::StringLiteral(_)
+                                        | oxc_ast::ast::PropertyKey::NumericLiteral(_)
+                                ) =>
+                            {
+                                static_key(key)
+                            }
+                            _ => {
+                                if let Some(key) = key {
+                                    self.coerce(&key, false);
+                                }
+                                None
+                            }
+                        }
+                    } else {
+                        static_key(&property.key)
+                    };
+                    let value = self.function_value(property.value.node_id.get());
                     match (key, property.kind) {
-                        (Some(key), PropertyKind::Init)
-                            if key != "__proto__" || property.shorthand || property.method =>
-                        {
+                        (Some(key), ObjectMethodKind::Method) => {
                             self.store_prop(site, &key, &value, true);
                             keys.push(key);
                         }
@@ -610,14 +649,10 @@ impl<'a> Cx<'_, '_, 'a> {
                             accessors = true;
                         }
                         (key, kind) => {
-                            // `__proto__: x` sets the prototype, whose accessors then run on
-                            // property accesses. A computed key may name an accessor, or a
-                            // protocol method the engine calls (`[Symbol.iterator]`,
-                            // `[Symbol.toPrimitive]`): its value is open either way.
-                            let prototype = key.is_some() && kind == PropertyKind::Init;
+                            let prototype = key.is_some() && kind == ObjectMethodKind::Method;
                             self.escape_value(&value, Escape::Unknown);
                             dynamic = true;
-                            accessors |= prototype || kind != PropertyKind::Init;
+                            accessors |= prototype || kind != ObjectMethodKind::Method;
                         }
                     }
                 }
@@ -1374,7 +1409,11 @@ impl<'a> Cx<'_, '_, 'a> {
         match target {
             AssignmentTarget::ArrayAssignmentTarget(array) => {
                 let element = self.iterate(&value, array.node_id.get());
-                for item in array.elements.iter().flatten() {
+                for item in array
+                    .elements
+                    .iter()
+                    .filter_map(|el| el.as_assignment_target_maybe_default())
+                {
                     self.assign_maybe_default(
                         item,
                         element.join(&Val::proven(Type::Undefined)),

@@ -12,8 +12,8 @@ use oxc_ast::{
         CallExpression, ComputedMemberExpression, Expression, ForOfStatement, ForStatementInit,
         ForStatementLeft, FormalParameter, Function as AstFunction, IdentifierReference,
         LabelIdentifier, LogicalExpression, NewExpression, ObjectExpression, ObjectPropertyKind,
-        PropertyKey, PropertyKind, SimpleAssignmentTarget, Statement, StaticMemberExpression,
-        UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+        PropertyKey, SimpleAssignmentTarget, Statement, StaticMemberExpression, UnaryExpression,
+        UpdateExpression, VariableDeclaration, VariableDeclarationKind,
     },
 };
 use oxc_span::{GetSpan, Span};
