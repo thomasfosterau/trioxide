@@ -10,9 +10,9 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "playwright-core": "1.66.0",
+    "playwright-core": "1.66.1",
     "trioxide": "workspace:*",
-    "vite": "8.4.4",
+    "vite": "8.4.5",
     "vitest": "5.1.2"
   }
 }
