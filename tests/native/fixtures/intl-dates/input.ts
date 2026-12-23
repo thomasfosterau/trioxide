@@ -92,6 +92,32 @@ function parts(): void {
   console.log(Intl.DateTimeFormat.supportedLocalesOf(['de-AT', 'xx', 'en-u-ca-roc']));
 }
 
+function ranges(): void {
+  const options: Intl.DateTimeFormatOptions[] = [
+    {},
+    { month: 'short', day: 'numeric' },
+    { year: 'numeric', month: 'long' },
+    { dateStyle: 'full' },
+    { dateStyle: 'medium', timeStyle: 'short' },
+    { timeStyle: 'medium' },
+    { hour: 'numeric' },
+    { hour: 'numeric', minute: '2-digit', hourCycle: 'h11' },
+    { hour: 'numeric', dayPeriod: 'short' },
+    { era: 'short', year: 'numeric' },
+  ];
+  // A few seconds, minutes, hours, days, months and years later, and a day before.
+  const steps = [0, 5e3, 6e5, 3.6e6, 2.88e7, 8.64e7, 5.184e9, 6.3072e10, -8.64e7];
+  for (const locale of ['en', 'de', 'ja', 'fr', 'ar-EG', 'ja-u-ca-japanese', 'he-u-ca-hebrew'])
+    for (const own of options) {
+      const formatter = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...own });
+      console.log(locale, JSON.stringify(own), steps.map((step) => formatter.formatRange(TIME, TIME + step)));
+    }
+  const formatter = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' });
+  for (const step of [0, 3.6e6, 8.64e7]) console.log(formatter.formatRangeToParts(TIME, TIME + step));
+  attempt(() => formatter.formatRange(TIME, NaN));
+  attempt(() => Reflect.apply(formatter.formatRange, formatter, [TIME]));
+}
+
 function dates(): void {
   const date = new Date(TIME);
   const timeZone = 'Europe/Paris';
@@ -124,6 +150,7 @@ export function main(): void {
   calendars();
   zones();
   parts();
+  ranges();
   dates();
   errors();
 }

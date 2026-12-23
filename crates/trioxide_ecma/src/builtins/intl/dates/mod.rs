@@ -4,6 +4,7 @@ mod calendar;
 mod format;
 mod moon;
 mod pattern;
+mod range;
 mod zone;
 
 use std::{
@@ -17,6 +18,7 @@ use rustc_hash::FxHashMap;
 use self::{
     format::{Digits, Formatter, Part, calendar_value},
     pattern::{Generator, Item, Patterns, items},
+    range::{Range, Source},
     zone::Zone,
 };
 use super::{
@@ -45,6 +47,8 @@ pub(crate) struct DateTimeFormat {
     date_style: Option<&'static str>,
     time_style: Option<&'static str>,
     formatter: Rc<Formatter>,
+    /// Made when a range is first asked for.
+    range: OnceCell<Range>,
     /// The function `format` returns.
     format: OnceCell<Object>,
 }
@@ -230,6 +234,11 @@ fn styled(locale: &str, calendar: &str, key: &str, style: &str) -> Option<&'stat
         .nth(index)
 }
 
+/// The locale whose patterns a calendar has. ISO 8601 only has the root's.
+fn pattern_locale<'l>(locale: &'l str, calendar: &str) -> &'l str {
+    if calendar == "iso8601" { "und" } else { locale }
+}
+
 /// The generator of a calendar's patterns, with those of one locale and the names of another.
 fn generator(patterns: &str, locale: &str, calendar: &str, system: &str) -> Rc<Generator> {
     thread_local!(static KNOWN: RefCell<FxHashMap<String, Rc<Generator>>> = RefCell::default());
@@ -344,7 +353,7 @@ fn create(
     let tag = base.to_string();
     // How a date and a time are put together, by the length of the date.
     let glue = calendar_value(&tag, &calendar, "at").unwrap_or_default();
-    let pattern_locale = if calendar == "iso8601" { "und" } else { &tag };
+    let pattern_locale = pattern_locale(&tag, &calendar);
     let generator = || generator(pattern_locale, &tag, &calendar, &system);
     let mut override_ = None;
     let pattern = if date_style.is_some() || time_style.is_some() {
@@ -381,7 +390,7 @@ fn create(
                     Item::Field(letter, length) => Some(letter.to_string().repeat(*length)),
                 })
                 .collect();
-            pattern = generator().best_pattern(&skeleton);
+            pattern = generator().best_pattern(&skeleton, true);
             replace_hours(&mut pattern, cycle);
         }
         pattern
@@ -400,37 +409,60 @@ fn create(
         let skeleton = fields
             .skeleton
             .replace('j', &hour_letter(cycle).to_string());
-        let mut pattern = generator().best_pattern(&skeleton);
+        let mut pattern = generator().best_pattern(&skeleton, true);
         replace_hours(&mut pattern, cycle);
         pattern
     };
-    let has_han_year = pattern
-        .iter()
-        .any(|item| matches!(item, Item::Literal(text) if text.contains('年')));
-    if override_.is_none()
-        && has_han_year
-        && calendar == "japanese"
-        && base.id.language.as_str() == "ja"
-    {
-        override_ = Some(('y', "jpanyear"));
-    }
+    let formatter = Formatter {
+        region: region(&base),
+        digits: Digits::new(&tag, &system),
+        locale: tag,
+        calendar,
+        zone: Rc::new(zone),
+        pattern: Vec::new(),
+        override_,
+    };
+    let hour_cycle = pattern_hour(&pattern).map(|_| cycle);
+    let formatter = match override_ {
+        Some(_) => Formatter {
+            pattern,
+            ..formatter
+        },
+        None => formatter.with_pattern(pattern),
+    };
     Ok(DateTimeFormat {
         locale: locale.to_string(),
-        hour_cycle: pattern_hour(&pattern).map(|_| cycle),
+        hour_cycle,
         date_style,
         time_style,
-        formatter: Rc::new(Formatter {
-            region: region(&base),
-            digits: Digits::new(&tag, &system),
-            locale: tag,
-            calendar,
-            zone,
-            pattern,
-            override_,
-        }),
+        formatter: Rc::new(formatter),
         system,
+        range: OnceCell::new(),
         format: OnceCell::new(),
     })
+}
+
+impl DateTimeFormat {
+    /// `PartitionDateTimeRangePattern`, with the source of each part.
+    /// Without them if both dates are written the same.
+    fn range_parts(&self, call: &Call<'_>) -> Completion<Result<Vec<(Part, Source)>, f64>> {
+        let ends = [call.argument(0), call.argument(1)];
+        if ends.iter().any(Value::is_undefined) {
+            return Err(error::type_error("Invalid time value"));
+        }
+        let ends = [to_number(&ends[0])?, to_number(&ends[1])?];
+        let [start, end] = [time_clip(ends[0])?, time_clip(ends[1])?];
+        let range = self.range.get_or_init(|| {
+            let Formatter {
+                locale, calendar, ..
+            } = &*self.formatter;
+            let patterns = pattern_locale(locale, calendar);
+            let generator = generator(patterns, locale, calendar, &self.system);
+            let glue = calendar_value(locale, "gregory", "glue").unwrap_or("{1} {0}");
+            Range::new(patterns, &self.formatter, &generator, glue)
+        });
+        Ok(range.parts(start, end).ok_or(start))
+    }
 }
 
 /// The time that a format's argument stands for: now, without one.
@@ -439,6 +471,10 @@ fn time(value: &Value) -> Completion<f64> {
         Value::Undefined => crate::builtins::date::now(),
         value => to_number(value)?,
     };
+    time_clip(time)
+}
+
+fn time_clip(time: f64) -> Completion<f64> {
     if time.is_nan() || time.abs() > 8.64e15 {
         return Err(error::range_error("Invalid time value"));
     }
@@ -604,6 +640,30 @@ pub(super) fn set_up(intl: &Object) {
             let own = this_format(call, "Intl.DateTimeFormat.prototype.formatToParts")?;
             let time = time(&call.argument(0))?;
             Ok(to_parts(own.formatter.parts(time)))
+        }),
+        ("formatRange", 2, |call| {
+            let own = this_format(call, "Intl.DateTimeFormat.prototype.formatRange")?;
+            // V8 keeps narrow spaces in ranges.
+            let text = match own.range_parts(call)? {
+                Ok(parts) => parts.into_iter().map(|((_, text), _)| text).collect(),
+                Err(time) => text(&own.formatter, time),
+            };
+            Ok(text.into())
+        }),
+        ("formatRangeToParts", 2, |call| {
+            let own = this_format(call, "Intl.DateTimeFormat.prototype.formatRangeToParts")?;
+            let parts = own.range_parts(call)?.unwrap_or_else(|time| {
+                let parts = own.formatter.parts(time).into_iter();
+                parts.map(|part| (part, "shared")).collect()
+            });
+            let parts = parts.into_iter().map(|((kind, text), source)| {
+                record(&[
+                    ("type", kind.into()),
+                    ("value", text.into()),
+                    ("source", source.into()),
+                ])
+            });
+            Ok(create_array_from_list(parts).into())
         }),
     ]);
     prototype.getter("format", |call| {

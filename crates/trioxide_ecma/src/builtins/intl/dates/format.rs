@@ -1,5 +1,7 @@
 //! Writes the fields of a date, as ICU's `SimpleDateFormat` does.
 
+use std::rc::Rc;
+
 use super::{
     super::data::{self, FIELD, Pack},
     calendar::{self, Day},
@@ -44,7 +46,7 @@ impl Digits {
 }
 
 /// The names and digits for writing dates in a locale and calendar.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Formatter {
     /// The locale without its extensions.
     pub locale: String,
@@ -52,11 +54,15 @@ pub struct Formatter {
     /// The calendar's name in BCP 47.
     pub calendar: String,
     pub digits: Digits,
-    pub zone: Zone,
+    pub zone: Rc<Zone>,
     pub pattern: Vec<Item>,
-    /// The numbering system of one letter's field or, with `*`, of all, if it isn't `digits`.
+    /// The numbering system of one letter's field or, with `*`, of all of the date's, if it isn't
+    /// `digits`.
     pub override_: Option<(char, &'static str)>,
 }
+
+/// The text of a field with its letter, or of what is between two fields.
+pub type Piece = (Option<char>, String);
 
 /// A kind of part and its text.
 pub type Part = (&'static str, String);
@@ -65,7 +71,7 @@ pub type Part = (&'static str, String);
 pub fn calendar_value(locale: &str, calendar: &str, key: &str) -> Option<&'static str> {
     let name = match calendar {
         // It has the names of the Gregorian calendar.
-        "iso8601" if key != "at" => "gregory",
+        "iso8601" if !matches!(key, "at" | "time" | "available") => "gregory",
         calendar if calendar.starts_with("islamic") => "islamic",
         calendar => calendar,
     };
@@ -77,7 +83,7 @@ pub fn calendar_value(locale: &str, calendar: &str, key: &str) -> Option<&'stati
 }
 
 /// The kind of part that a letter stands for.
-fn kind(letter: char) -> &'static str {
+pub fn kind(letter: char) -> &'static str {
     match letter {
         'G' => "era",
         'y' | 'Y' | 'u' => "year",
@@ -106,17 +112,17 @@ fn width(length: usize) -> &'static str {
 }
 
 /// A time in the time zone of a format.
-struct Moment {
+pub struct Moment {
     time: f64,
-    day: Day,
-    hour: i64,
-    minute: i64,
-    second: i64,
-    millisecond: i64,
+    pub day: Day,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub millisecond: i64,
 }
 
 impl Formatter {
-    fn moment(&self, time: f64) -> Moment {
+    pub fn moment(&self, time: f64) -> Moment {
         #[expect(clippy::cast_precision_loss, reason = "at most a day")]
         let local = time + self.zone.offset(time).milliseconds as f64;
         let days = (local / MS_PER_DAY).floor();
@@ -132,23 +138,40 @@ impl Formatter {
         }
     }
 
+    /// The same with another pattern. A Japanese year that isn't only between numbers has a
+    /// name of its own for the first one.
+    pub fn with_pattern(&self, pattern: Vec<Item>) -> Self {
+        let has_han_year = pattern
+            .iter()
+            .any(|item| matches!(item, Item::Literal(text) if text.contains('年')));
+        let is_japanese = self.calendar == "japanese"
+            && self.locale.split('-').next().is_some_and(|own| own == "ja");
+        Self {
+            override_: (has_han_year && is_japanese).then_some(('y', "jpanyear")),
+            pattern,
+            ..self.clone()
+        }
+    }
+
+    /// The fields of a time and the texts between them.
+    pub fn pieces(&self, moment: &Moment) -> Vec<Piece> {
+        let pieces = self.pattern.iter().map(|item| match item {
+            Item::Literal(text) => (None, text.clone()),
+            &Item::Field(letter, length) => (Some(letter), self.field(moment, letter, length)),
+        });
+        pieces.collect()
+    }
+
     /// `PartitionDateTimePattern`.
     pub fn parts(&self, time: f64) -> Vec<Part> {
-        let moment = self.moment(time);
         let mut parts: Vec<Part> = Vec::new();
-        for item in &self.pattern {
-            let (kind, text) = match item {
-                Item::Literal(text) => ("literal", text.clone()),
-                &Item::Field(letter, length) => (kind(letter), self.field(&moment, letter, length)),
-            };
+        for (letter, text) in self.pieces(&self.moment(time)) {
             if text.is_empty() {
                 continue;
             }
-            match parts.last_mut() {
-                Some((last, before)) if *last == "literal" && kind == "literal" => {
-                    before.push_str(&text);
-                }
-                _ => parts.push((kind, text)),
+            match (parts.last_mut(), letter) {
+                (Some(("literal", before)), None) => before.push_str(&text),
+                _ => parts.push((letter.map_or("literal", kind), text)),
             }
         }
         parts
@@ -160,7 +183,7 @@ impl Formatter {
 
     fn number(&self, letter: char, value: i64, least: usize) -> String {
         if let Some((own, system)) = self.override_
-            && (own == '*' || own == letter)
+            && (own == letter || (own == '*' && !"HhKkmsS".contains(letter)))
             && let Some(text) = special_number(system, value, least)
         {
             return text;
