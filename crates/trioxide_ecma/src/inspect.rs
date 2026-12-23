@@ -75,6 +75,14 @@ pub fn inspect(value: &Value) -> String {
     inspect_with(value, Options::default())
 }
 
+/// `util.inspect(value, options)`.
+pub fn inspect_with_options(value: &Value, options: &Value) -> Completion<String> {
+    Ok(match options {
+        Value::Object(_) => inspect_with(value, Options::from_object(options)?),
+        _ => inspect(value),
+    })
+}
+
 pub(crate) fn inspect_with(value: &Value, options: Options) -> String {
     Inspector {
         options,
@@ -1034,7 +1042,7 @@ fn next_element(object: &Object, index: usize, length: usize) -> usize {
 }
 
 /// `util.format`, as `console.log` uses it.
-pub(crate) fn format(arguments: &[Value]) -> Completion<String> {
+pub fn format(arguments: &[Value]) -> Completion<String> {
     let mut text = String::new();
     let mut rest = arguments;
     if let [Value::String(first), others @ ..] = arguments {

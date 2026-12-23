@@ -1,0 +1,111 @@
+import EventEmitter, { errorMonitor, getEventListeners, on, once } from 'node:events';
+
+class Counter extends EventEmitter {
+  #count = 0;
+  add(by: number): boolean {
+    this.#count += by;
+    return this.emit('change', this.#count, by);
+  }
+}
+
+function listeners(): void {
+  const counter = new Counter();
+  const seen: string[] = [];
+  const first = (count: number) => seen.push(`first ${count}`);
+  console.log(counter.add(1));
+  counter.on('change', first);
+  counter.once('change', (count, by) => seen.push(`once ${count} ${by}`));
+  counter.prependListener('change', function (this: Counter) {
+    seen.push(`prepended ${this === counter}`);
+  });
+  console.log(counter.add(2), counter.add(3));
+  console.log(counter.listenerCount('change'), counter.eventNames(), counter.rawListeners('change').length);
+  counter.off('change', first);
+  counter.add(4);
+  counter.removeAllListeners();
+  console.log(counter.add(5), seen);
+}
+
+function removalWhileEmitting(): void {
+  const emitter = new EventEmitter();
+  const second = () => console.log('second');
+  emitter.on('x', () => {
+    console.log('first');
+    emitter.off('x', second);
+  });
+  emitter.on('x', second);
+  emitter.emit('x');
+  emitter.emit('x');
+}
+
+function meta(): void {
+  const emitter = new EventEmitter();
+  emitter.on('newListener', (name) => console.log('new', String(name)));
+  emitter.on('removeListener', (name) => console.log('removed', String(name)));
+  const listener = () => {};
+  emitter.on(Symbol('s'), listener);
+  emitter.once('a', listener);
+  console.log(emitter.listeners('a')[0] === listener, getEventListeners(emitter, 'a').length);
+  emitter.emit('a');
+  console.log(emitter.eventNames());
+}
+
+function errors(): void {
+  const emitter = new EventEmitter();
+  for (const problem of [new RangeError('mine'), 'text', undefined, { a: 1 }]) {
+    try {
+      emitter.emit('error', problem);
+    } catch (error) {
+      const { name, message, code } = error as NodeJS.ErrnoException;
+      console.log(name, code, message);
+    }
+  }
+  emitter.on(errorMonitor, (error) => console.log('monitor', error.message));
+  emitter.on('error', (error) => console.log('handled', error.message));
+  emitter.emit('error', new Error('again'));
+  for (const bad of [null, 5, 'f']) {
+    try {
+      emitter.on('x', bad as never);
+    } catch (error) {
+      console.log((error as Error).message);
+    }
+  }
+}
+
+async function promises(): Promise<void> {
+  const emitter = new EventEmitter();
+  setTimeout(() => emitter.emit('ready', 1, 2), 1);
+  console.log(await once(emitter, 'ready'));
+  setTimeout(() => emitter.emit('error', new Error('broken')), 1);
+  await once(emitter, 'ready').catch((error) => console.log(error.message));
+  setTimeout(() => {
+    for (let i = 0; i < 3; i++) emitter.emit('item', i);
+  }, 1);
+  for await (const [item] of on(emitter, 'item')) {
+    console.log(item);
+    if (item === 2) break;
+  }
+  console.log(emitter.listenerCount('item'));
+}
+
+/** As code written before classes extends it. */
+function inheritance(): void {
+  function Old(this: EventEmitter) {
+    EventEmitter.call(this);
+  }
+  Object.setPrototypeOf(Old.prototype, EventEmitter.prototype);
+  const old = new (Old as never as { new (): EventEmitter })();
+  old.on('x', (value) => console.log('old', value));
+  old.emit('x', 1);
+  console.log(old instanceof EventEmitter, EventEmitter.EventEmitter === EventEmitter);
+  console.log(EventEmitter.defaultMaxListeners, old.getMaxListeners(), old.setMaxListeners(3).getMaxListeners());
+}
+
+export async function main(): Promise<void> {
+  listeners();
+  removalWhileEmitting();
+  meta();
+  errors();
+  await promises();
+  inheritance();
+}

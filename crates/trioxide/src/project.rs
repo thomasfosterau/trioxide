@@ -281,9 +281,12 @@ impl Project {
     }
 
     /// Compiles the program `entry` starts to Rust, without building it (experimental).
-    /// `node:http` servers go through [`trioxide_native`], everything else through
-    /// [`trioxide_translate`]. Unlike everywhere else a construct that can't be compiled is an
-    /// error in the inner result: there is no JS to fall back to.
+    ///
+    /// `node:http` servers that keep to the subset of [`trioxide_native`] become typed Rust.
+    /// Everything else goes through [`trioxide_translate`], which compiles the whole language;
+    /// [`NativeProgram::untyped_because`] then says what kept a server out of the subset.
+    /// Unlike everywhere else a construct that can't be compiled is an error in the inner
+    /// result: there is no JS to fall back to.
     pub fn native_program(
         &mut self,
         entry: &Path,
@@ -295,21 +298,35 @@ impl Project {
                 .iter()
                 .any(|import| matches!(&*import.specifier, "node:http" | "http"))
         });
-        if !is_server {
-            return Ok(self.translated_program(entry));
-        }
-        if let Err(errors) = self.analyse_trusted() {
-            return Ok(Err(errors));
-        }
+        let untyped_because = if is_server {
+            match self.typed_server(entry) {
+                Ok(program) => return Ok(Ok(program)),
+                Err(reasons) => reasons,
+            }
+        } else {
+            Vec::new()
+        };
+        Ok(self.translated_program(entry).map(|program| NativeProgram {
+            untyped_because,
+            ..program
+        }))
+    }
+
+    /// Compiles a `node:http` server with its types, if it keeps to the subset that allows.
+    fn typed_server(
+        &mut self,
+        entry: ModuleId,
+    ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
+        self.analyse_trusted()?;
         let imports = self.module_imports();
         let module_ids = targets(&imports);
         let modules = self.source_modules(&module_ids);
-        Ok(trioxide_native::compile(&trioxide_native::Input {
+        trioxide_native::compile(&trioxide_native::Input {
             modules: &modules,
             entry,
             imports: &imports[entry.index()],
             facts: &self.analysis.facts,
-        }))
+        })
     }
 
     /// Optimises the graph's modules and translates them to Rust.
@@ -421,6 +438,8 @@ impl Project {
             runtime: Runtime::Ecma,
             main: program.main,
             modules: program.modules,
+            host: program.host,
+            untyped_because: Vec::new(),
             islands: Vec::new(),
         })
     }

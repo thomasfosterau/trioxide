@@ -1,0 +1,31 @@
+[package]
+name = "trioxide_host"
+description = "What Node's own modules are built on in the programs trioxide compiles to Rust: sockets on Tokio, an HTTP parser, URLs and encodings."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Pinned here rather than in the workspace: the native builder copies this table and the
+# next into the manifest it generates (trioxide_native `runtime_manifest`).
+[dependencies]
+httparse = { version = "=1.10.1", optional = true }
+jiff = { version = "=1.1.1", default-features = false, features = ["std"], optional = true }
+socket2 = { version = "=0.6.7", optional = true }
+tokio = { version = "=1.55.0", features = ["net", "rt", "sync", "time"], optional = true }
+trioxide_ecma.workspace = true
+url = { version = "=2.5.9", optional = true }
+
+# One for each module, so a program is only built with what it calls.
+[features]
+default = ["buffer", "http", "tcp", "url", "util"]
+buffer = []
+http = ["dep:httparse", "dep:jiff"]
+tcp = ["dep:socket2", "dep:tokio"]
+url = ["dep:url"]
+util = []

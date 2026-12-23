@@ -1,0 +1,587 @@
+// node:net, over TCP sockets on Tokio.
+
+import { EventEmitter } from 'events';
+import { Duplex } from 'stream';
+import {
+  checkFunction,
+  codedError,
+  invalidArgumentType,
+  invalidArgumentValue,
+  received,
+  systemError,
+} from 'internal/errors';
+import {
+  close,
+  connect as connectTo,
+  ip_version,
+  keep_alive,
+  listen,
+  local_address,
+  lookup,
+  no_delay,
+  peer_address,
+  read_start,
+  read_stop,
+  reference,
+  reset,
+  shutdown,
+  write,
+} from 'native:tcp';
+
+// How `node:http` takes the data of a socket without a stream in between.
+export const kConsume = Symbol('kConsume');
+const kHandle = Symbol('kHandle');
+const kServer = Symbol('kServer');
+const kTimer = Symbol('kTimer');
+const kReading = Symbol('kReading');
+
+const { clearTimeout, setTimeout } = globalThis;
+
+export const isIP = (text) => ip_version(`${text}`);
+export const isIPv4 = (text) => isIP(text) === 4;
+export const isIPv6 = (text) => isIP(text) === 6;
+
+function checkPort(port, name) {
+  const isValid =
+    (typeof port === 'number' || (typeof port === 'string' && port.trim() !== '')) &&
+    +port === +port >>> 0 &&
+    port <= 0xffff;
+  if (isValid) return port | 0;
+  throw codedError(
+    RangeError,
+    'ERR_SOCKET_BAD_PORT',
+    `${name} should be >= 0 and < 65536.${received(port)}.`,
+  );
+}
+
+/** Sorts out the arguments of `listen` and `connect`: options and a callback. */
+function normalize(args) {
+  let list = args;
+  if (list.length === 1 && Array.isArray(list[0])) [list] = list;
+  const last = list.at(-1);
+  const callback = typeof last === 'function' ? last : null;
+  const [first, second] = list;
+  if (first !== null && typeof first === 'object') return [first, callback];
+  if (typeof first === 'string' && Number.isNaN(Number(first))) return [{ path: first }, callback];
+  const options = {};
+  if (typeof first !== 'function') options.port = first;
+  if (list.length > 1 && typeof second === 'string') options.host = second;
+  return [options, callback];
+}
+
+const noPaths = () =>
+  codedError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', "Unix domain sockets aren't supported by trioxide yet");
+
+export function Socket(options) {
+  if (!(this instanceof Socket)) return new Socket(options);
+  const own = typeof options === 'number' ? {} : { ...options };
+  this.connecting = false;
+  this._hadError = false;
+  this[kHandle] = own.handle ?? null;
+  this[kServer] = null;
+  this[kTimer] = null;
+  this[kReading] = false;
+  this[kConsume] = null;
+  this._host = null;
+  this.timeout = 0;
+  this.bytesRead = 0;
+  this._bytesDispatched = 0;
+  this._pendingWrite = null;
+  this._names = null;
+  Duplex.call(this, {
+    ...own,
+    allowHalfOpen: Boolean(own.allowHalfOpen),
+    emitClose: false,
+    autoDestroy: true,
+    decodeStrings: false,
+  });
+  this.on('end', onEnd);
+  if (own.handle !== undefined && !own.pauseOnCreate) this.read(0);
+}
+Object.setPrototypeOf(Socket.prototype, Duplex.prototype);
+Object.setPrototypeOf(Socket, Duplex);
+
+function onEnd() {
+  if (!this.allowHalfOpen) this.write = writeAfterEnd;
+}
+
+function writeAfterEnd(chunk, encoding, callback) {
+  const done = typeof encoding === 'function' ? encoding : callback;
+  const error = codedError(Error, 'EPIPE', 'This socket has been ended by the other party');
+  Object.defineProperty(error, 'code', { value: 'EPIPE', enumerable: true });
+  if (typeof done === 'function') process.nextTick(done, error);
+  this.destroy(error);
+  return false;
+}
+
+/** What arrived: a buffer, `undefined` at the end, or an error. */
+function onRead(socket, data) {
+  refresh(socket);
+  if (data === undefined) {
+    socket.push(null);
+    socket.read(0);
+  } else if (Array.isArray(data)) socket.destroy(systemError(data, 'read'));
+  else {
+    socket.bytesRead += data.length;
+    if (socket[kConsume] !== null) socket[kConsume](data);
+    else if (!socket.push(data)) stopReading(socket);
+  }
+}
+
+function startReading(socket) {
+  if (socket[kReading] || socket[kHandle] === null) return;
+  socket[kReading] = true;
+  read_start(socket[kHandle], (data) => onRead(socket, data));
+}
+
+function stopReading(socket) {
+  if (!socket[kReading] || socket[kHandle] === null) return;
+  socket[kReading] = false;
+  read_stop(socket[kHandle]);
+}
+export { startReading as _startReading, stopReading as _stopReading };
+
+function refresh(socket) {
+  socket[kTimer]?.refresh();
+}
+
+function names(socket) {
+  if (socket[kHandle] === null) return socket._names ?? { local: [], peer: [] };
+  socket._names ??= {
+    local: local_address(socket[kHandle]) ?? [],
+    peer: peer_address(socket[kHandle]) ?? [],
+  };
+  return socket._names;
+}
+
+function send(socket, chunks, callback) {
+  if (socket.connecting) {
+    socket._pendingWrite = () => send(socket, chunks, callback);
+    socket.once('connect', socket._pendingWrite);
+    return;
+  }
+  if (socket[kHandle] === null) {
+    callback(codedError(Error, 'ERR_SOCKET_CLOSED', 'Socket is closed'));
+    return;
+  }
+  refresh(socket);
+  const isDone = write(socket[kHandle], chunks, (failure) => {
+    if (socket.destroyed) {
+      callback(codedError(Error, 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION', 'Socket closed'));
+      return;
+    }
+    refresh(socket);
+    if (failure === undefined) callback();
+    else callback(systemError(failure, 'write'));
+  });
+  if (isDone) callback();
+}
+
+const socketMembers = {
+  _read() {
+    if (this.connecting || this[kHandle] === null) {
+      if (this.connecting) this.once('connect', () => this._read());
+    } else startReading(this);
+  },
+  _write(chunk, encoding, callback) {
+    this._bytesDispatched += typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : chunk.length;
+    send(this, [chunk, encoding], callback);
+  },
+  _writev(chunks, callback) {
+    const list = [];
+    for (const { chunk, encoding } of chunks) {
+      this._bytesDispatched += typeof chunk === 'string' ? Buffer.byteLength(chunk, encoding) : chunk.length;
+      list.push(chunk, encoding);
+    }
+    send(this, list, callback);
+  },
+  _final(callback) {
+    if (this.connecting) {
+      this.once('connect', () => this._final(callback));
+      return;
+    }
+    if (this[kHandle] === null) {
+      callback();
+      return;
+    }
+    const done = (failure) => {
+      // The other side may have closed the connection already.
+      if (failure === undefined || this.destroyed || failure[0] === 'ENOTCONN') callback();
+      else callback(systemError(failure, 'shutdown'));
+    };
+    if (shutdown(this[kHandle], done)) callback();
+  },
+  _destroy(error, callback) {
+    this.connecting = false;
+    clearTimeout(this[kTimer]);
+    this[kTimer] = null;
+    const handle = this[kHandle];
+    const emit = () => this.emit('close', Boolean(error));
+    if (handle !== null) {
+      names(this);
+      this[kHandle] = null;
+      close(handle, emit);
+      callback(error);
+    } else {
+      callback(error);
+      process.nextTick(emit);
+    }
+    const server = this[kServer];
+    if (server !== null) {
+      this[kServer] = null;
+      server._connections--;
+      emitCloseIfDone(server);
+    }
+  },
+  destroySoon() {
+    if (this.writable) this.end();
+    if (this.writableFinished) this.destroy();
+    else this.once('finish', this.destroy);
+  },
+  resetAndDestroy() {
+    if (this[kHandle] !== null) reset(this[kHandle]);
+    return this.destroy(
+      this[kHandle] === null ? codedError(Error, 'ERR_SOCKET_CLOSED', 'Socket is closed') : undefined,
+    );
+  },
+  connect(...args) {
+    const [options, callback] = normalize(args);
+    if (options.path) throw noPaths();
+    if (options.port === undefined) {
+      throw codedError(
+        TypeError,
+        'ERR_MISSING_ARGS',
+        'The "options" or "port" or "path" argument must be specified',
+      );
+    }
+    const port = checkPort(options.port, 'Port');
+    const host = options.host || 'localhost';
+    if (this.destroyed) {
+      this._readableState.destroyed = false;
+      this._writableState.destroyed = false;
+    }
+    if (callback !== null) this.once('connect', callback);
+    this.connecting = true;
+    if (options.noDelay) this._noDelay = true;
+    if (options.keepAlive) this._keepAlive = options.keepAliveInitialDelay ?? 0;
+    if (isIP(host)) this._connectTo([host], port);
+    else {
+      this._host = host;
+      lookup(host, (addresses) => {
+        if (!this.connecting) return;
+        if (addresses === undefined) {
+          const error = systemError(['ENOTFOUND', -3008], 'getaddrinfo');
+          error.message += ` ${host}`;
+          error.hostname = host;
+          this.emit('lookup', error, undefined, undefined, host);
+          this.destroy(error);
+          return;
+        }
+        for (const address of addresses) this.emit('lookup', null, address, isIP(address), host);
+        this._connectTo(addresses, port);
+      });
+    }
+    return this;
+  },
+  _connectTo([address, ...others], port) {
+    this.emit('connectionAttempt', address, port, isIP(address));
+    connectTo(address, port, (failure, handle) => {
+      if (!this.connecting) {
+        if (handle !== undefined) close(handle);
+        return;
+      }
+      if (failure !== undefined) {
+        const error = systemError(failure, 'connect', address, port);
+        this.emit('connectionAttemptFailed', address, port, isIP(address), error);
+        if (others.length > 0) this._connectTo(others, port);
+        else this.destroy(error);
+        return;
+      }
+      this[kHandle] = handle;
+      this.connecting = false;
+      if (this._noDelay) this.setNoDelay(true);
+      if (this._keepAlive !== undefined) this.setKeepAlive(true, this._keepAlive);
+      if (this._isUnreferenced) reference(handle, false);
+      refresh(this);
+      this.emit('connect');
+      this.emit('ready');
+      if (!this.isPaused()) this.read(0);
+    });
+  },
+  setTimeout(delay, callback) {
+    if (this.destroyed) return this;
+    if (typeof delay !== 'number') throw invalidArgumentType('msecs', 'of type number', delay);
+    this.timeout = delay;
+    clearTimeout(this[kTimer]);
+    this[kTimer] = null;
+    if (callback !== undefined) checkFunction(callback, 'callback');
+    if (delay === 0) {
+      if (callback) this.removeListener('timeout', callback);
+    } else {
+      this[kTimer] = setTimeout(() => this.emit('timeout'), delay).unref();
+      if (callback) this.once('timeout', callback);
+    }
+    return this;
+  },
+  setNoDelay(isOn = true) {
+    if (this[kHandle] === null) this._noDelay = isOn;
+    else no_delay(this[kHandle], isOn);
+    return this;
+  },
+  setKeepAlive(isOn = false, delay = 0) {
+    if (this[kHandle] === null) this._keepAlive = isOn ? delay : undefined;
+    else keep_alive(this[kHandle], isOn, Math.floor(delay / 1000));
+    return this;
+  },
+  address() {
+    const [address, port, family] = names(this).local;
+    return address === undefined ? {} : { address, family, port };
+  },
+  ref() {
+    this._isUnreferenced = false;
+    if (this[kHandle] !== null) reference(this[kHandle], true);
+    return this;
+  },
+  unref() {
+    this._isUnreferenced = true;
+    if (this[kHandle] !== null) reference(this[kHandle], false);
+    return this;
+  },
+  pause() {
+    if (this[kConsume] === null && !this.destroyed && !this.connecting) stopReading(this);
+    return Duplex.prototype.pause.call(this);
+  },
+  resume() {
+    if (this[kConsume] === null && !this.connecting) startReading(this);
+    return Duplex.prototype.resume.call(this);
+  },
+  get bytesWritten() {
+    return this._bytesDispatched + (this.writableLength ?? 0);
+  },
+  get pending() {
+    return this[kHandle] === null || this.connecting;
+  },
+  get readyState() {
+    if (this.connecting) return 'opening';
+    if (this.readable && this.writable) return 'open';
+    if (this.readable) return 'readOnly';
+    return this.writable ? 'writeOnly' : 'closed';
+  },
+  get remoteAddress() {
+    return names(this).peer[0];
+  },
+  get remotePort() {
+    return names(this).peer[1];
+  },
+  get remoteFamily() {
+    return names(this).peer[2];
+  },
+  get localAddress() {
+    return names(this).local[0];
+  },
+  get localPort() {
+    return names(this).local[1];
+  },
+  get localFamily() {
+    return names(this).local[2];
+  },
+};
+Object.defineProperties(Socket.prototype, Object.getOwnPropertyDescriptors(socketMembers));
+
+export function connect(...args) {
+  const [options, callback] = normalize(args);
+  const socket = new Socket(options);
+  if (options.timeout) socket.setTimeout(options.timeout);
+  return socket.connect(...(callback === null ? [options] : [options, callback]));
+}
+export { connect as createConnection };
+
+// Servers
+
+export function Server(options, listener) {
+  if (!(this instanceof Server)) return new Server(options, listener);
+  EventEmitter.call(this);
+  let own = options;
+  if (typeof options === 'function') {
+    own = {};
+    this.on('connection', options);
+  } else if (options == null || typeof options === 'object') {
+    own = { ...options };
+    if (typeof listener === 'function') this.on('connection', listener);
+  } else throw invalidArgumentType('options', 'of type object', options);
+  this._connections = 0;
+  this[kHandle] = null;
+  this._isUnreferenced = false;
+  this.allowHalfOpen = own.allowHalfOpen || false;
+  this.pauseOnConnect = Boolean(own.pauseOnConnect);
+  this.noDelay = Boolean(own.noDelay);
+  this.keepAlive = Boolean(own.keepAlive);
+  this.keepAliveInitialDelay = own.keepAliveInitialDelay ?? 0;
+  this.highWaterMark = own.highWaterMark;
+}
+Object.setPrototypeOf(Server.prototype, EventEmitter.prototype);
+Object.setPrototypeOf(Server, EventEmitter);
+
+function onConnection(server, handle) {
+  const socket = new Socket({
+    handle,
+    allowHalfOpen: server.allowHalfOpen,
+    pauseOnCreate: server.pauseOnConnect,
+    highWaterMark: server.highWaterMark,
+  });
+  if (server.maxConnections != null && server._connections >= server.maxConnections) {
+    const [remoteAddress, remotePort, remoteFamily] = names(socket).peer;
+    const [localAddress, localPort, localFamily] = names(socket).local;
+    socket.destroy();
+    server.emit('drop', {
+      localAddress,
+      localPort,
+      localFamily,
+      remoteAddress,
+      remotePort,
+      remoteFamily,
+    });
+    return;
+  }
+  if (server.noDelay) no_delay(handle, true);
+  if (server.keepAlive) socket.setKeepAlive(true, server.keepAliveInitialDelay);
+  server._connections++;
+  socket.server = server;
+  socket[kServer] = server;
+  server.emit('connection', socket);
+}
+
+function emitCloseIfDone(server) {
+  if (server[kHandle] !== null || server._connections > 0) return;
+  process.nextTick(() => server.emit('close'));
+}
+
+function listenOn(server, address, port, backlog) {
+  const open = (at) => listen(at, port, backlog, (handle) => onConnection(server, handle));
+  let own = address ?? '::';
+  let handle = open(own);
+  // A system without IPv6.
+  if (address === undefined && Array.isArray(handle) && handle[0] !== 'EADDRINUSE') {
+    own = '0.0.0.0';
+    handle = open(own);
+  }
+  if (Array.isArray(handle)) {
+    server._isListening = false;
+    const error = systemError(handle, 'listen', own, port);
+    process.nextTick(() => server.emit('error', error));
+    return;
+  }
+  server[kHandle] = handle;
+  if (server._isUnreferenced) reference(handle, false);
+  process.nextTick(() => {
+    if (server[kHandle] !== null) server.emit('listening');
+  });
+}
+
+const serverMembers = {
+  listen(...args) {
+    const [options, callback] = normalize(args);
+    if (this._isListening) {
+      throw codedError(
+        Error,
+        'ERR_SERVER_ALREADY_LISTEN',
+        'Listen method has been called more than once without closing.',
+      );
+    }
+    if (callback !== null) this.once('listening', callback);
+    if (options.path) throw noPaths();
+    const [first] = args;
+    const isPortLeftOut =
+      args.length === 0 ||
+      typeof first === 'function' ||
+      (first == null && args.length > 0) ||
+      ('port' in options && options.port == null);
+    if (!isPortLeftOut && !('port' in options)) {
+      throw invalidArgumentValue('options', options, 'must have the property "port" or "path"');
+    }
+    const port = isPortLeftOut ? 0 : checkPort(options.port, 'options.port');
+    const backlog = options.backlog || args.slice(1, 3).find((it) => typeof it === 'number') || 511;
+    this._isListening = true;
+    const { host, signal } = options;
+    if (signal) {
+      if (signal.aborted) process.nextTick(() => this.close());
+      else signal.addEventListener('abort', () => this.close(), { once: true });
+    }
+    if (!host) listenOn(this, undefined, port, backlog);
+    else if (isIP(host)) listenOn(this, host, port, backlog);
+    else {
+      lookup(host, (addresses) => {
+        if (!this._isListening) return;
+        if (addresses === undefined) {
+          const error = systemError(['ENOTFOUND', -3008], 'getaddrinfo');
+          error.message += ` ${host}`;
+          error.hostname = host;
+          this._isListening = false;
+          this.emit('error', error);
+        } else listenOn(this, addresses[0], port, backlog);
+      });
+    }
+    return this;
+  },
+  close(callback) {
+    if (typeof callback === 'function') {
+      if (this[kHandle] === null) {
+        this.once('close', () => {
+          callback(codedError(Error, 'ERR_SERVER_NOT_RUNNING', 'Server is not running.'));
+        });
+      } else this.once('close', callback);
+    }
+    this._isListening = false;
+    const handle = this[kHandle];
+    this[kHandle] = null;
+    if (handle === null) emitCloseIfDone(this);
+    else close(handle, () => emitCloseIfDone(this));
+    return this;
+  },
+  address() {
+    if (this[kHandle] === null) return null;
+    const [address, port, family] = local_address(this[kHandle]);
+    return { address, family, port };
+  },
+  getConnections(callback) {
+    process.nextTick(callback, null, this._connections);
+    return this;
+  },
+  ref() {
+    this._isUnreferenced = false;
+    if (this[kHandle] !== null) reference(this[kHandle], true);
+    return this;
+  },
+  unref() {
+    this._isUnreferenced = true;
+    if (this[kHandle] !== null) reference(this[kHandle], false);
+    return this;
+  },
+  get listening() {
+    return this[kHandle] !== null;
+  },
+  async [Symbol.asyncDispose]() {
+    if (this[kHandle] === null) return;
+    await new Promise((resolve, reject) => {
+      this.close((error) => (error ? reject(error) : resolve()));
+    });
+  },
+};
+Object.defineProperties(Server.prototype, Object.getOwnPropertyDescriptors(serverMembers));
+
+export function createServer(options, listener) {
+  return new Server(options, listener);
+}
+
+export { Socket as Stream };
+export default {
+  Server,
+  Socket,
+  Stream: Socket,
+  connect,
+  createConnection: connect,
+  createServer,
+  isIP,
+  isIPv4,
+  isIPv6,
+};

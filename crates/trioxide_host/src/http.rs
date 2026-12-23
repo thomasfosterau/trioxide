@@ -1,0 +1,488 @@
+//! `native:http`: parsing HTTP/1.1 requests, for `node:http`.
+//!
+//! As strict as Node's parser where a server and a proxy in front of it could disagree on where
+//! a request ends.
+
+use std::cell::RefCell;
+
+use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
+
+use crate::buffer;
+
+/// What a parser reports, as the first of the values `node:http` gets for it.
+#[derive(Clone, Copy)]
+enum Event {
+    /// Then the method, the URL, the minor version, the raw headers, whether the connection
+    /// stays open and whether it switches to another protocol.
+    Head,
+    /// Then the bytes.
+    Body,
+    /// The request ended. Then the raw trailers.
+    End,
+    /// Then the code, the message and the bytes that are left.
+    Error,
+    /// The rest is another protocol. Then its bytes.
+    Upgrade,
+}
+
+/// Where a parser is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Head,
+    /// In a body with this many bytes left.
+    Sized(u64),
+    ChunkSize,
+    Chunk(u64),
+    ChunkEnd,
+    Trailers,
+    Failed,
+}
+
+struct Parser {
+    state: State,
+    /// What isn't complete yet.
+    input: Vec<u8>,
+    max_header_size: usize,
+    /// Whether the program can take over a connection that switches protocols.
+    accepts_upgrade: bool,
+}
+
+/// A problem with a request: Node's code and message for it.
+type Problem = (&'static str, &'static str);
+
+/// `parser(maxHeaderSize)`: a function that takes a chunk, or `undefined` at the end of the
+/// input, and whether the program can switch protocols. It returns what the chunk means: events,
+/// each followed by its values.
+pub fn parser(call: &Call<'_>) -> Completion {
+    let parser = RefCell::new(Parser {
+        state: State::Head,
+        input: Vec::new(),
+        max_header_size: crate::size(call, 0, 16 << 10)?,
+        accepts_upgrade: false,
+    });
+    Ok(js::native_closure("parse", move |call| {
+        let mut parser = parser.borrow_mut();
+        let mut events = Vec::new();
+        parser.accepts_upgrade = js::to_boolean(&call.argument(1));
+        let is_end = js::with_bytes(&call.argument(0), |bytes| {
+            parser.input.extend_from_slice(bytes);
+        })
+        .is_none();
+        let problem = parser.run(&mut events).err().or_else(|| {
+            let is_partial = parser.state != State::Head || !parser.input.is_empty();
+            (is_end && is_partial && parser.state != State::Failed)
+                .then_some(("HPE_INVALID_EOF_STATE", "Invalid EOF state"))
+        });
+        if let Some((code, message)) = problem {
+            parser.state = State::Failed;
+            let rest = std::mem::take(&mut parser.input);
+            events.extend([
+                kind(Event::Error),
+                code.into(),
+                message.into(),
+                buffer::create(rest),
+            ]);
+        }
+        Ok(js::create_array_from_list(events).into())
+    }))
+}
+
+fn kind(event: Event) -> Value {
+    f64::from(event as u8).into()
+}
+
+impl Parser {
+    /// Reads as much as is complete.
+    fn run(&mut self, events: &mut Vec<Value>) -> Result<(), Problem> {
+        let mut position = 0;
+        let result = loop {
+            match self.step(position, events) {
+                Ok(Some(next)) => position = next,
+                Ok(None) => break Ok(()),
+                Err(problem) => break Err(problem),
+            }
+        };
+        self.input.drain(..position);
+        result
+    }
+
+    /// Reads one part of the input from `at` on, and returns where the next starts. `None` if
+    /// more input is needed.
+    fn step(&mut self, at: usize, events: &mut Vec<Value>) -> Result<Option<usize>, Problem> {
+        let input = &self.input[at..];
+        let body = |length: u64| {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            &input[..length.min(input.len())]
+        };
+        match self.state {
+            State::Failed => Ok(None),
+            State::Head => {
+                let skipped = input
+                    .iter()
+                    .take_while(|byte| matches!(byte, b'\r' | b'\n'))
+                    .count();
+                if skipped == input.len() {
+                    return Ok(None);
+                }
+                self.head(at + skipped, events)
+            }
+            State::Sized(left) | State::Chunk(left) => {
+                let part = body(left);
+                if part.is_empty() {
+                    return Ok(None);
+                }
+                let length = part.len();
+                events.extend([kind(Event::Body), buffer::create(part.to_vec())]);
+                let left = left - length as u64;
+                self.state = match (self.state, left) {
+                    (State::Sized(_), 0) => {
+                        self.end(events, Vec::new());
+                        State::Head
+                    }
+                    (State::Sized(_), left) => State::Sized(left),
+                    (_, 0) => State::ChunkEnd,
+                    (_, left) => State::Chunk(left),
+                };
+                Ok(Some(at + length))
+            }
+            State::ChunkEnd => {
+                if input.len() < 2 {
+                    return Ok(None);
+                }
+                if !input.starts_with(b"\r\n") {
+                    return Err(("HPE_STRICT", "Expected LF after chunk data"));
+                }
+                self.state = State::ChunkSize;
+                Ok(Some(at + 2))
+            }
+            State::ChunkSize => {
+                let Some(length) = input.iter().position(|&byte| byte == b'\n') else {
+                    return if input.len() > self.max_header_size {
+                        Err(("HPE_CHUNK_EXTENSIONS_OVERFLOW", "Chunk extensions overflow"))
+                    } else {
+                        Ok(None)
+                    };
+                };
+                let size = chunk_size(&input[..length])?;
+                self.state = if size == 0 {
+                    State::Trailers
+                } else {
+                    State::Chunk(size)
+                };
+                Ok(Some(at + length + 1))
+            }
+            State::Trailers => {
+                if input.starts_with(b"\r\n") {
+                    self.end(events, Vec::new());
+                    self.state = State::Head;
+                    return Ok(Some(at + 2));
+                }
+                let mut headers = vec![httparse::EMPTY_HEADER; 128];
+                match httparse::parse_headers(input, &mut headers) {
+                    Ok(httparse::Status::Complete((length, headers))) => {
+                        check_lines(&input[..length])?;
+                        let trailers = raw_headers(headers);
+                        self.end(events, trailers);
+                        self.state = State::Head;
+                        Ok(Some(at + length))
+                    }
+                    Ok(httparse::Status::Partial) if input.len() <= self.max_header_size => {
+                        Ok(None)
+                    }
+                    Ok(httparse::Status::Partial) => Err(OVERFLOW),
+                    Err(error) => Err(problem(error)),
+                }
+            }
+        }
+    }
+
+    #[expect(clippy::unused_self, reason = "it belongs to the parser")]
+    fn end(&self, events: &mut Vec<Value>, trailers: Vec<Value>) {
+        events.extend([
+            kind(Event::End),
+            js::create_array_from_list(trailers).into(),
+        ]);
+    }
+
+    /// Reads a request's line and headers.
+    fn head(&mut self, at: usize, events: &mut Vec<Value>) -> Result<Option<usize>, Problem> {
+        let input = &self.input[at..];
+        let mut count = 64;
+        let (length, head) = loop {
+            let mut headers = vec![httparse::EMPTY_HEADER; count];
+            let mut request = httparse::Request::new(&mut headers);
+            match request.parse(input) {
+                Ok(httparse::Status::Complete(length)) => {
+                    check_lines(&input[..length])?;
+                    break (length, Head::read(&request)?);
+                }
+                Ok(httparse::Status::Partial) => {
+                    return if input.len() > self.max_header_size {
+                        Err(OVERFLOW)
+                    } else {
+                        Ok(None)
+                    };
+                }
+                Err(httparse::Error::TooManyHeaders) if count < 1 << 14 => count *= 4,
+                Err(error) => return Err(problem(error)),
+            }
+        };
+        if length > self.max_header_size {
+            return Err(OVERFLOW);
+        }
+        let next = at + length;
+        let is_upgrade = head.is_upgrade && self.accepts_upgrade;
+        events.extend([
+            kind(Event::Head),
+            head.method,
+            head.url,
+            u32::from(head.minor).into(),
+            js::create_array_from_list(head.headers).into(),
+            head.stays_open.into(),
+            is_upgrade.into(),
+        ]);
+        if is_upgrade {
+            events.extend([
+                kind(Event::Upgrade),
+                buffer::create(self.input[next..].to_vec()),
+            ]);
+            self.state = State::Failed;
+            return Ok(Some(self.input.len()));
+        }
+        self.state = match head.body {
+            Body::Sized(0) => {
+                self.end(events, Vec::new());
+                State::Head
+            }
+            Body::Sized(length) => State::Sized(length),
+            Body::Chunked => State::ChunkSize,
+        };
+        Ok(Some(next))
+    }
+}
+
+const OVERFLOW: Problem = ("HPE_HEADER_OVERFLOW", "Header overflow");
+
+enum Body {
+    Sized(u64),
+    Chunked,
+}
+
+struct Head {
+    method: Value,
+    url: Value,
+    minor: u8,
+    headers: Vec<Value>,
+    stays_open: bool,
+    is_upgrade: bool,
+    body: Body,
+}
+
+/// The methods Node's parser knows.
+const METHODS: &[&str] = &[
+    "ACL",
+    "BIND",
+    "CHECKOUT",
+    "CONNECT",
+    "COPY",
+    "DELETE",
+    "GET",
+    "HEAD",
+    "LINK",
+    "LOCK",
+    "M-SEARCH",
+    "MERGE",
+    "MKACTIVITY",
+    "MKCALENDAR",
+    "MKCOL",
+    "MOVE",
+    "NOTIFY",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PROPFIND",
+    "PROPPATCH",
+    "PURGE",
+    "PUT",
+    "QUERY",
+    "REBIND",
+    "REPORT",
+    "SEARCH",
+    "SOURCE",
+    "SUBSCRIBE",
+    "TRACE",
+    "UNBIND",
+    "UNLINK",
+    "UNLOCK",
+    "UNSUBSCRIBE",
+];
+
+impl Head {
+    fn read(request: &httparse::Request<'_, '_>) -> Result<Self, Problem> {
+        let method = request.method.unwrap_or_default();
+        if !METHODS.contains(&method) {
+            return Err(("HPE_INVALID_METHOD", "Invalid method encountered"));
+        }
+        let url = request.path.unwrap_or_default();
+        if !url.is_ascii() {
+            return Err(("HPE_INVALID_URL", "Invalid characters in url"));
+        }
+        let minor = request.version.unwrap_or(1);
+        let mut length = None;
+        let mut coding = None;
+        let (mut closes, mut keeps, mut upgrades, mut has_upgrade) = (false, false, false, false);
+        for header in &*request.headers {
+            let is = |name: &str| header.name.eq_ignore_ascii_case(name);
+            if is("connection") {
+                for token in tokens(header.value) {
+                    closes |= token.eq_ignore_ascii_case(b"close");
+                    keeps |= token.eq_ignore_ascii_case(b"keep-alive");
+                    upgrades |= token.eq_ignore_ascii_case(b"upgrade");
+                }
+            } else if is("upgrade") {
+                has_upgrade = true;
+            } else if is("content-length") {
+                if length.is_some() {
+                    return Err((
+                        "HPE_UNEXPECTED_CONTENT_LENGTH",
+                        "Content-Length already present",
+                    ));
+                }
+                length = Some(content_length(header.value)?);
+            } else if is("transfer-encoding") {
+                coding = tokens(header.value).last();
+            }
+        }
+        let body = match (coding, length) {
+            (Some(_), Some(_)) => {
+                return Err((
+                    "HPE_INVALID_TRANSFER_ENCODING",
+                    "Transfer-Encoding can't be present with Content-Length",
+                ));
+            }
+            (Some(coding), None) if coding.eq_ignore_ascii_case(b"chunked") => Body::Chunked,
+            (Some(_), None) => {
+                return Err((
+                    "HPE_INVALID_TRANSFER_ENCODING",
+                    "Request has invalid `Transfer-Encoding`",
+                ));
+            }
+            (None, length) => Body::Sized(length.unwrap_or(0)),
+        };
+        Ok(Self {
+            method: method.into(),
+            url: url.into(),
+            minor,
+            headers: raw_headers(request.headers),
+            stays_open: !closes && (minor == 1 || keeps),
+            is_upgrade: method == "CONNECT" || upgrades && has_upgrade,
+            body,
+        })
+    }
+}
+
+/// The parts of a list in a header.
+fn tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    value.split(|&byte| byte == b',').map(<[u8]>::trim_ascii)
+}
+
+fn content_length(value: &[u8]) -> Result<u64, Problem> {
+    let digits = value.trim_ascii();
+    let is_number = !digits.is_empty() && digits.iter().all(u8::is_ascii_digit);
+    std::str::from_utf8(digits)
+        .ok()
+        .filter(|_| is_number)
+        .and_then(|digits| digits.parse().ok())
+        .ok_or((
+            "HPE_INVALID_CONTENT_LENGTH",
+            "Invalid character in Content-Length",
+        ))
+}
+
+/// A chunk's size, from its line without the line feed.
+fn chunk_size(line: &[u8]) -> Result<u64, Problem> {
+    let invalid = ("HPE_INVALID_CHUNK_SIZE", "Invalid character in chunk size");
+    let line = line.strip_suffix(b"\r").ok_or(invalid)?;
+    let digits = line
+        .iter()
+        .take_while(|byte| byte.is_ascii_hexdigit())
+        .count();
+    let (digits, extension) = line.split_at(digits);
+    if digits.is_empty() || !matches!(extension.first(), None | Some(b';')) {
+        return Err(invalid);
+    }
+    if extension.contains(&b'\r') {
+        return Err(("HPE_STRICT", "Expected LF after chunk extensions"));
+    }
+    std::str::from_utf8(digits)
+        .ok()
+        .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+        .ok_or(("HPE_INVALID_CHUNK_SIZE", "Chunk size overflow"))
+}
+
+/// Every line has to end with a carriage return and a line feed, and have neither elsewhere.
+fn check_lines(head: &[u8]) -> Result<(), Problem> {
+    let mut previous = 0;
+    for &byte in head {
+        if (byte == b'\n') != (previous == b'\r') {
+            return Err(("HPE_CR_EXPECTED", "Missing expected CR after header value"));
+        }
+        previous = byte;
+    }
+    Ok(())
+}
+
+fn raw_headers(headers: &[httparse::Header<'_>]) -> Vec<Value> {
+    headers
+        .iter()
+        .flat_map(|header| [header.name.into(), buffer::latin1(header.value).into()])
+        .collect()
+}
+
+fn problem(error: httparse::Error) -> Problem {
+    match error {
+        httparse::Error::Token => ("HPE_INVALID_METHOD", "Invalid method encountered"),
+        httparse::Error::Version => ("HPE_INVALID_VERSION", "Invalid HTTP version"),
+        httparse::Error::HeaderName | httparse::Error::NewLine | httparse::Error::Status => {
+            ("HPE_INVALID_HEADER_TOKEN", "Invalid header token")
+        }
+        httparse::Error::HeaderValue => ("HPE_INVALID_HEADER_TOKEN", "Invalid header value char"),
+        httparse::Error::TooManyHeaders => OVERFLOW,
+    }
+}
+
+/// `date()`: the time for a `Date` header.
+pub fn date(_: &Call<'_>) -> Completion {
+    thread_local!(static LAST: RefCell<(i64, JsString)> = RefCell::new((i64::MIN, JsString::empty())));
+    let now = jiff::Timestamp::now();
+    Ok(LAST.with_borrow_mut(|(second, text)| {
+        if *second != now.as_second() {
+            *second = now.as_second();
+            *text = now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string().into();
+        }
+        text.clone().into()
+    }))
+}
+
+/// `is_token(text)`: whether it can be a header's name or a method.
+pub fn is_token(call: &Call<'_>) -> Completion {
+    let text = crate::text(call, 0)?;
+    let is_token = text.as_ascii().is_some_and(|text| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+    });
+    Ok(is_token.into())
+}
+
+/// `is_header_value(text)`: whether a header can have it.
+pub fn is_header_value(call: &Call<'_>) -> Completion {
+    let text = crate::text(call, 0)?;
+    let is_allowed = |unit: u16| unit == 9 || (32..256).contains(&unit) && unit != 127;
+    Ok(match text.as_ascii() {
+        Some(text) => text.bytes().all(|byte| is_allowed(byte.into())),
+        None => text.to_units().into_iter().all(is_allowed),
+    }
+    .into())
+}
