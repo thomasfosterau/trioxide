@@ -5,6 +5,7 @@ use std::{
 };
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::{Statement, TSModuleReference};
 use oxc_parser::Parser;
 use oxc_resolver::{
     ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
@@ -388,6 +389,23 @@ impl ModuleGraph {
                     .map(move |request| (request.span, specifier.to_string(), ImportKind::Static))
             })
             .collect();
+        requests.extend(parsed.program.body.iter().filter_map(|statement| {
+            // `import x = require("m")`
+            let Statement::TSImportEqualsDeclaration(it) = statement else {
+                return None;
+            };
+            let TSModuleReference::ExternalModuleReference(reference) = &it.module_reference else {
+                return None;
+            };
+            let specifier = reference.expression.value.as_str()?;
+            (!it.import_kind.is_type()).then(|| {
+                (
+                    reference.expression.span,
+                    specifier.to_owned(),
+                    ImportKind::Static,
+                )
+            })
+        }));
         for dynamic in &record.dynamic_imports {
             let text = dynamic.module_request.source_text(source);
             let unquoted = text

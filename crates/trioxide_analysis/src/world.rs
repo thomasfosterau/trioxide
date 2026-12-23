@@ -7,8 +7,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     AstKind,
     ast::{
-        ArrowFunctionExpression, Class, ClassElement, Expression, Function, MethodDefinitionKind,
-        Program, PropertyKey, StaticBlock,
+        ArrowFunctionExpression, Class, ClassElement, Declaration, Expression, Function,
+        MethodDefinitionKind, Program, PropertyKey, StaticBlock,
     },
 };
 use oxc_parser::Parser;
@@ -160,7 +160,8 @@ pub struct SymbolInfo {
     /// Every write is in `unit` and nothing else (eval, `with`, sloppy `arguments`) can
     /// change it: the unit can follow its value flow-sensitively.
     pub tracked: bool,
-    /// A direct `eval` or `with` can see it: its value is unknowable.
+    /// A direct `eval` or `with` can see it, or it is a variable a namespace exports: its value
+    /// is unknowable.
     pub tainted: bool,
     /// Some other unit reads it.
     pub nested_reads: bool,
@@ -808,7 +809,22 @@ impl<'a> World<'a> {
 
         // Scopes a direct eval or `with` can see into: the scope itself and its ancestors.
         let mut tainted_scopes = FxHashSet::default();
+        // Code outside a namespace can assign the variables it exports, as `Namespace.name`.
+        let mut namespace_variables = FxHashSet::default();
         for node in nodes.iter() {
+            if let AstKind::ExportDeclaration(export) = node.kind()
+                && let Declaration::VariableDeclaration(declaration) = &export.declaration
+                && !declaration.kind.is_const()
+                && matches!(nodes.parent_kind(node.id()), AstKind::TSModuleBlock(_))
+            {
+                namespace_variables.extend(
+                    declaration
+                        .declarations
+                        .iter()
+                        .flat_map(|declarator| declarator.id.get_binding_identifiers())
+                        .filter_map(|name| name.symbol_id.get()),
+                );
+            }
             let taint = match node.kind() {
                 AstKind::CallExpression(call) => matches!(
                     &call.callee.without_parentheses(),
@@ -847,7 +863,8 @@ impl<'a> World<'a> {
                 let flags = scoping.symbol_flags(symbol);
                 let scope = scoping.symbol_scope_id(symbol);
                 let unit = module.unit_of_scope(scope);
-                let tainted = tainted_scopes.contains(&scope);
+                let tainted =
+                    tainted_scopes.contains(&scope) || namespace_variables.contains(&symbol);
                 let mut writes_elsewhere = false;
                 let mut nested_reads = false;
                 for reference in scoping.get_resolved_references(symbol) {

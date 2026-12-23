@@ -932,8 +932,11 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   can't make a program misbehave.
 - Decorators follow the stage 3 proposal, with metadata; `experimentalDecorators` and
   `emitDecoratorMetadata` are lowered by oxc, and its helpers are functions of the runtime.
+- `export let` in a namespace becomes a property of the namespace object, as in TypeScript's
+  output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
+  the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, `export =`, Node's
+  to. Not supported yet: `eval` and `new Function`, `with`, Node's
   modules and npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: `toString` of a function doesn't return its source; stack traces

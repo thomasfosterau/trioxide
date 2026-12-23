@@ -11,6 +11,7 @@
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
+mod commonjs;
 mod lower;
 mod module;
 mod names;
@@ -114,12 +115,15 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             helpers: parsed.helpers,
             exports: parsed.exports,
             stars: parsed.stars,
+            has_export_assignment: parsed.has_export_assignment,
         });
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    lower::program(&mut Graph(graph), input.entry, &cyclic)
+    let mut graph = Graph(graph);
+    graph.resolve_required();
+    lower::program(&mut graph, input.entry, &cyclic)
 }
 
 fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
