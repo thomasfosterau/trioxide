@@ -27,6 +27,7 @@ macro_rules! sources {
 const MODULES: &[Source] = sources![
     "buffer",
     "events",
+    "http",
     "internal/errors",
     "net",
     "stream",

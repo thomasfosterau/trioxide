@@ -9,6 +9,8 @@
 //! loop has nothing to do it lets Tokio run until something happened ([`tcp`]).
 
 pub mod buffer;
+#[cfg(feature = "http")]
+pub mod http;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "url")]

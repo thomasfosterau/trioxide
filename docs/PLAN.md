@@ -94,7 +94,8 @@ crates/
   trioxide_native/            # `trioxide native`: programs to binaries through Rust (experimental)
   trioxide_translate/         # TypeScript modules to Rust, one to one, for `trioxide native`
   trioxide_ecma/              # runtime crate that Rust calls: ECMA-262's abstract operations and built-ins
-  trioxide_node/              # runtime crate node:http binaries depend on (node:http, JS strings)
+  trioxide_host/              # Node's modules for `trioxide native`: JavaScript over Rust and Tokio
+  trioxide_node/              # runtime crate typed node:http binaries depend on (node:http, JS strings)
   trioxide_svelte/            # `trioxide svelte`: SvelteKit apps to WASM through Rust (experimental)
   trioxide_ui/                # runtime crate those apps depend on (signals, blocks, routing, DOM)
   trioxide_partition/         # eligibility, islands, cost model, directives
@@ -910,9 +911,9 @@ binary and the napi binding's `runCli` call. Without `--config`, the config file
 `check-toolchain` uses `trioxide_wasm::toolchain`, the same probe the island builder uses.
 
 **Native programs (experimental):** `trioxide native <entry> [-o <binary>]` compiles a program to
-a binary through Rust; `--emit=rust` prints the Rust. A program that imports `node:http` takes
-the older server path below. Every other program is translated whole (`trioxide_translate`), one
-to one, to calls of `trioxide_ecma`, which implements ECMA-262:
+a binary through Rust; `--emit=rust` prints the Rust. The program is translated whole
+(`trioxide_translate`), one to one, to calls of `trioxide_ecma`, which implements ECMA-262.
+`node:http` servers that keep to a small subset are compiled with their types instead (below).
 
 - Each operation is the abstract operation the specification names, in snake case: `a + b` is
   `js::add(&a, &b)?`, `for (const x of xs)` is `js::iterate` and `step_value`. Objects have the
@@ -927,23 +928,39 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   is emitted only where it can fail. Objects that refer to each other in a cycle aren't freed
   yet, and objects are always on the heap: both are the next steps here.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
-  event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio.
+  event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
+  anything can be its `EventSource`.
+- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
+  `events`, `http` (servers), `net`, `stream`, `string_decoder`, `timers`, `url` and `util`, and
+  only those a program reaches are translated and linked with it. They import the few functions
+  that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
+  module of the `trioxide_host` crate. `Buffer`, `URL` and `URLSearchParams` are globals whose
+  use imports their module.
+- Sockets are Tokio's. It shares the program's one thread and is the event loop's
+  `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
+  and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
+  `process.nextTick` and promise jobs is Node's.
+- The HTTP parser is strict where leniency allows request smuggling: a request with both
+  `Content-Length` and `Transfer-Encoding`, two lengths, or bare line feeds is refused, as by
+  Node.
 - Types only say what isn't there at run time (they are stripped first), so a wrong annotation
   can't make a program misbehave.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: decorators, `eval` and `new Function`, `with`, `export =`, Node's
-  modules and npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
+  to. Not supported yet: decorators, `eval` and `new Function`, `with`, `export =`, HTTP
+  clients, Unix sockets, Node's other modules, npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
 - Known differences from Node: functions of `Math` can differ in the last bit; `toString` of a
   function doesn't return its source; stack traces have no locations.
 
-**Native servers (experimental):** A program that imports `node:http` is compiled to a binary on
-Tokio. It is a separate path
+**Typed native servers (experimental):** A program that imports `node:http` is first compiled with
+its types. This is a separate path
 from everything above, a demo of how far the Rust backend reaches, not a target of the
-partitioner. Numeric functions go through `trioxide_rust` as islands do, and their crates are
+partitioner. A server it can't compile is translated as any other program, and the CLI says what
+kept it out. That matters for speed: on `examples/http-server` the typed server answers about 25
+times as many requests a second as the translated one, which today is several times slower than
+Node (`examples/http-server/README.md`). Numeric functions go through `trioxide_rust` as islands do, and their crates are
 linked natively, called through their scalar ABI shims. `trioxide_native` lowers the rest of the
 entry module (handlers, helpers, module state) to calls of `trioxide_node`. As with islands,
-lowering is the subset checker, but an unsupported construct is always an error: the binary has
-no JS engine to fall back to. Declared types are trusted for the numeric functions only, because
+lowering is the subset checker. Declared types are trusted for the numeric functions only, because
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
 supported; its test compares the binaries with Node.
@@ -1015,7 +1032,9 @@ Parallel sessions rely on this to stay safe.
   language and its library piece by piece, and every `main()` of `tests/fixtures`,
   `tests/islands` and `tests/wasm` compiled into one binary by `trioxide native`, must print what
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
-  of the programs in `tests/native/generated` is snapshotted.
+  of the programs in `tests/native/generated` is snapshotted. `tests/native/http` sends the same
+  requests, malformed ones included, over raw sockets to a server in Node and to its binary, and
+  expects the same bytes back.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
   differential suite) and `"use wasm"` variants of every hand-written island
   (`tests/islands/<case>/wasm/`), with the generated crate snapshotted in `generated.snap`;
