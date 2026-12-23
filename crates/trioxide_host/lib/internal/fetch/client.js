@@ -16,6 +16,7 @@ import {
   reference,
   write,
 } from 'native:tcp';
+import { client as secure } from 'native:tls';
 
 const { clearTimeout, setImmediate, setTimeout } = globalThis;
 
@@ -69,6 +70,19 @@ function clientError(name, message = undefined, code = undefined) {
   return error;
 }
 
+function connectTimeout(attempted) {
+  return clientError(
+    'ConnectTimeoutError',
+    `Connect Timeout Error (attempted ${attempted}, timeout: ${CONNECT_TIMEOUT}ms)`,
+  );
+}
+
+function tlsError(code, message) {
+  const error = Object.assign(new Error(message), { code });
+  if (code.startsWith('ERR_SSL_')) Object.assign(error, { library: 'SSL routines', reason: message });
+  return error;
+}
+
 /** Calls `done` with an error or `undefined`, and the socket. Returns a function that gives up. */
 function open(host, port, done) {
   let isDone = false;
@@ -88,10 +102,7 @@ function open(host, port, done) {
     const attempted = tried.length > 1
       ? `addresses: ${tried.map((address) => `${address}:${port}`).join(', ')}`
       : `address: ${host}:${port}`;
-    finish(clientError(
-      'ConnectTimeoutError',
-      `Connect Timeout Error (attempted ${attempted}, timeout: ${CONNECT_TIMEOUT}ms)`,
-    ));
+    finish(connectTimeout(attempted));
   }, CONNECT_TIMEOUT);
 
   const errors = [];
@@ -220,6 +231,9 @@ class Connection {
   #handle;
   #names;
   #parse;
+  /** Encrypts and decrypts what goes over the socket, for `https:`. */
+  #filter;
+  #isSecure = false;
   #exchange;
   #timer;
   #keepAlive;
@@ -228,6 +242,7 @@ class Connection {
   #isLast = false;
   /** Whether the program has to take what arrived first. */
   #isPaused = false;
+  #isReused = false;
   isIdle = false;
   isClosed = false;
   bytesWritten = 0;
@@ -239,7 +254,7 @@ class Connection {
   }
 
   /** Starts to connect. Returns a function that gives up. */
-  open(host, port) {
+  open(host, port, isEncrypted) {
     return open(host, port, (error, handle) => {
       if (error !== undefined) {
         this.#fail(error);
@@ -253,13 +268,37 @@ class Connection {
       keep_alive(handle, true, 60);
       this.#parse = response_parser();
       this.resume();
-      this.#start();
+      if (!isEncrypted) {
+        this.#start();
+        return;
+      }
+      this.#filter = secure(host);
+      this.#setTimer(CONNECT_TIMEOUT, () => {
+        this.#fail(connectTimeout(`address: ${host}:${port}`));
+      });
+      this.#decrypt(undefined);
     });
+  }
+
+  /** What arrived for the program. Starts the exchange once the connection is secure. */
+  #decrypt(data) {
+    const [output, plain, isSecure, code, message] = this.#filter(data);
+    if (output !== undefined) this.#send([output, undefined]);
+    if (code !== undefined) {
+      this.#fail(tlsError(code, message));
+      return undefined;
+    }
+    if (isSecure && !this.#isSecure) {
+      this.#isSecure = true;
+      this.#start();
+    }
+    return plain;
   }
 
   /** Uses the connection for another request, if the server hasn't closed it by then. */
   take(exchange) {
     this.isIdle = false;
+    this.#isReused = true;
     this.#exchange = exchange;
     clearTimeout(this.#timer);
     reference(this.#handle, true);
@@ -331,6 +370,10 @@ class Connection {
     const data = [text, 'latin1'];
     if (chunk !== undefined) data.push(chunk, 'utf8');
     this.bytesWritten += text.length + (chunk?.byteLength ?? chunk?.length ?? 0);
+    return this.#send(this.#filter === undefined ? data : [this.#filter(undefined, data)[0], undefined]);
+  }
+
+  #send(data) {
     const { promise, resolve } = Promise.withResolvers();
     const isDone = write(this.#handle, data, (failure) => {
       if (failure !== undefined && !this.isClosed) this.#fail(systemError(failure, 'write'));
@@ -347,7 +390,11 @@ class Connection {
       if (this.isClosed) return;
       if (data === undefined) this.#end();
       else if (Array.isArray(data)) this.#fail(systemError(data, 'read'));
-      else this.#read(data);
+      else if (this.#filter === undefined) this.#read(data);
+      else {
+        const plain = this.#decrypt(data);
+        if (plain !== undefined && !this.isClosed) this.#read(plain);
+      }
     });
   }
 
@@ -366,6 +413,11 @@ class Connection {
 
   #end() {
     const exchange = this.#exchange;
+    if (this.#filter !== undefined && !this.#isSecure) {
+      const message = 'Client network socket disconnected before secure TLS connection was established';
+      this.#fail(Object.assign(new Error(message), { code: 'ECONNRESET' }));
+      return;
+    }
     if (this.#isLast && exchange?.incoming !== undefined) {
       this.#handleEvents(this.#parse(undefined, exchange.isHead));
       if (this.isClosed) return;
@@ -452,7 +504,7 @@ class Connection {
   #fail(error) {
     const exchange = this.#exchange;
     // Its request wasn't sent yet: `take` sends it over another one.
-    const isUnsent = exchange !== undefined && this.#handle !== undefined && !exchange.isStarted;
+    const isUnsent = exchange !== undefined && this.#isReused && !exchange.isStarted;
     this.close();
     if (isUnsent) return;
     this.#exchange = undefined;
@@ -510,7 +562,7 @@ class Exchange {
   }
 
   send() {
-    const { origin, hostname, port } = this.#url;
+    const { origin, protocol, hostname, port } = this.#url;
     let pool = pools.get(origin);
     if (pool === undefined) {
       pool = new Set();
@@ -525,7 +577,9 @@ class Exchange {
     }
     this.#connection = new Connection(origin, this);
     pool.add(this.#connection);
-    this.#giveUp = this.#connection.open(hostname.replace(/^\[|\]$/g, ''), Number(port || 80));
+    const isEncrypted = protocol === 'https:';
+    const number = Number(port || (isEncrypted ? 443 : 80));
+    this.#giveUp = this.#connection.open(hostname.replace(/^\[|\]$/g, ''), number, isEncrypted);
   }
 
   /** The connection broke. */
