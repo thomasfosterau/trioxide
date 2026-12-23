@@ -13,10 +13,10 @@ use oxc_ast::{
         Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentPattern,
         AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression, BinaryExpression,
         BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Expression,
-        ForInStatement, ForOfStatement, FormalParameters, Function, IdentifierReference, NewTarget,
-        PrivateIdentifier, Program, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget,
-        Statement, StaticBlock, Super, SwitchCase, SwitchStatement, ThisExpression,
-        UpdateExpression, VariableDeclarator, YieldExpression,
+        ForInStatement, ForOfStatement, FormalParameters, Function, IdentifierReference,
+        NewExpression, NewTarget, PrivateIdentifier, Program, PropertyDefinition, ReturnStatement,
+        SimpleAssignmentTarget, Statement, StaticBlock, Super, SwitchCase, SwitchStatement,
+        ThisExpression, UpdateExpression, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -149,13 +149,13 @@ pub struct PrivateNameInfo {
     pub is_static: bool,
 }
 
-/// A top-level function, or a method of a top-level class, that Rust code can call directly,
-/// instead of through its object.
+/// A top-level function, or a method or the constructor of a top-level class, that Rust code can
+/// call directly, instead of through its object.
 #[derive(Debug)]
 pub struct Direct {
     /// What to name it after.
     pub name: String,
-    /// The variable of a function. Methods have none.
+    /// The variable of a function. Methods and constructors have none.
     symbol: Option<SymbolId>,
     parameters: Vec<SymbolId>,
     /// Whether anything needs its object: it is exported, or used other than by a direct call.
@@ -163,6 +163,8 @@ pub struct Direct {
     /// The type of what it returns.
     pub returns: Type,
     return_statements: Vec<NodeId>,
+    /// Whether it is a constructor, which nothing uses the result of.
+    pub is_constructor: bool,
 }
 
 /// The results for one module.
@@ -224,6 +226,8 @@ enum Callee {
     Variable(SymbolId),
     /// The member expression.
     Member(NodeId),
+    /// What a `new` expression constructs.
+    New,
 }
 
 struct Collector<'s, 'a> {
@@ -252,6 +256,8 @@ struct Collector<'s, 'a> {
     parameters: FxHashSet<SymbolId>,
     calls: Vec<Call>,
     direct: FxHashMap<NodeId, (FrameId, Direct)>,
+    /// The constructors of classes that have one.
+    constructors: FxHashMap<NodeId, NodeId>,
 }
 
 impl<'a> Collector<'_, 'a> {
@@ -721,12 +727,21 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if is_top_level && !is_decorated(it) {
             let class = it.id.as_ref().map_or("class", |id| id.name.as_str());
             for element in &it.body.body {
-                if let ClassElement::MethodDefinition(method) = element
-                    && method.kind.is_method()
+                let ClassElement::MethodDefinition(method) = element else {
+                    continue;
+                };
+                if method.kind.is_method()
                     && let oxc_ast::ast::PropertyKey::StaticIdentifier(name) = &method.key
                 {
                     let name = format!("{class} {}", name.name);
                     self.may_be_direct(&method.value, name, None);
+                }
+                // One of a derived class makes its object itself.
+                if method.kind.is_constructor()
+                    && it.heritage.is_none()
+                    && method.value.body.is_some()
+                {
+                    self.constructor_may_be_direct(it.node_id.get(), &method.value, class);
                 }
             }
         }
@@ -794,17 +809,22 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if !it.optional
             && let Some(callee) = callee
         {
-            let has_spread = it
-                .arguments
-                .iter()
-                .any(|argument| matches!(argument, Argument::SpreadElement(_)));
             self.calls.push(Call {
                 node: it.node_id.get(),
                 callee,
-                arguments: (!has_spread).then_some(it.arguments.len()),
+                arguments: argument_count(&it.arguments),
             });
         }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        self.calls.push(Call {
+            node: it.node_id.get(),
+            callee: Callee::New,
+            arguments: argument_count(&it.arguments),
+        });
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
@@ -823,6 +843,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         }
         walk::walk_variable_declaration(self, it);
     }
+}
+
+/// How many arguments a call passes, unless it spreads some.
+fn argument_count(arguments: &[Argument<'_>]) -> Option<usize> {
+    let has_spread = arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::SpreadElement(_)));
+    (!has_spread).then_some(arguments.len())
 }
 
 /// Whether a class or anything in it has decorators.
@@ -865,8 +893,30 @@ impl<'a> Collector<'_, 'a> {
                 Type::Any
             },
             return_statements,
+            is_constructor: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
+    }
+
+    /// Notes a constructor of a class without `extends` that could be called directly. It must
+    /// not return another object.
+    fn constructor_may_be_direct(&mut self, class: NodeId, it: &Function<'a>, name: &str) {
+        let function = it.node_id.get();
+        self.may_be_direct(it, format!("{name} constructor"), None);
+        let Some((_, direct)) = self.direct.get_mut(&function) else {
+            return;
+        };
+        let nodes = self.nodes;
+        let returns_value = direct.return_statements.iter().any(|statement| {
+            matches!(nodes.kind(*statement), AstKind::ReturnStatement(it) if it.argument.is_some())
+        });
+        if returns_value {
+            self.direct.remove(&function);
+            return;
+        }
+        direct.is_constructor = true;
+        direct.returns = Type::Any;
+        self.constructors.insert(class, function);
     }
 
     /// The variables of a loop's head get values that aren't in the source.
@@ -927,6 +977,7 @@ pub fn analyse<'a>(
         parameters: FxHashSet::default(),
         calls: Vec::new(),
         direct: FxHashMap::default(),
+        constructors: FxHashMap::default(),
     };
     collector.visit_program(program);
     resolve(collector, known, exported, is_cyclic)
@@ -950,6 +1001,7 @@ fn resolve(
     } = collector;
     let (direct, direct_calls) = direct_calls(
         collector.direct,
+        &collector.constructors,
         &collector.calls,
         &frames,
         &references,
@@ -1160,6 +1212,7 @@ fn resolve(
 )]
 fn direct_calls(
     found: FxHashMap<NodeId, (FrameId, Direct)>,
+    constructors: &FxHashMap<NodeId, NodeId>,
     calls: &[Call],
     frames: &[Frame],
     references: &[Reference],
@@ -1204,6 +1257,10 @@ fn direct_calls(
             Callee::Member(member) => known
                 .function(member)
                 .filter(|function| direct.get(function).is_some_and(|it| it.symbol.is_none())),
+            Callee::New => known
+                .constructed(call.node)
+                .and_then(|class| constructors.get(&class).copied())
+                .filter(|function| direct.contains_key(function)),
         };
         if let Some(callee) = callee
             && call
@@ -1270,7 +1327,7 @@ fn always_leaves(statements: &[Statement<'_>]) -> bool {
 }
 
 impl Direct {
-    /// Whether it is a method, which takes the value of `this` first.
+    /// Whether it is a method or constructor, which takes the value of `this` first.
     pub fn is_method(&self) -> bool {
         self.symbol.is_none()
     }
@@ -1285,6 +1342,12 @@ impl Analysis {
     /// The function that `call` can call directly.
     pub fn direct_call(&self, call: &CallExpression<'_>) -> Option<(NodeId, &Direct)> {
         let function = self.direct_calls.get(&call.node_id.get())?;
+        Some((*function, self.direct.get(function)?))
+    }
+
+    /// The constructor that `new` can call directly.
+    pub fn direct_new(&self, new: &NewExpression<'_>) -> Option<(NodeId, &Direct)> {
+        let function = self.direct_calls.get(&new.node_id.get())?;
         Some((*function, self.direct.get(function)?))
     }
 

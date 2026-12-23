@@ -463,6 +463,11 @@ impl<'a> Lowerer<'_, 'a> {
             let name = format!("{}_direct", function.name);
             let name = self.item_names.variable(&name);
             self.direct_names.insert(*id, name);
+            if function.is_constructor {
+                let class = function.name.trim_end_matches(" constructor");
+                let name = self.item_names.variable(&format!("{class}_new"));
+                self.new_names.insert(*id, name);
+            }
         }
     }
 
@@ -478,7 +483,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Lowers a function that direct calls call.
-    fn direct_function(&mut self, it: &Function<'a>, function: &Direct) {
+    pub(super) fn direct_function(&mut self, it: &Function<'a>, function: &Direct) {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&it.node_id.get()];
         let body = Body {
@@ -496,12 +501,7 @@ impl<'a> Lowerer<'_, 'a> {
             for index in 0..function.count() {
                 let (symbol, ty) = analysis.parameter(function, index);
                 let is_reference = analysis.by_reference.contains(&symbol);
-                let representation = match ty {
-                    Type::Number => "f64",
-                    Type::Boolean => "bool",
-                    _ if is_reference => "&js::Value",
-                    _ => "js::Value",
-                };
+                let representation = representation(ty, is_reference);
                 let is_local = this
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Local);
@@ -541,9 +541,29 @@ impl<'a> Lowerer<'_, 'a> {
         );
     }
 
-    /// Code for the object of a function that direct calls call too. `key` is code for its name.
-    fn direct_object(&mut self, it: &Function<'a>, function: &Direct, key: &str) -> String {
-        let id = it.node_id.get();
+    /// Lowers a function that makes an instance of a class and calls its constructor directly.
+    pub(super) fn direct_new_function(&mut self, id: NodeId, function: &Direct) {
+        let analysis = &self.module.analysis;
+        let mut signature = vec!["class: &js::Value".to_owned()];
+        let mut arguments = vec!["this".to_owned()];
+        for index in 0..function.count() {
+            let (symbol, ty) = analysis.parameter(function, index);
+            let representation = representation(ty, analysis.by_reference.contains(&symbol));
+            signature.push(format!("argument_{index}: {representation}"));
+            arguments.push(format!("argument_{index}"));
+        }
+        let _ = write!(
+            self.items,
+            "\nfn {}({}) -> js::Completion {{ js::construct_with(class, |this| self::{}({})) }}\n",
+            self.new_names[&id],
+            signature.join(", "),
+            self.direct_names[&id],
+            arguments.join(", ")
+        );
+    }
+
+    /// The body of the object of a function that direct calls call too.
+    pub(super) fn direct_object_code(&self, id: NodeId, function: &Direct) -> String {
         let name = &self.direct_names[&id];
         let mut arguments = Vec::new();
         if function.is_method() {
@@ -557,11 +577,17 @@ impl<'a> Lowerer<'_, 'a> {
             "js::Depth::replace(|| self::{name}({}))",
             arguments.join(", ")
         );
-        let call = match function.returns {
+        match function.returns {
             Type::Number => format!("Ok(js::Value::Number({call}?))"),
             Type::Boolean => format!("Ok(js::Value::Boolean({call}?))"),
             _ => call,
-        };
+        }
+    }
+
+    /// Code for the object of a function that direct calls call too. `key` is code for its name.
+    fn direct_object(&mut self, it: &Function<'a>, function: &Direct, key: &str) -> String {
+        let id = it.node_id.get();
+        let call = self.direct_object_code(id, function);
         self.create(
             self.module.analysis.frame_of[&id],
             function_kind(it, function.is_method()),
@@ -595,6 +621,16 @@ impl<'a> Lowerer<'_, 'a> {
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
         );
         Some(self.create(frame, function_kind(it, false), &key, &it.params, &name))
+    }
+}
+
+/// The Rust type of a direct function's parameter.
+fn representation(ty: Type, is_reference: bool) -> &'static str {
+    match ty {
+        Type::Number => "f64",
+        Type::Boolean => "bool",
+        _ if is_reference => "&js::Value",
+        _ => "js::Value",
     }
 }
 

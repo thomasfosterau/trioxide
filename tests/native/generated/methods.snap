@@ -21,6 +21,18 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::put_number_at(this, js::site!("x"), x)?;
+    js::put_number_at(this, js::site!("y"), y)?;
+    Ok(js::Value::Undefined)
+}
+fn vector_new(class: &js::Value, argument_0: f64, argument_1: f64) -> js::Completion {
+    js::construct_with(
+        class,
+        |this| self::vector_constructor_direct(this, argument_0, argument_1),
+    )
+}
 fn vector_dot_direct(this: &js::Value, other: &js::Value) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     return Ok(
@@ -77,13 +89,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| {
-                let x = js::to_number(&call.argument(0))?;
-                let y = js::to_number(&call.argument(1))?;
-                js::put_number_at(call.this, js::site!("x"), x)?;
-                js::put_number_at(call.this, js::site!("y"), y)?;
-                Ok(js::Value::Undefined)
-            },
+            |call| js::Depth::replace(|| self::vector_constructor_direct(
+                call.this,
+                js::to_number(&call.argument(0))?,
+                js::to_number(&call.argument(1))?,
+            )),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
@@ -181,11 +191,7 @@ pub fn evaluate() -> js::Completion<()> {
     };
     let vectors = js::Value::Object(
         js::create_array_from_list([
-            js::evaluate_new(
-                &vector.clone(),
-                &[js::Value::Number(3.0), js::Value::Number(4.0)],
-                "Vector",
-            )?,
+            self::vector_new(&vector, 3.0, 4.0)?,
             js::Value::Null,
         ]),
     );

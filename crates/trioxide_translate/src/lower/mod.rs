@@ -298,6 +298,8 @@ struct Lowerer<'g, 'a> {
     item_names: crate::names::Names,
     /// The Rust functions that direct calls call.
     direct_names: FxHashMap<NodeId, String>,
+    /// Those that make an instance and call its constructor, by the constructor.
+    new_names: FxHashMap<NodeId, String>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -370,6 +372,7 @@ pub fn program(
             items: String::new(),
             item_names: crate::names::Names::default(),
             direct_names: FxHashMap::default(),
+            new_names: FxHashMap::default(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
             uses_import_meta: false,

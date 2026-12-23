@@ -626,7 +626,34 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::number(result).simple()
     }
 
+    /// `new` of a class whose constructor is a Rust function.
+    fn direct_new(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
+        let (id, function) = self.module.analysis.direct_new(it)?;
+        let name = self.new_names.get(&id)?.clone();
+        let expressions: Vec<&Expression<'a>> = it
+            .arguments
+            .iter()
+            .filter_map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let mut class = self.expression(&it.callee);
+        self.keep(&mut class, &expressions);
+        let mut arguments = vec![class.by_ref()];
+        let operands = self.operands(&expressions);
+        for index in 0..function.count() {
+            let argument = operands.get(index).cloned();
+            let argument = argument.unwrap_or_else(Ex::undefined);
+            arguments.push(self.passed(function, index, &argument));
+        }
+        Some(Ex::value(format!(
+            "self::{name}({})?",
+            arguments.join(", ")
+        )))
+    }
+
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
+        if let Some(new) = self.direct_new(it) {
+            return new;
+        }
         let source = quote(&self.describe(&it.callee));
         let constructor = self.expression(&it.callee);
         // The value could be reassigned by an argument.

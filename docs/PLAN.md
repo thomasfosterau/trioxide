@@ -938,6 +938,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
+- `new C(x)` of a top-level class without `extends` calls the constructor as such a function too,
+  after `js::construct_with` made the instance. The analysis has to prove that only `C` gets
+  there, and the constructor may not return an object.
 - The translation reads the whole-program analysis of the program the passes left
   (`trioxide_translate::facts`). A value proven to always be a Number or a Boolean, such as a
   field or a parameter, is used as an `f64` or `bool` (`js::known_number(…)`), so operators on it

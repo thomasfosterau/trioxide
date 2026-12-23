@@ -340,6 +340,19 @@ pub(crate) fn create_instance(prototype: Object, constructor: &Object) -> Comple
     Ok(object)
 }
 
+/// `[[Construct]]` of a class without `extends`, whose constructor is `run` and doesn't return
+/// an object. The compiler proved that `class` is that class.
+pub fn construct_with(class: &Value, run: impl FnOnce(&Value) -> Completion) -> Completion {
+    let Value::Object(class) = class else {
+        unreachable!("the compiler proved that this is a class");
+    };
+    let prototype =
+        crate::function::get_prototype_from_constructor(class, &intrinsics().object_prototype)?;
+    let this = Value::Object(create_instance(prototype, class)?);
+    run(&this)?;
+    Ok(this)
+}
+
 /// `InitializeInstanceElements`.
 pub fn initialize_instance_elements(object: &Object, constructor: &Object) -> Completion<()> {
     let Slots::Function(function) = constructor.slots() else {

@@ -13,7 +13,7 @@ use oxc_semantic::{AstNodes, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_analysis::{Fact, Facts, Trust};
+use trioxide_analysis::{AllocKind, Fact, Facts, Trust};
 use trioxide_common::{NodeRef, SymbolRef};
 use trioxide_types::Type as ValueType;
 
@@ -26,6 +26,8 @@ pub struct Known {
     symbols: FxHashMap<SymbolId, Type>,
     functions: FxHashMap<NodeId, NodeId>,
     objects: FxHashSet<NodeId>,
+    /// The class of the module that each `new` makes an instance of.
+    constructed: FxHashMap<NodeId, NodeId>,
 }
 
 impl Known {
@@ -46,11 +48,11 @@ impl Known {
             .semantic;
         let own = by_place(nodes);
         let analysed = by_place(semantic.nodes());
-        let function = |function: NodeRef| {
-            if function.module != module.id {
+        let same = |node: NodeRef| {
+            if node.module != module.id {
                 return None;
             }
-            let kind = semantic.nodes().kind(function.node);
+            let kind = semantic.nodes().kind(node.node);
             *own.get(&(kind.ty(), kind.span()))?
         };
         for (&place, &id) in &own {
@@ -68,7 +70,7 @@ impl Known {
             if fact.trust == Trust::Proven {
                 match fact.value {
                     ValueType::Function(_, Some(callee)) => {
-                        if let Some(function) = function(*callee) {
+                        if let Some(function) = same(*callee) {
                             known.functions.insert(id, function);
                         }
                     }
@@ -76,6 +78,16 @@ impl Known {
                         known.objects.insert(id);
                     }
                     _ => {}
+                }
+                // A `new` of several classes isn't an allocation of any one.
+                if let ValueType::Instance(class) = fact.value
+                    && matches!(nodes.kind(id), AstKind::NewExpression(_))
+                    && facts
+                        .allocation(node)
+                        .is_some_and(|it| it.kind == AllocKind::Instance(*class))
+                    && let Some(class) = same(*class)
+                {
+                    known.constructed.insert(id, class);
                 }
             }
             if let AstKind::BindingIdentifier(own) = nodes.kind(id)
@@ -101,6 +113,11 @@ impl Known {
     /// The function of the module that a node evaluates to.
     pub fn function(&self, node: NodeId) -> Option<NodeId> {
         self.functions.get(&node).copied()
+    }
+
+    /// The class of the module whose constructor a `new` runs.
+    pub fn constructed(&self, new: NodeId) -> Option<NodeId> {
+        self.constructed.get(&new).copied()
     }
 
     /// Whether a node always evaluates to an object.

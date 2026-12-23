@@ -21,6 +21,14 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+fn account_constructor_direct(this: &js::Value, owner: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::put_value_at(this, js::site!("owner"), owner.clone())?;
+    Ok(js::Value::Undefined)
+}
+fn account_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
+    js::construct_with(class, |this| self::account_constructor_direct(this, argument_0))
+}
 fn account_deposit_direct(this: &js::Value, amount: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     js::put_number_at(
@@ -62,11 +70,10 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             1,
             [],
-            |call| {
-                let owner = call.argument(0);
-                js::put_value_at(call.this, js::site!("owner"), owner.clone())?;
-                Ok(js::Value::Undefined)
-            },
+            |call| js::Depth::replace(|| self::account_constructor_direct(
+                call.this,
+                &call.argument(0),
+            )),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields
@@ -123,8 +130,8 @@ pub fn evaluate() -> js::Completion<()> {
     };
     let accounts = js::Value::Object(
         js::create_array_from_list([
-            js::evaluate_new(&account.clone(), &[js::string!("a")], "Account")?,
-            js::evaluate_new(&account.clone(), &[js::string!("b")], "Account")?,
+            self::account_new(&account, &js::string!("a"))?,
+            self::account_new(&account, &js::string!("b"))?,
         ]),
     );
     {
