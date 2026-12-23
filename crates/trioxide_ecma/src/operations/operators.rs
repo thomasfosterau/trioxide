@@ -129,12 +129,8 @@ numeric_operators! {
 }
 
 /// `Number::exponentiate`.
-#[expect(clippy::float_cmp, reason = "only exactly ±1 is special")]
 pub fn number_exponentiate(base: f64, exponent: f64) -> f64 {
-    if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() {
-        return f64::NAN;
-    }
-    base.powf(exponent)
+    trioxide_rt::math::pow(base, exponent)
 }
 
 fn shift(value: &BigInt, distance: Option<i64>) -> Completion<BigInt> {

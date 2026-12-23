@@ -1,0 +1,181 @@
+// Response (Fetch Standard §5.5).
+
+import {
+  cloneBody, defineBody, extractBody, isUnusable, toBodyInit,
+} from 'internal/fetch/body';
+import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
+import {
+  failure, illegalInvocation, requireArguments, toByteString, toDictionary, toUSVString,
+  toUnsignedShort,
+} from 'internal/fetch/webidl';
+import { INTERNAL, custom, defineInterface } from 'internal/streams/common';
+import { readableOf } from 'internal/streams/readable';
+
+const NULL_BODY = [101, 204, 205, 304];
+export const REDIRECTS = [301, 302, 303, 307, 308];
+
+const toResponseInit = toDictionary([
+  ['headers', [toHeadersInit]],
+  ['status', [toUnsignedShort, undefined, 200]],
+  ['statusText', [toByteString, undefined, '']],
+]);
+
+let stateOf;
+let publicHeadersOf;
+
+export class Response {
+  /** The response of the standard: `createState`. */
+  #state;
+  #headers;
+
+  static {
+    stateOf = (value) => {
+      if (value === null || typeof value !== 'object' || !(#state in value)) throw illegalInvocation();
+      return value.#state;
+    };
+    publicHeadersOf = (value) => value.#headers;
+  }
+
+  static error() {
+    return createResponse(createState({ type: 'error', status: 0 }), 'immutable');
+  }
+
+  static json(data, init = {}) {
+    requireArguments(arguments, 1, 'Response.json');
+    const options = init === null ? null : toResponseInit(init);
+    const text = JSON.stringify(data);
+    if (text === undefined) throw new TypeError('Value is not JSON serializable');
+    const { body } = extractBody(new TextEncoder().encode(text));
+    const response = createResponse(createState(), 'response');
+    initialize(response, options, body, 'application/json');
+    return response;
+  }
+
+  static redirect(url, status = 302) {
+    requireArguments(arguments, 1, 'Response.redirect');
+    const text = toUSVString(url);
+    const code = toUnsignedShort(status);
+    const location = parseUrl(text);
+    if (!REDIRECTS.includes(code)) throw new RangeError(`Invalid status code ${code}`);
+    const state = createState({ status: code });
+    state.headers.append('location', location.href);
+    return createResponse(state, 'immutable');
+  }
+
+  constructor(body = null, init = {}) {
+    if (body === INTERNAL) {
+      const [, state, guard] = arguments;
+      this.#state = state;
+      this.#headers = createHeaders(state.headers, guard);
+      return;
+    }
+    const content = body === null ? null : toBodyInit(body);
+    const options = toResponseInit(init);
+    this.#state = createState();
+    this.#headers = createHeaders(this.#state.headers, 'response');
+    if (content === null) {
+      initialize(this, options, null, null);
+    } else {
+      const extracted = extractBody(content);
+      initialize(this, options, extracted.body, extracted.type);
+    }
+  }
+
+  get type() {
+    return stateOf(this).type;
+  }
+
+  get url() {
+    const url = stateOf(this).urls.at(-1);
+    return url === undefined ? '' : withoutHash(url);
+  }
+
+  get redirected() {
+    return stateOf(this).urls.length > 1;
+  }
+
+  get status() {
+    return stateOf(this).status;
+  }
+
+  get ok() {
+    const { status } = stateOf(this);
+    return status >= 200 && status <= 299;
+  }
+
+  get statusText() {
+    return stateOf(this).statusText;
+  }
+
+  get headers() {
+    stateOf(this);
+    return this.#headers;
+  }
+
+  get body() {
+    return stateOf(this).body?.stream ?? null;
+  }
+
+  get bodyUsed() {
+    const { body } = stateOf(this);
+    return body !== null && readableOf(body.stream).isDisturbed;
+  }
+
+  clone() {
+    const state = stateOf(this);
+    if (isUnusable(state.body)) throw failure('Response.clone', 'Body has already been consumed.');
+    const body = state.body === null ? null : cloneBody(state.body);
+    const headers = new HeaderList(state.headers);
+    return createResponse({ ...state, headers, urls: [...state.urls], body }, headersOf(this.#headers).guard);
+  }
+
+  [custom](depth, options, inspect) {
+    const { status, statusText, headers, body, bodyUsed, ok, redirected, type, url } = this;
+    const properties = { status, statusText, headers, body, bodyUsed, ok, redirected, type, url };
+    return `Response ${inspect(properties, { ...options, depth: options.depth ?? 2 })}`;
+  }
+}
+defineBody(Response, (value) => stateOf(value));
+defineInterface(Response, [
+  'type', 'url', 'status', 'ok', 'redirected', 'statusText', 'headers', 'clone', 'body', 'bodyUsed',
+]);
+for (const name of ['json', 'redirect', 'error']) Object.defineProperty(Response, name, { enumerable: true });
+
+export function createState(own = {}) {
+  return { type: 'default', status: 200, statusText: '', headers: new HeaderList(), urls: [], body: null, ...own };
+}
+
+/** The public object of a response. */
+export function createResponse(state, guard) {
+  return new Response(INTERNAL, state, guard);
+}
+
+export function parseUrl(text) {
+  try {
+    return new URL(text);
+  } catch (cause) {
+    throw new TypeError(`Failed to parse URL from ${text}`, { cause });
+  }
+}
+
+function withoutHash({ href, hash }) {
+  return href.slice(0, href.length - hash.length).replace(/#$/, '');
+}
+
+function initialize(response, init, body, type) {
+  const { status, statusText, headers } = init;
+  const state = stateOf(response);
+  if (status < 200 || status > 599) {
+    throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');
+  }
+  if (!/^[\t\u0020-\u007e\u0080-\u00ff]*$/.test(statusText)) throw new TypeError('Invalid statusText');
+  state.status = status;
+  state.statusText = statusText;
+  if (headers !== undefined) fill(headersOf(publicHeadersOf(response)), headers);
+  if (body === null) return;
+  if (NULL_BODY.includes(status)) {
+    throw failure('Response constructor', `Invalid response status code ${status}`);
+  }
+  state.body = body;
+  if (type !== null && !state.headers.has('content-type')) state.headers.append('content-type', type);
+}

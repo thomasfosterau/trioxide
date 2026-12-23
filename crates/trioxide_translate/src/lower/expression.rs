@@ -589,9 +589,6 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::math::{name}({})", arguments.join(", "))
             }
             MathFunction::List(name) => format!("js::math::{name}(&[{}])", arguments.join(", ")),
-            MathFunction::Method(name) => {
-                format!("f64::{name}({})", arguments[0])
-            }
         };
         if !code.is_empty() {
             code.push_str(&result);

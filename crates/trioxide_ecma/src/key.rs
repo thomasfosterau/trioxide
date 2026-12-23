@@ -204,6 +204,17 @@ macro_rules! bigint {
     }};
 }
 
+/// A built-in function written in Rust, made once per use.
+#[macro_export]
+macro_rules! native {
+    ($name:literal, $code:path) => {{
+        ::std::thread_local!(
+            static FUNCTION: $crate::Value = $crate::native_function($name, $code)
+        );
+        FUNCTION.with(::std::clone::Clone::clone)
+    }};
+}
+
 /// `GetTemplateObject`: the strings of a tagged template, made once per use.
 #[macro_export]
 macro_rules! template_object {

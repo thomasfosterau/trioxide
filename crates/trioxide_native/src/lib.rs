@@ -56,10 +56,16 @@ pub enum Runtime {
 pub struct NativeProgram {
     /// What it calls.
     pub runtime: Runtime,
+    /// The features of the runtime it needs.
+    pub features: Vec<&'static str>,
     /// `src/main.rs`.
     pub main: String,
     /// The other files in `src`: path and contents.
     pub modules: Vec<(String, String)>,
+    /// The modules of `trioxide_host` it calls. Only with [`Runtime::Ecma`].
+    pub host: Vec<String>,
+    /// Why a server doesn't fit [`Runtime::Node`]'s subset, which is faster.
+    pub untyped_because: Vec<Diagnostic>,
     /// The numeric functions, one library crate per module.
     pub islands: Vec<IslandSource>,
 }

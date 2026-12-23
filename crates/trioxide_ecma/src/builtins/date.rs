@@ -332,7 +332,8 @@ pub(crate) fn iso_string(t: f64) -> Option<String> {
     ))
 }
 
-/// The date and time in the `en-US` locale, as `toLocaleString` writes them.
+/// The date in the `en-US` locale, for programs without the `intl-dates` feature.
+#[cfg(not(feature = "intl-dates"))]
 fn locale_date(it: Fields) -> String {
     let year = if it.year > 0.0 {
         it.year.to_string()
@@ -342,6 +343,7 @@ fn locale_date(it: Fields) -> String {
     format!("{}/{}/{year}", it.month + 1, it.day)
 }
 
+#[cfg(not(feature = "intl-dates"))]
 fn locale_time(it: Fields) -> String {
     let half = if it.hour < 12.0 { "AM" } else { "PM" };
     let hour = if it.hour % 12.0 == 0.0 {
@@ -352,7 +354,25 @@ fn locale_time(it: Fields) -> String {
     format!("{hour}:{:02}:{:02} {half}", it.minute, it.second)
 }
 
-/// Formats with the options of `Intl.DateTimeFormat` that need no locale data.
+/// Formats as `Intl.DateTimeFormat` does.
+#[cfg(feature = "intl-dates")]
+fn locale_string(call: &Call<'_>, has_date: bool, has_time: bool) -> Completion {
+    use super::intl::{DateFields, date_to_locale_string};
+
+    let t = this_time(call.this)?;
+    if t.is_nan() {
+        return Ok(INVALID.into());
+    }
+    let fields = match (has_date, has_time) {
+        (true, true) => DateFields::Any,
+        (true, false) => DateFields::Date,
+        _ => DateFields::Time,
+    };
+    date_to_locale_string(call, t, fields)
+}
+
+/// Formats in the `en-US` locale.
+#[cfg(not(feature = "intl-dates"))]
 fn locale_string(call: &Call<'_>, has_date: bool, has_time: bool) -> Completion {
     let mut t = this_time(call.this)?;
     if t.is_nan() {
@@ -382,7 +402,7 @@ fn locale_string(call: &Call<'_>, has_date: bool, has_time: bool) -> Completion 
 }
 
 /// The current time.
-fn now() -> f64 {
+pub(super) fn now() -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "under 2^53")]
     let ms = Timestamp::now().as_millisecond() as f64;
     ms

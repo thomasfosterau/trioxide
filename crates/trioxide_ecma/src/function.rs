@@ -351,6 +351,16 @@ pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> 
     )
 }
 
+/// `CreateBuiltinFunction`, for the functions of a host.
+pub fn native_function(name: &str, code: Code) -> Value {
+    builtin(name, 0, code).into()
+}
+
+/// `CreateBuiltinFunction`, for a function of a host that keeps state.
+pub fn native_closure(name: &str, code: impl Fn(&Call<'_>) -> Completion + 'static) -> Value {
+    named_closure(name, 0, code).into()
+}
+
 /// `CreateBuiltinFunction`, for a constructor.
 pub(crate) fn builtin_constructor(name: &str, length: u32, code: Code) -> Object {
     let behaviour = Behaviour::Builtin {

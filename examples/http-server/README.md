@@ -27,9 +27,7 @@ It needs a Rust toolchain, and the first build downloads and compiles Tokio.
 `pnpm test` runs this server and [`test/edges.ts`](test/edges.ts) both in Node and as binaries,
 sends them the same requests and expects the same responses.
 
-## What is supported
-
-Anything else is a compile error that points at the code: the binary has no JS engine.
+## What is compiled this way
 
 - `createServer` with a sync or async handler, and `listen(port, host?, callback?)`
 - `req.method`, `req.url`, `for await (const chunk of req)`
@@ -42,7 +40,19 @@ Anything else is a compile error that points at the code: the binary has no JS e
   annotated parameters
 - numeric functions, also imported from other modules, with loops and recursion but no arrays
 
-There are no objects, arrays, loops, `switch`, `try`, closures or npm packages in server code yet.
+A server that uses anything else is still compiled, by translating all of its code and Node's
+`http` module one to one to Rust ([PLAN.md §7](../../docs/PLAN.md)). `trioxide native` then says
+which code kept it out of the subset. That server behaves more like Node's, down to the bytes it
+sends (`tests/native/http`), but its values have no static types, so it is much slower:
+
+| `GET /greet?name=Bob`, 64 connections | Requests a second | Memory after | Binary |
+|---|---|---|---|
+| Compiled with its types | 129,000 | 4 MB | 1.0 MB |
+| Translated | 6,200 | 23 MB | 6.1 MB |
+| Node 22 | 45,000 | 70 MB | |
+
+The median of three runs of 4 seconds, on a shared 4-core machine that also ran the client, so
+only the rough proportions mean anything.
 
 ## Differences from Node
 

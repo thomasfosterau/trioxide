@@ -75,6 +75,14 @@ pub fn inspect(value: &Value) -> String {
     inspect_with(value, Options::default())
 }
 
+/// `util.inspect(value, options)`.
+pub fn inspect_with_options(value: &Value, options: &Value) -> Completion<String> {
+    Ok(match options {
+        Value::Object(_) => inspect_with(value, Options::from_object(options)?),
+        _ => inspect(value),
+    })
+}
+
 pub(crate) fn inspect_with(value: &Value, options: Options) -> String {
     Inspector {
         options,
@@ -326,7 +334,8 @@ impl Inspector {
             None => f64::INFINITY,
         };
         let options = Object::new();
-        options.define("depth", depth.into(), Attributes::ALL);
+        let full = self.options.depth.map_or(f64::INFINITY, f64::from);
+        options.define("depth", full.into(), Attributes::ALL);
         let inspector = crate::function::builtin("inspect", 2, |call| {
             let options = Options::from_object(&call.argument(1))?;
             Ok(inspect_with(&call.argument(0), options).into())
@@ -501,8 +510,13 @@ impl Inspector {
                             return parts.base;
                         }
                     }
-                    Slots::ArrayBuffer(_) => {
-                        parts.open = format!("{}{{", prefixed("ArrayBuffer"));
+                    Slots::ArrayBuffer(buffer) => {
+                        let name = if buffer.is_shared {
+                            "SharedArrayBuffer"
+                        } else {
+                            "ArrayBuffer"
+                        };
+                        parts.open = format!("{}{{", prefixed(name));
                     }
                     Slots::DataView(_) => parts.open = format!("{}{{", prefixed("DataView")),
                     Slots::Promise(_) => parts.open = format!("{}{{", prefixed("Promise")),
@@ -1034,7 +1048,7 @@ fn next_element(object: &Object, index: usize, length: usize) -> usize {
 }
 
 /// `util.format`, as `console.log` uses it.
-pub(crate) fn format(arguments: &[Value]) -> Completion<String> {
+pub fn format(arguments: &[Value]) -> Completion<String> {
     let mut text = String::new();
     let mut rest = arguments;
     if let [Value::String(first), others @ ..] = arguments {

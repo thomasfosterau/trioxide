@@ -352,7 +352,7 @@ pub(crate) fn length_of_array_like(object: &Object) -> Completion<usize> {
 }
 
 /// `CreateListFromArrayLike`.
-pub(crate) fn create_list_from_array_like(value: &Value) -> Completion<Vec<Value>> {
+pub fn create_list_from_array_like(value: &Value) -> Completion<Vec<Value>> {
     let Value::Object(object) = value else {
         return Err(error::type_error(
             "CreateListFromArrayLike called on non-object",

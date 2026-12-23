@@ -1,0 +1,166 @@
+// The conversions of Web IDL (https://webidl.spec.whatwg.org) that the classes of fetch use, with
+// the messages of undici, whose classes are Node's.
+
+import { inspect } from 'native:util';
+
+export function failure(prefix, message) {
+  return new TypeError(`${prefix}: ${message}`);
+}
+
+export function notConvertible(prefix, argument, types) {
+  const all = types.length === 1 ? '' : ' one of';
+  return failure(prefix, `${argument} could not be converted to${all}: ${types.join(', ')}.`);
+}
+
+export function illegalInvocation() {
+  const error = new TypeError('Illegal invocation');
+  error.code = 'ERR_INVALID_THIS';
+  return error;
+}
+
+export function requireArguments({ length }, least, name) {
+  if (length >= least) return;
+  const only = length === 0 ? '' : ' only';
+  throw failure(name, `${least} argument${least === 1 ? '' : 's'} required, but${only} ${length} found.`);
+}
+
+export function isObject(value) {
+  return typeof value === 'function' || (typeof value === 'object' && value !== null);
+}
+
+export function show(value) {
+  if (isObject(value)) return inspect(value, {});
+  return typeof value === 'string' ? `"${value}"` : String(value);
+}
+
+export function toDOMString(value, prefix, argument) {
+  if (typeof value === 'symbol') {
+    throw failure(prefix, `${argument} is a symbol, which cannot be converted to a DOMString.`);
+  }
+  return String(value);
+}
+
+export function toByteString(value, prefix, argument) {
+  const text = toDOMString(value, prefix, argument);
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code > 255) {
+      throw new TypeError(
+        `Cannot convert argument to a ByteString because the character at index ${index} has a value of ${code} which is greater than 255.`,
+      );
+    }
+  }
+  return text;
+}
+
+export function toUSVString(value) {
+  return `${value}`.toWellFormed();
+}
+
+export function toUnsignedShort(value) {
+  const number = Math.trunc(Number(value));
+  if (!Number.isFinite(number)) return 0;
+  // As in undici, a negative number stays negative.
+  return number % 2 ** 16;
+}
+
+/** `iterator`, if it is known, gets the values. */
+export function toSequence(convert) {
+  return (value, prefix, argument, iterator = undefined) => {
+    if (!isObject(value)) throw failure(prefix, `${argument} (${show(value)}) is not iterable.`);
+    const values = iterator === undefined ? value[Symbol.iterator]?.() : iterator();
+    if (values === undefined || typeof values.next !== 'function') {
+      throw failure(prefix, `${argument} is not iterable.`);
+    }
+    const converted = [];
+    for (;;) {
+      const { done, value: next } = values.next();
+      if (done) return converted;
+      converted.push(convert(next, prefix, `${argument}[${converted.length}]`));
+    }
+  };
+}
+
+/** `members` has, by key, `[convert, allowed, defaultValue]`. */
+export function toDictionary(members) {
+  return (dictionary, prefix, argument) => {
+    const converted = {};
+    if (dictionary == null) return converted;
+    if (!isObject(dictionary)) {
+      throw failure(prefix, `Expected ${String(dictionary)} to be one of: Null, Undefined, Object.`);
+    }
+    for (const [key, [convert, allowed, defaultValue]] of members) {
+      let value = dictionary[key];
+      if (value === undefined) value = defaultValue;
+      if (value === undefined) continue;
+      value = convert(value, prefix, `${argument}.${key}`);
+      if (allowed !== undefined && !allowed.includes(value)) {
+        throw failure(prefix, `${value} is not an accepted type. Expected one of ${allowed.join(', ')}.`);
+      }
+      converted[key] = value;
+    }
+    return converted;
+  };
+}
+
+const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+
+/** Gives a class the members of an iterable interface. `entriesOf` returns the pairs of an
+ * object, or throws if it isn't one of the class. */
+export function defineIterable(Class, entriesOf) {
+  const { name } = Class;
+
+  class PairIterator {
+    #target;
+    #pick;
+    #index = 0;
+
+    constructor(target, pick) {
+      this.#target = target;
+      this.#pick = pick;
+    }
+
+    next() {
+      if (typeof this !== 'object' || this === null || !(#target in this)) {
+        throw new TypeError(`'next' called on an object that does not implement interface ${name} Iterator.`);
+      }
+      const entries = entriesOf(this.#target);
+      if (this.#index >= entries.length) return { value: undefined, done: true };
+      return { value: this.#pick(entries[this.#index++]), done: false };
+    }
+  }
+  delete PairIterator.prototype.constructor;
+  Object.setPrototypeOf(PairIterator.prototype, IteratorPrototype);
+  Object.defineProperty(PairIterator.prototype, 'next', { enumerable: true });
+  Object.defineProperty(PairIterator.prototype, Symbol.toStringTag, { value: `${name} Iterator`, configurable: true });
+
+  const start = (target, pick) => {
+    entriesOf(target);
+    return new PairIterator(target, pick);
+  };
+  const methods = {
+    keys() {
+      return start(this, ([key]) => key);
+    },
+    values() {
+      return start(this, ([, value]) => value);
+    },
+    entries() {
+      return start(this, ([key, value]) => [key, value]);
+    },
+    forEach(callback, thisArg = globalThis) {
+      entriesOf(this);
+      requireArguments(arguments, 1, `${name}.forEach`);
+      if (typeof callback !== 'function') {
+        throw new TypeError(`Failed to execute 'forEach' on '${name}': parameter 1 is not of type 'Function'.`);
+      }
+      for (const [key, value] of this.entries()) Reflect.apply(callback, thisArg, [value, key, this]);
+    },
+  };
+  Object.assign(Class.prototype, methods);
+  Object.defineProperty(Class.prototype, Symbol.iterator, {
+    value: methods.entries,
+    configurable: true,
+    writable: true,
+  });
+}

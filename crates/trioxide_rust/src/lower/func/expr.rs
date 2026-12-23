@@ -7,7 +7,7 @@
 use super::{stmt::is_pure, *};
 
 /// `Math` functions computed exactly as V8 does (`docs/ABI.md`, "Numerics"), by arity. The
-/// transcendental ones are `trioxide_rt::math::EXACT_TRANSCENDENTALS` (a test checks).
+/// transcendental ones are in `trioxide_rt::math::EXACT_TRANSCENDENTALS` (a test checks).
 const EXACT_MATH: &[(&str, MathFn, usize)] = &[
     ("abs", MathFn::Abs, 1),
     ("floor", MathFn::Floor, 1),
@@ -25,7 +25,8 @@ const EXACT_MATH: &[(&str, MathFn, usize)] = &[
     ("log2", MathFn::Log2, 1),
 ];
 
-/// `Math` functions whose last bit may differ from V8's.
+/// `Math` functions whose last bit may differ from V8's. The runtime matches Node 22 on these too,
+/// but browsers can differ: newer versions of V8 compute `sin` and `cos` as glibc does.
 const INEXACT_MATH: &[&str] = &[
     "sin", "cos", "cosh", "tanh", "asinh", "acosh", "exp", "log", "log10", "cbrt", "sinh", "atanh",
     "log1p", "atan2",
@@ -1891,12 +1892,6 @@ mod tests {
             assert!(
                 ALGEBRAIC.contains(name) || trioxide_rt::math::EXACT_TRANSCENDENTALS.contains(name),
                 "{name} isn't exact in trioxide_rt"
-            );
-        }
-        for name in trioxide_rt::math::EXACT_TRANSCENDENTALS {
-            assert!(
-                EXACT_MATH.iter().any(|(n, _, _)| n == name),
-                "{name} is exact in trioxide_rt but not lowered"
             );
         }
     }

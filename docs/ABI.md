@@ -453,23 +453,18 @@ can be -0 needs `f64` unless it is consumed by ToInt32 or a comparison.
 
 **Transcendental functions** (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`,
 `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `exp`, `expm1`, `log`, `log1p`, `log2`, `log10`,
-`cbrt`, `pow`) come from `libm` (a port of musl), while V8 uses fdlibm, and glibc for `sin`
-and `cos`. ECMAScript only asks for implementation-approximated results. Special cases (NaN,
-±0, ±Infinity, out-of-domain arguments) always agree. Against V8 12.4 (Node 22), on the
-golden tables and on ~2M generated inputs per function (`trioxide_rt/tests/golden/wide.txt`):
+`cbrt`, `pow`) are computed as V8 12.4 (Node 22) does, with its variant of fdlibm: some come from
+`libm` (a port of musl), and the ones where that differs from `trioxide_rt/src/fdlibm.rs`.
+ECMAScript only asks for implementation-approximated results. The golden tables, and digests of
+~2M generated inputs per function (`trioxide_rt/tests/golden/wide.txt`), check that every
+function in `trioxide_rt::math::EXACT_TRANSCENDENTALS`, which is all of them, matches bit for bit.
 
-- **exact** on every input: `tan`, `asin`, `acos`, `atan`, `expm1`, `log2`
-  (`trioxide_rt::math::EXACT_TRANSCENDENTALS`);
-- **within 1 ulp**: `sin`, `cos`, `cosh`, `asinh`, `acosh`, `exp`, `log`, `log10`, `cbrt`,
-  `pow`, and `sinh`, `atanh`, `log1p`, `atan2` on about 1 input in 4,000–30,000 (e.g.
-  `Math.exp(1)` is 2.718281828459045 in V8 and 2.7182818284590455 in libm;
-  `Math.sinh(123.04754638671875)` is 1.3735371549427924e+53 and 1.3735371549427926e+53);
-- **within 2 ulps**: `tanh` (e.g. `Math.tanh(0.7)`).
-
-A function joins the exact list only when the wide comparison finds no mismatch.
+An island can also run in a browser, and other versions of V8 may differ: newer ones can compute
+`sin` and `cos` as glibc does. So S6 treats only `tan`, `asin`, `acos`, `atan`, `expm1` and `log2`
+as exact.
 
 `pow` is exact for the cases the lowering relies on (`x ** 2` is `x * x` in both). Since a
-last-bit difference can change printed output, S6 lowers code using the inexact functions
+last-bit difference can change printed output, S6 lowers code using the other functions
 only when their results can't reach observable output exactly (for example, when they are
 rounded, compared against thresholds, or written to integer typed arrays), or when the user
 opts in. Otherwise the function stays JS.

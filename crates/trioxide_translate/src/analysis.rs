@@ -1497,7 +1497,7 @@ impl Analysis {
         let function = MathFunction::named(&member.property.name)?;
         let count = call.arguments.len();
         match function {
-            MathFunction::Function(_) | MathFunction::Method(_) => count == 1,
+            MathFunction::Function(_) => count == 1,
             MathFunction::Function2(_) => count == 2,
             MathFunction::List(_) => true,
         }
@@ -1630,8 +1630,6 @@ pub enum MathFunction {
     Function2(&'static str),
     /// One that takes a slice.
     List(&'static str),
-    /// A method of `f64`.
-    Method(&'static str),
 }
 
 impl MathFunction {
@@ -1653,16 +1651,24 @@ impl MathFunction {
             "atan" => Self::Function("atan"),
             "log2" => Self::Function("log2"),
             "log10" => Self::Function("log10"),
+            "sin" => Self::Function("sin"),
+            "cos" => Self::Function("cos"),
+            "exp" => Self::Function("exp"),
+            "expm1" => Self::Function("expm1"),
+            "log" => Self::Function("log"),
+            "log1p" => Self::Function("log1p"),
+            "sinh" => Self::Function("sinh"),
+            "cosh" => Self::Function("cosh"),
+            "tanh" => Self::Function("tanh"),
+            "asinh" => Self::Function("asinh"),
+            "acosh" => Self::Function("acosh"),
+            "atanh" => Self::Function("atanh"),
             "atan2" => Self::Function2("atan2"),
             "imul" => Self::Function2("imul"),
             "pow" => Self::Function2("pow"),
             "max" => Self::List("max_of"),
             "min" => Self::List("min_of"),
             "hypot" => Self::List("hypot"),
-            "sin" => Self::Method("sin"),
-            "cos" => Self::Method("cos"),
-            "exp" => Self::Method("exp"),
-            "log" => Self::Method("ln"),
             _ => return None,
         })
     }

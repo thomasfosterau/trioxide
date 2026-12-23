@@ -138,7 +138,8 @@ that touch the release path it runs as a dry run.
 | `crates/trioxide_native` | `trioxide native`: programs as native binaries, through Rust (experimental) |
 | `crates/trioxide_translate` | Translates TypeScript to Rust one to one, for `trioxide native` |
 | `crates/trioxide_ecma` | The runtime of that Rust: ECMA-262's abstract operations and built-ins |
-| `crates/trioxide_node` | The runtime of `node:http` servers, on Tokio and hyper |
+| `crates/trioxide_host` | Node's modules for that Rust: `node:http`, `net`, `stream`, …, on Tokio |
+| `crates/trioxide_node` | The runtime of `node:http` servers compiled with their types, on Tokio and hyper |
 | `crates/trioxide_svelte` | `trioxide svelte`: small SvelteKit apps as WASM, through Rust (experimental) |
 | `crates/trioxide_ui` | The runtime of those apps: Svelte's state and blocks, SvelteKit's routing, the DOM |
 | `examples/http-server` | A `node:http` server compiled to a native binary and compared with Node |

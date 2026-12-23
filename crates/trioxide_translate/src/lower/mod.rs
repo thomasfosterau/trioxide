@@ -340,6 +340,9 @@ pub fn program(
         Ok(Program {
             main: pretty(&main),
             modules: files,
+            features: Vec::new(),
+            host: crate::library::natives(graph),
+            has_commonjs: false,
         })
     } else {
         Err(errors)
@@ -476,11 +479,32 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.unsupported(Span::default(), "this name can't be compiled to Rust");
         };
         let Some(&target) = module.requests.get(specifier) else {
-            return Ex::undefined();
+            return match (crate::library::native(specifier), import) {
+                (Some(native), ImportName::Named(name)) => Ex::value(format!(
+                    "js::native!({}, trioxide_host::{native}::{name})",
+                    quote(name)
+                )),
+                _ => Ex::undefined(),
+            };
         };
         let resolved = match import {
-            ImportName::Namespace => Some(Resolved::Namespace(target)),
-            ImportName::Named(name) => self.graph.resolve_export(target, name),
+            ImportName::Namespace | ImportName::Required => Some(Resolved::Namespace(target)),
+            ImportName::Named(name) => {
+                let resolved = self.graph.resolve_export(target, name);
+                if resolved.is_none() && self.graph.module(target).has_export_assignment {
+                    // A property of the value that the module exports.
+                    let exports = self
+                        .graph
+                        .resolve_export(target, "default")
+                        .map_or_else(Ex::undefined, |it| self.read_export(it, "default"));
+                    return Ex::value(format!(
+                        "js::get_v({}, &js::key!({}))?",
+                        exports.by_ref(),
+                        quote(name)
+                    ));
+                }
+                resolved
+            }
         };
         if let Some(resolved) = resolved {
             self.read_export(resolved, self.js_name(symbol))
