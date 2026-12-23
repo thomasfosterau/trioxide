@@ -920,12 +920,33 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
 - A Completion Record is a `Result`. `Completion` holds a value or a throw, so `?` means what it
   means in the specification. Code inside `try`/`finally` that `break`s, `continue`s or
   `return`s is a closure returning `StatementCompletion`, whose error is any abrupt completion.
-- There is no tracing collector. Values are reference counted, and static analysis keeps
-  variables off the heap (`trioxide_translate::analysis`): a variable no closure shares is a Rust
-  local, one that is always a number or a boolean is an unboxed `f64` or `bool`, and only a
-  variable that closures share is a counted `Binding`. The check for use before initialisation
-  is emitted only where it can fail. Objects that refer to each other in a cycle aren't freed
-  yet, and objects are always on the heap: both are the next steps here.
+- Memory is reference counted, so what isn't part of a cycle is freed at once, without pauses.
+  Static analysis keeps variables off the heap (`trioxide_translate::analysis`): a variable no
+  closure shares is a Rust local, one that is always a number or a boolean is an unboxed `f64` or
+  `bool`, and only a variable that closures share is a counted `Binding`. The check for use
+  before initialisation is emitted only where it can fail.
+- An object that doesn't escape is never allocated. The JS passes run over the program before it
+  is translated, up to three times, with `inline-fn` and `scalar` on: inlining shows that an
+  object stays in one function, and scalar replacement turns its properties into variables, which
+  are then Rust locals. Setting a pass in `passes` applies here too. Errors come from the program
+  as it was written. Objects that do escape are always on the heap.
+- A top-level function that needs nothing from a call but its arguments is a Rust function, which
+  calls of it by name call directly. What it takes and returns are `f64`s and `bool`s where every
+  call and `return` agrees, and otherwise `js::Value`s, borrowed where the function doesn't assign
+  the parameter. It has a function object only if something uses it as a value.
+- Objects on the heap made by the same code share their keys and attributes as a shape
+  (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
+  those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
+  limit to how many are made.
+- `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers the
+  last shape it saw and where that had the property, or where its prototype's shape did, so an
+  access that keeps seeing one shape looks nothing up.
+- Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
+  reference from an object to a newer one, so only objects that get one after their creation are
+  ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the
+  variables of suspended functions, what built-in closures capture) keep things alive, so a
+  collection is safe at any time, and a cycle through one of those isn't freed.
+  `TRIOXIDE_COLLECT_EVERY=1` collects at almost every chance, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio.
 - Types only say what isn't there at run time (they are stripped first), so a wrong annotation
@@ -1021,7 +1042,8 @@ Parallel sessions rely on this to stay safe.
   language and its library piece by piece, and every `main()` of `tests/fixtures`,
   `tests/islands` and `tests/wasm` compiled into one binary per `tsconfig.json` by `trioxide native`, must print what
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
-  of the programs in `tests/native/generated` is snapshotted.
+  of the programs in `tests/native/generated` is snapshotted, without the passes except for
+  `scalars.ts`.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
   differential suite) and `"use wasm"` variants of every hand-written island
   (`tests/islands/<case>/wasm/`), with the generated crate snapshotted in `generated.snap`;

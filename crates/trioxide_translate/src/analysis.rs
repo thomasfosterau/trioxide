@@ -13,10 +13,10 @@ use oxc_ast::{
         Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentPattern,
         AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression, BinaryExpression,
         BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Expression,
-        ForInStatement, ForOfStatement, Function, IdentifierReference, NewTarget,
-        PrivateIdentifier, Program, PropertyDefinition, SimpleAssignmentTarget, StaticBlock, Super,
-        SwitchCase, SwitchStatement, ThisExpression, UpdateExpression, VariableDeclarator,
-        YieldExpression,
+        ForInStatement, ForOfStatement, FormalParameters, Function, IdentifierReference, NewTarget,
+        PrivateIdentifier, Program, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget,
+        Statement, StaticBlock, Super, SwitchCase, SwitchStatement, ThisExpression,
+        UpdateExpression, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -79,6 +79,10 @@ pub struct Frame {
     pub shared: Vec<Capture>,
     /// Whether it uses `arguments` at all.
     pub uses_arguments: bool,
+    /// Whether it uses `this`, `arguments` or anything else a caller passes besides arguments.
+    uses_call: bool,
+    /// Its `return` statements.
+    returns: Vec<NodeId>,
     /// Rust names of what it declares and captures.
     pub names: FxHashMap<Capture, String>,
     /// The names in use in it.
@@ -143,9 +147,26 @@ pub struct PrivateNameInfo {
     pub is_static: bool,
 }
 
+/// A top-level function that Rust code can call directly, instead of through its object.
+#[derive(Debug)]
+pub struct Direct {
+    parameters: Vec<SymbolId>,
+    /// Whether anything needs its object: it is exported, or used other than by a direct call.
+    pub needs_object: bool,
+    /// The type of what it returns.
+    pub returns: Type,
+    return_statements: Vec<NodeId>,
+}
+
 /// The results for one module.
 #[derive(Debug)]
 pub struct Analysis {
+    /// Functions that can be called directly, by their variables.
+    pub direct: FxHashMap<SymbolId, Direct>,
+    /// The calls of them that do.
+    direct_calls: FxHashMap<NodeId, SymbolId>,
+    /// Parameters of them that are passed as a `&js::Value`.
+    pub by_reference: FxHashSet<SymbolId>,
     pub frames: Vec<Frame>,
     pub frame_of: FxHashMap<NodeId, FrameId>,
     pub variables: FxHashMap<SymbolId, Variable>,
@@ -176,7 +197,17 @@ enum Assigned {
     Declarator(NodeId),
     Assignment(NodeId),
     Update,
+    /// A parameter that is given the argument at this index of each of these calls.
+    Arguments(usize, Vec<NodeId>),
     Anything,
+}
+
+/// A call of a variable's value.
+struct Call {
+    node: NodeId,
+    callee: SymbolId,
+    /// How many arguments it has, if that is known.
+    arguments: Option<usize>,
 }
 
 struct Collector<'s, 'a> {
@@ -203,6 +234,8 @@ struct Collector<'s, 'a> {
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
     parameters: FxHashSet<SymbolId>,
+    calls: Vec<Call>,
+    direct: FxHashMap<SymbolId, (FrameId, Direct)>,
 }
 
 impl<'a> Collector<'_, 'a> {
@@ -229,6 +262,8 @@ impl<'a> Collector<'_, 'a> {
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
+            uses_call: false,
+            returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
         });
@@ -250,6 +285,7 @@ impl<'a> Collector<'_, 'a> {
         if self.frames[frame.0].kind == FrameKind::Program {
             return;
         }
+        self.frames[frame.0].uses_call = true;
         if what == Capture::Arguments {
             self.frames[frame.0].uses_arguments = true;
         }
@@ -450,7 +486,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         self.visit_binding_pattern(&it.pattern);
     }
 
-    fn visit_formal_parameters(&mut self, it: &oxc_ast::ast::FormalParameters<'a>) {
+    fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
         walk::walk_formal_parameters(self, it);
         let rest = it.rest.iter().map(|rest| &rest.rest.argument);
         for pattern in it.items.iter().map(|item| &item.pattern).chain(rest) {
@@ -556,9 +592,39 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 .push(Assigned::Anything);
             self.hoisted_in_same_frame.push(symbol);
         }
+        let is_top_level = self.current == PROGRAM && self.scopes.len() == 1;
         self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
             walk::walk_function(this, it, flags);
         });
+        if let Some(symbol) = hoisted
+            && is_top_level
+            && !it.r#async
+            && !it.generator
+            && !self.scoping.symbol_is_mutated(symbol)
+            && let Some(parameters) = plain_parameters(&it.params)
+            && let Some(body) = &it.body
+        {
+            let frame = self.frame_of[&it.node_id.get()];
+            let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
+            return_statements.sort_unstable();
+            let direct = Direct {
+                parameters,
+                needs_object: false,
+                returns: if always_leaves(&body.statements) {
+                    Type::Unknown
+                } else {
+                    // It can return `undefined`.
+                    Type::Any
+                },
+                return_statements,
+            };
+            self.direct.insert(symbol, (frame, direct));
+        }
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        self.frames[self.current.0].returns.push(it.node_id.get());
+        walk::walk_return_statement(self, it);
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -699,6 +765,20 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             }
             return;
         }
+        if let Expression::Identifier(id) = &it.callee
+            && !it.optional
+            && let Some(callee) = self.symbol(id)
+        {
+            let has_spread = it
+                .arguments
+                .iter()
+                .any(|argument| matches!(argument, Argument::SpreadElement(_)));
+            self.calls.push(Call {
+                node: it.node_id.get(),
+                callee,
+                arguments: (!has_spread).then_some(it.arguments.len()),
+            });
+        }
         walk::walk_call_expression(self, it);
     }
 
@@ -766,6 +846,8 @@ pub fn analyse<'a>(
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
+            uses_call: false,
+            returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
         }],
@@ -789,6 +871,8 @@ pub fn analyse<'a>(
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
         parameters: FxHashSet::default(),
+        calls: Vec::new(),
+        direct: FxHashMap::default(),
     };
     collector.visit_program(program);
     resolve(collector, exported, is_cyclic)
@@ -806,9 +890,17 @@ fn resolve(
         scope_frames,
         declared,
         references,
-        assigned,
+        mut assigned,
         ..
     } = collector;
+    let (direct, direct_calls) = direct_calls(
+        collector.direct,
+        &collector.calls,
+        &frames,
+        &references,
+        exported,
+        &mut assigned,
+    );
 
     let frame_of_symbol = |symbol: SymbolId| {
         scope_frames
@@ -938,6 +1030,9 @@ fn resolve(
     }
 
     let mut analysis = Analysis {
+        direct,
+        direct_calls,
+        by_reference: FxHashSet::default(),
         frames: Vec::new(),
         frame_of: collector.frame_of,
         variables,
@@ -951,6 +1046,13 @@ fn resolve(
     };
     analysis.find_constants(scoping, nodes, &assigned, exported);
     analysis.infer_types(scoping, nodes, &assigned, &references);
+    for direct in analysis.direct.values() {
+        for symbol in &direct.parameters {
+            if analysis.variables[symbol].ty == Type::Any && !scoping.symbol_is_mutated(*symbol) {
+                analysis.by_reference.insert(*symbol);
+            }
+        }
+    }
 
     // What each function captures.
     let captured = references
@@ -983,7 +1085,107 @@ fn resolve(
     analysis
 }
 
+/// Which functions can be called directly, and the calls that do. Notes what those pass.
+fn direct_calls(
+    found: FxHashMap<SymbolId, (FrameId, Direct)>,
+    calls: &[Call],
+    frames: &[Frame],
+    references: &[Reference],
+    exported: &FxHashSet<SymbolId>,
+    assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>,
+) -> (FxHashMap<SymbolId, Direct>, FxHashMap<NodeId, SymbolId>) {
+    let mut uses: FxHashMap<SymbolId, usize> = FxHashMap::default();
+    for reference in references {
+        *uses.entry(reference.symbol).or_default() += 1;
+    }
+    let mut calls_of: FxHashMap<SymbolId, Vec<NodeId>> = FxHashMap::default();
+    let mut direct: FxHashMap<SymbolId, Direct> = found
+        .into_iter()
+        .filter(|(_, (frame, _))| !frames[frame.0].uses_call)
+        .map(|(symbol, (_, direct))| (symbol, direct))
+        .collect();
+    for call in calls {
+        if let Some(function) = direct.get(&call.callee)
+            && call
+                .arguments
+                .is_some_and(|count| count <= function.parameters.len())
+        {
+            calls_of.entry(call.callee).or_default().push(call.node);
+        }
+    }
+    for (symbol, function) in &mut direct {
+        let calls = calls_of.get(symbol).map_or(&[][..], Vec::as_slice);
+        function.needs_object =
+            exported.contains(symbol) || uses.get(symbol).copied().unwrap_or(0) != calls.len();
+        if function.needs_object {
+            continue;
+        }
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            // What a parameter starts with is noted before what is assigned to it.
+            if let Some(first @ Assigned::Anything) =
+                assigned.get_mut(parameter).and_then(|all| all.first_mut())
+            {
+                *first = Assigned::Arguments(index, calls.to_vec());
+            }
+        }
+    }
+    let direct_calls = calls_of
+        .into_iter()
+        .flat_map(|(symbol, calls)| calls.into_iter().map(move |call| (call, symbol)))
+        .collect();
+    (direct, direct_calls)
+}
+
+/// The parameters of a function whose parameters are all just names.
+fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
+    if params.rest.is_some() {
+        return None;
+    }
+    params
+        .items
+        .iter()
+        .map(|item| match &item.pattern {
+            BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
+                id.symbol_id.get()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether statements never complete normally. False where that isn't obvious.
+fn always_leaves(statements: &[Statement<'_>]) -> bool {
+    statements.last().is_some_and(|statement| match statement {
+        Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
+        Statement::BlockStatement(it) => always_leaves(&it.body),
+        Statement::IfStatement(it) => it.alternate.as_ref().is_some_and(|alternate| {
+            always_leaves(std::slice::from_ref(&it.consequent))
+                && always_leaves(std::slice::from_ref(alternate))
+        }),
+        _ => false,
+    })
+}
+
+impl Direct {
+    /// How many parameters it has.
+    pub fn count(&self) -> usize {
+        self.parameters.len()
+    }
+}
+
 impl Analysis {
+    /// The function that `call` can call directly.
+    pub fn direct_call(&self, call: &CallExpression<'_>) -> Option<(SymbolId, &Direct)> {
+        let symbol = self.direct_calls.get(&call.node_id.get())?;
+        Some((*symbol, self.direct.get(symbol)?))
+    }
+
+    /// The type of the parameter at `index` of a function.
+    pub fn parameter(&self, function: &Direct, index: usize) -> (SymbolId, Type) {
+        let symbol = function.parameters[index];
+        (symbol, self.variables[&symbol].ty)
+    }
+
     /// Turns `const`s with numeric values into Rust constants.
     fn find_constants(
         &mut self,
@@ -1105,6 +1307,18 @@ impl Analysis {
                 let current = self.variables[symbol].ty;
                 let ty = assigned[symbol].iter().fold(current, |ty, how| {
                     ty.join(match how {
+                        Assigned::Arguments(index, calls) => {
+                            calls.iter().fold(Type::Unknown, |ty, call| {
+                                ty.join(match nodes.kind(*call) {
+                                    AstKind::CallExpression(call) => call
+                                        .arguments
+                                        .get(*index)
+                                        .and_then(Argument::as_expression)
+                                        .map_or(Type::Any, |it| self.type_of(scoping, it)),
+                                    _ => Type::Any,
+                                })
+                            })
+                        }
                         Assigned::Declarator(node) => match nodes.kind(*node) {
                             AstKind::VariableDeclarator(declarator) => declarator
                                 .init
@@ -1131,8 +1345,37 @@ impl Analysis {
                     }
                 }
             }
+            let results: Vec<(SymbolId, Type)> = self
+                .direct
+                .iter()
+                .filter(|(_, function)| function.returns != Type::Any)
+                .map(|(symbol, function)| {
+                    let ty = |node: &NodeId| match nodes.kind(*node) {
+                        AstKind::ReturnStatement(statement) => statement
+                            .argument
+                            .as_ref()
+                            .map_or(Type::Any, |it| self.type_of(scoping, it)),
+                        _ => Type::Any,
+                    };
+                    let returns = function.return_statements.iter().map(ty);
+                    (*symbol, returns.fold(function.returns, Type::join))
+                })
+                .collect();
+            for (symbol, ty) in results {
+                if let Some(function) = self.direct.get_mut(&symbol)
+                    && function.returns != ty
+                {
+                    function.returns = ty;
+                    changed = true;
+                }
+            }
             if !changed {
                 break;
+            }
+        }
+        for function in self.direct.values_mut() {
+            if function.returns == Type::Unknown {
+                function.returns = Type::Any;
             }
         }
         for symbol in &candidates {
@@ -1205,6 +1448,9 @@ impl Analysis {
                 _ => Type::Any,
             },
             Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
+            Expression::CallExpression(it) => self
+                .direct_call(it)
+                .map_or(Type::Any, |(_, function)| function.returns),
             Expression::StaticMemberExpression(it)
                 if self.is_math(scoping, &it.object)
                     && math_constant(&it.property.name).is_some() =>
@@ -1325,10 +1571,11 @@ fn is_always_initialised(
     nodes: &AstNodes<'_>,
     assignments: &[Assigned],
 ) -> bool {
-    if !scoping
+    let is_var = scoping
         .symbol_flags(symbol)
-        .intersects(SymbolFlags::FunctionScopedVariable)
-    {
+        .intersects(SymbolFlags::FunctionScopedVariable);
+    let is_argument = |how: &Assigned| matches!(how, Assigned::Arguments(..));
+    if !is_var || assignments.iter().any(is_argument) {
         return true;
     }
     // A `var`: its first declaration has to be something the function always runs, before
