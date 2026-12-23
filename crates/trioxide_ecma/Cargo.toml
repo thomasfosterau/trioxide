@@ -1,0 +1,22 @@
+[package]
+name = "trioxide_ecma"
+description = "ECMA-262's types, completions, abstract operations and built-in objects, for programs trioxide compiles to Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Pinned here rather than in the workspace: the native builder copies this table into the
+# manifest it generates (trioxide_native `runtime_manifest`).
+[dependencies]
+num-bigint = "=0.4.8"
+num-traits = "=0.2.19"
+rustc-hash = "=2.1.5"
+ryu-js = "=1.0.4"
+trioxide_rt = { workspace = true, features = ["std"] }
+unicode-normalization = "=0.1.26"

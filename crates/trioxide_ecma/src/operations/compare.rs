@@ -1,0 +1,235 @@
+//! Testing and comparison (ECMA-262 §7.2).
+
+use num_traits::ToPrimitive as _;
+
+use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
+use crate::{BigInt, Completion, Object, Value, builtins::Slots, error};
+
+/// `SameValue`.
+pub fn same_value(x: &Value, y: &Value) -> bool {
+    match (x, y) {
+        (Value::Number(x), Value::Number(y)) => {
+            x.is_nan() && y.is_nan() || x.to_bits() == y.to_bits()
+        }
+        _ => is_strictly_equal(x, y),
+    }
+}
+
+/// `SameValueZero`.
+pub fn same_value_zero(x: &Value, y: &Value) -> bool {
+    is_strictly_equal(x, y)
+        || matches!((x, y), (Value::Number(x), Value::Number(y)) if x.is_nan() && y.is_nan())
+}
+
+/// `IsStrictlyEqual`: `===`.
+#[inline]
+pub fn is_strictly_equal(x: &Value, y: &Value) -> bool {
+    match (x, y) {
+        #[expect(clippy::float_cmp, reason = "`===` compares exactly")]
+        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+        (Value::Boolean(x), Value::Boolean(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Symbol(x), Value::Symbol(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
+        (Value::Object(x), Value::Object(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// `IsLooselyEqual`: `==`.
+pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
+    Ok(match (x, y) {
+        (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+        (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
+        (Value::Number(number), Value::String(text))
+        | (Value::String(text), Value::Number(number)) => {
+            #[expect(clippy::float_cmp, reason = "`==` compares exactly")]
+            let equal = string_to_number(text) == *number;
+            equal
+        }
+        (Value::BigInt(value), Value::String(text))
+        | (Value::String(text), Value::BigInt(value)) => {
+            string_to_bigint(text).is_some_and(|text| text == **value)
+        }
+        (Value::BigInt(big), Value::Number(number))
+        | (Value::Number(number), Value::BigInt(big)) => {
+            compare_bigint(big, *number) == Some(std::cmp::Ordering::Equal)
+        }
+        (Value::Boolean(a), Value::Boolean(b)) => a == b,
+        (Value::Boolean(_), _) => is_loosely_equal(&to_number(x)?.into(), y)?,
+        (_, Value::Boolean(_)) => is_loosely_equal(x, &to_number(y)?.into())?,
+        (Value::Object(a), Value::Object(b)) => a == b,
+        (Value::Object(_), _) => is_loosely_equal(&to_primitive(x, Hint::Default)?, y)?,
+        (_, Value::Object(_)) => is_loosely_equal(x, &to_primitive(y, Hint::Default)?)?,
+        _ => is_strictly_equal(x, y),
+    })
+}
+
+fn compare_bigint(big: &BigInt, number: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if number.is_nan() {
+        return None;
+    }
+    if number.is_infinite() {
+        return Some(if number > 0.0 {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
+    }
+    let whole = super::number_to_bigint(number.trunc()).ok()?;
+    Some(big.cmp(&whole).then_with(|| {
+        0.0_f64
+            .partial_cmp(&number.fract())
+            .unwrap_or(Ordering::Equal)
+    }))
+}
+
+/// `IsLessThan` and its three uses: compares two values for `<`, `>`, `<=` or `>=`.
+/// `None` means one is NaN.
+fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
+    let x = to_primitive(x, Hint::Number)?;
+    let y = to_primitive(y, Hint::Number)?;
+    if let (Value::String(x), Value::String(y)) = (&x, &y) {
+        return Ok(Some(x.cmp(y)));
+    }
+    if let (Value::BigInt(x), Value::String(y)) = (&x, &y) {
+        return Ok(string_to_bigint(y).map(|y| (**x).cmp(&y)));
+    }
+    if let (Value::String(x), Value::BigInt(y)) = (&x, &y) {
+        return Ok(string_to_bigint(x).map(|x| x.cmp(y)));
+    }
+    let x = super::to_numeric(&x)?;
+    let y = super::to_numeric(&y)?;
+    Ok(match (&x, &y) {
+        (Value::Number(x), Value::Number(y)) => x.partial_cmp(y),
+        (Value::BigInt(x), Value::BigInt(y)) => Some(x.cmp(y)),
+        (Value::BigInt(x), Value::Number(y)) => compare_bigint(x, *y),
+        (Value::Number(x), Value::BigInt(y)) => {
+            compare_bigint(y, *x).map(std::cmp::Ordering::reverse)
+        }
+        _ => None,
+    })
+}
+
+/// `x < y`.
+#[inline]
+pub fn is_less_than(x: &Value, y: &Value) -> Completion<bool> {
+    if let (Value::Number(x), Value::Number(y)) = (x, y) {
+        return Ok(x < y);
+    }
+    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_lt))
+}
+
+/// `x > y`.
+#[inline]
+pub fn is_greater_than(x: &Value, y: &Value) -> Completion<bool> {
+    if let (Value::Number(x), Value::Number(y)) = (x, y) {
+        return Ok(x > y);
+    }
+    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_gt))
+}
+
+/// `x <= y`.
+#[inline]
+pub fn is_less_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
+    if let (Value::Number(x), Value::Number(y)) = (x, y) {
+        return Ok(x <= y);
+    }
+    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_le))
+}
+
+/// `x >= y`.
+#[inline]
+pub fn is_greater_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
+    if let (Value::Number(x), Value::Number(y)) = (x, y) {
+        return Ok(x >= y);
+    }
+    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_ge))
+}
+
+/// `IsArray`.
+pub fn is_array(value: &Value) -> Completion<bool> {
+    let Value::Object(object) = value else {
+        return Ok(false);
+    };
+    match object.slots() {
+        Slots::Array(_) => Ok(true),
+        Slots::Proxy(proxy) => match proxy.target() {
+            Some(target) => is_array(&target.into()),
+            None => Err(error::type_error(
+                "Cannot perform 'IsArray' on a proxy that has been revoked",
+            )),
+        },
+        _ => Ok(false),
+    }
+}
+
+/// Whether a Number is an integer (`IsIntegralNumber`).
+pub(crate) fn is_integral_number(value: &Value) -> bool {
+    matches!(value, Value::Number(number) if number.is_finite() && number.fract() == 0.0)
+}
+
+/// `IsRegExp`.
+pub(crate) fn is_regexp(value: &Value) -> Completion<bool> {
+    let Value::Object(object) = value else {
+        return Ok(false);
+    };
+    let matcher = object.get(&crate::Symbol::match_().into(), value)?;
+    Ok(super::to_boolean(&matcher))
+}
+
+/// `value instanceof target` (`InstanceofOperator`).
+pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
+    if !matches!(target, Value::Object(_)) {
+        return Err(error::type_error(
+            "Right-hand side of 'instanceof' is not callable",
+        ));
+    }
+    let handler = super::get_method(target, &crate::Symbol::has_instance().into())?;
+    if !handler.is_undefined() {
+        return Ok(super::to_boolean(&crate::call(
+            &handler,
+            target,
+            std::slice::from_ref(value),
+        )?));
+    }
+    if target.as_callable().is_none() {
+        return Err(error::type_error(
+            "Right-hand side of 'instanceof' is not callable",
+        ));
+    }
+    ordinary_has_instance(target, value)
+}
+
+/// `OrdinaryHasInstance`.
+pub(crate) fn ordinary_has_instance(constructor: &Value, value: &Value) -> Completion<bool> {
+    let Some(function) = constructor.as_callable() else {
+        return Ok(false);
+    };
+    if let Slots::BoundFunction(bound) = function.slots() {
+        return instanceof_operator(value, &(&bound.target).into());
+    }
+    let Value::Object(object) = value else {
+        return Ok(false);
+    };
+    let Value::Object(prototype) = function.get(&crate::key!("prototype"), constructor)? else {
+        return Err(error::type_error(
+            "Function has non-object prototype in instanceof check",
+        ));
+    };
+    let mut parent: Option<Object> = object.get_prototype_of()?;
+    while let Some(object) = parent {
+        if object == prototype {
+            return Ok(true);
+        }
+        parent = object.get_prototype_of()?;
+    }
+    Ok(false)
+}
+
+/// A `BigInt` as an exact shift distance.
+pub(crate) fn shift_distance(value: &BigInt) -> Option<i64> {
+    value.to_i64()
+}

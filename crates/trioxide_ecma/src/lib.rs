@@ -1,0 +1,81 @@
+//! ECMA-262 as a Rust library, for the programs trioxide compiles.
+//!
+//! Compiled code reads like the specification: each step of a program's semantics is a call to
+//! the abstract operation the specification names, in snake case (`GetV` is [`get_v`],
+//! `ToNumber` is [`to_number`]). Completion Records are [`Completion`], so `?` is the
+//! specification's `?`. Its types are here too: [`Value`], [`Object`] with the internal methods,
+//! [`PropertyKey`], [`PropertyDescriptor`] and so on.
+//!
+//! Memory is reference counted: there is no tracing collector, and no pauses. The
+//! compiler keeps what it can on the stack, and only variables that closures share are counted
+//! [`Binding`]s. Objects that refer to each other in a cycle aren't freed yet.
+//!
+//! A program has one realm and one agent per thread.
+
+#![allow(
+    dead_code,
+    clippy::collapsible_match,
+    clippy::single_match,
+    reason = "the built-ins that use the rest follow, with their match arms"
+)]
+#![expect(
+    clippy::format_push_string,
+    reason = "texts built this way are short, and `write!` would need its result handled"
+)]
+
+mod array;
+mod builtins;
+mod class;
+mod completion;
+mod environment;
+mod error;
+mod function;
+mod inspect;
+mod key;
+mod object;
+mod operations;
+mod proxy;
+mod realm;
+mod string;
+mod value;
+
+/// `Math`'s functions on `f64`s, for calls the compiler resolves.
+pub mod math {
+    pub use trioxide_rt::math::*;
+
+    // V8 takes these two from glibc, as Rust does where there is a glibc.
+
+    /// `Math.cos`.
+    pub fn cos(x: f64) -> f64 {
+        x.cos()
+    }
+
+    /// `Math.sin`.
+    pub fn sin(x: f64) -> f64 {
+        x.sin()
+    }
+}
+
+pub use self::{
+    array::{create_array_from_list, create_array_from_literal},
+    class::{
+        FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
+        default_derived_constructor, define_field_accessor, define_getter, define_method,
+        define_setter, evaluate_super_call, initialize_instance_elements, private_get, private_in,
+        private_method_or_accessor_add, private_set, set_class_elements, set_literal_prototype,
+        super_base, super_call, template_object,
+    },
+    completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
+    environment::{Binding, ModuleBinding, assign_to_constant},
+    error::{range_error, reference_error, syntax_error, type_error},
+    function::{
+        Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
+        make_method,
+    },
+    inspect::inspect,
+    key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
+    operations::*,
+    string::{JsString, StringBuilder},
+    value::{BigInt, Symbol, Value, bigint_literal},
+};
