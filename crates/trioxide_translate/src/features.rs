@@ -19,7 +19,7 @@ pub fn uses_intl(nodes: &AstNodes<'_>) -> bool {
                     Expression::StaticMemberExpression(member)
                         if matches!(
                             &*member.property.name,
-                            "toLocaleLowerCase" | "toLocaleUpperCase"
+                            "toLocaleLowerCase" | "toLocaleString" | "toLocaleUpperCase"
                         )
                 )
         }

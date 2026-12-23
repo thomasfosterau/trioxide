@@ -126,8 +126,9 @@ fn without_symbols(source: &str) -> String {
 }
 
 /// Writes a file, unless it is already the same: cargo goes by modification times.
-pub fn write(path: &Path, contents: &str) -> Result<(), BuildError> {
-    if std::fs::read(path).is_ok_and(|existing| existing == contents.as_bytes()) {
+pub fn write(path: &Path, contents: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), BuildError> {
+    let contents = contents.as_ref();
+    if std::fs::read(path).is_ok_and(|existing| existing == contents) {
         return Ok(());
     }
     if let Some(parent) = path.parent() {

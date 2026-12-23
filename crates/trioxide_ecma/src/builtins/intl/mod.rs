@@ -4,8 +4,13 @@
 
 mod case;
 mod collator;
+mod data;
+mod decimal;
 mod list;
 mod locales;
+mod number;
+mod number_format;
+mod plural;
 mod segmenter;
 
 use std::cell::OnceCell;
@@ -24,13 +29,17 @@ use crate::{
     trace::{Trace, Tracer},
 };
 
-pub(super) use self::{case::special_case, collator::locale_compare};
+pub(super) use self::{
+    case::special_case, collator::locale_compare, number_format::to_locale_string,
+};
 
 /// The internal slots of the objects this module makes.
 #[derive(Debug)]
 pub(crate) enum IntlSlots {
     Collator(collator::Collator),
     List(list::ListFormat),
+    Number(number_format::NumberFormat),
+    Plural(plural::Rules),
     Segmenter(segmenter::Segmenter),
     Segments(segmenter::Segments),
     SegmentIterator(segmenter::SegmentIterator),
@@ -38,8 +47,10 @@ pub(crate) enum IntlSlots {
 
 impl Trace for IntlSlots {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        if let Self::Collator(collator) = self {
-            collator.trace(tracer);
+        match self {
+            Self::Collator(collator) => collator.trace(tracer),
+            Self::Number(format) => format.trace(tracer),
+            _ => {}
         }
     }
 }
@@ -48,6 +59,8 @@ impl Trace for IntlSlots {
 struct Prototypes {
     collator: Object,
     list: Object,
+    number: Object,
+    plural: Object,
     segmenter: Object,
     segments: Object,
     segment_iterator: Object,
@@ -63,6 +76,8 @@ fn prototypes() -> &'static Prototypes {
             Box::leak(Box::new(Prototypes {
                 collator: new(),
                 list: new(),
+                number: new(),
+                plural: new(),
                 segmenter: new(),
                 segments: new(),
                 segment_iterator: Object::create(Some(intrinsics().iterator_prototype.clone())),
@@ -76,6 +91,7 @@ fn prototypes() -> &'static Prototypes {
 enum Service {
     Collation,
     List,
+    Plural,
     Segmentation,
     Any,
 }
@@ -101,6 +117,7 @@ fn is_available(tag: &str, service: Service) -> bool {
                 Service::Any | Service::Segmentation => true,
                 Service::Collation => table[index].1.contains('c'),
                 Service::List => table[index].1.contains('l'),
+                Service::Plural => table[index].1.contains('p'),
             })
     })
 }
@@ -262,6 +279,14 @@ fn type_option(options: &Value, name: &str) -> Completion<Option<String>> {
     Ok(Some(value.to_ascii_lowercase()))
 }
 
+/// `GetNumberOption`.
+fn number_option(options: &Value, name: &str, least: i32, most: i32) -> Completion<Option<i32>> {
+    match options {
+        Value::Undefined => Ok(None),
+        options => decimal::in_range(&get_v(options, &name.into())?, name, least, most),
+    }
+}
+
 /// `GetOption` for a boolean.
 fn boolean_option(options: &Value, name: &str) -> Completion<Option<bool>> {
     Ok(match options {
@@ -333,6 +358,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
     })]);
     collator::set_up(&intl);
     list::set_up(&intl);
+    number_format::set_up(&intl);
+    plural::set_up(&intl);
     segmenter::set_up(&intl);
     realm.define_global("Intl", intl.into());
 }
