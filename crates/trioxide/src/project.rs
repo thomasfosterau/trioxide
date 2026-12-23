@@ -68,6 +68,9 @@ pub struct Project {
     links: Vec<islands::IslandLink>,
 }
 
+/// How often the passes run over a program before it is compiled to Rust.
+const NATIVE_ROUNDS: usize = 3;
+
 impl std::fmt::Debug for Project {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Project")
@@ -309,13 +312,92 @@ impl Project {
         }))
     }
 
-    /// Translates the graph's modules to Rust.
+    /// Optimises the graph's modules and translates them to Rust.
     fn translated_program(
         &mut self,
         entry: ModuleId,
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
-        self.built_from_entries = true;
         self.graph_errors()?;
+        // Errors have to point at the program as it was written.
+        let program = self.translate(entry)?;
+        let optimised = self
+            .optimised_for_native(entry)
+            .and_then(|(project, entry)| project.translate(entry).ok());
+        debug_assert!(
+            optimised.is_some(),
+            "passes only write what can be compiled"
+        );
+        Ok(optimised.unwrap_or(program))
+    }
+
+    /// The program after the JS passes: a project of its own, and its entry.
+    ///
+    /// No JIT compiler comes after this, so inlining and scalar replacement are on: they keep
+    /// objects off the heap. What one round inlines shows the next that more objects don't
+    /// escape.
+    fn optimised_for_native(&self, entry: ModuleId) -> Option<(Self, ModuleId)> {
+        let mut passes = self.options.passes.clone();
+        for pass in ["inline-fn", "scalar"] {
+            passes.entry(pass.to_owned()).or_insert(true);
+        }
+        let mut project = Self::new(
+            self.root.clone(),
+            Options {
+                mode: Mode::JsOnly,
+                world: Some(World::App),
+                target: Some("esnext".to_owned()),
+                sourcemap: false,
+                check: false,
+                passes,
+                wasm: crate::WasmOptions {
+                    enabled: false,
+                    ..self.options.wasm.clone()
+                },
+                ..self.options.clone()
+            },
+        )
+        .ok()?;
+        // Overriding the target can't change how the program's own settings read.
+        project.compiler.emit.transform = self.native_transform.clone();
+        project.native_transform = self.native_transform.clone();
+        for module in self.graph.modules() {
+            project
+                .graph
+                .set_source(&module.path, Some(module.source.to_string()));
+        }
+        let entry = project
+            .graph
+            .add_entries(&[self.graph.module(entry).path.clone()])
+            .ok()?[0];
+        project.built_from_entries = true;
+        for _ in 0..NATIVE_ROUNDS {
+            project.analyse();
+            let outputs: Vec<ModuleOutput> = (0..project.graph.modules().len())
+                .map(|index| {
+                    let id = ModuleId::new(u32::try_from(index).expect("module count fits u32"));
+                    project.compile(id)
+                })
+                .collect();
+            let mut changed = false;
+            for output in outputs {
+                if output.has_errors() {
+                    return None;
+                }
+                let id = project.graph.get(&output.path);
+                if id.is_some_and(|id| *project.graph.module(id).source != *output.code) {
+                    changed = true;
+                    project.graph.set_source(&output.path, Some(output.code));
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Some((project, entry))
+    }
+
+    /// Translates the graph's modules to Rust.
+    fn translate(&self, entry: ModuleId) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         let imports = self.module_imports();
         let modules: Vec<trioxide_translate::SourceModule<'_>> = self
             .graph
