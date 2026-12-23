@@ -402,11 +402,20 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     crate::console::set_up(realm);
     set_up_process(realm);
     let performance = Object::create(Some(realm.object_prototype.clone()));
-    performance.methods(&[("now", 0, |_| {
-        Ok((START.with(Instant::elapsed).as_secs_f64() * 1000.0).into())
-    })]);
+    performance.methods(&[("now", 0, |_| Ok(now().into()))]);
     performance.to_string_tag("Performance");
     realm.define_global("performance", performance.into());
+}
+
+/// `performance.now()`.
+pub(crate) fn now() -> f64 {
+    START.with(Instant::elapsed).as_secs_f64() * 1000.0
+}
+
+/// Throws in a later tick, where nothing can catch it.
+pub(crate) fn throw_later(throw: Throw) {
+    let task: Task = Box::new(move || Err(throw));
+    LOOP.with(|own| own.ticks.borrow_mut().push_back(task));
 }
 
 /// Runs `task` in a later turn of the event loop.

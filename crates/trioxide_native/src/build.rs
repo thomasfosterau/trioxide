@@ -68,6 +68,14 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/errors.rs"),
     ),
     (
+        "builtins/dom_exception.rs",
+        include_str!("../../trioxide_ecma/src/builtins/dom_exception.rs"),
+    ),
+    (
+        "builtins/events.rs",
+        include_str!("../../trioxide_ecma/src/builtins/events.rs"),
+    ),
+    (
         "builtins/function.rs",
         include_str!("../../trioxide_ecma/src/builtins/function.rs"),
     ),

@@ -8,7 +8,9 @@ mod boolean;
 pub(crate) mod collections;
 pub(crate) mod date;
 mod disposable;
+pub(crate) mod dom_exception;
 mod errors;
+mod events;
 mod function;
 mod global;
 pub(crate) mod iterator;
@@ -48,6 +50,8 @@ use crate::{
 /// An object's internal slots, which also say what kind of object it is.
 #[derive(Debug)]
 pub(crate) enum Slots {
+    /// An `AbortController`'s signal.
+    AbortController(Object),
     Ordinary,
     Arguments,
     Array(Array),
@@ -60,6 +64,8 @@ pub(crate) enum Slots {
     DataView(typed_array::View),
     DisposableStack(disposable::DisposableStack),
     Error,
+    Event(events::Event),
+    EventTarget(events::EventTarget),
     FinalizationRegistry,
     Function(Function),
     Generator(Suspended),
@@ -87,11 +93,14 @@ pub(crate) enum Slots {
 impl Trace for Slots {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         match self {
+            Self::AbortController(signal) => signal.trace(tracer),
             Self::Array(array) => array.trace(tracer),
             Self::AsyncGenerator(generator) => generator.trace(tracer),
             Self::BoundFunction(function) => function.trace(tracer),
             Self::DataView(view) => view.trace(tracer),
             Self::DisposableStack(stack) => stack.trace(tracer),
+            Self::Event(event) => event.trace(tracer),
+            Self::EventTarget(target) => target.trace(tracer),
             Self::Function(function) => function.trace(tracer),
             Self::Iterator(iterator) => iterator.trace(tracer),
             Self::Map(table) | Self::Set(table) => table.trace(tracer),
@@ -132,6 +141,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     object::set_up(realm);
     function::set_up(realm);
     errors::set_up(realm);
+    dom_exception::set_up(realm);
     symbol::set_up(realm);
     boolean::set_up(realm);
     number::set_up(realm);
@@ -151,6 +161,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     atomics::set_up(realm);
     disposable::set_up(realm);
     global::set_up(realm);
+    events::set_up(realm);
     web::set_up(realm);
     crate::host::set_up(realm);
 }
