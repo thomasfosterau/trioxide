@@ -81,16 +81,16 @@ export class URLSearchParams {
     return this.#state.list.length / 2;
   }
 
-  append(...args) {
-    if (args.length < 2) throw missing('name', 'value');
-    this.#state.list.push(`${args[0]}`.toWellFormed(), `${args[1]}`.toWellFormed());
+  append(name, value) {
+    if (arguments.length < 2) throw missing('name', 'value');
+    this.#state.list.push(`${name}`.toWellFormed(), `${value}`.toWellFormed());
     this.#changed();
   }
 
-  delete(...args) {
-    if (args.length < 1) throw missing('name');
-    const name = `${args[0]}`.toWellFormed();
-    const value = args[1] === undefined ? undefined : `${args[1]}`;
+  delete(name, value = undefined) {
+    if (arguments.length < 1) throw missing('name');
+    name = `${name}`.toWellFormed();
+    if (value !== undefined) value = `${value}`;
     const list = this.#state.list;
     for (let i = 0; i < list.length; ) {
       if (list[i] === name && (value === undefined || list[i + 1] === value)) list.splice(i, 2);
@@ -99,25 +99,25 @@ export class URLSearchParams {
     this.#changed();
   }
 
-  get(...args) {
-    if (args.length < 1) throw missing('name');
-    const name = `${args[0]}`.toWellFormed();
+  get(name) {
+    if (arguments.length < 1) throw missing('name');
+    name = `${name}`.toWellFormed();
     const list = this.#state.list;
     for (let i = 0; i < list.length; i += 2) if (list[i] === name) return list[i + 1];
     return null;
   }
 
-  getAll(...args) {
-    if (args.length < 1) throw missing('name');
-    const name = `${args[0]}`.toWellFormed();
+  getAll(name) {
+    if (arguments.length < 1) throw missing('name');
+    name = `${name}`.toWellFormed();
     const list = this.#state.list;
     return list.filter((_, i) => i % 2 === 1 && list[i - 1] === name);
   }
 
-  has(...args) {
-    if (args.length < 1) throw missing('name');
-    const name = `${args[0]}`.toWellFormed();
-    const value = args[1] === undefined ? undefined : `${args[1]}`;
+  has(name, value = undefined) {
+    if (arguments.length < 1) throw missing('name');
+    name = `${name}`.toWellFormed();
+    if (value !== undefined) value = `${value}`;
     const list = this.#state.list;
     for (let i = 0; i < list.length; i += 2) {
       if (list[i] === name && (value === undefined || list[i + 1] === value)) return true;
@@ -125,10 +125,10 @@ export class URLSearchParams {
     return false;
   }
 
-  set(...args) {
-    if (args.length < 2) throw missing('name', 'value');
-    const name = `${args[0]}`.toWellFormed();
-    const value = `${args[1]}`.toWellFormed();
+  set(name, value) {
+    if (arguments.length < 2) throw missing('name', 'value');
+    name = `${name}`.toWellFormed();
+    value = `${value}`.toWellFormed();
     const list = this.#state.list;
     let isFound = false;
     for (let i = 0; i < list.length; ) {
@@ -199,10 +199,10 @@ export class URL {
   #parts;
   #params = null;
 
-  constructor(...args) {
-    if (args.length === 0) throw missing('url');
-    const input = `${args[0]}`;
-    const base = args[1] === undefined ? undefined : `${args[1]}`;
+  constructor(url, base = undefined) {
+    if (arguments.length === 0) throw missing('url');
+    const input = `${url}`;
+    if (base !== undefined) base = `${base}`;
     this.#parts = parse(input, base);
     if (this.#parts === undefined) {
       const error = codedError(TypeError, 'ERR_INVALID_URL', 'Invalid URL');
@@ -324,6 +324,7 @@ export class URL {
     return `URL ${inspect(shown, options)}`;
   }
 }
+for (const name of ['canParse', 'parse']) Object.defineProperty(URL, name, { enumerable: true });
 Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL', configurable: true });
 for (const name of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port',
   'pathname', 'search', 'searchParams', 'hash', 'toString', 'toJSON']) {

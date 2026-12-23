@@ -3,6 +3,7 @@
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { ReadableByteStreamController, ReadableStreamBYOBRequest } from 'internal/streams/bytes';
 import { custom, defineGlobals, defineInterface, showAs } from 'internal/streams/common';
+import { CompressionStream, DecompressionStream } from 'internal/streams/compression';
 import {
   ReadableStream, ReadableStreamBYOBReader, ReadableStreamDefaultController,
   ReadableStreamDefaultReader,
@@ -178,11 +179,14 @@ const classes = {
   CountQueuingStrategy,
   TextEncoderStream,
   TextDecoderStream,
+  CompressionStream,
+  DecompressionStream,
 };
 defineGlobals(classes);
 
 export {
-  ByteLengthQueuingStrategy, CountQueuingStrategy, ReadableByteStreamController, ReadableStream,
+  ByteLengthQueuingStrategy, CompressionStream, CountQueuingStrategy, DecompressionStream,
+  ReadableByteStreamController, ReadableStream,
   ReadableStreamBYOBReader, ReadableStreamBYOBRequest, ReadableStreamDefaultController,
   ReadableStreamDefaultReader, TextDecoderStream, TextEncoderStream, TransformStream,
   TransformStreamDefaultController, WritableStream, WritableStreamDefaultController,

@@ -127,6 +127,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     prototype.getter("name", |call| Ok(slot(call, &NAME)?.into()));
     prototype.getter("message", |call| Ok(slot(call, &MESSAGE)?.into()));
     prototype.getter("code", |call| Ok(code_of(&slot(call, &NAME)?).into()));
+    prototype.enumerate(&["name", "message", "code"]);
     prototype.to_string_tag("DOMException");
     for (index, (_, constant)) in NAMES.iter().enumerate() {
         for object in [prototype, &constructor] {

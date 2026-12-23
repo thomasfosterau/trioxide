@@ -220,6 +220,18 @@ impl Object {
         );
     }
 
+    /// Makes properties enumerable, as those of the web's interfaces are.
+    pub(crate) fn enumerate(&self, names: &[&str]) {
+        for name in names {
+            let descriptor = crate::PropertyDescriptor {
+                enumerable: Some(true),
+                ..crate::PropertyDescriptor::default()
+            };
+            self.define_own_property(&(*name).into(), descriptor)
+                .expect("built-in objects are ordinary");
+        }
+    }
+
     /// Defines `[Symbol.toStringTag]`.
     pub(crate) fn to_string_tag(&self, tag: &str) {
         self.define(
