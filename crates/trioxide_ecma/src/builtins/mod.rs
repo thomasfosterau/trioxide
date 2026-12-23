@@ -41,6 +41,7 @@ use crate::{
     promise::Promise,
     proxy::Proxy,
     realm::Intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// An object's internal slots, which also say what kind of object it is.
@@ -78,6 +79,46 @@ pub(crate) enum Slots {
     WeakMap(collections::WeakTable),
     WeakRef(collections::WeakTarget),
     WeakSet(collections::WeakTable),
+}
+
+/// Lists every variant, so that a new one can't be forgotten: one that can hold objects or
+/// bindings has to report them.
+impl Trace for Slots {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Array(array) => array.trace(tracer),
+            Self::AsyncGenerator(generator) => generator.trace(tracer),
+            Self::BoundFunction(function) => function.trace(tracer),
+            Self::DataView(view) => view.trace(tracer),
+            Self::DisposableStack(stack) => stack.trace(tracer),
+            Self::Function(function) => function.trace(tracer),
+            Self::Iterator(iterator) => iterator.trace(tracer),
+            Self::Map(table) | Self::Set(table) => table.trace(tracer),
+            Self::Namespace(exports) => exports.values().for_each(|export| export.trace(tracer)),
+            Self::Promise(promise) => promise.trace(tracer),
+            Self::Proxy(proxy) => proxy.trace(tracer),
+            Self::TypedArray(array) => array.trace(tracer),
+            Self::WeakMap(table) | Self::WeakSet(table) => table.trace(tracer),
+            // The variables of a suspended body can't be looked into, and weak references aren't
+            // counted.
+            Self::Generator(_)
+            | Self::WeakRef(_)
+            | Self::Ordinary
+            | Self::Arguments
+            | Self::ArrayBuffer(_)
+            | Self::BigInt(_)
+            | Self::Boolean(_)
+            | Self::Date(_)
+            | Self::Error
+            | Self::FinalizationRegistry
+            | Self::Number(_)
+            | Self::RawJson
+            | Self::RegExp(_)
+            | Self::String(_)
+            | Self::Symbol(_)
+            | Self::TextDecoder(_) => {}
+        }
+    }
 }
 
 /// `JSON.stringify(value)`.

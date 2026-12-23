@@ -18,6 +18,7 @@ use crate::{
     builtins::Slots,
     class::{PrivateElement, PrivateName},
     error, key, proxy,
+    trace::{Trace, Tracer},
     value::length_to_number,
 };
 
@@ -43,6 +44,17 @@ struct Rare {
     /// The values weak maps (by id) hold for this object as their key. Kept here so that they
     /// go when the object does.
     weak: FxHashMap<u64, Value>,
+}
+
+impl Trace for Rare {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for (_, element) in &self.private {
+            element.trace(tracer);
+        }
+        for value in self.weak.values() {
+            value.trace(tracer);
+        }
+    }
 }
 
 /// A reference that doesn't keep its object alive.
@@ -254,6 +266,21 @@ impl Object {
     /// The object's address, unique while it lives.
     pub(crate) fn address(&self) -> usize {
         Rc::as_ptr(&self.0).addr()
+    }
+
+    /// How many counted references there are to the object.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    /// Traces what the object refers to.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
+    pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.0.prototype);
+        tracer.cell(&self.0.properties);
+        tracer.cell(&self.0.rare);
+        self.0.slots.trace(tracer);
     }
 
     /// Whether the object has a `[[Call]]` internal method.

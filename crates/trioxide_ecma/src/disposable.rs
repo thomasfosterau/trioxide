@@ -5,7 +5,9 @@ use std::cell::RefCell;
 
 use crate::{
     Abrupt, Attributes, Completion, Coroutine, StatementCompletion, Symbol, Throw, Value, call,
-    error, get_method, realm::intrinsics,
+    error, get_method,
+    realm::intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// A `DisposableResource` Record.
@@ -22,6 +24,19 @@ struct Resource {
 /// A `DisposeCapability` Record: the resources of a scope.
 #[derive(Debug, Default)]
 pub struct Disposables(RefCell<Vec<Resource>>);
+
+impl Trace for Disposables {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.0);
+    }
+}
+
+impl Trace for Resource {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.value.trace(tracer);
+        self.method.trace(tracer);
+    }
+}
 
 impl Disposables {
     /// An empty scope.

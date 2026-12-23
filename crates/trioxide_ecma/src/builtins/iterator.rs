@@ -10,6 +10,7 @@ use crate::{
     get_iterator_direct, get_method, key,
     realm::{Intrinsics, intrinsics},
     to_boolean, to_integer_or_infinity, to_number,
+    trace::{Trace, Tracer},
 };
 
 /// The kinds of built-in iterators: each has its own prototype.
@@ -55,6 +56,13 @@ impl BuiltinIterator {
             *is_entries,
             if is_done { Vec::new() } else { preview() },
         ))
+    }
+}
+
+impl Trace for BuiltinIterator {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        // `next` and `preview` can't be looked into.
+        self.underlying.trace(tracer);
     }
 }
 
