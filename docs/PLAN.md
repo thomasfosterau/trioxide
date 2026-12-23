@@ -964,7 +964,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `fetch` (`lib/internal/fetch/fetch.js`) has its own small HTTP/1.1 client over the same sockets
   (`client.js`). As undici it keeps connections open for the next request, sends the same headers
   in the same order, follows redirects and decodes `gzip`, `deflate` and `br`. It has no cookies,
-  cache or CORS, as in Node. `https:` isn't supported yet, nor are proxies.
+  cache or CORS, as in Node. TLS is rustls with Mozilla's certificate authorities and those of
+  `NODE_EXTRA_CA_CERTS`. HTTP/2 and proxies aren't supported, as by default in Node.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,

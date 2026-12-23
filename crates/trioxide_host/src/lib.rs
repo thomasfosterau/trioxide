@@ -17,6 +17,8 @@ pub mod digest;
 pub mod http;
 #[cfg(feature = "tcp")]
 pub mod tcp;
+#[cfg(feature = "tls")]
+pub mod tls;
 #[cfg(feature = "url")]
 pub mod url;
 #[cfg(feature = "util")]

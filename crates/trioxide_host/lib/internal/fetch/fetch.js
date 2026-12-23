@@ -308,7 +308,6 @@ class Run {
   async #exchangeOnce() {
     const { method, body } = this.#request;
     const url = this.#url;
-    if (url.protocol === 'https:') return networkError("fetch can't use https in native programs yet");
     let exchange;
     let received;
     try {

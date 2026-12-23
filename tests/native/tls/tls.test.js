@@ -1,0 +1,111 @@
+// `fetch` of `https:` URLs: a program compiled by `trioxide native` against Node, with servers
+// whose certificates are right and wrong.
+//
+// Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
+
+import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { createServer as createTcpServer } from 'node:net';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { promisify } from 'node:util';
+
+const here = import.meta.dirname;
+const repo = path.resolve(here, '../../..');
+const out = path.join(here, '../.out/tls');
+const run = promisify(execFile);
+const servers = [];
+
+function openssl(...args) {
+  execFileSync('openssl', args, { cwd: out, stdio: 'pipe' });
+}
+
+/** A certificate for a host, by our own authority or by itself. */
+function certify(name, host, isSigned) {
+  const key = ['-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-subj', `/CN=${host}`];
+  if (isSigned) {
+    openssl('req', ...key, '-out', `${name}.csr`);
+    writeFileSync(path.join(out, `${name}.ext`), `subjectAltName=DNS:${host}`);
+    openssl(
+      'x509', '-req', '-in', `${name}.csr`, '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
+      '-out', `${name}.pem`, '-extfile', `${name}.ext`,
+    );
+  } else {
+    openssl('req', '-x509', ...key, '-out', `${name}.pem`, '-addext', `subjectAltName=DNS:${host}`);
+  }
+}
+
+async function listen(server) {
+  servers.push(server);
+  server.listen(0);
+  await once(server, 'listening');
+  return `https://localhost:${server.address().port}`;
+}
+
+function serve(name, options = {}) {
+  const read = (extension) => readFileSync(path.join(out, `${name}.${extension}`));
+  return listen(createServer({ key: read('key'), cert: read('pem'), ...options }, (request, response) => {
+    const { socket, httpVersion, headers, url } = request;
+    response.setHeader('x-connection', [httpVersion, socket.getProtocol(), socket.alpnProtocol, socket.servername].join());
+    if (url === '/redirect') response.writeHead(302, { location: '/big' });
+    response.end(url === '/big' ? 'x'.repeat(3_000_000) : JSON.stringify({ ...headers, host: '' }));
+  }));
+}
+
+let urls;
+
+before(async () => {
+  let trioxide = process.env.TRIOXIDE_BIN;
+  if (!trioxide) {
+    execFileSync('cargo', ['build', '--quiet', '-p', 'trioxide_cli'], { cwd: repo, stdio: 'inherit' });
+    trioxide = path.join(repo, 'target/debug/trioxide');
+  }
+  mkdirSync(out, { recursive: true });
+  writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
+  const source = path.join(here, 'client.ts');
+  writeFileSync(path.join(out, 'client.js'), execFileSync(trioxide, ['strip', '--root', here, source]));
+  execFileSync(trioxide, ['native', source, '--root', here, '-o', path.join(out, 'client')], { stdio: 'inherit' });
+
+  certify('ca', 'Test CA', false);
+  certify('localhost', 'localhost', true);
+  certify('other', 'other.example', true);
+  certify('self', 'localhost', false);
+  const right = await serve('localhost');
+  urls = [
+    `${right}/`, `${right}/big`, `${right}/redirect`, right.replace('localhost', '127.0.0.1'),
+    await serve('localhost', { maxVersion: 'TLSv1.2' }),
+    await serve('localhost', { minVersion: 'TLSv1', maxVersion: 'TLSv1.1' }),
+    await serve('other'),
+    await serve('self'),
+    await listen(createTcpServer((socket) => socket.on('error', () => {}).end('plain text\r\n'))),
+    await listen(createTcpServer((socket) => socket.on('error', () => {}).end())),
+  ];
+});
+after(() => servers.forEach((server) => {
+  server.closeAllConnections?.();
+  server.close();
+}));
+
+async function compare(ca) {
+  const env = { ...process.env, URLS: urls.join(' '), NODE_EXTRA_CA_CERTS: ca, NODE_NO_WARNINGS: '1' };
+  const [node, native] = await Promise.all([
+    run(process.execPath, [path.join(out, 'client.js')], { env }),
+    run(path.join(out, 'client'), { env }),
+  ]);
+  assert.equal(native.stdout, node.stdout);
+  return node.stdout.split('\n');
+}
+
+test('certificates of an authority that the user trusts', async () => {
+  const lines = await compare(path.join(out, 'ca.pem'));
+  assert.match(lines[0], /^200 1\.1,TLSv1\.3,http\/1\.1,localhost /);
+  assert.match(lines[4], /TLSv1\.2/);
+});
+
+test('certificates of an unknown authority', async () => {
+  const lines = await compare('');
+  assert.match(lines[0], /UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
+});
