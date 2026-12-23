@@ -8,6 +8,7 @@ use oxc_span::GetSpan;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Features {
     intl: bool,
+    dates: bool,
     names: bool,
 }
 
@@ -23,25 +24,33 @@ impl Features {
                 AstKind::BindingIdentifier(it) => &*it.name,
                 AstKind::StringLiteral(it) => it.value.as_str().unwrap_or_default(),
                 AstKind::CallExpression(call) => {
-                    own.intl |= !call.arguments.is_empty()
-                        && matches!(
-                            call.callee.without_parentheses(),
-                            Expression::StaticMemberExpression(member)
-                                if matches!(
-                                    &*member.property.name,
-                                    "toLocaleLowerCase" | "toLocaleString" | "toLocaleUpperCase"
-                                )
-                        );
+                    if !call.arguments.is_empty()
+                        && let Expression::StaticMemberExpression(member) =
+                            call.callee.without_parentheses()
+                    {
+                        match &*member.property.name {
+                            "toLocaleLowerCase" | "toLocaleUpperCase" => own.intl = true,
+                            // Its receiver may be a date.
+                            "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
+                                own.intl = true;
+                                own.dates = true;
+                            }
+                            _ => {}
+                        }
+                    }
                     continue;
                 }
                 _ => continue,
             };
             match name {
                 "localeCompare" => own.intl = true,
+                "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
                 "Intl" => {
                     own.intl = true;
-                    own.names |= !is_member_access(nodes, node);
+                    let is_whole = !is_member_access(nodes, node);
+                    own.dates |= is_whole;
+                    own.names |= is_whole;
                 }
                 _ => {}
             }
@@ -52,6 +61,7 @@ impl Features {
     pub fn union(self, other: Self) -> Self {
         Self {
             intl: self.intl || other.intl,
+            dates: self.dates || other.dates,
             names: self.names || other.names,
         }
     }
@@ -61,6 +71,9 @@ impl Features {
         let mut list = Vec::new();
         if self.intl {
             list.push("intl");
+            if self.dates {
+                list.push("intl-dates");
+            }
             if self.names {
                 list.push("intl-names");
             }

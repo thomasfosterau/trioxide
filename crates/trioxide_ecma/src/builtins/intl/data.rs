@@ -16,6 +16,9 @@ pub(super) enum Pack {
     /// For `Intl.DisplayNames`.
     #[cfg(feature = "intl-names")]
     Names,
+    /// For `Intl.DateTimeFormat`.
+    #[cfg(feature = "intl-dates")]
+    Dates,
 }
 
 impl Pack {
@@ -24,6 +27,8 @@ impl Pack {
             Self::Numbers => include_bytes!("../../../data/numbers.bin"),
             #[cfg(feature = "intl-names")]
             Self::Names => include_bytes!("../../../data/names.bin"),
+            #[cfg(feature = "intl-dates")]
+            Self::Dates => include_bytes!("../../../data/dates.bin"),
         }
     }
 }
@@ -43,7 +48,7 @@ struct Cache {
     sections: FxHashMap<String, Option<Rc<Section>>>,
 }
 
-thread_local!(static CACHES: [RefCell<Cache>; 2] = std::array::from_fn(|_| RefCell::default()));
+thread_local!(static CACHES: [RefCell<Cache>; 3] = std::array::from_fn(|_| RefCell::default()));
 
 fn cache<T>(pack: Pack, read: impl FnOnce(&RefCell<Cache>) -> T) -> T {
     CACHES.with(|caches| read(&caches[pack as usize]))

@@ -1,7 +1,10 @@
-// Writes the locale data that `Intl` needs, from CLDR's JSON, into `numbers.bin` and `names.bin`.
+// Writes the locale data that `Intl` needs, from CLDR's JSON, into `numbers.bin`, `names.bin`
+// and `dates.bin`.
 //
 //   npm pack cldr-core@48.2.0 cldr-numbers-full@48.2.0 cldr-units-full@48.2.0 \
-//     cldr-dates-full@48.2.0 cldr-localenames-full@48.2.0
+//     cldr-dates-full@48.2.0 cldr-localenames-full@48.2.0 \
+//     cldr-bcp47@48.2.0 cldr-cal-{buddhist,chinese,coptic,dangi,ethiopic,hebrew,indian}-full@48.2.0 \
+//     cldr-cal-{islamic,japanese,persian,roc}-full@48.2.0
 //   (unpack each into <dir>/<name>-48.2.0)
 //   node cldr.mjs <dir>
 //
@@ -239,15 +242,17 @@ const CALENDARS = { gregorian: 'gregory', 'ethiopic-amete-alem': 'ethioaa' };
 
 const FIELDS = { zone: 'timeZoneName', dayperiod: 'dayPeriod', week: 'weekOfYear' };
 
+/** A file of names for a locale. Some have few or none. */
+function localeNames(locale, file) {
+  const name = `main/${locale}/${file}.json`;
+  if (!fs.existsSync(path.join(dir, `cldr-localenames-full-${VERSION}`, name))) return {};
+  return read('cldr-localenames-full', name).main[locale].localeDisplayNames;
+}
+
 /** The names that `Intl.DisplayNames` gives. */
 function names(locale) {
   const data = new Map();
-  const folder = `cldr-localenames-full-${VERSION}/main/${locale}`;
-  const load = (file) => {
-    // Many locales name no variants.
-    if (!fs.existsSync(path.join(dir, folder, `${file}.json`))) return {};
-    return read('cldr-localenames-full', `main/${locale}/${file}.json`).main[locale].localeDisplayNames;
-  };
+  const load = (file) => localeNames(locale, file);
   const add = (kind, own) => {
     for (const [key, value] of Object.entries(own)) {
       const [, code, short] = /^([\w-]+?)(-alt-short)?$/.exec(key);
@@ -285,6 +290,221 @@ function pluralRules(locale) {
       const rules = Object.entries(own).map(([key, rule]) => [key.replace('pluralRule-count-', ''), rule.split('@')[0].trim()]);
       data.set(`${type} ${language}`, rules.filter(([, rule]) => rule).map((rule) => rule.join(':')).join(FIELD));
     }
+  return data;
+}
+
+/** Each calendar of `Intl.DateTimeFormat`, by its name in CLDR, with the package it is in. */
+const CALENDAR_PACKAGES = {
+  gregorian: 'cldr-dates-full',
+  generic: 'cldr-dates-full',
+  buddhist: 'cldr-cal-buddhist-full',
+  chinese: 'cldr-cal-chinese-full',
+  coptic: 'cldr-cal-coptic-full',
+  dangi: 'cldr-cal-dangi-full',
+  ethiopic: 'cldr-cal-ethiopic-full',
+  'ethiopic-amete-alem': 'cldr-cal-ethiopic-full',
+  hebrew: 'cldr-cal-hebrew-full',
+  indian: 'cldr-cal-indian-full',
+  islamic: 'cldr-cal-islamic-full',
+  japanese: 'cldr-cal-japanese-full',
+  persian: 'cldr-cal-persian-full',
+  roc: 'cldr-cal-roc-full',
+};
+
+const LENGTHS = ['full', 'long', 'medium', 'short'];
+const APPENDED = ['Era', 'Year', 'Quarter', 'Month', 'Week', 'Week', 'Day-Of-Week', 'Day', 'Day', 'Day', '', 'Hour', 'Minute', 'Second', '', 'Timezone'];
+const APPENDED_NAMES = ['era', 'year', 'quarter', 'month', 'week', 'weekOfMonth', 'weekday', 'dayOfYear', 'weekdayOfMonth', 'day', 'dayperiod', 'hour', 'minute', 'second', 'fraction', 'zone'];
+const PERIODS = ['am', 'pm', 'midnight', 'noon', 'morning1', 'morning2', 'afternoon1', 'afternoon2', 'evening1', 'evening2', 'night1', 'night2'];
+
+/** How a locale puts dates and times of a calendar together. CLDR's JSON doesn't tell what a locale
+ * only inherits, and ICU then takes the Gregorian calendar's pattern or not, so asks Node. */
+function findGlue(locale, calendar, candidates) {
+  const text = (options) => {
+    const format = new Intl.DateTimeFormat(locale, { calendar, timeZone: 'UTC', minute: 'numeric', ...options });
+    const parts = format.formatToParts(0);
+    const at = parts.findIndex(({ type }) => type === 'minute');
+    return at === 0 ? `0${parts[1]?.value}` : `1${parts[at - 1].value}`;
+  };
+  const found = [text({ month: 'long' }), text({ weekday: 'short' })];
+  const between = (pattern) => pattern.replaceAll("'", '').replace(/^.*?\{([01])\}(.*)\{[01]\}.*$/, '$1$2');
+  const isIt = (own) => [1, 3].every((length, index) => between(own.split(FIELD)[length]) === found[index]);
+  return candidates.find(isIt) ?? candidates[0];
+}
+
+/** What `Intl.DateTimeFormat` needs of a calendar. */
+function calendar(own) {
+  const data = new Map();
+  for (const context of ['format', 'stand-alone'])
+    for (const width of ['wide', 'abbreviated', 'narrow']) {
+      const months = own.months[context][width];
+      data.set(`month ${width} ${context}`, Object.values(months).join(FIELD));
+      const leap = own.monthPatterns?.[context][width].leap;
+      if (leap) data.set(`leap ${width} ${context}`, leap);
+    }
+  if (own.monthPatterns) data.set('leap numeric', own.monthPatterns.numeric.all.leap);
+  if (own.cyclicNameSets) data.set('years', Object.values(own.cyclicNameSets.years.format.abbreviated).join(FIELD));
+  for (const [width, key] of [['wide', 'eraNames'], ['abbreviated', 'eraAbbr'], ['narrow', 'eraNarrow']]) {
+    const eras = Object.entries(own.eras?.[key] ?? {}).filter(([era]) => !era.includes('-'));
+    if (eras.length) data.set(`era ${width}`, eras.map(([, text]) => text).join(FIELD));
+  }
+  const text = (value) => value._value ?? value;
+  data.set('date', LENGTHS.map((length) => text(own.dateFormats[length])).join(FIELD));
+  const systems = LENGTHS.map((length) => own.dateFormats[length]._numbers ?? '');
+  if (systems.some(Boolean)) data.set('systems', systems.join(FIELD));
+  data.set('time', LENGTHS.map((length) => text(own.timeFormats[length])).join(FIELD));
+  data.set('at', LENGTHS.map((length) => text(own['dateTimeFormats-atTime'].standard[length])).join(FIELD));
+  data.set('glue', LENGTHS.map((length) => text(own.dateTimeFormats[length])).join(FIELD));
+  // No option asks for quarters or weeks.
+  const available = Object.entries(own.dateTimeFormats.availableFormats).filter(([key]) => !/[QwW-]/.test(key));
+  const compare = ([a], [b]) => (a < b ? -1 : 1);
+  data.set('available', available.sort(compare).map(([key, value]) => `${key}:${text(value)}`).join(FIELD));
+  const { appendItems } = own.dateTimeFormats;
+  data.set('append', APPENDED.map((key) => appendItems[key] ?? '{0} ├{2}: {1}┤').join(FIELD));
+  return data;
+}
+
+const ROOT_GLUE = Array(4).fill('{1} {0}').join(FIELD);
+const loadCalendar = (locale, name) =>
+  read(CALENDAR_PACKAGES[name], `main/${locale}/ca-${name}.json`).main[locale].dates.calendars[name];
+const timesOf = (locale, name) =>
+  LENGTHS.map((length) => loadCalendar(locale, name).timeFormats[length]).map((value) => value._value ?? value).join(FIELD);
+
+const knownTimes = new Map();
+
+/** The patterns for times in another calendar than the Gregorian one. CLDR's JSON has those of the
+ * Gregorian calendar where a locale has none, but ICU first looks in what the locale inherits. */
+function otherTimes(locale, name) {
+  const key = `${locale} ${name}`;
+  if (!knownTimes.has(key)) knownTimes.set(key, findTimes(locale, name));
+  return knownTimes.get(key);
+}
+
+function findTimes(locale, name) {
+  const own = timesOf(locale, name);
+  const parent = tree.get(locale);
+  if (locale === 'und' || own !== timesOf(locale, 'gregorian')) return own;
+  const options = [{ timeStyle: 'full' }, { timeStyle: 'medium' }];
+  // These also differ if the calendar has other patterns for the other hour cycle.
+  if (parent !== 'und') options.push(...['h12', 'h23'].map((hourCycle) => ({ timeStyle: 'medium', hourCycle })));
+  const format = (calendar) =>
+    options.map((own) => new Intl.DateTimeFormat(locale, { calendar, timeZone: 'UTC', ...own }).format(3723000));
+  if (`${format(CALENDARS[name] ?? name)}` === `${format('gregory')}`) return own;
+  if (!known.has(parent)) return parent ? otherTimes(tree.get(parent), name) : own;
+  return parent === 'und' ? timesOf('und', 'gregorian') : otherTimes(parent, name);
+}
+
+/** `Intl.DateTimeFormat`'s patterns and names. */
+function dates(locale) {
+  const data = new Map();
+  const load = (name) => loadCalendar(locale, name);
+  const calendars = new Map();
+  for (const name in CALENDAR_PACKAGES) {
+    const own = calendar(load(name));
+    if (name !== 'gregorian' && name !== 'generic') {
+      own.set('time', otherTimes(locale, name));
+      const { at } = Object.fromEntries(calendars.get('gregorian'));
+      own.set('at', findGlue(locale, CALENDARS[name] ?? name, [at, own.get('at'), own.get('glue'), ROOT_GLUE]));
+    }
+    own.delete('glue');
+    calendars.set(name, own);
+    for (const [key, value] of own) {
+      // Most of a calendar's data is that of another one.
+      const same = ['gregorian', 'generic'].find((other) => other !== name && calendars.get(other)?.get(key) === value);
+      data.set(`${CALENDARS[name] ?? name} ${key}`, same ? `<${CALENDARS[same] ?? same}` : value);
+    }
+  }
+  // It has only the root's patterns.
+  data.set('iso8601 at', findGlue(locale, 'iso8601', [calendars.get('gregorian').get('at'), ROOT_GLUE]));
+  const { days, dayPeriods } = load('gregorian');
+  for (const context of ['format', 'stand-alone'])
+    for (const [width, names] of Object.entries(days[context]))
+      data.set(`days ${width} ${context}`, Object.values(names).join(FIELD));
+  for (const [width, names] of Object.entries(dayPeriods.format))
+    data.set(`periods ${width}`, PERIODS.map((name) => names[name] ?? '').join(FIELD));
+  const fields = dateFields(locale);
+  data.set('fields', APPENDED_NAMES.map((name) => fields[name]?.displayName ?? (name === 'fraction' ? 'F14' : '')).join(FIELD));
+  return data;
+}
+
+const zoneTypes = supplemental('metaZones').metaZones;
+const zoneRegions = new Map();
+for (const [key, value] of regions('und')) {
+  const [, region] = /^zones ([A-Z]{2})$/.exec(key) ?? [];
+  // Not for a region such as `UK`, which is replaced by another one.
+  if (region && new Intl.Locale(`und-${region}`).region === region) for (const zone of value.split(FIELD)) zoneRegions.set(zone, region);
+}
+
+/** The leaves of the tree of time zones, by name. */
+function flatten(tree, prefix = '') {
+  return Object.entries(tree).flatMap(([key, value]) => {
+    const isLeaf = Array.isArray(value) || '_type' in value;
+    return isLeaf ? [[prefix + key, value]] : flatten(value, `${prefix}${key}/`);
+  });
+}
+
+/** The names of time zones. */
+function timeZones(locale) {
+  const data = new Map();
+  const own = read('cldr-dates-full', `main/${locale}/timeZoneNames.json`).main[locale].dates.timeZoneNames;
+  const formats = ['hourFormat', 'gmtFormat', 'regionFormat', 'fallbackFormat'];
+  data.set('gmt', formats.map((name) => own[name]).join(FIELD));
+  const names = (value) =>
+    ['long', 'short'].flatMap((length) => ['generic', 'standard', 'daylight'].map((kind) => value[length]?.[kind] ?? ''));
+  for (const [name, value] of Object.entries(own.metazone ?? {})) data.set(`meta ${name}`, names(value).join(FIELD));
+  for (const [name, value] of flatten(own.zone)) {
+    if (value.exemplarCity) data.set(`city ${name}`, value.exemplarCity);
+    if (names(value).some(Boolean)) data.set(`zone ${name}`, names(value).join(FIELD));
+  }
+  const { territories = {} } = localeNames(locale, 'territories');
+  for (const region of new Set(zoneRegions.values()))
+    if (territories[region] && territories[region] !== region) data.set(`region ${region}`, territories[region]);
+  return data;
+}
+
+/** Names of Java's that ICU knows, and CLDR doesn't. */
+const OLD_ZONES = 'ACT AET AGT ART AST BET BST CAT CNT CST CTT EAT ECT IET IST JST MIT NET NST PLT PNT PRT PST SST VST'.split(' ');
+
+/** What `Intl.DateTimeFormat` needs that doesn't depend on a locale. */
+function sharedDates(locale) {
+  const data = new Map();
+  if (locale !== 'und') return data;
+  const { tz } = read('cldr-bcp47', 'bcp47/timezone.json').keyword.u;
+  const names = Object.values(tz).flatMap((own) => own._alias?.split(' ') ?? []);
+  const aliases = [...names, ...OLD_ZONES].flatMap((name) => {
+    try {
+      return `${name}:${new Intl.DateTimeFormat('en', { timeZone: name }).resolvedOptions().timeZone}`;
+    } catch {
+      return [];
+    }
+  });
+  data.set('aliases', aliases.join(FIELD));
+  for (const [zone, own] of flatten(zoneTypes.metazoneInfo.timezone)) {
+    // Newer than this release of CLDR: Morocco goes back to Greenwich's time.
+    if (own.at(-1).usesMetazone._to === '2018-10-28 02:00')
+      own.push({ usesMetazone: { _mzone: 'Europe_Western', _from: '2026-09-20 01:00' } });
+    const spans = own.map(({ usesMetazone: { _mzone, _from, _to } }) => {
+      // ICU's limits where there is none.
+      const minutes = (time) => Date.parse(`${time.replace(' ', 'T')}Z`) / 60000;
+      return `${minutes(_from ?? '1970-01-01 00:00')}:${minutes(_to ?? '9999-12-31 23:59')}:${_mzone}`;
+    });
+    data.set(`uses ${zone}`, spans.join(FIELD));
+  }
+  for (const { mapZone: { _other, _type, _territory } } of zoneTypes.metazones)
+    data.set(`golden ${_other}${_territory === '001' ? '' : ` ${_territory}`}`, _type);
+  const primary = Object.values(supplemental('primaryZones').primaryZones);
+  for (const [zone, region] of zoneRegions) {
+    const others = [...zoneRegions].filter(([, own]) => own === region).length > 1;
+    data.set(`place ${zone}`, others && !primary.includes(zone) ? `${region}:` : region);
+  }
+  const eras = Object.values(supplemental('calendarData').calendarData.japanese.eras);
+  data.set('japanese starts', eras.map((era) => era._start).join(FIELD));
+  for (const [language, rules] of Object.entries(supplemental('dayPeriods').dayPeriodRuleSet)) {
+    const spans = Object.entries(rules).map(([name, own]) => {
+      const hour = (time) => Number.parseInt(time, 10);
+      return own._at ? `${name}:${hour(own._at)}` : `${name}:${hour(own._from)}:${hour(own._before)}`;
+    });
+    data.set(`hours ${language}`, spans.join(FIELD));
+  }
   return data;
 }
 
@@ -359,4 +579,5 @@ function pack(file, ...sources) {
 
 pack('numbers.bin', shared, numbers, units, relativeTimes, regions, pluralRules);
 pack('names.bin', names);
+pack('dates.bin', sharedDates, dates, timeZones);
 if (spacings.size > 1) console.log('currency spacings:', spacings);
