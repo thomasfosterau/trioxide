@@ -1,0 +1,88 @@
+definition:
+  evaluate class 1
+  evaluate class 2
+  evaluate instance field 1
+  evaluate instance field 2
+  key a
+  evaluate static field
+  key b
+  evaluate instance method
+  key c
+  evaluate static method
+  key d
+  evaluate accessor
+  key e
+  evaluate static accessor
+  evaluate getter
+  evaluate setter
+  apply static method to method d
+  apply static accessor to accessor f
+  apply instance method to method c
+  apply accessor to accessor e
+  apply getter to getter g
+  apply setter to setter g
+  apply static field to field b
+  apply instance field 2 to field a
+  apply instance field 1 to field a
+  apply class 2 to class Order
+  apply class 1 to class Order
+  initializer static method on Order
+  b runs
+  static field sees 2
+  initializer static field on Order
+  f runs
+  initializer static accessor on Order
+  static block
+  initializer class 2 on Order
+  initializer class 1 on Order
+construction:
+  initializer instance method on object
+  initializer getter on object
+  initializer setter on object
+  a runs
+  instance field 1 sees 1
+  instance field 2 sees 1
+  initializer instance field 2 on object
+  initializer instance field 1 on object
+  e runs
+  initializer accessor on object
+  constructor
+11 28 11 8 [ 16, 42 ] 10
+30 2
+false
+observed:
+  set level to 2
+  get level
+accessor both false false has,get,set true false 3 false
+accessor #storage false true has,get,set true false 4 false
+method method false false has,get true false function true
+method #method false true has,get true false function true
+getter getter false false has,get true false 8 true
+setter setter false false has,set true false undefined true
+field shared true false has,get,set true false 5 false
+field #count true true has,get,set true false 9 false
+field field false false has,get,set true false 1 false
+field #private false true has,get,set true false 2 false
+field Symbol(symbol) false false has,get,set true false 10 false
+set [ 41, 7, 90, 20 ]
+access,addInitializer,kind,metadata,name,private,static
+true true
+Wrapped [ 'value', 'wrapped' ] true true
+extra,own private
+classes:
+  registered First with v1
+  registered Second with v2
+[Object: null prototype] { field: 1, class: 'Base' } Object <[Object: null prototype]> { method: 2 } 1 true
+true undefined null
+receivers:
+  member second
+  member first
+TypeError Cannot add initializers after decoration has completed
+TypeError Function expected
+TypeError Object expected
+TypeError Function expected
+TypeError Function expected
+ReferenceError Cannot access 'A' before initialization
+RangeError thrown
+[ [ 0, 0 ], [ 1, 10 ], [ 2, 20 ] ]
+Late { one: 2, two: 4 }

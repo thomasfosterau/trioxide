@@ -634,6 +634,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        self.visit_decorators(&it.decorators);
         self.visit_property_key(&it.key);
         if let Some(value) = &it.value {
             self.in_frame(it.node_id.get(), FrameKind::ClassElement, None, |this| {
@@ -643,6 +644,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_accessor_property(&mut self, it: &oxc_ast::ast::AccessorProperty<'a>) {
+        self.visit_decorators(&it.decorators);
         self.visit_property_key(&it.key);
         if let Some(value) = &it.value {
             self.in_frame(it.node_id.get(), FrameKind::ClassElement, None, |this| {
@@ -711,9 +713,10 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         }
         if let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) {
             // Its elements only run once it is initialised; anything else in the class (the
-            // heritage and computed keys) runs before.
+            // heritage and computed keys) runs before. Decorators can call them earlier.
+            let is_decorated = is_decorated(it);
             for reference in &mut self.references {
-                if reference.symbol == symbol && reference.frame.0 >= first_frame {
+                if !is_decorated && reference.symbol == symbol && reference.frame.0 >= first_frame {
                     let mut frame = reference.frame;
                     while let Some(parent) = self.frames[frame.0].parent
                         && parent.0 >= first_frame
@@ -795,6 +798,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         }
         walk::walk_variable_declaration(self, it);
     }
+}
+
+/// Whether a class or anything in it has decorators.
+pub fn is_decorated(class: &Class<'_>) -> bool {
+    !class.decorators.is_empty()
+        || class.body.body.iter().any(|element| match element {
+            ClassElement::MethodDefinition(it) => !it.decorators.is_empty(),
+            ClassElement::PropertyDefinition(it) => !it.decorators.is_empty(),
+            ClassElement::AccessorProperty(it) => !it.decorators.is_empty(),
+            _ => false,
+        })
 }
 
 /// The key of an `accessor` property's storage among its class's private names.

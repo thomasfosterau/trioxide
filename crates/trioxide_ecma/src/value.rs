@@ -233,6 +233,7 @@ well_known_symbols! {
     iterator = "Symbol.iterator",
     match_ = "Symbol.match",
     match_all = "Symbol.matchAll",
+    metadata = "Symbol.metadata",
     replace = "Symbol.replace",
     search = "Symbol.search",
     species = "Symbol.species",

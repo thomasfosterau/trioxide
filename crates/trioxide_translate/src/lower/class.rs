@@ -3,10 +3,11 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    Class, ClassElement, MethodDefinition, MethodDefinitionKind, ObjectMethodKind,
-    PropertyKey as AstPropertyKey,
+    Class, ClassElement, Decorator, Expression, MethodDefinition, MethodDefinitionKind,
+    ObjectMethodKind, PropertyKey as AstPropertyKey,
 };
 use oxc_span::GetSpan as _;
+use oxc_syntax::node::NodeId;
 
 use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
 use crate::analysis::{Capture, Storage};
@@ -15,10 +16,23 @@ use crate::analysis::{Capture, Storage};
 struct Parts {
     constructor: String,
     prototype: String,
+    /// The class its static fields are defined on: a decorator can have replaced the
+    /// constructor.
+    class: String,
+    /// The `js::ClassDecoration`, if anything in the class is decorated.
+    decoration: Option<String>,
     fields: String,
     methods: String,
     /// Code that runs once the class is complete: static fields and blocks.
     last: String,
+}
+
+/// What a decorator needs to know of the element it is applied to.
+struct Element {
+    /// The `js::ElementKind`.
+    kind: &'static str,
+    is_static: bool,
+    is_private: bool,
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -50,9 +64,6 @@ impl<'a> Lowerer<'_, 'a> {
     /// `ClassDefinitionEvaluation`, as a block. `key` is code for the name of a class without
     /// one.
     pub(super) fn class(&mut self, it: &Class<'a>, key: &str) -> Ex {
-        if let Some(decorator) = it.decorators.first() {
-            return self.unsupported(decorator.span, "decorators can't be compiled to Rust yet");
-        }
         let mut out = "{ ".to_owned();
         let symbol = it.id.as_ref().and_then(|id| id.symbol_id.get());
         let binding = symbol.filter(|symbol| {
@@ -66,6 +77,15 @@ impl<'a> Lowerer<'_, 'a> {
             let name = self.name(Capture::Symbol(symbol));
             let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
         }
+        // Evaluated before the class, and called once its elements are there.
+        let class_decorators = if it.decorators.is_empty() {
+            None
+        } else {
+            let name = self.unique("class_decorators");
+            let decorators = self.decorators(&it.decorators);
+            let _ = writeln!(out, "let {name} = {decorators};");
+            Some(name)
+        };
         let private_names = self
             .module
             .analysis
@@ -124,8 +144,16 @@ impl<'a> Lowerer<'_, 'a> {
             Some(id) => format!("js::key!({})", quote(&id.name)),
             None => key.to_owned(),
         };
+        let is_decorated = crate::analysis::is_decorated(it);
+        let constructor = self.unique("constructor");
         let mut parts = Parts {
-            constructor: self.unique("constructor"),
+            class: if is_decorated {
+                self.unique("class")
+            } else {
+                constructor.clone()
+            },
+            decoration: is_decorated.then(|| self.unique("decoration")),
+            constructor,
             prototype: self.unique("prototype"),
             fields: self.unique("fields"),
             methods: self.unique("private_methods"),
@@ -156,6 +184,13 @@ impl<'a> Lowerer<'_, 'a> {
             "let ({}, {}) = js::class_create(&{key}, {superclass}, {code})?;",
             parts.constructor, parts.prototype
         );
+        if let Some(decoration) = &parts.decoration {
+            let _ = writeln!(
+                out,
+                "let mut {decoration} = js::ClassDecoration::new(&{}, &{})?;",
+                parts.constructor, parts.prototype
+            );
+        }
 
         let mut elements = String::new();
         for element in &it.body.body {
@@ -169,14 +204,29 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         out.push_str(&elements);
-        if has_fields || has_methods {
-            let list = |name: &str, is_used: bool| {
-                if is_used {
-                    name.to_owned()
-                } else {
-                    "::std::vec::Vec::new()".to_owned()
-                }
-            };
+        let list = |name: &str, is_used: bool| {
+            if is_used {
+                name.to_owned()
+            } else {
+                "::std::vec::Vec::new()".to_owned()
+            }
+        };
+        if let Some(decoration) = &parts.decoration {
+            let decorators = class_decorators.as_deref().unwrap_or("[]");
+            let class_initializers = self.unique("class_initializers");
+            let (constructor, class) = (&parts.constructor, &parts.class);
+            let fields = list(&parts.fields, has_fields);
+            let _ = write!(
+                out,
+                "{decoration}.apply()?;
+                js::set_decorated_elements(&{constructor}, {fields}, &mut {decoration});
+                let ({class}, {class_initializers}) = {decoration}.apply_to_class(&{key}, &{decorators})?;"
+            );
+            parts.last = format!(
+                "{decoration}.initialize_static_methods(&{class})?; {} {class_initializers}.run(&{class})?;",
+                parts.last
+            );
+        } else if has_fields || has_methods {
             let _ = writeln!(
                 out,
                 "js::set_class_elements(&{}, {}, {});",
@@ -187,11 +237,36 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(symbol) = binding {
             let name = self.name(Capture::Symbol(symbol));
-            let _ = writeln!(out, "{name}.initialize((&{}).into());", parts.constructor);
+            let _ = writeln!(out, "{name}.initialize((&{}).into());", parts.class);
         }
         out.push_str(&parts.last);
-        let _ = write!(out, "js::Value::Object({}) }}", parts.constructor);
+        let _ = write!(out, "js::Value::Object({}) }}", parts.class);
         Ex::value(out)
+    }
+
+    /// `DecoratorListEvaluation`: a `Vec<js::Callee>`.
+    fn decorators(&mut self, decorators: &[Decorator<'a>]) -> String {
+        let decorators: Vec<String> = decorators
+            .iter()
+            .map(|decorator| self.callee(&decorator.expression))
+            .collect();
+        format!("::std::vec![{}]", decorators.join(", "))
+    }
+
+    /// Evaluates an element's decorators, which come before its key. Gives the variable that
+    /// holds them.
+    fn element_decorators(
+        &mut self,
+        decorators: &[Decorator<'a>],
+        out: &mut String,
+    ) -> Option<String> {
+        if decorators.is_empty() {
+            return None;
+        }
+        let name = self.temporary("decorators");
+        let decorators = self.decorators(decorators);
+        let _ = writeln!(out, "let {name} = {decorators};");
+        Some(name)
     }
 
     fn class_element(
@@ -206,15 +281,25 @@ impl<'a> Lowerer<'_, 'a> {
                 let frame = self.module.analysis.frame_of[&it.node_id.get()];
                 let function = self.class_element_code(frame, Err(&it.body));
                 let name = self.temporary("block");
-                let constructor = &parts.constructor;
                 let _ = writeln!(
                     parts.last,
-                    "{{ let {name} = {function}; js::make_method(&{name}, &{constructor}); {name}.call(&(&{constructor}).into(), &[])?; }}"
+                    "{{ let {name} = {function}; js::make_method(&{name}, &{}); {name}.call(&(&{}).into(), &[])?; }}",
+                    parts.constructor, parts.class
                 );
             }
             ClassElement::MethodDefinition(it) => {
-                if let Some(decorator) = it.decorators.first() {
-                    self.unsupported(decorator.span, "decorators can't be compiled to Rust yet");
+                // TypeScript's older decorators are compiled before this.
+                if let Some(decorator) = it
+                    .value
+                    .params
+                    .items
+                    .iter()
+                    .find_map(|item| item.decorators.first())
+                {
+                    self.unsupported(
+                        decorator.span,
+                        "parameters can only have decorators with \"experimentalDecorators\"",
+                    );
                 }
                 if it.kind.is_constructor() || it.value.body.is_none() {
                     return;
@@ -222,70 +307,58 @@ impl<'a> Lowerer<'_, 'a> {
                 self.method(it, all, parts, out);
             }
             ClassElement::PropertyDefinition(it) => {
-                if let Some(decorator) = it.decorators.first() {
-                    self.unsupported(decorator.span, "decorators can't be compiled to Rust yet");
-                }
-                let target = if it.r#static {
-                    parts.constructor.clone()
-                } else {
-                    parts.prototype.clone()
+                let decorators = self.element_decorators(&it.decorators, out);
+                let is_used_later = it.r#static || decorators.is_some();
+                let (key, name) = self.field_key(&it.key, is_used_later, out);
+                let is_private = matches!(it.key, AstPropertyKey::PrivateIdentifier(_));
+                let element = Element {
+                    kind: "Field",
+                    is_static: it.r#static,
+                    is_private,
                 };
-                let (key, name) = self.field_key(&it.key, it.r#static, out);
-                let initializer = match &it.value {
-                    Some(value) => {
-                        let frame = self.module.analysis.frame_of[&it.node_id.get()];
-                        let function = self.class_element_code(frame, Ok((value, &name)));
-                        let temporary = self.temporary("initializer");
-                        format!(
-                            "Some({{ let {temporary} = {function}; js::make_method(&{temporary}, &{target}); {temporary} }})"
-                        )
-                    }
-                    None => "None".to_owned(),
-                };
-                let create = if matches!(it.key, AstPropertyKey::PrivateIdentifier(_)) {
-                    "private"
-                } else {
-                    "new"
-                };
+                let decorated = Self::decorate(&element, &key, decorators, parts)
+                    .map(|code| self.field_initializers(&code, out));
+                let initializer = it.value.as_ref().map(|value| (it.node_id.get(), value));
+                let initializer = self.initializer(initializer, &name, it.r#static, parts);
+                let create = if is_private { "private" } else { "new" };
                 let field = format!("js::FieldDefinition::{create}({key}, {initializer})");
-                let _ = if it.r#static {
-                    writeln!(parts.last, "{field}.define(&{})?;", parts.constructor)
-                } else {
-                    writeln!(out, "{}.push({field});", parts.fields)
-                };
+                Self::add_field(&field, decorated.as_deref(), it.r#static, parts, out);
             }
             ClassElement::AccessorProperty(it) => {
-                let target = if it.r#static {
-                    parts.constructor.clone()
-                } else {
-                    parts.prototype.clone()
-                };
+                let decorators = self.element_decorators(&it.decorators, out);
                 let storage = self.private_name(it.node_id.get());
-                let (key, name) = self.field_key(&it.key, false, out);
-                if matches!(it.key, AstPropertyKey::PrivateIdentifier(_)) {
-                    self.unsupported(it.span, "private accessors can't be compiled to Rust yet");
-                    return;
-                }
-                let _ = writeln!(
-                    out,
-                    "js::define_field_accessor(&{target}, &{key}, &{storage})?;"
-                );
-                let initializer = match &it.value {
-                    Some(value) => {
-                        let frame = self.module.analysis.frame_of[&it.node_id.get()];
-                        format!(
-                            "Some({})",
-                            self.class_element_code(frame, Ok((value, &name)))
-                        )
-                    }
-                    None => "None".to_owned(),
-                };
-                let field = format!("js::FieldDefinition::private(&{storage}, {initializer})");
-                let _ = if it.r#static {
-                    writeln!(parts.last, "{field}.define(&{})?;", parts.constructor)
+                let is_used_later = decorators.is_some();
+                let (key, name) = self.field_key(&it.key, is_used_later, out);
+                let is_private = matches!(it.key, AstPropertyKey::PrivateIdentifier(_));
+                if is_private {
+                    let (getter, setter) = (self.temporary("getter"), self.temporary("setter"));
+                    let element = format!(
+                        "{{ let ({getter}, {setter}) = js::field_accessor(&{name}, &{storage}); js::PrivateElement::Accessor({getter}.into(), {setter}.into()) }}"
+                    );
+                    let name = key.trim_start_matches('&');
+                    Self::add_private_method(name, &element, it.r#static, parts, out);
                 } else {
-                    writeln!(out, "{}.push({field});", parts.fields)
+                    let target = if it.r#static {
+                        &parts.constructor
+                    } else {
+                        &parts.prototype
+                    };
+                    let _ = writeln!(
+                        out,
+                        "js::define_field_accessor(&{target}, &{key}, &{storage})?;"
+                    );
+                }
+                let element = Element {
+                    kind: "Accessor",
+                    is_static: it.r#static,
+                    is_private,
                 };
+                let decorated = Self::decorate(&element, &key, decorators, parts)
+                    .map(|code| self.field_initializers(&code, out));
+                let initializer = it.value.as_ref().map(|value| (it.node_id.get(), value));
+                let initializer = self.initializer(initializer, &name, it.r#static, parts);
+                let field = format!("js::FieldDefinition::private(&{storage}, {initializer})");
+                Self::add_field(&field, decorated.as_deref(), it.r#static, parts, out);
             }
             ClassElement::TSIndexSignature(it) => {
                 self.unsupported(
@@ -294,6 +367,96 @@ impl<'a> Lowerer<'_, 'a> {
                 );
             }
         }
+    }
+
+    /// Code that gives a decorated element's decorators to the class's decoration. `key` is
+    /// code for its key, or a reference to its private name.
+    fn decorate(
+        element: &Element,
+        key: &str,
+        decorators: Option<String>,
+        parts: &Parts,
+    ) -> Option<String> {
+        let decorators = decorators?;
+        let decoration = parts.decoration.as_ref()?;
+        let (add, key) = if element.is_private {
+            ("private_element", key.to_owned())
+        } else {
+            ("element", format!("&{key}"))
+        };
+        Some(format!(
+            "{decoration}.{add}(js::ElementKind::{}, {}, {key}, {decorators})",
+            element.kind, element.is_static
+        ))
+    }
+
+    /// Declares the variable with a decorated field's initialisers.
+    fn field_initializers(&mut self, code: &str, out: &mut String) -> String {
+        let name = self.unique("initializers");
+        let _ = writeln!(out, "let {name} = {code};");
+        name
+    }
+
+    /// A field's initialiser: an `Option<js::Object>`.
+    fn initializer(
+        &mut self,
+        value: Option<(NodeId, &Expression<'a>)>,
+        key: &str,
+        is_static: bool,
+        parts: &Parts,
+    ) -> String {
+        let Some((node, value)) = value else {
+            return "None".to_owned();
+        };
+        let frame = self.module.analysis.frame_of[&node];
+        let function = self.class_element_code(frame, Ok((value, key)));
+        let name = self.temporary("initializer");
+        let home = if is_static {
+            &parts.constructor
+        } else {
+            &parts.prototype
+        };
+        format!("Some({{ let {name} = {function}; js::make_method(&{name}, &{home}); {name} }})")
+    }
+
+    /// Defines a static field once the class is complete, or adds one for instances.
+    fn add_field(
+        field: &str,
+        decorated: Option<&str>,
+        is_static: bool,
+        parts: &mut Parts,
+        out: &mut String,
+    ) {
+        let decorated = decorated.map_or_else(String::new, |name| format!(".decorated(&{name})"));
+        let _ = if is_static {
+            writeln!(parts.last, "{field}{decorated}.define(&{})?;", parts.class)
+        } else {
+            writeln!(out, "{}.push({field}{decorated});", parts.fields)
+        };
+    }
+
+    /// Adds a private method or accessor to the class or, later, its instances.
+    fn add_private_method(
+        name: &str,
+        element: &str,
+        is_static: bool,
+        parts: &Parts,
+        out: &mut String,
+    ) {
+        let _ = if let Some(decoration) = &parts.decoration {
+            writeln!(
+                out,
+                "{decoration}.private_method({is_static}, &{name}, {element});"
+            )
+        } else if is_static {
+            writeln!(
+                out,
+                "js::private_method_or_accessor_add(&{}, &{name}, {element})?;",
+                parts.constructor
+            )
+        } else {
+            writeln!(out, "{}.push(({name}, {element}));", parts.methods)
+        };
     }
 
     /// A field's key, and code for the name of an anonymous function it holds. The key of a
@@ -337,7 +500,18 @@ impl<'a> Lowerer<'_, 'a> {
             MethodDefinitionKind::Set => ObjectMethodKind::Set,
             _ => ObjectMethodKind::Method,
         };
+        let mut element = Element {
+            kind: match it.kind {
+                MethodDefinitionKind::Get => "Getter",
+                MethodDefinitionKind::Set => "Setter",
+                _ => "Method",
+            },
+            is_static: it.r#static,
+            is_private: false,
+        };
         let AstPropertyKey::PrivateIdentifier(id) = &it.key else {
+            out.push_str("{ ");
+            let decorators = self.element_decorators(&it.decorators, out);
             let define = match kind {
                 ObjectMethodKind::Method => "define_method",
                 ObjectMethodKind::Get => "define_getter",
@@ -346,12 +520,20 @@ impl<'a> Lowerer<'_, 'a> {
             let key = self.key(&it.key);
             let name = self.temporary("key");
             let function = self.function(&it.value, &accessor_name(kind, &name), true);
+            let decorate = Self::decorate(&element, &name, decorators, parts)
+                .map_or_else(String::new, |code| format!("{code};"));
             let _ = writeln!(
                 out,
-                "{{ let {name} = {key}; js::{define}(&{target}, &{name}, &{function}, false)?; }}"
+                "let {name} = {key}; js::{define}(&{target}, &{name}, &{function}, false)?; {decorate} }}"
             );
             return;
         };
+        element.is_private = true;
+        let decorators = self.element_decorators(&it.decorators, out);
+        let reference = format!("&{}", self.private_name(id.node_id.get()));
+        if let Some(code) = Self::decorate(&element, &reference, decorators, parts) {
+            let _ = writeln!(out, "{code};");
+        }
         let private_name = self.private_name(id.node_id.get());
         let key = format!("js::key!({})", quote(&format!("#{}", id.name)));
         let mut create = |method: &MethodDefinition<'a>, kind: ObjectMethodKind| {
@@ -393,13 +575,6 @@ impl<'a> Lowerer<'_, 'a> {
             let setter = find(MethodDefinitionKind::Set, ObjectMethodKind::Set);
             format!("js::PrivateElement::Accessor({getter}, {setter})")
         };
-        let _ = if it.r#static {
-            writeln!(
-                out,
-                "js::private_method_or_accessor_add(&{target}, &{private_name}, {element})?;"
-            )
-        } else {
-            writeln!(out, "{}.push(({private_name}, {element}));", parts.methods)
-        };
+        Self::add_private_method(&private_name, &element, it.r#static, parts, out);
     }
 }
