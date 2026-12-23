@@ -341,6 +341,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "decode.rs",
         include_str!("../../trioxide_host/src/decode.rs"),
     ),
+    ("zlib.rs", include_str!("../../trioxide_host/src/zlib.rs")),
     (
         "digest.rs",
         include_str!("../../trioxide_host/src/digest.rs"),

@@ -23,6 +23,8 @@ pub mod tls;
 pub mod url;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "zlib")]
+pub mod zlib;
 
 use trioxide_ecma as js;
 

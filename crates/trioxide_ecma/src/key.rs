@@ -244,6 +244,12 @@ impl Attributes {
         enumerable: true,
         configurable: true,
     };
+    /// Enumerable only, as the constants of the web's interfaces are.
+    pub const ENUMERABLE: Self = Self {
+        writable: false,
+        enumerable: true,
+        configurable: false,
+    };
     /// Writable and configurable: what built-in methods have.
     pub const HIDDEN: Self = Self {
         enumerable: false,

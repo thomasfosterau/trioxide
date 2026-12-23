@@ -489,6 +489,14 @@ fn show(call: &Call<'_>, properties: &[(&str, Value)]) -> Completion {
     Ok(format!("{name} {}", inspect_with(&shown.into(), options)).into())
 }
 
+fn prevent_default(call: &Call<'_>) -> Completion {
+    let event = this_event(call)?;
+    if !event.is_passive.get() {
+        event.is_canceled.set(true);
+    }
+    Ok(Value::Undefined)
+}
+
 fn set_up_event(realm: &Intrinsics) {
     let prototype = &realm.event_prototype;
     let event = realm.constructor("Event", 1, prototype, |call| {
@@ -498,7 +506,7 @@ fn set_up_event(realm: &Intrinsics) {
         .into_iter()
         .enumerate()
     {
-        event.define(name, phase.into(), Attributes::NONE);
+        event.define(name, phase.into(), Attributes::ENUMERABLE);
     }
     prototype.methods(&[
         ("initEvent", 1, |call| {
@@ -523,13 +531,7 @@ fn set_up_event(realm: &Intrinsics) {
             event.is_stopped_immediately.set(true);
             Ok(Value::Undefined)
         }),
-        ("preventDefault", 0, |call| {
-            let event = this_event(call)?;
-            if !event.is_passive.get() {
-                event.is_canceled.set(true);
-            }
-            Ok(Value::Undefined)
-        }),
+        ("preventDefault", 0, prevent_default),
         ("composedPath", 0, |call| {
             let target = this_event(call)?.current_target();
             Ok(create_array_from_list(target.map(Value::from)).into())
@@ -555,9 +557,16 @@ fn set_up_event(realm: &Intrinsics) {
         Ok(this_event(call)?.is_default_prevented().into())
     });
     prototype.getter("timeStamp", |call| Ok(this_event(call)?.time_stamp.into()));
-    prototype.getter("returnValue", |call| {
-        Ok((!this_event(call)?.is_default_prevented()).into())
-    });
+    prototype.accessor(
+        "returnValue",
+        |call| Ok((!this_event(call)?.is_default_prevented()).into()),
+        Some(|call| {
+            if !to_boolean(&call.argument(0)) {
+                prevent_default(call)?;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
     prototype.getter("bubbles", |call| Ok(this_event(call)?.bubbles.get().into()));
     prototype.getter("composed", |call| Ok(this_event(call)?.is_composed.into()));
     prototype.getter("eventPhase", |call| {
@@ -580,6 +589,26 @@ fn set_up_event(realm: &Intrinsics) {
         }),
     );
     prototype.getter("isTrusted", |call| Ok(this_event(call)?.is_trusted.into()));
+    prototype.enumerate(&[
+        "initEvent",
+        "stopImmediatePropagation",
+        "preventDefault",
+        "target",
+        "currentTarget",
+        "srcElement",
+        "type",
+        "cancelable",
+        "defaultPrevented",
+        "timeStamp",
+        "composedPath",
+        "returnValue",
+        "bubbles",
+        "composed",
+        "eventPhase",
+        "cancelBubble",
+        "stopPropagation",
+        "isTrusted",
+    ]);
     prototype.to_string_tag("Event");
     shown_as(prototype, |call| {
         let event = this_event(call)?;
@@ -612,6 +641,7 @@ fn set_up_event(realm: &Intrinsics) {
             .clone()
             .ok_or_else(|| invalid_this("CustomEvent"))
     });
+    prototype.enumerate(&["detail"]);
     prototype.to_string_tag("CustomEvent");
 }
 
@@ -795,6 +825,7 @@ fn set_up_abort(realm: &Intrinsics) {
         }
     })]);
     prototype.accessor("onabort", on_abort, Some(set_on_abort));
+    prototype.enumerate(&["aborted", "onabort"]);
     prototype.to_string_tag("AbortSignal");
     shown_as(prototype, |call| {
         let is_aborted = this_signal(call)?.1.is_aborted();
@@ -818,6 +849,7 @@ fn set_up_abort(realm: &Intrinsics) {
         Ok(Value::Undefined)
     })]);
     prototype.getter("signal", |call| Ok(this_controller(call)?.into()));
+    prototype.enumerate(&["abort", "signal"]);
     prototype.to_string_tag("AbortController");
     shown_as(prototype, |call| {
         let signal = this_controller(call)?.into();
@@ -889,6 +921,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("removeEventListener", 2, remove_event_listener),
         ("dispatchEvent", 1, dispatch_event),
     ]);
+    prototype.enumerate(&["addEventListener", "removeEventListener", "dispatchEvent"]);
     prototype.to_string_tag("EventTarget");
     shown_as(prototype, |call| {
         this_target(call)?;

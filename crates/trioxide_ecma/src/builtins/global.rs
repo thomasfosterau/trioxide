@@ -65,7 +65,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             });
             Ok(Value::Undefined)
         }),
-        ("structuredClone", 1, |call| {
+        ("structuredClone", 2, |call| {
             let mut copies = Vec::new();
             let options = call.argument(1);
             if !options.is_nullish() {

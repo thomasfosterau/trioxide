@@ -276,6 +276,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("encodeInto", 2, encode_into),
     ]);
     encoder.getter("encoding", |_| Ok("utf-8".into()));
+    encoder.enumerate(&["encode", "encodeInto", "encoding"]);
     encoder.to_string_tag("TextEncoder");
 
     let decoder = &realm.text_decoder_prototype;
@@ -325,6 +326,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     decoder.getter("ignoreBOM", |call| {
         Ok(this_decoder(call)?.ignores_mark.into())
     });
+    decoder.enumerate(&["decode", "encoding", "fatal", "ignoreBOM"]);
     decoder.to_string_tag("TextDecoder");
 
     realm

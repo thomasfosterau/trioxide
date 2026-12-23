@@ -28,12 +28,13 @@ webpki-roots = { version = "=1.0.12", optional = true }
 
 # One for each module, so a program is only built with what it calls.
 [features]
-default = ["buffer", "decode", "digest", "http", "tcp", "tls", "url", "util"]
+default = ["buffer", "decode", "digest", "http", "tcp", "tls", "url", "util", "zlib"]
 buffer = []
-decode = ["dep:brotli-decompressor", "dep:flate2"]
+decode = ["dep:brotli-decompressor", "zlib"]
 digest = ["dep:sha2"]
 http = ["dep:httparse", "dep:jiff"]
 tcp = ["dep:socket2", "dep:tokio"]
 tls = ["dep:rustls", "dep:webpki-roots"]
 url = ["dep:url"]
 util = []
+zlib = ["dep:flate2"]

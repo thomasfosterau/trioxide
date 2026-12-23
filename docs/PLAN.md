@@ -982,7 +982,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
   to. Not supported yet: `eval` and `new Function`, `with`, HTTP clients, Unix sockets,
-  `CompressionStream`, Node's other modules, and npm packages without source.
+  Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
