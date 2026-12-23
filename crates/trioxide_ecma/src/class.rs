@@ -205,6 +205,7 @@ pub fn set_class_elements(
     private_methods: Vec<(PrivateName, PrivateElement)>,
 ) {
     if let Slots::Function(function) = constructor.slots() {
+        constructor.add_candidate();
         *function.class.borrow_mut() = Some(Box::new(ClassFields {
             fields,
             private_methods,

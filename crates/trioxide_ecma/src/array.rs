@@ -68,6 +68,18 @@ impl Array {
         }
     }
 
+    /// Removes the last element, if it is here.
+    pub(crate) fn pop(&self) -> Option<Value> {
+        match &mut *self.elements.borrow_mut() {
+            Elements::Dense(elements)
+                if self.length_writable.get() && matches!(elements.last(), Some(Some(_))) =>
+            {
+                elements.pop().flatten()
+            }
+            _ => None,
+        }
+    }
+
     /// Overwrites an existing element.
     pub(crate) fn replace(&self, index: u32, value: &Value) -> bool {
         if let Elements::Dense(elements) = &mut *self.elements.borrow_mut()
