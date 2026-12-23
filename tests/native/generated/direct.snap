@@ -23,7 +23,9 @@ js::module_environment! {
 }
 fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    return Ok(if b == 0.0 { a } else { self::gcd_direct(b, a % b)? });
+    return Ok(
+        if b == 0.0 { a } else { self::gcd_direct(b, js::number_remainder(a, b))? },
+    );
 }
 fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;

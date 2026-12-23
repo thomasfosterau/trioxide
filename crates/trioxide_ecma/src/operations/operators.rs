@@ -95,7 +95,7 @@ numeric_operators! {
         Ok(x / y)
     };
     /// `x % y`.
-    remainder = |x, y| x % y, |x, y| {
+    remainder = number_remainder, |x, y| {
         if y.is_zero() {
             return Err(error::range_error("Division by zero"));
         }
@@ -126,6 +126,31 @@ numeric_operators! {
     bitwise_or = |x, y| f64::from(number_to_int32(x) | number_to_int32(y)), |x, y| Ok(x | y);
     /// `x ^ y`.
     bitwise_xor = |x, y| f64::from(number_to_int32(x) ^ number_to_int32(y)), |x, y| Ok(x ^ y);
+}
+
+/// `Number::remainder`. Rust's `%` is exact, but slow even for the whole numbers that nearly every
+/// program uses it with.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    reason = "only used where the conversions are exact"
+)]
+pub fn number_remainder(x: f64, y: f64) -> f64 {
+    const LIMIT: i64 = 1 << 53;
+    let (dividend, divisor) = (x as i64, y as i64);
+    // A negative dividend, -0 too, can give -0.
+    let is_whole = x.is_sign_positive()
+        && dividend as f64 == x
+        && divisor as f64 == y
+        && dividend <= LIMIT
+        && (1..=LIMIT).contains(&divisor);
+    if is_whole {
+        (dividend % divisor) as f64
+    } else {
+        x % y
+    }
 }
 
 /// `Number::exponentiate`.
@@ -222,5 +247,38 @@ pub fn number_operand(value: &Value) -> Completion<f64> {
             Value::Number(number) => Ok(number),
             _ => Err(mixed_types()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number_remainder;
+
+    #[test]
+    fn remainders_of_whole_numbers_are_those_of_floats() {
+        let sizes = [
+            0.0,
+            0.5,
+            1.0,
+            3.0,
+            7.25,
+            100.0,
+            4_294_967_297.0,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            9_223_372_036_854_775_807.0,
+            1e300,
+            5e-324,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        let numbers = || sizes.into_iter().flat_map(|size| [size, -size]);
+        for x in numbers() {
+            for y in numbers() {
+                let (fast, exact) = (number_remainder(x, y), x % y);
+                let is_same = fast.to_bits() == exact.to_bits() || fast.is_nan() && exact.is_nan();
+                assert!(is_same, "{x} % {y} is {exact}, not {fast}");
+            }
+        }
     }
 }

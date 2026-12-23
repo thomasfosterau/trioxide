@@ -1227,7 +1227,11 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
         Op::Subtraction => native("-"),
         Op::Multiplication => native("*"),
         Op::Division => native("/"),
-        Op::Remainder => native("%"),
+        Op::Remainder => Ex::number(format!(
+            "js::number_remainder({}, {})",
+            left.code, right.code
+        ))
+        .simple(),
         Op::Exponential => Ex::number(format!(
             "js::number_exponentiate({}, {})",
             left.code, right.code
