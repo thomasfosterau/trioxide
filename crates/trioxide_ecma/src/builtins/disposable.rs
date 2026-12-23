@@ -7,6 +7,7 @@ use crate::{
     builtins::{Slots, callback, create_from_constructor, incompatible_receiver},
     error, get_v, key,
     realm::{Intrinsics, intrinsics},
+    trace::{Trace, Tracer},
 };
 
 /// The internal slots of both kinds of stacks.
@@ -15,6 +16,12 @@ pub(crate) struct DisposableStack {
     resources: Disposables,
     disposed: Cell<bool>,
     is_async: bool,
+}
+
+impl Trace for DisposableStack {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.resources.trace(tracer);
+    }
 }
 
 fn this<'v>(call: &Call<'v>, is_async: bool) -> Completion<&'v DisposableStack> {

@@ -122,14 +122,17 @@ that touch the release path it runs as a dry run.
 | `crates/trioxide_cli` | The `trioxide` CLI (a library, so the npm bin runs the same code) |
 | `crates/trioxide_napi` | Node-API binding |
 | `packages/trioxide` | The npm package: JS API, `trioxide/vite`, bin, platform packages in `npm/` |
-| `crates/trioxide_native` | `trioxide native`: small `node:http` servers as native binaries (experimental) |
-| `crates/trioxide_node` | The runtime of those binaries, on Tokio and hyper |
+| `crates/trioxide_native` | `trioxide native`: programs as native binaries, through Rust (experimental) |
+| `crates/trioxide_translate` | Translates TypeScript to Rust one to one, for `trioxide native` |
+| `crates/trioxide_ecma` | The runtime of that Rust: ECMA-262's abstract operations and built-ins |
+| `crates/trioxide_node` | The runtime of `node:http` servers, on Tokio and hyper |
 | `crates/trioxide_svelte` | `trioxide svelte`: small SvelteKit apps as WASM, through Rust (experimental) |
 | `crates/trioxide_ui` | The runtime of those apps: Svelte's state and blocks, SvelteKit's routing, the DOM |
 | `examples/http-server` | A `node:http` server compiled to a native binary and compared with Node |
 | `examples/sveltekit` | A SvelteKit app compiled to WASM and compared with SvelteKit's own build |
 | `examples/dom-app` | A Vite + TS DOM app, built with and without trioxide and compared |
 | `tests/fixtures` | Snapshot fixtures |
+| `tests/native` | Runs fixtures as native binaries and in Node and compares output |
 | `tests/differential` | Runs fixtures stripped-only vs through trioxide and compares output |
 
 ## License

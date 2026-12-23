@@ -16,6 +16,7 @@ use crate::{
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
     same_value_zero, to_integer_or_infinity, to_number,
+    trace::{Trace, Tracer},
 };
 
 /// A map's key: values equal by `SameValueZero`.
@@ -60,6 +61,24 @@ struct Entries {
     compactions: Vec<Vec<usize>>,
     /// Iterators in progress.
     iterators: Rc<Cell<usize>>,
+}
+
+impl Trace for Table {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        // An iterator in progress shares the entries.
+        if Rc::strong_count(&self.0) == 1 {
+            tracer.cell(&self.0);
+        }
+    }
+}
+
+impl Trace for Entries {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.list.trace(tracer);
+        for Key(key) in self.index.keys() {
+            key.trace(tracer);
+        }
+    }
 }
 
 impl Table {
@@ -616,6 +635,12 @@ fn set_up_set(realm: &Intrinsics) {
 pub(crate) struct WeakTable {
     id: u64,
     symbols: Table,
+}
+
+impl Trace for WeakTable {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.symbols.trace(tracer);
+    }
 }
 
 impl WeakTable {

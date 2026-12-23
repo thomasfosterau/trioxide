@@ -2,8 +2,11 @@
 
 use crate::{
     Attributes, Binding, Call, Code, Completion, FunctionKind, JsString, Object, Property,
-    PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value, builtins::Slots, error,
-    function_create, key, make_method, realm::intrinsics,
+    PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value,
+    builtins::Slots,
+    error, function_create, key, make_method,
+    realm::intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// A Private Name: equal only to itself.
@@ -114,6 +117,29 @@ impl FieldDefinition {
 pub(crate) struct ClassFields {
     fields: Vec<FieldDefinition>,
     private_methods: Vec<(PrivateName, PrivateElement)>,
+}
+
+impl Trace for ClassFields {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for field in &self.fields {
+            field.initializer.trace(tracer);
+        }
+        for (_, method) in &self.private_methods {
+            method.trace(tracer);
+        }
+    }
+}
+
+impl Trace for PrivateElement {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Field(value) | Self::Method(value) => value.trace(tracer),
+            Self::Accessor(get, set) => {
+                get.trace(tracer);
+                set.trace(tracer);
+            }
+        }
+    }
 }
 
 /// The start of `ClassDefinitionEvaluation`: a class's constructor and prototype objects.

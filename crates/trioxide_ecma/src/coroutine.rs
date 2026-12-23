@@ -21,6 +21,7 @@ use crate::{
     promise::{self, Capability},
     realm::intrinsics,
     to_boolean,
+    trace::{Trace, Tracer},
 };
 
 /// The body's side of a suspended function.
@@ -324,6 +325,13 @@ pub(crate) struct AsyncGenerator {
     queue: RefCell<VecDeque<(StatementCompletion<Value>, Capability)>>,
     /// Running, or awaiting something.
     executing: Cell<bool>,
+}
+
+impl Trace for AsyncGenerator {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        // The body's variables can't be looked into.
+        tracer.cell(&self.queue);
+    }
 }
 
 /// `AsyncGeneratorStart`: an async generator object for a call.

@@ -1,0 +1,80 @@
+// Promises, async functions, async generators, `for await`, ordering of jobs and timers.
+
+const sleep = (ms: number, value?: unknown) => new Promise((resolve) => setTimeout(resolve, ms, value));
+const log = (...a: unknown[]) => console.log(...a);
+
+async function order() {
+  log("1 sync");
+  setTimeout(() => log("8 timeout"), 0);
+  Promise.resolve().then(() => log("4 then")).then(() => log("6 then then"));
+  queueMicrotask(() => log("5 microtask"));
+  log("2 sync");
+  await null;
+  log("5b after await");
+  await new Promise<void>((r) => r());
+  log("6b");
+}
+async function* ticks(n: number) {
+  try {
+    for (let i = 0; i < n; i++) { await null; yield i; }
+  } finally {
+    log("ticks closed");
+  }
+}
+async function failing(): Promise<never> {
+  await null;
+  throw new RangeError("async failure");
+}
+class Loader {
+  #cache = new Map<string, Promise<string>>();
+  load(key: string) {
+    let hit = this.#cache.get(key);
+    if (!hit) this.#cache.set(key, (hit = this.fetch(key)));
+    return hit;
+  }
+  private async fetch(key: string) { log("fetch", key); await sleep(1); return key.toUpperCase(); }
+  async all(...keys: string[]) { return Promise.all(keys.map((k) => this.load(k))); }
+}
+export async function main() {
+  await order();
+  await sleep(5);
+  for await (const t of ticks(3)) log("tick", t);
+  for await (const t of ticks(3)) { if (t === 1) break; }
+  for await (const v of [Promise.resolve("p"), "plain"]) log(v);
+  try { await failing(); } catch (e) { log(String(e)); } finally { log("finally"); }
+  log(await Promise.all([1, sleep(2, "two"), Promise.resolve(3)]));
+  log(await Promise.allSettled([Promise.reject(new Error("no")), 1]));
+  log(await Promise.race([sleep(20, "slow"), sleep(1, "fast")]));
+  log(await Promise.any([Promise.reject(1), sleep(1, "any")]));
+  try { await Promise.any([Promise.reject(1), Promise.reject(2)]); } catch (e: any) { log(e.name, e.message, e.errors); }
+  const { promise, resolve } = Promise.withResolvers<string>();
+  setTimeout(resolve, 1, "resolved outside");
+  log(await promise);
+  log(await new Loader().all("a", "b", "a"));
+  const thenable = { then(ok: (v: string) => void) { log("then called"); ok("thenable"); } };
+  log(await (thenable as any));
+  log(await Promise.resolve(1).finally(() => 2), await Promise.reject(1).catch((x) => x + 1));
+  const g = ticks(5);
+  log(await g.next(), await g.return("bye" as any), await g.next());
+  const requests = ticks(2);
+  log(await Promise.all([requests.next(), requests.next(), requests.next()]));
+  log(Promise.resolve(1), Promise.reject(new Error("x")).catch(() => {}), new Promise(() => {}), order.constructor.name);
+  const results: number[] = [];
+  await Promise.all([3, 1, 2].map(async (n) => { await sleep(n * 3); results.push(n); }));
+  log(results);
+  const nested = async () => { try { return await failing(); } catch { return "recovered"; } finally { log("nested finally"); } };
+  log(await nested());
+  let i = 0;
+  const id = setInterval(() => { log("interval", ++i); if (i === 3) clearInterval(id); }, 1);
+  await sleep(15);
+  const cancelled = setTimeout(() => log("never"), 1);
+  clearTimeout(cancelled);
+  await sleep(3);
+  const label: number[] = [];
+  outer: for (let a = 0; a < 3; a++) { for (let b = 0; b < 3; b++) { await null; if (b === 1) continue outer; if (a === 2) break outer; label.push(a * 10 + b); } }
+  log(label);
+  const arrow = async (x = Promise.resolve(3)) => (await x) * 2;
+  log(await arrow(), await arrow(Promise.resolve(5)));
+  switch (await Promise.resolve("b")) { case "a": log("a"); case "b": log("b"); await null; case "c": log("c"); break; default: log("d"); }
+  log((await Promise.resolve({ x: 1 })).x + (await 2), `${await "t"}`, [await 1, await 2], { [await "k"]: await "v" });
+}

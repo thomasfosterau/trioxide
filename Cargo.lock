@@ -2243,6 +2243,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
+ "oxc_transformer",
  "rustc-hash",
  "schemars",
  "serde",
@@ -2257,6 +2258,7 @@ dependencies = [
  "trioxide_project",
  "trioxide_rust",
  "trioxide_svelte",
+ "trioxide_translate",
  "trioxide_types",
  "trioxide_wasm",
 ]

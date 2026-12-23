@@ -37,6 +37,7 @@ mod promise;
 mod proxy;
 mod realm;
 mod string;
+mod trace;
 mod value;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
