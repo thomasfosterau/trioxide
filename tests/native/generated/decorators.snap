@@ -118,12 +118,12 @@ pub fn evaluate() -> js::Completion<()> {
                     0,
                     [],
                     |call| {
-                        js::put_value(
+                        js::put_value_at(
                             call.this,
-                            &js::key!("count"),
+                            js::site!("count"),
                             js::add(
-                                &js::get_v(call.this, &js::key!("count"))?,
-                                &js::get_v(call.this, &js::key!("step"))?,
+                                &js::get_v_at(call.this, js::site!("count"))?,
+                                &js::get_v_at(call.this, js::site!("step"))?,
                             )?,
                         )?;
                         Ok(js::Value::Undefined)
