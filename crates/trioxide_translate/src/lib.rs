@@ -25,6 +25,7 @@ use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
+use crate::features::Features;
 use crate::module::{Graph, Module, Parsed};
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -62,8 +63,8 @@ pub struct Program {
     pub main: String,
     /// A file in `src` for each module: path and contents.
     pub modules: Vec<(String, String)>,
-    /// Whether it needs the runtime's `intl` feature.
-    pub uses_intl: bool,
+    /// The features of the runtime it needs.
+    pub features: Vec<&'static str>,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -85,7 +86,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let cyclic = cyclic_modules(&order, &parsed);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Vec::new();
-    let mut uses_intl = false;
+    let mut features = Features::default();
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
         let Some(parsed) = parsed.remove(id) else {
             continue;
@@ -98,7 +99,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             cyclic.contains(id),
         );
         let requests = requests(&parsed);
-        uses_intl |= features::uses_intl(&parsed.nodes);
+        features = features.union(Features::of(&parsed.nodes));
         graph.push(Module {
             id: *id,
             path: parsed.module.path,
@@ -130,7 +131,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     graph.resolve_required();
     let program = lower::program(&mut graph, input.entry, &cyclic)?;
     Ok(Program {
-        uses_intl,
+        features: features.list(),
         ..program
     })
 }

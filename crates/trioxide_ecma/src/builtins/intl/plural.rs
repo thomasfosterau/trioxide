@@ -1,11 +1,6 @@
 //! `Intl.PluralRules` (ECMA-402 §17).
 
-use fixed_decimal::CompactDecimal;
 use icu_locale::Locale;
-use icu_plurals::{
-    PluralCategory, PluralOperands, PluralRuleType, PluralRules, PluralRulesOptions,
-    PluralRulesPreferences,
-};
 
 use super::{
     IntlSlots, Service, canonicalize_locale_list, data,
@@ -34,65 +29,121 @@ pub(crate) struct Rules {
 #[derive(Debug)]
 pub(super) struct Plurals {
     language: String,
-    rules: Option<PluralRules>,
+    /// The rules for the categories but `other`, in order.
+    rules: Vec<(&'static str, &'static str)>,
 }
 
-fn name(category: PluralCategory) -> &'static str {
-    match category {
-        PluralCategory::Zero => "zero",
-        PluralCategory::One => "one",
-        PluralCategory::Two => "two",
-        PluralCategory::Few => "few",
-        PluralCategory::Many => "many",
-        PluralCategory::Other => "other",
+/// The operands of plural rules (UTS #35, part 3, §5.1.1).
+struct Operands {
+    /// The digits before the point.
+    i: u64,
+    /// How many digits are after the point, with and without zeros at the end.
+    v: u64,
+    w: u64,
+    /// Those digits.
+    f: u64,
+    t: u64,
+    /// The exponent of compact notation.
+    e: u64,
+}
+
+fn value(digits: &[u8]) -> u64 {
+    // Like ICU, looks at the last 18 digits of a large number only.
+    digits[digits.len().saturating_sub(18)..]
+        .iter()
+        .fold(0, |value, digit| value * 10 + u64::from(*digit))
+}
+
+impl Operands {
+    fn new(whole: &[u8], fraction: &[u8], exponent: usize) -> Self {
+        // Compact notation's `1.5` with an exponent of 6 is 1500000.
+        let mut whole = whole.to_vec();
+        let moved = exponent.min(fraction.len());
+        whole.extend(&fraction[..moved]);
+        whole.extend(std::iter::repeat_n(0, exponent - moved));
+        let fraction = &fraction[moved..];
+        let length = fraction
+            .iter()
+            .rposition(|digit| *digit != 0)
+            .map_or(0, |last| last + 1);
+        Self {
+            i: value(&whole),
+            v: fraction.len() as u64,
+            w: length as u64,
+            f: value(fraction),
+            t: value(&fraction[..length]),
+            e: exponent as u64,
+        }
+    }
+
+    /// Whether a rule such as `v = 0 and i % 10 = 2..4` holds.
+    fn matches(&self, rule: &str) -> bool {
+        rule.split(" or ")
+            .any(|rule| rule.split(" and ").all(|relation| self.holds(relation)))
+    }
+
+    fn holds(&self, relation: &str) -> bool {
+        let (left, right, is_equal) = match relation.split_once(" != ") {
+            Some((left, right)) => (left, right, false),
+            None => match relation.split_once(" = ") {
+                Some((left, right)) => (left, right, true),
+                None => return false,
+            },
+        };
+        let (operand, modulus) = match left.split_once(" % ") {
+            Some((operand, modulus)) => (operand, modulus.trim().parse().ok()),
+            None => (left, None),
+        };
+        let value = match operand.trim() {
+            // A number with a fraction isn't any of the integers of a rule.
+            "n" if self.t != 0 => return !is_equal,
+            "n" | "i" => self.i,
+            "v" => self.v,
+            "w" => self.w,
+            "f" => self.f,
+            "t" => self.t,
+            _ => self.e,
+        };
+        let value = modulus.map_or(value, |modulus: u64| value % modulus);
+        let is_in = right.trim().split(',').any(|range| {
+            let (start, end) = range.split_once("..").unwrap_or((range, range));
+            match (start.parse::<u64>(), end.parse::<u64>()) {
+                (Ok(start), Ok(end)) => (start..=end).contains(&value),
+                _ => false,
+            }
+        });
+        is_in == is_equal
     }
 }
 
 impl Plurals {
     pub fn new(locale: &Locale, is_ordinal: bool) -> Self {
-        let kind = if is_ordinal {
-            PluralRuleType::Ordinal
-        } else {
-            PluralRuleType::Cardinal
+        let kind = if is_ordinal { "ordinal" } else { "cardinal" };
+        let language = locale.id.language.to_string();
+        let own = match locale.id.region {
+            // Only this region has rules of its own.
+            Some(region) if language == "pt" && region.as_str() == "PT" => "pt-PT",
+            _ => &language,
         };
-        let options = PluralRulesOptions::default().with_type(kind);
-        // Only `pt-PT` has rules of its own: `pt-AO` has those of `pt`, unlike in ICU4X.
-        let mut own = Locale::from(locale.id.clone());
-        if own.to_string() != "pt-PT" {
-            own.id = own.id.language.into();
-        }
+        let rules = data::find("und", &format!("{kind} {own}"))
+            .or_else(|| data::find("und", &format!("{kind} {language}")))
+            .unwrap_or_default();
         Self {
-            language: locale.id.language.to_string(),
-            rules: PluralRules::try_new(PluralRulesPreferences::from(&own), options).ok(),
+            rules: rules
+                .split(data::FIELD)
+                .filter_map(|rule| rule.split_once(':'))
+                .collect(),
+            language,
         }
     }
 
     /// The category of a number as it is written, with the exponent of compact notation.
     pub fn select(&self, whole: &[u8], fraction: &[u8], exponent: i32) -> &'static str {
-        let text = |digits: &[u8]| -> String {
-            digits
-                .iter()
-                .map(|digit| char::from(b'0' + digit))
-                .collect()
-        };
-        // Like ICU, looks at the last 18 digits of a large number only.
-        let zeros = usize::try_from(exponent).unwrap_or(0);
-        let mut number = text(&whole[whole.len().saturating_sub(18_usize.saturating_sub(zeros))..]);
-        if number.is_empty() {
-            number.push('0');
-        }
-        if !fraction.is_empty() {
-            number.push('.');
-            number.push_str(&text(fraction));
-        }
-        if exponent != 0 {
-            number = format!("{number}c{exponent}");
-        }
-        let (Some(rules), Ok(number)) = (&self.rules, number.parse::<CompactDecimal>()) else {
-            return "other";
-        };
-        let operands = PluralOperands::from(&number);
-        name(rules.category_for(operands))
+        let operands = Operands::new(whole, fraction, usize::try_from(exponent).unwrap_or(0));
+        self.rules
+            .iter()
+            .find(|(_, rule)| operands.matches(rule))
+            .map_or("other", |(category, _)| category)
     }
 
     /// The category of a range between numbers of these ones.
@@ -110,13 +161,7 @@ impl Plurals {
 
     /// The categories, in V8's order.
     fn categories(&self) -> Vec<&'static str> {
-        let mut names: Vec<_> = self
-            .rules
-            .iter()
-            .flat_map(PluralRules::categories)
-            .map(name)
-            .filter(|name| *name != "other")
-            .collect();
+        let mut names: Vec<_> = self.rules.iter().map(|(category, _)| *category).collect();
         names.sort_unstable();
         names.push("other");
         names

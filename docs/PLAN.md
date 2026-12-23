@@ -938,11 +938,12 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
   to. Not supported yet: `eval` and `new Function`, `with`, and Node's
   modules and npm packages without source.
-- `Intl` has `Collator`, `ListFormat`, `Segmenter` and `PluralRules` on ICU4X, and `NumberFormat`
-  on CLDR's data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for;
-  dates are next. The data takes megabytes, so the runtime has it behind its `intl` feature,
-  which only programs that use `Intl` or a method that takes a locale turn on
-  (`trioxide_translate`'s `features.rs`).
+- `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
+  own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
+  the plural rules of 71 languages; dates are next. The data takes megabytes, so the runtime has
+  it behind features: `intl` for programs that use `Intl` or a method that takes a locale, and
+  `intl-names` for those that may use `Intl.DisplayNames` (`trioxide_translate`'s
+  `features.rs`).
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: `toString` of a function doesn't return its source; stack traces
   have no locations.

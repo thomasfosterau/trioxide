@@ -2,14 +2,12 @@
 
 use std::{cell::OnceCell, rc::Rc};
 
-use icu_locale::extensions::unicode::key as unicode_key;
-
 use super::{
     IntlSlots, Service, canonicalize_locale_list, data,
     decimal::{Amount, Decimal, DigitOptions, grouping_option},
-    define_class, keyword, locale_matcher, lookup,
+    define_class, locale_matcher,
     number::{Formatter, RangeParts, Settings, Style},
-    prototypes, record, set_keyword, slots, string_option, supported_locales_of, type_option,
+    prototypes, record, resolve_numbering, slots, string_option, supported_locales_of, type_option,
 };
 use crate::{
     Call, Completion, Hint, JsString, Object, Value,
@@ -190,20 +188,7 @@ fn create(locales: &Value, options: &Value) -> Completion<NumberFormat> {
     };
     locale_matcher(&options, NAME)?;
     let system = type_option(&options, "numberingSystem")?;
-    let (mut locale, keywords) = lookup(&requested, Service::Any);
-    let is_known = |system: &String| data::digits(system).is_some();
-    let requested_system = keyword(&keywords, unicode_key!("nu")).filter(is_known);
-    let system = system.filter(is_known);
-    if let Some(own) = &requested_system
-        && system.as_ref().is_none_or(|system| system == own)
-    {
-        set_keyword(&mut locale, unicode_key!("nu"), own);
-    }
-    let base = icu_locale::Locale::from(locale.id.clone());
-    let system = system
-        .or(requested_system)
-        .or_else(|| data::find(&base.to_string(), "nu").map(Into::into))
-        .unwrap_or_else(|| "latn".into());
+    let (locale, base, system) = resolve_numbering(&requested, system);
 
     let style = style(&options)?;
     let notations = ["standard", "scientific", "engineering", "compact"];

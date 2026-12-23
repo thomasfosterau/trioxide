@@ -334,7 +334,7 @@ pub fn program(
         Ok(Program {
             main: pretty(&main),
             modules: files,
-            uses_intl: false,
+            features: Vec::new(),
         })
     } else {
         Err(errors)
