@@ -85,6 +85,10 @@ jobs:
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
         run: pnpm --filter trioxide-example-http-server test
+      - name: Programs compiled to native binaries against Node
+        env:
+          TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
+        run: pnpm --filter trioxide-native-tests test
       - name: SvelteKit apps in WASM against SvelteKit's own build
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide

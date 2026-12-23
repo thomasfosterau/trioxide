@@ -1,0 +1,7 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+input.ts:2 `'node:fs'`
+    "node:fs" can't be compiled to Rust: only modules with source in the program can be imported
+input.ts:3 `'./missing.js'`
+    "./missing.js" can't be compiled to Rust: only modules with source in the program can be imported
