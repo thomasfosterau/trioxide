@@ -1,8 +1,9 @@
 //! Class definitions and private names (ECMA-262 §15.7, §7.3.27-7.3.34).
 
 use crate::{
-    Attributes, Binding, Call, Code, Completion, FunctionKind, JsString, Object, Property,
-    PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value,
+    Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers,
+    FunctionKind, JsString, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
+    Symbol, Value,
     builtins::Slots,
     error, function_create, key, make_method,
     realm::intrinsics,
@@ -43,7 +44,8 @@ impl PrivateName {
         }
     }
 
-    fn text(&self) -> String {
+    /// Its description as the program writes it.
+    pub(crate) fn text(&self) -> String {
         let text = self.0.description().map(ToString::to_string);
         let text = text.unwrap_or_default();
         text.split('\0').next().unwrap_or_default().to_owned()
@@ -72,11 +74,16 @@ pub enum PrivateElement {
 pub struct FieldDefinition {
     name: ElementName,
     initializer: Option<Object>,
+    /// What its decorators added.
+    decorated: Option<ElementInitializers>,
 }
 
+/// A class element's name.
 #[derive(Debug, Clone)]
-enum ElementName {
+pub(crate) enum ElementName {
+    /// A property's key.
     Property(PropertyKey),
+    /// A `#name`.
     Private(PrivateName),
 }
 
@@ -86,6 +93,7 @@ impl FieldDefinition {
         Self {
             name: ElementName::Property(name),
             initializer,
+            decorated: None,
         }
     }
 
@@ -94,20 +102,36 @@ impl FieldDefinition {
         Self {
             name: ElementName::Private(name.clone()),
             initializer,
+            decorated: None,
         }
     }
 
-    /// `DefineField`.
+    /// Adds what the field's decorators return and pass to `addInitializer`.
+    #[must_use]
+    pub fn decorated(mut self, initializers: &ElementInitializers) -> Self {
+        self.decorated = Some(initializers.clone());
+        self
+    }
+
+    /// `DefineField`, or `InitializeFieldOrAccessor` for a decorated one.
     pub fn define(&self, receiver: &Object) -> Completion<()> {
         let value = match &self.initializer {
             Some(initializer) => initializer.call(&receiver.into(), &[])?,
             None => Value::Undefined,
         };
+        let value = match &self.decorated {
+            Some(decorated) => decorated.initial_value(receiver, value)?,
+            None => value,
+        };
         match &self.name {
             ElementName::Property(key) => {
-                crate::create_data_property_or_throw(receiver, key, value)
+                crate::create_data_property_or_throw(receiver, key, value)?;
             }
-            ElementName::Private(name) => private_field_add(receiver, name, value),
+            ElementName::Private(name) => private_field_add(receiver, name, value)?,
+        }
+        match &self.decorated {
+            Some(decorated) => decorated.run(receiver),
+            None => Ok(()),
         }
     }
 }
@@ -117,16 +141,20 @@ impl FieldDefinition {
 pub(crate) struct ClassFields {
     fields: Vec<FieldDefinition>,
     private_methods: Vec<(PrivateName, PrivateElement)>,
+    /// What the decorators of its methods passed to `addInitializer`.
+    initializers: Option<ElementInitializers>,
 }
 
 impl Trace for ClassFields {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         for field in &self.fields {
             field.initializer.trace(tracer);
+            field.decorated.trace(tracer);
         }
         for (_, method) in &self.private_methods {
             method.trace(tracer);
         }
+        self.initializers.trace(tracer);
     }
 }
 
@@ -208,6 +236,23 @@ pub fn set_class_elements(
         *function.class.borrow_mut() = Some(Box::new(ClassFields {
             fields,
             private_methods,
+            initializers: None,
+        }));
+    }
+}
+
+/// Sets what instances of a class with decorators get.
+pub fn set_decorated_elements(
+    constructor: &Object,
+    fields: Vec<FieldDefinition>,
+    decoration: &mut ClassDecoration,
+) {
+    let (private_methods, initializers) = decoration.instance_methods();
+    if let Slots::Function(function) = constructor.slots() {
+        *function.class.borrow_mut() = Some(Box::new(ClassFields {
+            fields,
+            private_methods,
+            initializers: Some(initializers),
         }));
     }
 }
@@ -217,12 +262,19 @@ pub fn initialize_instance_elements(object: &Object, constructor: &Object) -> Co
     let Slots::Function(function) = constructor.slots() else {
         return Ok(());
     };
-    let (fields, methods) = match &*function.class.borrow() {
-        Some(class) => (class.fields.clone(), class.private_methods.clone()),
+    let (fields, methods, initializers) = match &*function.class.borrow() {
+        Some(class) => (
+            class.fields.clone(),
+            class.private_methods.clone(),
+            class.initializers.clone(),
+        ),
         None => return Ok(()),
     };
     for (name, method) in methods {
         private_method_or_accessor_add(object, &name, method)?;
+    }
+    if let Some(initializers) = initializers {
+        initializers.run(object)?;
     }
     for field in fields {
         field.define(object)?;
@@ -482,12 +534,9 @@ pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
     )
 }
 
-/// Defines the getter and setter of an `accessor` field, whose value is in a private field.
-pub fn define_field_accessor(
-    object: &Object,
-    key: &PropertyKey,
-    storage: &PrivateName,
-) -> Completion<()> {
+/// The getter and setter of an `accessor` field named `key`, whose value is in the private field
+/// `storage`.
+pub fn field_accessor(key: &PropertyKey, storage: &PrivateName) -> (Object, Object) {
     let name = storage.clone();
     let getter = crate::function::named_closure(key.prefixed("get"), 0, move |call| {
         private_get(call.this, &name)
@@ -497,6 +546,16 @@ pub fn define_field_accessor(
         private_set(call.this, &name, call.argument(0))?;
         Ok(Value::Undefined)
     });
+    (getter, setter)
+}
+
+/// Defines the getter and setter of an `accessor` field with a property key.
+pub fn define_field_accessor(
+    object: &Object,
+    key: &PropertyKey,
+    storage: &PrivateName,
+) -> Completion<()> {
+    let (getter, setter) = field_accessor(key, storage);
     define_getter(object, key, &getter, false)?;
     define_setter(object, key, &setter, false)
 }

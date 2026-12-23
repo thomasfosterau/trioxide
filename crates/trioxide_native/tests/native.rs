@@ -48,7 +48,13 @@ fn the_example() {
 #[test]
 fn translated_programs() {
     let dir = repo().join("tests/native/generated");
-    for name in ["variables", "completions", "classes", "coroutines"] {
+    for name in [
+        "variables",
+        "completions",
+        "classes",
+        "coroutines",
+        "decorators",
+    ] {
         let program = compile(&dir.join(format!("{name}.ts"))).unwrap();
         let mut text = format!("//- main.rs\n{}", program.main);
         for (path, source) in &program.modules {

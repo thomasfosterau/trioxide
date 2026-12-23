@@ -377,7 +377,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The function and `this` value of a call, as a `js::Callee`.
-    fn callee(&mut self, callee: &Expression<'a>) -> String {
+    pub(super) fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
                 let key = format!("js::key!({})", quote(&it.property.name));

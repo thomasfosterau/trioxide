@@ -930,8 +930,10 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio.
 - Types only say what isn't there at run time (they are stripped first), so a wrong annotation
   can't make a program misbehave.
+- Decorators follow the stage 3 proposal, with metadata; `experimentalDecorators` and
+  `emitDecoratorMetadata` are lowered by oxc, and its helpers are functions of the runtime.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: decorators, `eval` and `new Function`, `with`, `export =`, Node's
+  to. Not supported yet: `eval` and `new Function`, `with`, `export =`, Node's
   modules and npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
 - Known differences from Node: functions of `Math` can differ in the last bit; `toString` of a
   function doesn't return its source; stack traces have no locations.
@@ -1013,7 +1015,7 @@ Parallel sessions rely on this to stay safe.
   CI, `RANDOM_SEED`/`RANDOM_PROGRAMS` for longer runs).
 - **Native programs** (`tests/native/`): every fixture of `tests/native/fixtures`, which cover the
   language and its library piece by piece, and every `main()` of `tests/fixtures`,
-  `tests/islands` and `tests/wasm` compiled into one binary by `trioxide native`, must print what
+  `tests/islands` and `tests/wasm` compiled into one binary per `tsconfig.json` by `trioxide native`, must print what
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
   of the programs in `tests/native/generated` is snapshotted.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
