@@ -306,7 +306,7 @@ pub const SCRUBBED_ENV: &[&str] = &[
 
 /// Whether `name` is an environment variable a nested cargo would misread, such as
 /// `CARGO_MANIFEST_DIR` set by an enclosing `cargo test`.
-pub(crate) fn is_scrubbed(name: &OsStr) -> bool {
+pub fn is_scrubbed(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
         SCRUBBED_ENV.contains(&name)
             || name.starts_with("CARGO_TARGET_")

@@ -1,0 +1,55 @@
+//! Compiles a small `node:http` server to a native binary on Tokio (experimental).
+//!
+//! The program is split in two:
+//!
+//! - Numeric functions the server calls go through the Rust backend that compiles WASM islands
+//!   ([`trioxide_rust`]), with the same facts and JS-exact semantics. Each module's functions
+//!   become one library crate.
+//! - The rest of the entry module (the server, its handlers, helpers and module state) is
+//!   lowered here to a `main.rs` that calls `trioxide_node`, the runtime.
+//!
+//! As in `trioxide_rust`, lowering is the subset checker: values are typed by what the code
+//! does, an argument that doesn't match its parameter's annotation is an error, and a construct that can't be translated with
+//! the behaviour it has in Node is an error with its position. Nothing falls back to JS,
+//! because there is no JS engine in the binary.
+
+mod build;
+mod lower;
+mod numeric;
+mod value;
+
+use trioxide_analysis::Facts;
+use trioxide_common::{Diagnostic, ModuleId};
+use trioxide_rust::SourceModule;
+use trioxide_wasm::IslandSource;
+
+pub use build::{BuildOptions, build};
+
+/// The program to compile.
+#[derive(Debug, Clone, Copy)]
+pub struct Input<'s> {
+    /// Every module of the program.
+    pub modules: &'s [SourceModule<'s>],
+    /// The module that starts the server.
+    pub entry: ModuleId,
+    /// The entry's imports: each specifier with the module it resolved to, if it is one of
+    /// `modules`.
+    pub imports: &'s [(String, Option<ModuleId>)],
+    /// The analysis facts of `modules`, with declared types trusted: lowering checks the
+    /// arguments of every call.
+    pub facts: &'s Facts,
+}
+
+/// A generated native program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeProgram {
+    /// `src/main.rs`.
+    pub main: String,
+    /// The numeric functions, one library crate per module.
+    pub islands: Vec<IslandSource>,
+}
+
+/// Compiles `input` to Rust, or says why it can't be.
+pub fn compile(input: &Input<'_>) -> Result<NativeProgram, Vec<Diagnostic>> {
+    lower::lower(input)
+}

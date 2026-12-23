@@ -1,0 +1,23 @@
+[package]
+name = "trioxide_node"
+description = "Runtime for native server binaries: the supported parts of node:http and JS strings, on Tokio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Pinned here rather than in the workspace: the native builder copies this table into the
+# manifest it generates (trioxide_native `runtime_manifest`).
+[dependencies]
+bytes = "=1.12.2"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+ryu-js = "=1.0.4"
+tokio = { version = "=1.55.0", features = ["net", "rt", "sync", "time"] }
+url = "=2.5.9"

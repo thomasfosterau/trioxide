@@ -65,6 +65,17 @@ enum Command {
         #[arg(long, short)]
         watch: bool,
     },
+    /// Compile a small `node:http` server to a native binary on Tokio (experimental).
+    ///
+    /// Only a subset of server code is supported, and what isn't is an error: the binary has
+    /// no JS engine. `--emit=rust` prints the generated Rust instead.
+    Native {
+        /// The module that starts the server.
+        entry: PathBuf,
+        /// The binary to write. Default: the entry's name without its extension.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
     /// Explain partitioning and optimisation decisions for a file or function (`file[:fn]`):
     /// per function, JS or WASM and why, the failed eligibility rules, the cost-model numbers
     /// and the JS passes that fired or skipped.
@@ -227,6 +238,7 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             return Ok(());
         }
         Emit::Rust | Emit::Wasm if is_build => {}
+        Emit::Rust if matches!(cli.command, Command::Native { .. }) => {}
         Emit::Rust if matches!(cli.command, Command::Transform { .. }) => {
             let Command::Transform { file } = &cli.command else {
                 unreachable!("matched above")
@@ -321,6 +333,7 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             }
             build_once(&mut project, entries, out_dir, global.emit, renderer)
         }
+        Command::Native { entry, out } => native(global, entry, out.as_deref(), renderer),
         Command::Explain {
             target,
             entries,
@@ -328,6 +341,47 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
         } => explain(global, target.as_deref(), entries, *json, renderer),
         Command::CheckToolchain { json } => check_toolchain(*json, renderer),
     }
+}
+
+/// `trioxide native`: compiles a server to Rust, and unless `--emit=rust` to a binary.
+fn native(
+    global: &GlobalArgs,
+    entry: &Path,
+    out: Option<&Path>,
+    renderer: &Renderer,
+) -> Result<(), Failure> {
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| Failure::Error(format!("{}: {error}", path.display())))
+    };
+    let entry = absolute(entry)?;
+    let mut project = open_project(global, Some(&entry))?;
+    let program = match project.native_program(&entry)? {
+        Ok(program) => program,
+        Err(diagnostics) => {
+            for diagnostic in &diagnostics {
+                renderer.project_diagnostic(diagnostic);
+            }
+            return Err(Failure::Error(String::new()));
+        }
+    };
+    if global.emit == Emit::Rust {
+        let mut text = format!("// src/main.rs\n{}", program.main);
+        for island in &program.islands {
+            for (path, source) in &island.files {
+                let _ = write!(text, "\n// {}/{path}\n{source}", island.spec.id);
+            }
+        }
+        print_stdout(&text);
+        return Ok(());
+    }
+    let out = match out {
+        Some(out) => absolute(out)?,
+        None => absolute(Path::new(entry.file_stem().unwrap_or_default()))?
+            .with_extension(std::env::consts::EXE_EXTENSION),
+    };
+    project.build_native(&program, &out)?;
+    Ok(())
 }
 
 /// `trioxide explain`: plans the program from the entries (or the target's file) and prints

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use trioxide_analysis::{Analysis, AnalysisOptions};
 use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog};
 use trioxide_js::{EmitOptions, PassOptions, transform_options};
+use trioxide_native::NativeProgram;
 use trioxide_partition::{
     FileOverride, Partition, PartitionMode, PartitionOptions, Partitioner, Placement, SourceModule,
 };
@@ -265,6 +266,92 @@ impl Project {
         self.built_from_entries = true;
         self.analyse();
         Ok(self.island_sources())
+    }
+
+    /// Compiles the `node:http` server `entry` starts to a Rust program on Tokio, without
+    /// building it (experimental, [`trioxide_native`]). Unlike everywhere else a construct
+    /// it can't compile is an error in the inner result: there is no JS to fall back to.
+    pub fn native_program(
+        &mut self,
+        entry: &Path,
+    ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
+        let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        self.built_from_entries = true;
+        // Sound here: the server code checks every argument it passes to a numeric function
+        // against the parameter's type, and no other code of the program can call one.
+        let trust_types = std::mem::replace(&mut self.options.trust_types, true);
+        self.analyse();
+        self.options.trust_types = trust_types;
+        self.stale = true;
+        let errors: Vec<Diagnostic> = self
+            .graph
+            .modules()
+            .iter()
+            .flat_map(|module| &module.diagnostics)
+            .filter(|diagnostic| diagnostic.is_error())
+            .cloned()
+            .collect();
+        if !errors.is_empty() {
+            return Ok(Err(errors));
+        }
+        let imports = self.module_imports();
+        let module_ids: Vec<Vec<ModuleId>> = imports
+            .iter()
+            .map(|imports| imports.iter().filter_map(|(_, id)| *id).collect())
+            .collect();
+        let modules: Vec<SourceModule<'_>> = self
+            .graph
+            .modules()
+            .iter()
+            .zip(&module_ids)
+            .map(|(module, imports)| SourceModule {
+                id: module.id,
+                path: &module.path,
+                source: &module.source,
+                source_type: module.source_type,
+                imports,
+            })
+            .collect();
+        Ok(trioxide_native::compile(&trioxide_native::Input {
+            modules: &modules,
+            entry,
+            imports: &imports[entry.index()],
+            facts: &self.analysis.facts,
+        }))
+    }
+
+    /// Builds a [`native_program`](Self::native_program) with cargo, in
+    /// [`Options::cache_dir`](crate::Options::cache_dir), and writes the binary to `out`.
+    pub fn build_native(&self, program: &NativeProgram, out: &Path) -> Result<()> {
+        let options = trioxide_native::BuildOptions {
+            staging_dir: islands::cache_dir(&self.root, &self.options).join("native"),
+            island_runtime: self.island_runtime_dir()?,
+        };
+        trioxide_native::build(program, &options, out).map_err(|error| Error::Io {
+            path: out.to_path_buf(),
+            source: std::io::Error::other(error.to_string()),
+        })
+    }
+
+    /// Each module's import specifiers, with the graph modules they resolve to.
+    fn module_imports(&self) -> Vec<Vec<(String, Option<ModuleId>)>> {
+        self.graph
+            .modules()
+            .iter()
+            .map(|module| {
+                module
+                    .imports
+                    .iter()
+                    .map(|import| {
+                        let target = match import.target {
+                            ImportTarget::Module(id) => Some(id),
+                            _ => None,
+                        };
+                        (import.specifier.clone(), target)
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Writes the `trioxide_rt` crate islands depend on into the island cache and returns

@@ -1,0 +1,55 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+numbers.ts:15 `console.log("a side effect");`
+    modules a native server imports can only declare functions, types and numeric constants
+server.ts:2 `import { readFile } from "node:fs/promises";`
+    `readFile` from "node:fs/promises" isn't supported in native servers; `createServer` from "node:http", `setTimeout` from "node:timers/promises" and numeric functions are
+server.ts:7 `var old = 1;`
+    only `let` and `const` are supported
+server.ts:8 `["a", "b"]`
+    this expression isn't supported
+server.ts:54 `async () => {}`
+    this callback can't be async
+server.ts:18 `}`
+    this function can end without returning a value
+server.ts:21 `return String(chunk);`
+    leaving a loop over a request early closes the connection in Node, which isn't supported
+server.ts:26 `req.headers["user-agent"]`
+    this expression isn't supported
+server.ts:29 `double`
+    `double` can't be compiled: only numeric functions can be imported from other modules, and parameter `n` may be null or a string; only numbers, booleans, typed arrays, `number[]` and plain-data objects can cross the boundary (numbers.ts:11)
+server.ts:30 `double`
+    `double` can't be compiled: only numeric functions can be imported from other modules, and parameter `n` may be null or a string; only numbers, booleans, typed arrays, `number[]` and plain-data objects can cross the boundary (numbers.ts:11)
+server.ts:31 `sum`
+    `sum` can't be compiled: only numeric functions can be imported from other modules, and it, or a function compiled with it, uses arrays or objects
+server.ts:32 `shout`
+    `shout` can't be compiled: only numeric functions can be imported from other modules, and parameter `text` may be a string; only numbers, booleans, typed arrays, `number[]` and plain-data objects can cross the boundary (numbers.ts:7)
+server.ts:33 `later()`
+    this promise must be awaited
+server.ts:34 `limit += 1`
+    `limit` is a constant
+server.ts:36 `count = "two"`
+    `count` is a number, so it can't become a string
+server.ts:37 `count2`
+    `count2` is used before its declaration, or its declaration isn't supported
+server.ts:39 `try {`
+    this statement isn't supported in server code (a numeric function can have loops)
+server.ts:42 `for (let i = 0; i < 3; i++) res.write("x");`
+    this statement isn't supported in server code (a numeric function can have loops)
+server.ts:43 `q === undefined`
+    this is a string or null, so it is never undefined
+server.ts:44 `req`
+    this is always true
+server.ts:45 `q || "nobody"`
+    outside a condition, `&&` and `||` are only supported on booleans; use `??` for defaults
+server.ts:47 `"Transfer-Encoding"`
+    the server sets `transfer-encoding` itself
+server.ts:48 `1`
+    this key isn't supported
+server.ts:49 `req.url?.trim()`
+    optional chaining isn't supported
+server.ts:50 `q`
+    this could be a `console.log` format; use one template literal
+server.ts:51 `createServer(() => {})`
+    a server can only be created by a top-level `const`, or where `listen` is called on it at the top level
