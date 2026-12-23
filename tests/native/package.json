@@ -2,9 +2,9 @@
   "name": "trioxide-native-tests",
   "private": true,
   "type": "module",
-  "description": "Compiles fixtures to native binaries with trioxide native and asserts they print what Node prints; does the same with an HTTP server's traffic.",
+  "description": "Compiles fixtures to native binaries with trioxide native and asserts they print what Node prints; does the same with an HTTP server's traffic and with TLS.",
   "scripts": {
-    "test": "node --test \"*.test.js\" \"http/*.test.js\""
+    "test": "node --test \"*.test.js\" \"http/*.test.js\" \"tls/*.test.js\""
   },
   "devDependencies": {
     "@oxc-project/runtime": "0.164.0"

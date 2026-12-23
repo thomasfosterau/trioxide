@@ -57,7 +57,7 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     builtins::{
         regexp::{RegExp, regexp_create, regexp_literal},
-        typed_array::{uint8_array, with_bytes, with_bytes_mut},
+        typed_array::{from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,

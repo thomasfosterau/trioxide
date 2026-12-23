@@ -1,7 +1,7 @@
-//! `native:http`: parsing HTTP/1.1 requests, for `node:http`.
+//! `native:http`: parsing HTTP/1.1 requests, for `node:http`, and responses, for `fetch`.
 //!
 //! As strict as Node's parser where a server and a proxy in front of it could disagree on where
-//! a request ends.
+//! a message ends.
 
 use std::cell::RefCell;
 
@@ -13,11 +13,12 @@ use crate::buffer;
 #[derive(Clone, Copy)]
 enum Event {
     /// Then the method, the URL, the minor version, the raw headers, whether the connection
-    /// stays open and whether it switches to another protocol.
+    /// stays open and whether it switches to another protocol. For a response the status, its
+    /// text, the raw headers and whether the connection stays open.
     Head,
     /// Then the bytes.
     Body,
-    /// The request ended. Then the raw trailers.
+    /// The message ended. Then the raw trailers.
     End,
     /// Then the code, the message and the bytes that are left.
     Error,
@@ -31,6 +32,8 @@ enum State {
     Head,
     /// In a body with this many bytes left.
     Sized(u64),
+    /// In a body that lasts as long as the connection.
+    Unsized,
     ChunkSize,
     Chunk(u64),
     ChunkEnd,
@@ -38,7 +41,18 @@ enum State {
     Failed,
 }
 
+/// Which messages a parser reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Request,
+    Response {
+        /// Whether the request was `HEAD`, whose response has no body.
+        is_head: bool,
+    },
+}
+
 struct Parser {
+    kind: Kind,
     state: State,
     /// What isn't complete yet.
     input: Vec<u8>,
@@ -55,6 +69,7 @@ type Problem = (&'static str, &'static str);
 /// each followed by its values.
 pub fn parser(call: &Call<'_>) -> Completion {
     let parser = RefCell::new(Parser {
+        kind: Kind::Request,
         state: State::Head,
         input: Vec::new(),
         max_header_size: crate::size(call, 0, 16 << 10)?,
@@ -82,6 +97,52 @@ pub fn parser(call: &Call<'_>) -> Completion {
                 message.into(),
                 buffer::create(rest),
             ]);
+        }
+        Ok(js::create_array_from_list(events).into())
+    }))
+}
+
+/// `response_parser(maxHeaderSize)`: a function like that of [`parser`], for the responses of a
+/// connection. Its second argument is whether the request was `HEAD`.
+pub fn response_parser(call: &Call<'_>) -> Completion {
+    let parser = RefCell::new(Parser {
+        kind: Kind::Response { is_head: false },
+        state: State::Head,
+        input: Vec::new(),
+        max_header_size: crate::size(call, 0, 16 << 10)?,
+        accepts_upgrade: false,
+    });
+    Ok(js::native_closure("parse", move |call| {
+        let mut parser = parser.borrow_mut();
+        parser.kind = Kind::Response {
+            is_head: js::to_boolean(&call.argument(1)),
+        };
+        let mut events = Vec::new();
+        let is_end = js::with_bytes(&call.argument(0), |bytes| {
+            parser.input.extend_from_slice(bytes);
+        })
+        .is_none();
+        let problem = parser.run(&mut events).err().or_else(|| {
+            if !is_end {
+                return None;
+            }
+            match parser.state {
+                State::Head if parser.input.is_empty() => None,
+                State::Failed => None,
+                State::Unsized => {
+                    parser.end(&mut events, Vec::new());
+                    None
+                }
+                State::Sized(_) => Some((
+                    "UND_ERR_RES_CONTENT_LENGTH_MISMATCH",
+                    "Response body length does not match content-length header",
+                )),
+                _ => Some(("HPE_INVALID_EOF_STATE", "Invalid EOF state")),
+            }
+        });
+        if let Some((code, message)) = problem {
+            parser.state = State::Failed;
+            events.extend([kind(Event::Error), code.into(), message.into()]);
         }
         Ok(js::create_array_from_list(events).into())
     }))
@@ -116,6 +177,13 @@ impl Parser {
         };
         match self.state {
             State::Failed => Ok(None),
+            State::Unsized => {
+                if input.is_empty() {
+                    return Ok(None);
+                }
+                events.extend([kind(Event::Body), self.bytes(input)]);
+                Ok(Some(at + input.len()))
+            }
             State::Head => {
                 let skipped = input
                     .iter()
@@ -124,7 +192,10 @@ impl Parser {
                 if skipped == input.len() {
                     return Ok(None);
                 }
-                self.head(at + skipped, events)
+                match self.kind {
+                    Kind::Request => self.head(at + skipped, events),
+                    Kind::Response { is_head } => self.response_head(at + skipped, is_head, events),
+                }
             }
             State::Sized(left) | State::Chunk(left) => {
                 let part = body(left);
@@ -132,7 +203,7 @@ impl Parser {
                     return Ok(None);
                 }
                 let length = part.len();
-                events.extend([kind(Event::Body), buffer::create(part.to_vec())]);
+                events.extend([kind(Event::Body), self.bytes(part)]);
                 let left = left - length as u64;
                 self.state = match (self.state, left) {
                     (State::Sized(_), 0) => {
@@ -196,6 +267,14 @@ impl Parser {
         }
     }
 
+    /// A part of a body: a `Buffer`, or a plain `Uint8Array` for `fetch`.
+    fn bytes(&self, bytes: &[u8]) -> Value {
+        match self.kind {
+            Kind::Request => buffer::create(bytes.to_vec()),
+            Kind::Response { .. } => js::create_uint8_array(bytes.to_vec()).into(),
+        }
+    }
+
     #[expect(clippy::unused_self, reason = "it belongs to the parser")]
     fn end(&self, events: &mut Vec<Value>, trailers: Vec<Value>) {
         events.extend([
@@ -249,23 +328,104 @@ impl Parser {
             self.state = State::Failed;
             return Ok(Some(self.input.len()));
         }
-        self.state = match head.body {
+        self.start_body(head.body, events);
+        Ok(Some(next))
+    }
+
+    fn start_body(&mut self, body: Body, events: &mut Vec<Value>) {
+        self.state = match body {
             Body::Sized(0) => {
                 self.end(events, Vec::new());
                 State::Head
             }
             Body::Sized(length) => State::Sized(length),
             Body::Chunked => State::ChunkSize,
+            Body::Unsized => State::Unsized,
         };
-        Ok(Some(next))
     }
+
+    /// Reads a response's line and headers.
+    fn response_head(
+        &mut self,
+        at: usize,
+        is_head: bool,
+        events: &mut Vec<Value>,
+    ) -> Result<Option<usize>, Problem> {
+        let input = &self.input[at..];
+        let mut count = 64;
+        let (length, values, body) = loop {
+            let mut headers = vec![httparse::EMPTY_HEADER; count];
+            let mut response = httparse::Response::new(&mut headers);
+            match response.parse(input) {
+                Ok(httparse::Status::Complete(length)) => {
+                    check_lines(&input[..length])?;
+                    let (values, body) = read_response(&response, is_head)?;
+                    break (length, values, body);
+                }
+                Ok(httparse::Status::Partial) if input.len() <= self.max_header_size => {
+                    return Ok(None);
+                }
+                Ok(httparse::Status::Partial) => return Err(OVERFLOW),
+                Err(httparse::Error::TooManyHeaders) if count < 1 << 14 => count *= 4,
+                Err(httparse::Error::Version | httparse::Error::Token) => {
+                    return Err(("HPE_INVALID_CONSTANT", "Expected HTTP/"));
+                }
+                Err(httparse::Error::Status) => {
+                    return Err(("HPE_INVALID_STATUS", "Invalid status code"));
+                }
+                Err(error) => return Err(problem(error)),
+            }
+        };
+        if length > self.max_header_size {
+            return Err(OVERFLOW);
+        }
+        events.push(kind(Event::Head));
+        events.extend(values);
+        match body {
+            Some(body) => self.start_body(body, events),
+            // Another response follows.
+            None => self.state = State::Head,
+        }
+        Ok(Some(at + length))
+    }
+}
+
+/// What a response says of itself, and its body. No body if the response isn't the last one.
+fn read_response(
+    response: &httparse::Response<'_, '_>,
+    is_head: bool,
+) -> Result<([Value; 4], Option<Body>), Problem> {
+    let status = response.code.unwrap_or_default();
+    let framing = Framing::read(response.headers)?;
+    let body = if status < 200 {
+        None
+    } else if is_head || matches!(status, 204 | 304) {
+        Some(Body::Sized(0))
+    } else {
+        Some(match (framing.is_chunked, framing.length) {
+            (Some(true), _) => Body::Chunked,
+            (None, Some(length)) => Body::Sized(length),
+            _ => Body::Unsized,
+        })
+    };
+    let stays_open =
+        framing.stays_open(response.version.unwrap_or(1)) && !matches!(body, Some(Body::Unsized));
+    let values = [
+        u32::from(status).into(),
+        response.reason.unwrap_or_default().into(),
+        js::create_array_from_list(raw_headers(response.headers)).into(),
+        stays_open.into(),
+    ];
+    Ok((values, body))
 }
 
 const OVERFLOW: Problem = ("HPE_HEADER_OVERFLOW", "Header overflow");
 
+#[derive(Debug, Clone, Copy)]
 enum Body {
     Sized(u64),
     Chunked,
+    Unsized,
 }
 
 struct Head {
@@ -328,10 +488,45 @@ impl Head {
             return Err(("HPE_INVALID_URL", "Invalid characters in url"));
         }
         let minor = request.version.unwrap_or(1);
+        let framing = Framing::read(request.headers)?;
+        let body = match (framing.is_chunked, framing.length) {
+            (Some(true), _) => Body::Chunked,
+            (Some(false), _) => {
+                return Err((
+                    "HPE_INVALID_TRANSFER_ENCODING",
+                    "Request has invalid `Transfer-Encoding`",
+                ));
+            }
+            (None, length) => Body::Sized(length.unwrap_or(0)),
+        };
+        Ok(Self {
+            method: method.into(),
+            url: url.into(),
+            minor,
+            headers: raw_headers(request.headers),
+            stays_open: framing.stays_open(minor),
+            is_upgrade: method == "CONNECT" || framing.is_upgrade,
+            body,
+        })
+    }
+}
+
+/// Where a message ends and what happens to its connection then, as its headers say.
+struct Framing {
+    length: Option<u64>,
+    /// Whether the last of the transfer codings is `chunked`, if there are any.
+    is_chunked: Option<bool>,
+    closes: bool,
+    keeps: bool,
+    is_upgrade: bool,
+}
+
+impl Framing {
+    fn read(headers: &[httparse::Header<'_>]) -> Result<Self, Problem> {
         let mut length = None;
-        let mut coding = None;
+        let mut is_chunked = None;
         let (mut closes, mut keeps, mut upgrades, mut has_upgrade) = (false, false, false, false);
-        for header in &*request.headers {
+        for header in headers {
             let is = |name: &str| header.name.eq_ignore_ascii_case(name);
             if is("connection") {
                 for token in tokens(header.value) {
@@ -350,34 +545,28 @@ impl Head {
                 }
                 length = Some(content_length(header.value)?);
             } else if is("transfer-encoding") {
-                coding = tokens(header.value).last();
+                let last = tokens(header.value).last();
+                is_chunked =
+                    Some(last.is_some_and(|coding| coding.eq_ignore_ascii_case(b"chunked")));
             }
         }
-        let body = match (coding, length) {
-            (Some(_), Some(_)) => {
-                return Err((
-                    "HPE_INVALID_TRANSFER_ENCODING",
-                    "Transfer-Encoding can't be present with Content-Length",
-                ));
-            }
-            (Some(coding), None) if coding.eq_ignore_ascii_case(b"chunked") => Body::Chunked,
-            (Some(_), None) => {
-                return Err((
-                    "HPE_INVALID_TRANSFER_ENCODING",
-                    "Request has invalid `Transfer-Encoding`",
-                ));
-            }
-            (None, length) => Body::Sized(length.unwrap_or(0)),
-        };
+        if is_chunked.is_some() && length.is_some() {
+            return Err((
+                "HPE_INVALID_TRANSFER_ENCODING",
+                "Transfer-Encoding can't be present with Content-Length",
+            ));
+        }
         Ok(Self {
-            method: method.into(),
-            url: url.into(),
-            minor,
-            headers: raw_headers(request.headers),
-            stays_open: !closes && (minor == 1 || keeps),
-            is_upgrade: method == "CONNECT" || upgrades && has_upgrade,
-            body,
+            length,
+            is_chunked,
+            closes,
+            keeps,
+            is_upgrade: upgrades && has_upgrade,
         })
+    }
+
+    fn stays_open(&self, minor: u8) -> bool {
+        !self.closes && (minor == 1 || self.keeps)
     }
 }
 

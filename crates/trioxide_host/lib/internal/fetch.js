@@ -1,4 +1,4 @@
-// The classes of fetch, which are globals.
+// The classes of fetch, which are globals. fetch itself is one of `internal/fetch/fetch`.
 
 import { FormData } from 'internal/fetch/formdata';
 import { Headers } from 'internal/fetch/headers';

@@ -9,10 +9,16 @@
 //! loop has nothing to do it lets Tokio run until something happened ([`tcp`]).
 
 pub mod buffer;
+#[cfg(feature = "decode")]
+pub mod decode;
+#[cfg(feature = "digest")]
+pub mod digest;
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "tcp")]
 pub mod tcp;
+#[cfg(feature = "tls")]
+pub mod tls;
 #[cfg(feature = "url")]
 pub mod url;
 #[cfg(feature = "util")]
