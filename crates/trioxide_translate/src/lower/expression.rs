@@ -377,7 +377,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The function and `this` value of a call, as a `js::Callee`.
-    fn callee(&mut self, callee: &Expression<'a>) -> String {
+    pub(super) fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {

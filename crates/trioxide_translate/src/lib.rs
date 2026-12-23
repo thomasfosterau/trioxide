@@ -111,6 +111,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             nodes: parsed.nodes,
             name,
             imports: parsed.imports,
+            helpers: parsed.helpers,
             exports: parsed.exports,
             stars: parsed.stars,
         });

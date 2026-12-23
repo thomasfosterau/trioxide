@@ -1,0 +1,201 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod decorators;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        decorators::instantiate();
+        decorators::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- decorators.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    ACCESSOR_STORAGE, COUNTER, INSTANCES, NAMESPACE
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let logged = js::Value::Object(
+        js::function_create(
+            js::FunctionKind::Method,
+            &js::key!("logged"),
+            2,
+            [],
+            |call| {
+                let value = call.argument(0);
+                Ok(value.clone())
+            },
+        ),
+    );
+    let _ = {
+        let class_decorators = ::std::vec![
+            js::Callee { function : logged.clone(), this : js::Value::Undefined }
+        ];
+        ACCESSOR_STORAGE
+            .initialize(js::PrivateName::new("#accessor storage").to_value());
+        INSTANCES.initialize(js::PrivateName::new("#instances").to_value());
+        let (constructor, prototype) = js::class_create(
+            &js::key!("Counter"),
+            None,
+            0,
+            [],
+            js::default_constructor,
+        )?;
+        let mut decoration = js::ClassDecoration::new(&constructor, &prototype)?;
+        let mut fields = ::std::vec::Vec::new();
+        let decorators = ::std::vec![
+            js::Callee { function : logged.clone(), this : js::Value::Undefined }
+        ];
+        let initializers = decoration
+            .element(js::ElementKind::Field, false, &js::key!("count"), decorators);
+        fields
+            .push(
+                js::FieldDefinition::new(
+                        js::key!("count"),
+                        Some({
+                            let initializer = js::function_create(
+                                js::FunctionKind::Method,
+                                &js::key!(""),
+                                0,
+                                [],
+                                |call| { Ok(js::Value::Number(0.0)) },
+                            );
+                            js::make_method(&initializer, &prototype);
+                            initializer
+                        }),
+                    )
+                    .decorated(&initializers),
+            );
+        let decorators = ::std::vec![
+            js::Callee { function : logged.clone(), this : js::Value::Undefined }
+        ];
+        js::define_field_accessor(
+            &prototype,
+            &js::key!("step"),
+            &ACCESSOR_STORAGE.private_name(),
+        )?;
+        let initializers_2 = decoration
+            .element(js::ElementKind::Accessor, false, &js::key!("step"), decorators);
+        fields
+            .push(
+                js::FieldDefinition::private(
+                        &ACCESSOR_STORAGE.private_name(),
+                        Some({
+                            let initializer = js::function_create(
+                                js::FunctionKind::Method,
+                                &js::key!(""),
+                                0,
+                                [],
+                                |call| { Ok(js::Value::Number(1.0)) },
+                            );
+                            js::make_method(&initializer, &prototype);
+                            initializer
+                        }),
+                    )
+                    .decorated(&initializers_2),
+            );
+        {
+            let decorators = ::std::vec![
+                js::Callee { function : logged.clone(), this : js::Value::Undefined }
+            ];
+            let key = js::key!("increment");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    0,
+                    [],
+                    |call| {
+                        js::put_value_at(
+                            call.this,
+                            js::site!("count"),
+                            js::add(
+                                &js::get_v_at(call.this, js::site!("count"))?,
+                                &js::get_v_at(call.this, js::site!("step"))?,
+                            )?,
+                        )?;
+                        Ok(js::Value::Undefined)
+                    },
+                ),
+                false,
+            )?;
+            decoration.element(js::ElementKind::Method, false, &key, decorators);
+        }
+        let decorators = ::std::vec![
+            js::Callee { function : logged.clone(), this : js::Value::Undefined }
+        ];
+        let initializers_3 = decoration
+            .private_element(
+                js::ElementKind::Field,
+                true,
+                &INSTANCES.private_name(),
+                decorators,
+            );
+        {
+            let key = js::key!("create");
+            js::define_method(
+                &constructor,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    0,
+                    [],
+                    |call| {
+                        {
+                            let object = COUNTER.get("Counter")?;
+                            js::private_set(
+                                &object,
+                                &INSTANCES.private_name(),
+                                js::increment(
+                                    &js::private_get(&object, &INSTANCES.private_name())?,
+                                )?,
+                            )?;
+                        };
+                        return Ok(
+                            js::evaluate_new(&COUNTER.get("Counter")?, &[], "Counter")?,
+                        );
+                    },
+                ),
+                false,
+            )?;
+        }
+        decoration.apply()?;
+        js::set_decorated_elements(&constructor, fields, &mut decoration);
+        let (class, class_initializers) = decoration
+            .apply_to_class(&js::key!("Counter"), &class_decorators)?;
+        COUNTER.initialize((&class).into());
+        decoration.initialize_static_methods(&class)?;
+        js::FieldDefinition::private(
+                &INSTANCES.private_name(),
+                Some({
+                    let initializer = js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        0,
+                        [],
+                        |call| { Ok(js::Value::Number(0.0)) },
+                    );
+                    js::make_method(&initializer, &constructor);
+                    initializer
+                }),
+            )
+            .decorated(&initializers_3)
+            .define(&class)?;
+        class_initializers.run(&class)?;
+        js::Value::Object(class)
+    };
+    Ok(())
+}
