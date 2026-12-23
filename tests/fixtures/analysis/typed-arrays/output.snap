@@ -14,9 +14,8 @@ export function main() {
 	const bytes = new Uint8Array(4);
 	fill(bytes, 300);
 	console.log(
-		bytes[0],
+		bytes[0] /*@proven number int nonNaN*/,
 		4
-		/*@proven number int*/
 	);
 	const floats = new Float32Array([1.5, 2.5]);
 	console.log(
@@ -32,7 +31,7 @@ export function main() {
 	const view = bytes.subarray(1);
 	// The view shares `bytes`'s buffer: handing it to unknown code would let that code detach
 	// `bytes` too, so only its length is logged.
-	console.log(view.length);
+	console.log(view /*@proven typed-array*/.length);
 	const big = new BigInt64Array(1);
 	console.log(
 		big[0]

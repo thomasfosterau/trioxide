@@ -11,10 +11,7 @@ export function main() {
 	for (let i = 0; i < items.length; i++) {
 		const item = items[i];
 		if (item === null) {
-			console.log(
-				null
-				/*@proven null*/
-			);
+			console.log(null);
 		} else {
 			console.log(
 				item

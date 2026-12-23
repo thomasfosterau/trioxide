@@ -8,13 +8,13 @@ input_file: tests/fixtures/analysis/open-world/input.ts
 // Library mode: exported functions may be called by anyone with anything their types allow.
 export function scale(value, factor) {
 	// Parameters of an export rest on the declared types.
-	return value * factor;
+	return value /*@declared number*/ * factor;
 }
 export const shared = { count: 0 };
 export function bump() {
 	shared.count++;
 	// Importers may have changed `shared`.
-	return shared.count;
+	return shared.count /*@declared number*/;
 }
 export function main() {
 	console.log(scale(2, 3), 42, bump());

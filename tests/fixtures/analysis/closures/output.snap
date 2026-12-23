@@ -9,7 +9,7 @@ export function counter() {
 	let count = 0;
 	return () => {
 		count++;
-		return count;
+		return count /*@proven number int*/;
 	};
 }
 export function sharedWrite() {
@@ -19,13 +19,13 @@ export function sharedWrite() {
 	};
 	set();
 	// Any call could have run `set`: the value is either.
-	return value;
+	return value /*@proven union*/;
 }
 function add(x) {
-	return x + 10;
-	/*@proven number int*/}
+	return (x + 10 /*@proven number int*/);
+}
 export function readOnlyCapture() {
-	return add(5);
+	return add(5) /*@proven number int*/;
 }
 export function main() {
 	const next = counter();

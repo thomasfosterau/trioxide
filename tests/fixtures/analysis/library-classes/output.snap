@@ -9,14 +9,14 @@ input_file: tests/fixtures/analysis/library-classes/input.ts
 export class Account {
 	balance = 0;
 	deposit(amount) {
-		this.balance += amount;
-		return this.balance;
+		this.balance += amount /*@declared number*/;
+		return this.balance /*@declared number*/;
 	}
 }
 class Internal {
 	value = 1;
 	get() {
-		return this.value;
+		return this.value /*@proven number int*/;
 	}
 }
 export function main() {

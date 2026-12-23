@@ -4,7 +4,7 @@ description: tests/fixtures/analysis/array-pipelines
 input_file: tests/fixtures/analysis/array-pipelines/input.ts
 ---
 //- input.ts
-const map_callback = (v) => v * 2;
+const map_callback = (v) => v /*@proven number int*/ * 2;
 // map/filter/reduce over proven arrays: callbacks get proven elements and indices.
 export function main() {
 	const values = [
@@ -17,7 +17,7 @@ export function main() {
 	const result = [];
 	for (let i = 0, length = doubled.length; i < length; i++) {
 		const v = doubled[i];
-		if (!(i % 2 === 0)) continue;
+		if (!(i /*@proven number int nonNaN*/ % 2 === 0)) continue;
 		result.push(v);
 	}
 	const even = result;
@@ -32,9 +32,12 @@ export function main() {
 		/*@proven number*/
 	);
 	// (Passing the arrays themselves to console.log would hand them to unknown code.)
-	console.log(doubled.length, even.length);
+	console.log(doubled /*@proven array*/.length, even /*@proven array*/.length);
 	const words = "a b c".split(" ");
-	console.log(words.join("-"), words.length);
+	console.log(
+		words.join("-") /*@proven string*/,
+		words /*@proven array*/.length
+	);
 	let found2;
 	for (let i = 0, length = values.length; i < length; i++) {
 		const v = values[i];
@@ -52,6 +55,6 @@ export function main() {
 		if (!(i in values)) continue;
 		const v = values[i];
 		const all = values;
-		console.log(v + i, all.length);
+		console.log(v + i, all /*@proven array*/.length);
 	}
 }

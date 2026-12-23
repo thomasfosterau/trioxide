@@ -93,7 +93,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use oxc_ast::ast::{ArrowFunctionExpression, Function, Statement};
 use oxc_span::Span;
-use trioxide_common::log::ModuleLog;
+use trioxide_common::{NodeId, log::ModuleLog};
 
 pub use checks::Checks;
 pub use closure_hoist::ClosureHoist;
@@ -293,7 +293,13 @@ impl Position {
 /// The comments of a removed `;` (what folding an `if` with no branch taken leaves) and of an
 /// `export` dropped from a declaration always move: they are about what is still there.
 #[derive(Default)]
-struct Comments(Vec<(u32, u32, bool)>);
+struct Comments {
+    /// Statements that go: where each started, where the next that stays starts, and whether
+    /// all its leading comments move.
+    removed: Vec<(u32, u32, bool)>,
+    /// Statements replaced by a part of them: the old node and the new one.
+    replaced: Vec<(NodeId, NodeId)>,
+}
 
 impl Comments {
     /// Removes the statements `keep` says go, noting where their comments move.
@@ -310,27 +316,28 @@ impl Comments {
                 next = Some(start);
             } else if let Some(next) = next {
                 let always = matches!(statement, Statement::EmptyStatement(_));
-                self.0.push((start, next, always));
+                self.removed.push((start, next, always));
             }
         }
         let mut keep = keep.iter();
         statements.retain(|_| *keep.next().expect("a flag per statement"));
     }
 
-    /// Notes that the code at `from` now starts at `to` (all its comments move).
-    fn rename(&mut self, from: u32, to: u32) {
-        if from != to {
-            self.0.push((from, to, true));
-        }
+    /// Notes that `to` takes the place of the statement `from` (all its comments move).
+    fn replace(&mut self, from: NodeId, to: NodeId) {
+        self.replaced.push((from, to));
     }
 
     /// Re-attaches the comments of `program` as noted.
     fn apply(self, program: &mut oxc_ast::ast::Program<'_>) {
-        if self.0.is_empty() {
-            return;
+        let replaced: rustc_hash::FxHashMap<NodeId, NodeId> = self.replaced.into_iter().collect();
+        for comment in &program.comments {
+            if let Some(&to) = comment.node_id.get().and_then(|from| replaced.get(&from)) {
+                comment.node_id.set(Some(to));
+            }
         }
         let moved: rustc_hash::FxHashMap<u32, (u32, bool)> = self
-            .0
+            .removed
             .into_iter()
             .map(|(from, to, always)| (from, (to, always)))
             .collect();
@@ -343,7 +350,9 @@ impl Comments {
                 .get(comment.span.end as usize..comment.attached_to as usize)
                 .unwrap_or("");
             if comment.is_leading() && (always || between.matches('\n').count() >= 2) {
+                // The node that starts there takes it when the scoping is rebuilt.
                 comment.attached_to = to;
+                comment.node_id.set(None);
             }
         }
     }

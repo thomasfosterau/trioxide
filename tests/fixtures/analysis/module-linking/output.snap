@@ -9,23 +9,10 @@ import "./reexports.js";
 import "./geometry.js";
 import "./geometry.js";
 export function main() {
-	console.log(
-		3.14,
-		42
-		/*@proven number int*/
-	);
-	console.log(
-		12.56
-		/*@proven number*/
-	);
-	console.log(
-		12
-		/*@proven number int*/
-	);
-	console.log(
-		0
-		/*@proven number int*/
-	);
+	console.log(3.14, 42);
+	console.log(12.56);
+	console.log(12);
+	console.log(0);
 }
 
 //- reexports.ts

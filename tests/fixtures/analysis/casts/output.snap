@@ -10,20 +10,11 @@ export function main() {
 		n
 		/*@proven string*/
 	);
-	console.log(
-		"3"
-		/*@proven string*/
-	);
+	console.log("3");
 	const maybe = Math.random() > 2 ? "x" : undefined;
 	// `!` does not remove undefined at run time.
-	console.log(
-		maybe
-		/*@proven union*/
-	);
-	console.log(
-		1
-		/*@proven number int*/
-	);
+	console.log(maybe);
+	console.log(1);
 	console.log(10);
 	console.log(typeof lookup);
 }

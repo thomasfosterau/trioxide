@@ -401,7 +401,8 @@ impl Visitor<'_> {
         }
         let declaration = export.declaration.take_in(&ctx.ast);
         // Its JSDoc and directives' comments now belong to the declaration.
-        self.comments.rename(span.start, declaration.span().start);
+        self.comments
+            .replace(export.node_id.get(), declaration.node_id());
         *statement = Statement::from(declaration);
         self.decisions.applied_with(span, super::UNEXPORTED);
     }

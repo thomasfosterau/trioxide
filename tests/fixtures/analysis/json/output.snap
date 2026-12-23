@@ -7,7 +7,10 @@ input_file: tests/fixtures/analysis/json/input.ts
 export function main() {
 	const settings = JSON.parse("{\"width\": \"wide\"}");
 	// TypeScript believes the annotation; the value is a string.
-	console.log(settings.width, typeof settings.width);
+	console.log(
+		settings.width /*@declared number*/,
+		typeof settings.width
+	);
 	const text = JSON.stringify({ a: 1 });
 	console.log(
 		text

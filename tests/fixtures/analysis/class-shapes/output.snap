@@ -13,7 +13,7 @@ class Point {
 		this.y = y;
 	}
 	norm() {
-		return Math.sqrt(this.x * this.x + this.y * this.y);
+		return Math.sqrt(this.x /*@proven number*/ * this.x + this.y * this.y);
 	}
 }
 class Grows {
@@ -47,16 +47,12 @@ class WithParams {
 		this.label = label;
 	}
 	describe() {
-		return `${this.id}:${this.label}`;
+		return `${this.id /*@proven number int*/}:${this.label /*@proven string*/}`;
 	}
 }
 export function main() {
 	const p = new Point(3, 4);
-	console.log(
-		5,
-		3
-		/*@proven number int*/
-	);
+	console.log(5, 3);
 	const g = new Grows();
 	g.extend();
 	const s = new Shrinks();

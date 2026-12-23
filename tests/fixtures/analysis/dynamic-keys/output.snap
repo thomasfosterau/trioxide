@@ -8,10 +8,7 @@ input_file: tests/fixtures/analysis/dynamic-keys/input.ts
 /** Uses a value without printing it (it depends on `Math.random()`). */
 function sink(..._values) {}
 export function main() {
-	console.log(
-		1
-		/*@proven number int*/
-	);
+	console.log(1);
 	const bag = { a: 1 };
 	const dynamic = Math.random() > .5 ? "a" : "b";
 	bag[dynamic] = 5;

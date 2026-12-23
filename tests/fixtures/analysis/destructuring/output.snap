@@ -6,7 +6,7 @@ input_file: tests/fixtures/analysis/destructuring/input.ts
 //- input.ts
 // Destructuring reads properties and iterates; defaults replace undefined.
 function options({ size = 1, name }) {
-	return name + size;
+	return name /*@proven string*/ + (size /*@proven number int*/);
 }
 export function main() {
 	const [first, second = 10, ...rest] = [
@@ -15,7 +15,11 @@ export function main() {
 		3,
 		4
 	];
-	console.log(first, second, rest.length);
+	console.log(
+		first /*@proven union*/,
+		second /*@proven number int*/,
+		rest /*@proven array*/.length
+	);
 	const { x, y: why, ...others } = {
 		x: 1,
 		y: "two",
@@ -23,7 +27,7 @@ export function main() {
 	};
 	console.log(
 		1,
-		why,
+		why /*@proven string*/,
 		others
 		/*@proven object*/
 	);
@@ -35,7 +39,7 @@ export function main() {
 	let b = 2;
 	[a, b] = [2, 1];
 	console.log(
-		a,
+		a /*@proven union*/,
 		b
 		/*@proven union*/
 	);

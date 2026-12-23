@@ -7,15 +7,15 @@ input_file: tests/fixtures/analysis/closed-world/input.ts
 // App mode: every caller of a module-private function is visible, so its parameters are
 // what the calls pass. (The entry's own exports are open: the host may call them.)
 function scale(value, factor) {
-	return value * factor;
+	return value /*@proven number int*/ * factor /*@proven number int*/;
 }
 const shared = { count: 0 };
 function bump() {
 	shared.count++;
-	return shared.count;
+	return shared.count /*@proven number*/;
 }
 function escaping(value) {
-	return value + 1;
+	return value /*@declared number*/ + 1;
 }
 export function main() {
 	console.log(scale(2, 3), scale(4, 5), bump());

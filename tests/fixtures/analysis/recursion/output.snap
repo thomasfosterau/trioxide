@@ -26,8 +26,8 @@ export function main() {
 		}
 	};
 	console.log(
-		fib(10),
-		isEven(4),
+		fib(10) /*@proven number*/,
+		isEven(4) /*@proven boolean*/,
 		sum(list)
 		/*@proven number*/
 	);

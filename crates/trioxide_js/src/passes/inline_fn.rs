@@ -842,7 +842,7 @@ impl<'a> Traverse<'a, ()> for Visitor<'a, '_> {
                     copies: &copies,
                     renames: &renames,
                     this: receiver.as_ref(),
-                    ast: AstBuilder::new(self.allocator),
+                    ast: AstBuilder::from_counter(self.allocator, ctx.ast.counter()),
                     mode: None,
                 }
                 .visit_expression(&mut init);
@@ -887,7 +887,7 @@ impl<'a> Traverse<'a, ()> for Visitor<'a, '_> {
             copies: &copies,
             renames: &renames,
             this: receiver.as_ref(),
-            ast: AstBuilder::new(self.allocator),
+            ast: AstBuilder::from_counter(self.allocator, ctx.ast.counter()),
             mode: None,
         };
         ForgetIds.visit_expression(&result);
@@ -1300,16 +1300,12 @@ impl<'a> Visitor<'a, '_> {
                 callee_code: false,
             };
             let value = match how {
-                How::CopyArgument(at) => Value::Copy(unnamed(
-                    taken[at].take().expect("present"),
-                    &AstBuilder::new(self.allocator),
-                )),
+                How::CopyArgument(at) => {
+                    Value::Copy(unnamed(taken[at].take().expect("present"), &ctx.ast))
+                }
                 How::CopyUndefined => Value::Copy(undefined(call.span, scope, ctx)),
                 How::LocalArgument(at) => local(
-                    unnamed(
-                        taken[at].take().expect("present"),
-                        &AstBuilder::new(self.allocator),
-                    ),
+                    unnamed(taken[at].take().expect("present"), &ctx.ast),
                     &mut self.namer,
                 ),
                 How::LocalUndefined => local(undefined(call.span, scope, ctx), &mut self.namer),
@@ -1568,7 +1564,7 @@ impl<'a> Visitor<'a, '_> {
                     copies: &copies,
                     renames: &renames,
                     this: receiver.as_ref(),
-                    ast: AstBuilder::new(self.allocator),
+                    ast: AstBuilder::from_counter(self.allocator, ctx.ast.counter()),
                     mode: None,
                 }
                 .visit_expression(&mut init);
@@ -1646,7 +1642,7 @@ impl<'a> Visitor<'a, '_> {
             copies: &copies,
             renames: &renames,
             this: receiver.as_ref(),
-            ast: AstBuilder::new(self.allocator),
+            ast: AstBuilder::from_counter(self.allocator, ctx.ast.counter()),
             mode: Some(Returns {
                 mode,
                 target: result.clone(),
@@ -2524,7 +2520,7 @@ fn drop_constant_parameters<'a>(
             .is_none_or(|id| scoping.symbol_is_mutated(id.symbol_id()))
     };
     let mut rewrite = Rewrite {
-        ast: AstBuilder::new(ctx.allocator),
+        ast: AstBuilder::from_program(ctx.allocator, program),
         drop: &drop,
         sites: &site_drops,
         mutated: &mutated,

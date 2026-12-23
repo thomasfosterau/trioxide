@@ -6,7 +6,7 @@ use std::{
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Statement, TSModuleReference};
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_resolver::{
     ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
 };
@@ -400,8 +400,16 @@ impl ModuleGraph {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Vec<Import> {
         let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, source, source_type).parse();
-        let record = &parsed.module_record;
+        let parsed = Parser::new(&allocator, source, source_type)
+            .with_options(ParseOptions {
+                build_module_record: true,
+                ..ParseOptions::default()
+            })
+            .parse();
+        let record = parsed
+            .module_record
+            .as_ref()
+            .expect("the parser was asked for the module record");
 
         let mut requests: Vec<(Span, String, ImportKind)> = record
             .requested_modules

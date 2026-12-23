@@ -26,7 +26,7 @@ pub struct CommonJs {
 
 /// Rewrites the `CommonJS` syntax of a module.
 pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) -> CommonJs {
-    let ast = AstBuilder::new(allocator);
+    let ast = AstBuilder::from_program(allocator, program);
     let mut found = CommonJs::default();
     let mut exported = None;
     let mut body = ArenaVec::with_capacity_in(program.body.len(), &allocator);

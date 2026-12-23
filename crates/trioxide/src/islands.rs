@@ -164,7 +164,7 @@ pub(crate) fn rewrite_calls<'a>(
     use oxc_span::SPAN;
     use rustc_hash::{FxHashMap, FxHashSet};
 
-    let builder = AstBuilder::new(allocator);
+    let builder = AstBuilder::from_program(allocator, program);
     let calls = call_references(program);
     let only_called = |symbol: oxc_syntax::symbol::SymbolId| {
         let references = scoping.get_resolved_reference_ids(symbol);
