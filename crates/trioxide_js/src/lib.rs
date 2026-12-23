@@ -11,10 +11,12 @@
 //! S4 and S5 add passes here; the facade only depends on [`PassManager`] and [`emit`].
 
 mod emit;
+mod namespaces;
 mod pass;
 pub mod passes;
 
 pub use emit::{EmitOptions, EmitOutput, emit, emit_with, transform_options};
+pub use namespaces::lower_namespace_variables;
 pub use pass::{
     FactSource, Keep, Pass, PassContext, PassGroup, PassManager, PassOptions, rebuild_scoping,
 };

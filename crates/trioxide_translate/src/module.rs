@@ -19,7 +19,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
-use crate::{CODE, SourceModule, analysis::Analysis, names::Names};
+use crate::{CODE, SourceModule, analysis::Analysis, commonjs, names::Names};
 
 /// What a name of a module refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +76,8 @@ pub struct Module<'a> {
     pub exports: Vec<(String, ExportEntry)>,
     /// `export * from`.
     pub stars: Vec<String>,
+    /// Whether its default export is the value of an `export =`.
+    pub has_export_assignment: bool,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
 }
@@ -94,6 +96,9 @@ impl Module<'_> {
 pub enum ImportName {
     Named(String),
     Namespace,
+    /// What `require` gives: the value of the module's `export =`, or its namespace object.
+    /// [`Graph::resolve_required`] turns it into one of the others.
+    Required,
 }
 
 /// A module after parsing and stripping, before analysis.
@@ -113,6 +118,10 @@ pub struct Parsed<'a> {
     pub dynamic: Vec<String>,
     /// Where each specifier is first requested.
     pub spans: FxHashMap<String, Span>,
+    /// The imports that were `import x = require(…)`.
+    pub required: Vec<Span>,
+    /// Whether its default export is the value of an `export =`.
+    pub has_export_assignment: bool,
 }
 
 /// Parses a module and removes its TypeScript.
@@ -143,7 +152,19 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    let scoping = trioxide_js::rebuild_scoping(program);
+    let commonjs = commonjs::lower(allocator, program);
+    let mut scoping = trioxide_js::rebuild_scoping(program);
+    let (is_changed, errors) = trioxide_js::lower_namespace_variables(allocator, program, &scoping);
+    if report(
+        &mut errors
+            .iter()
+            .map(|error| Diagnostic::from_oxc(error, path.clone())),
+    ) {
+        return None;
+    }
+    if is_changed {
+        scoping = trioxide_js::rebuild_scoping(program);
+    }
     let transformed =
         Transformer::new(allocator, module.path, options).build_with_scoping(scoping, program);
     if report(
@@ -180,6 +201,8 @@ pub fn parse<'a>(
         specifiers: Vec::new(),
         dynamic: Vec::new(),
         spans: FxHashMap::default(),
+        required: commonjs.required,
+        has_export_assignment: commonjs.has_export_assignment,
     };
     parsed.collect(diagnostics);
     Some(parsed)
@@ -254,7 +277,12 @@ impl Parsed<'_> {
                             (ImportName::Named(export_name(&it.imported)), &it.local)
                         }
                         ImportDeclarationSpecifier::ImportDefaultSpecifier(it) => {
-                            (ImportName::Named("default".into()), &it.local)
+                            let name = if self.required.contains(&it.local.span) {
+                                ImportName::Required
+                            } else {
+                                ImportName::Named("default".into())
+                            };
+                            (name, &it.local)
                         }
                         ImportDeclarationSpecifier::ImportNamespaceSpecifier(it) => {
                             (ImportName::Namespace, &it.local)
@@ -340,7 +368,9 @@ impl Parsed<'_> {
             Some((specifier, ImportName::Named(import))) => {
                 ExportEntry::Indirect(specifier.clone(), import.clone())
             }
-            Some((specifier, ImportName::Namespace)) => ExportEntry::Namespace(specifier.clone()),
+            Some((specifier, ImportName::Namespace | ImportName::Required)) => {
+                ExportEntry::Namespace(specifier.clone())
+            }
         };
         self.exports.push((name, entry));
     }
@@ -367,6 +397,28 @@ impl<'a> Graph<'a> {
             .iter()
             .find(|module| module.id == id)
             .expect("only linked modules are looked up")
+    }
+
+    /// Decides what each `import x = require(…)` stands for.
+    pub fn resolve_required(&mut self) {
+        let assigned: FxHashSet<ModuleId> = self
+            .0
+            .iter()
+            .filter(|module| module.has_export_assignment)
+            .map(|module| module.id)
+            .collect();
+        for module in &mut self.0 {
+            for (specifier, name) in module.imports.values_mut() {
+                if *name == ImportName::Required {
+                    let target = module.requests.get(specifier);
+                    *name = if target.is_some_and(|target| assigned.contains(target)) {
+                        ImportName::Named("default".into())
+                    } else {
+                        ImportName::Namespace
+                    };
+                }
+            }
+        }
     }
 
     /// Where a module is, relative to the directory all of the program's modules share.

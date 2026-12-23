@@ -1,0 +1,9 @@
+shape runs
+helpers run
+9 1 true
+{ side: 2 }
+8 [ 'default', 'double' ] "x"
+true
+10 10 11 12 next
+-1 -1
+undefined

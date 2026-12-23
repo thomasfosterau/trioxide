@@ -28,7 +28,6 @@ const run = promisify(execFile);
 /** Fixtures that `trioxide native` can't compile yet, and why. */
 const UNSUPPORTED = {
   'tests/fixtures/jsx': 'its JSX runtime is an npm package',
-  'tests/fixtures/namespaces': 'oxc rejects namespaces that export `let`',
   'tests/fixtures/passes/review/callee': 'eval',
 };
 
