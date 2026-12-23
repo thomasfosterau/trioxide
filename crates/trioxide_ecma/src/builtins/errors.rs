@@ -1,0 +1,142 @@
+//! `Error` and its subclasses (ECMA-262 §20.5).
+
+use crate::{
+    Attributes, Call, Completion, Object, Value,
+    builtins::Slots,
+    create_array_from_list, error,
+    function::{Code, get_prototype_from_constructor},
+    get_v, iterable_to_list, key,
+    realm::{Intrinsics, intrinsics},
+    to_string,
+};
+
+/// Creates an error for a constructor call: `message` and `options` are arguments.
+fn create(call: &Call<'_>, default: &Object, message: usize, options: usize) -> Completion<Object> {
+    let new_target = call.new_target.unwrap_or(call.function);
+    let prototype = get_prototype_from_constructor(new_target, default)?;
+    let error = Object::with_slots(Some(prototype), Slots::Error);
+    let message = match call.argument(message) {
+        Value::Undefined => None,
+        message => Some(to_string(&message)?),
+    };
+    let text = message
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    error::install_stack(&error, &error::header_of(&error, &text));
+    if let Some(message) = message {
+        error.define(key!("message"), message.into(), Attributes::HIDDEN);
+    }
+    if let Value::Object(options) = call.argument(options)
+        && options.has_property(&key!("cause"))?
+    {
+        let cause = get_v(&options.into(), &key!("cause"))?;
+        error.define(key!("cause"), cause, Attributes::HIDDEN);
+    }
+    Ok(error)
+}
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    let set_prototype = |prototype: &Object, name: &str| {
+        prototype.define(key!("name"), name.into(), Attributes::HIDDEN);
+        prototype.define(key!("message"), "".into(), Attributes::HIDDEN);
+    };
+    let prototype = &realm.error_prototype;
+    let base = realm.constructor("Error", 1, prototype, |call| {
+        Ok(create(call, &intrinsics().error_prototype, 0, 1)?.into())
+    });
+    set_prototype(prototype, "Error");
+    base.define(key!("stackTraceLimit"), 10_u32.into(), Attributes::ALL);
+    base.methods(&[
+        ("captureStackTrace", 2, |call| {
+            if let Value::Object(object) = call.argument(0) {
+                let message = to_string(&get_v(&(&object).into(), &key!("message"))?)?;
+                error::install_stack(&object, &error::header_of(&object, &message.to_string()));
+            }
+            Ok(Value::Undefined)
+        }),
+        ("isError", 1, |call| {
+            Ok(
+                matches!(call.argument(0), Value::Object(object) if matches!(object.slots(), Slots::Error))
+                    .into(),
+            )
+        }),
+    ]);
+    prototype.methods(&[("toString", 0, |call| {
+        let Value::Object(_) = call.this else {
+            return Err(super::incompatible_receiver(
+                "Error.prototype.toString",
+                call.this,
+            ));
+        };
+        let part = |key, default: &str| -> Completion<String> {
+            Ok(match get_v(call.this, &key)? {
+                Value::Undefined => default.into(),
+                value => to_string(&value)?.to_string(),
+            })
+        };
+        let name = part(key!("name"), "Error")?;
+        let message = part(key!("message"), "")?;
+        Ok(match (name.is_empty(), message.is_empty()) {
+            (true, _) => message,
+            (_, true) => name,
+            _ => format!("{name}: {message}"),
+        }
+        .into())
+    })]);
+
+    let native: [(&str, &Object, Code); 6] = [
+        ("EvalError", &realm.eval_error_prototype, |call| {
+            Ok(create(call, &intrinsics().eval_error_prototype, 0, 1)?.into())
+        }),
+        ("RangeError", &realm.range_error_prototype, |call| {
+            Ok(create(call, &intrinsics().range_error_prototype, 0, 1)?.into())
+        }),
+        ("ReferenceError", &realm.reference_error_prototype, |call| {
+            Ok(create(call, &intrinsics().reference_error_prototype, 0, 1)?.into())
+        }),
+        ("SyntaxError", &realm.syntax_error_prototype, |call| {
+            Ok(create(call, &intrinsics().syntax_error_prototype, 0, 1)?.into())
+        }),
+        ("TypeError", &realm.type_error_prototype, |call| {
+            Ok(create(call, &intrinsics().type_error_prototype, 0, 1)?.into())
+        }),
+        ("URIError", &realm.uri_error_prototype, |call| {
+            Ok(create(call, &intrinsics().uri_error_prototype, 0, 1)?.into())
+        }),
+    ];
+    let mut constructors = Vec::new();
+    for (name, prototype, code) in native {
+        constructors.push(realm.constructor(name, 1, prototype, code));
+        set_prototype(prototype, name);
+    }
+    constructors.push(realm.constructor(
+        "AggregateError",
+        2,
+        &realm.aggregate_error_prototype,
+        |call| {
+            let error = create(call, &intrinsics().aggregate_error_prototype, 1, 2)?;
+            let errors = create_array_from_list(iterable_to_list(&call.argument(0), "")?);
+            error.define(key!("errors"), errors.into(), Attributes::HIDDEN);
+            Ok(error.into())
+        },
+    ));
+    set_prototype(&realm.aggregate_error_prototype, "AggregateError");
+    constructors.push(realm.constructor(
+        "SuppressedError",
+        3,
+        &realm.suppressed_error_prototype,
+        |call| {
+            let error = create(call, &intrinsics().suppressed_error_prototype, 2, 3)?;
+            error.define(key!("error"), call.argument(0), Attributes::HIDDEN);
+            error.define(key!("suppressed"), call.argument(1), Attributes::HIDDEN);
+            Ok(error.into())
+        },
+    ));
+    set_prototype(&realm.suppressed_error_prototype, "SuppressedError");
+    for constructor in constructors {
+        constructor
+            .set_prototype_of(Some(base.clone()))
+            .expect("constructors are ordinary objects");
+    }
+}

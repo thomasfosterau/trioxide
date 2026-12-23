@@ -1,6 +1,17 @@
 //! The built-in objects (ECMA-262 §19-28), one module per section.
 
+pub(crate) mod array;
+mod bigint;
+mod boolean;
+mod errors;
+mod function;
+mod global;
 pub(crate) mod iterator;
+mod math;
+mod number;
+mod object;
+mod reflect;
+pub(crate) mod string;
 mod symbol;
 
 pub(crate) use self::symbol::symbol_for;
@@ -40,8 +51,19 @@ pub(crate) enum Slots {
 
 /// Sets up every built-in object of a realm.
 pub(crate) fn set_up(realm: &Intrinsics) {
+    object::set_up(realm);
+    function::set_up(realm);
+    errors::set_up(realm);
     symbol::set_up(realm);
+    boolean::set_up(realm);
+    number::set_up(realm);
+    bigint::set_up(realm);
+    math::set_up(realm);
+    string::set_up(realm);
     iterator::set_up(realm);
+    array::set_up(realm);
+    reflect::set_up(realm);
+    global::set_up(realm);
 }
 
 /// `OrdinaryCreateFromConstructor`, for a constructor that needs `new`.
