@@ -32,6 +32,8 @@ const MODULES: &[Source] = sources![
     "internal/errors",
     "internal/fetch",
     "internal/fetch/body",
+    "internal/fetch/client",
+    "internal/fetch/fetch",
     "internal/fetch/formdata",
     "internal/fetch/headers",
     "internal/fetch/mime",
@@ -85,6 +87,7 @@ const GLOBALS: &[(&str, &str)] = &[
     ("WritableStream", "node:stream/web"),
     ("WritableStreamDefaultController", "node:stream/web"),
     ("WritableStreamDefaultWriter", "node:stream/web"),
+    ("fetch", "global:internal/fetch/fetch"),
 ];
 
 /// Which of Node's modules are in the program.
