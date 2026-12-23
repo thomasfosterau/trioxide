@@ -21,11 +21,11 @@ use js::ModuleBinding as _;
 js::module_environment! {
     COUNTER, EARLY, SUM, NAMESPACE
 }
-fn sum(call: &js::Call<'_>) -> js::Completion {
-    let values = call.argument(0);
+fn sum_direct(values: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
     let mut result = js::Value::Number(0.0);
     {
-        let mut iterator = js::iterate(&values, "values")?;
+        let mut iterator = js::iterate(values, "values")?;
         while let Some(value) = iterator.step_value()? {
             result = js::add(&result, &value)?;
         }
@@ -41,7 +41,8 @@ fn sum(call: &js::Call<'_>) -> js::Completion {
     }
     return Ok(result.clone());
 }
-fn counter(call: &js::Call<'_>) -> js::Completion {
+fn counter_direct() -> js::Completion {
+    let _depth = js::Depth::enter()?;
     let count = js::Binding::new(js::Value::Number(0.0));
     const STEP: f64 = 2.0;
     return Ok(
@@ -66,7 +67,8 @@ fn counter(call: &js::Call<'_>) -> js::Completion {
         ),
     );
 }
-fn early(call: &js::Call<'_>) -> js::Completion {
+fn early_direct() -> js::Completion {
+    let _depth = js::Depth::enter()?;
     let later = js::Binding::uninitialized();
     let read = js::Value::Object(
         js::function_create(
@@ -87,7 +89,13 @@ fn early(call: &js::Call<'_>) -> js::Completion {
 /// Creates the module's functions.
 pub fn instantiate() {
     SUM.initialize(
-        js::function_create(js::FunctionKind::Normal, &js::key!("sum"), 1, [], sum)
+        js::function_create(
+                js::FunctionKind::Normal,
+                &js::key!("sum"),
+                1,
+                [],
+                |call| js::Depth::replace(|| self::sum_direct(&call.argument(0))),
+            )
             .into(),
     );
     COUNTER
@@ -97,7 +105,7 @@ pub fn instantiate() {
                     &js::key!("counter"),
                     0,
                     [],
-                    counter,
+                    |call| js::Depth::replace(|| self::counter_direct()),
                 )
                 .into(),
         );
@@ -108,7 +116,7 @@ pub fn instantiate() {
                     &js::key!("early"),
                     0,
                     [],
-                    early,
+                    |call| js::Depth::replace(|| self::early_direct()),
                 )
                 .into(),
         );
@@ -118,26 +126,18 @@ pub fn evaluate() -> js::Completion<()> {
     let mut total = js::Value::Number(0.0);
     total = js::add(
         &js::add(
-            &js::call_function(
-                &SUM.value(),
-                &[
-                    js::Value::Object(
-                        js::create_array_from_list([
-                            js::Value::Number(1.0),
-                            js::Value::Number(2.0),
-                            js::Value::Number(3.0),
-                        ]),
-                    ),
-                ],
-                "sum",
+            &self::sum_direct(
+                &js::Value::Object(
+                    js::create_array_from_list([
+                        js::Value::Number(1.0),
+                        js::Value::Number(2.0),
+                        js::Value::Number(3.0),
+                    ]),
+                ),
             )?,
-            &js::call_function(
-                &js::call_function(&COUNTER.value(), &[], "counter")?,
-                &[],
-                "counter(...)",
-            )?,
+            &js::call_function(&self::counter_direct()?, &[], "counter(...)")?,
         )?,
-        &js::call_function(&EARLY.value(), &[], "early")?,
+        &self::early_direct()?,
     )?;
     js::evaluate_call(
         &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,

@@ -84,7 +84,13 @@ fn translated_programs() {
         passes,
         ..Options::default()
     };
-    for name in ["variables", "completions", "classes", "coroutines"] {
+    for name in [
+        "variables",
+        "completions",
+        "classes",
+        "coroutines",
+        "direct",
+    ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));
     }

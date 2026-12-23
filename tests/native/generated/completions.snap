@@ -21,11 +21,10 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
-fn search(call: &js::Call<'_>) -> js::Completion {
-    let rows = call.argument(0);
-    let wanted = call.argument(1);
+fn search_direct(rows: &js::Value, wanted: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
     {
-        let mut iterator = js::iterate(&rows, "rows")?;
+        let mut iterator = js::iterate(rows, "rows")?;
         'l1: while let Some(row) = iterator.step_value()? {
             {
                 let mut iterator_2 = js::iterate(&row, "row")?;
@@ -35,7 +34,7 @@ fn search(call: &js::Call<'_>) -> js::Completion {
                             if js::is_strictly_equal(&cell, &js::string!("")) {
                                 return Err(js::Abrupt::Continue(1));
                             }
-                            if js::is_strictly_equal(&cell, &wanted) {
+                            if js::is_strictly_equal(&cell, wanted) {
                                 return Err(js::Abrupt::Return(row.clone()));
                             }
                             if js::is_strictly_equal(&cell, &js::string!("stop")) {
@@ -122,38 +121,31 @@ fn search(call: &js::Call<'_>) -> js::Completion {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let mut search = js::Value::Object(
-        js::function_create(js::FunctionKind::Normal, &js::key!("search"), 2, [], search),
-    );
     {
         let discriminant = 'chain2: {
             js::get_v(
                 &{
-                    let base = js::call_function(
-                        &search,
-                        &[
-                            js::Value::Object(
-                                js::create_array_from_list([
-                                    js::Value::Object(
-                                        js::create_array_from_list([js::string!("a")]),
-                                    ),
-                                    js::Value::Object(
-                                        js::create_array_from_list([
-                                            js::string!(""),
-                                            js::string!("x"),
-                                        ]),
-                                    ),
-                                    js::Value::Object(
-                                        js::create_array_from_list([
-                                            js::string!("b"),
-                                            js::string!("c"),
-                                        ]),
-                                    ),
-                                ]),
-                            ),
-                            js::string!("b"),
-                        ],
-                        "search",
+                    let base = self::search_direct(
+                        &js::Value::Object(
+                            js::create_array_from_list([
+                                js::Value::Object(
+                                    js::create_array_from_list([js::string!("a")]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!(""),
+                                        js::string!("x"),
+                                    ]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!("b"),
+                                        js::string!("c"),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        &js::string!("b"),
                     )?;
                     if base.is_nullish() {
                         break 'chain2 js::Value::Undefined;

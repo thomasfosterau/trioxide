@@ -156,16 +156,27 @@ const MAX_DEPTH: u32 = 9000;
 
 thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
 
-struct Depth;
+/// A call that is running, for `Maximum call stack size exceeded`.
+#[derive(Debug)]
+pub struct Depth(());
 
 impl Depth {
-    fn enter() -> Completion<Self> {
+    /// Starts a call, which ends when this is dropped.
+    pub fn enter() -> Completion<Self> {
         let depth = DEPTH.get();
         if depth >= MAX_DEPTH {
             return Err(error::range_error("Maximum call stack size exceeded"));
         }
         DEPTH.set(depth + 1);
-        Ok(Self)
+        Ok(Self(()))
+    }
+
+    /// Runs a call that enters by itself as the one that is running, so it isn't counted twice.
+    pub fn replace<T>(call: impl FnOnce() -> T) -> T {
+        DEPTH.set(DEPTH.get() - 1);
+        let result = call();
+        DEPTH.set(DEPTH.get() + 1);
+        result
     }
 }
 

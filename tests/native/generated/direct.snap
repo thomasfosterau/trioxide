@@ -1,0 +1,80 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod direct;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        direct::instantiate();
+        direct::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- direct.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(if b == 0.0 { a } else { self::gcd_direct(b, a % b)? });
+}
+fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::is_less_than(
+            &js::get_v(text, &js::key!("length"))?,
+            &js::Value::Number(self::gcd_direct(12.0, 18.0)?),
+        )?,
+    );
+}
+fn half_direct(n: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(js::number_operand(n)? / 2.0);
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let mut half = js::Value::Object(
+        js::function_create(
+            js::FunctionKind::Normal,
+            &js::key!("half"),
+            1,
+            [],
+            |call| Ok(
+                js::Value::Number(
+                    js::Depth::replace(|| self::half_direct(&call.argument(0)))?,
+                ),
+            ),
+        ),
+    );
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &[
+            js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
+            js::Value::Number(self::half_direct(&js::Value::Number(3.0))?),
+            js::evaluate_call(
+                &js::Callee::member(
+                    js::Value::Object(
+                        js::create_array_from_list([
+                            js::Value::Number(1.0),
+                            js::Value::Number(2.0),
+                        ]),
+                    ),
+                    &js::key!("map"),
+                )?,
+                &[half.clone()],
+                "(intermediate value).map",
+            )?,
+        ],
+        "console.log",
+    )?;
+    Ok(())
+}

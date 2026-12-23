@@ -462,6 +462,9 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return self.unsupported(it.span, "eval can't be compiled ahead of time");
         }
+        if let Some(call) = self.direct_call(it) {
+            return call;
+        }
         let source = quote(&self.describe(&it.callee));
         let has_this = matches!(
             it.callee,
@@ -499,6 +502,33 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::value(format!(
             "js::evaluate_call(&{callee}, &{arguments}, {source})?"
         ))
+    }
+
+    /// A call of a Rust function.
+    fn direct_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let (symbol, function) = analysis.direct_call(it)?;
+        let name = self.direct_names.get(&symbol)?.clone();
+        let expressions: Vec<&Expression<'a>> = it
+            .arguments
+            .iter()
+            .filter_map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let mut arguments: Vec<String> = self
+            .operands(&expressions)
+            .iter()
+            .enumerate()
+            .map(|(index, argument)| self.passed(function, index, argument))
+            .collect();
+        for index in arguments.len()..function.count() {
+            arguments.push(self.passed(function, index, &Ex::undefined()));
+        }
+        let code = format!("self::{name}({})?", arguments.join(", "));
+        Some(match function.returns {
+            Type::Number => Ex::number(code).simple(),
+            Type::Boolean => Ex::boolean(code).simple(),
+            _ => Ex::value(code),
+        })
     }
 
     fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {

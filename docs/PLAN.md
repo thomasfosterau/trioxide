@@ -930,6 +930,10 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   object stays in one function, and scalar replacement turns its properties into variables, which
   are then Rust locals. Setting a pass in `passes` applies here too. Errors come from the program
   as it was written. Objects that do escape are always on the heap.
+- A top-level function that needs nothing from a call but its arguments is a Rust function, which
+  calls of it by name call directly. What it takes and returns are `f64`s and `bool`s where every
+  call and `return` agrees, and otherwise `js::Value`s, borrowed where the function doesn't assign
+  the parameter. It has a function object only if something uses it as a value.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

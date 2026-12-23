@@ -76,7 +76,7 @@ pub use self::{
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
-        Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
+        Call, Code, Depth, FunctionKind, OwnedCall, derived_constructor_result, function_create,
         make_method,
     },
     host::run,
