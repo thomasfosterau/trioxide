@@ -122,6 +122,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             name,
             is_library: parsed.is_library,
             imports: parsed.imports,
+            helpers: parsed.helpers,
             exports: parsed.exports,
             stars: parsed.stars,
         });

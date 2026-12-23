@@ -42,6 +42,16 @@ pub enum Resolved {
     Namespace(ModuleId),
 }
 
+/// The runtime's function for a helper that the TypeScript transform imports.
+fn helper(specifier: &str) -> Option<&'static str> {
+    match specifier.strip_prefix("@oxc-project/runtime/helpers/")? {
+        "decorate" => Some("legacy_decorate"),
+        "decorateMetadata" => Some("legacy_decorate_metadata"),
+        "decorateParam" => Some("legacy_decorate_param"),
+        _ => None,
+    }
+}
+
 /// One module: its syntax without TypeScript, and what is known about it.
 #[derive(Debug)]
 pub struct Module<'a> {
@@ -63,6 +73,8 @@ pub struct Module<'a> {
     /// The specifiers of `import()`s.
     pub dynamic: Vec<String>,
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
+    /// Imports that are functions of the runtime.
+    pub helpers: FxHashMap<SymbolId, &'static str>,
     pub exports: Vec<(String, ExportEntry)>,
     /// `export * from`.
     pub stars: Vec<String>,
@@ -95,6 +107,8 @@ pub struct Parsed<'a> {
     pub scoping: Scoping,
     pub nodes: AstNodes<'a>,
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
+    /// Imports that are functions of the runtime.
+    pub helpers: FxHashMap<SymbolId, &'static str>,
     pub exports: Vec<(String, ExportEntry)>,
     pub stars: Vec<String>,
     /// Every specifier, in source order.
@@ -165,6 +179,7 @@ pub fn parse<'a>(
         scoping,
         nodes,
         imports: FxHashMap::default(),
+        helpers: FxHashMap::default(),
         exports: Vec::new(),
         stars: Vec::new(),
         specifiers: Vec::new(),
@@ -227,6 +242,15 @@ impl Parsed<'_> {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match declaration {
+            ModuleDeclaration::ImportDeclaration(it)
+                if let Some(helper) = it.source.value.as_str().and_then(helper) =>
+            {
+                for import in it.specifiers.iter().flatten() {
+                    if let Some(symbol) = import.local().symbol_id.get() {
+                        self.helpers.insert(symbol, helper);
+                    }
+                }
+            }
             ModuleDeclaration::ImportDeclaration(it) => {
                 let specifier = self.request(&it.source);
                 for import in it.specifiers.iter().flatten() {

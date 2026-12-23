@@ -470,6 +470,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     fn read_import(&mut self, symbol: SymbolId) -> Ex {
         let module = self.module;
+        if let Some(helper) = module.helpers.get(&symbol) {
+            return Ex::value(format!("js::{helper}()"));
+        }
         let Some((specifier, import)) = module.imports.get(&symbol) else {
             return self.unsupported(Span::default(), "this name can't be compiled to Rust");
         };
