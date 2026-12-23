@@ -195,7 +195,7 @@ macro_rules! string {
     }};
 }
 
-/// The BigInt of a literal, given its decimal digits.
+/// The `BigInt` of a literal, given its decimal digits.
 #[macro_export]
 macro_rules! bigint {
     ($digits:literal) => {{
@@ -355,17 +355,5 @@ impl PropertyMap {
             PropertyKey::Symbol(_) => (2, 0),
         });
         keys
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Property> {
-        self.entries.iter_mut().map(|(_, property)| property)
-    }
-
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Property> {
-        self.entries.iter().map(|(_, property)| property)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
     }
 }

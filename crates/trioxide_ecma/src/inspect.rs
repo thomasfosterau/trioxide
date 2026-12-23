@@ -359,21 +359,20 @@ impl Inspector {
         {
             return Some("Object <Complex prototype>".into());
         }
-        Some(match self.constructor(&first, level + 1) {
-            Some(name) => format!("Object <{name}>"),
-            None => {
-                let mut options = self.options;
-                options.depth = Some(0);
-                let shown = Inspector {
-                    options,
-                    seen: Vec::new(),
-                    circular: Vec::new(),
-                    indentation: 0,
-                    current_depth: 0,
-                }
-                .raw(&first, 1);
-                format!("Object <{shown}>")
+        Some(if let Some(name) = self.constructor(&first, level + 1) {
+            format!("Object <{name}>")
+        } else {
+            let mut options = self.options;
+            options.depth = Some(0);
+            let shown = Inspector {
+                options,
+                seen: Vec::new(),
+                circular: Vec::new(),
+                indentation: 0,
+                current_depth: 0,
             }
+            .raw(&first, 1);
+            format!("Object <{shown}>")
         })
     }
 
@@ -391,7 +390,7 @@ impl Inspector {
     fn raw(&mut self, object: &Object, level: usize) -> String {
         let constructor = self.constructor(object, level);
         let constructor = constructor.as_deref();
-        let tag = self.tag(object);
+        let tag = Self::tag(object);
         let is_deep = self
             .options
             .depth
@@ -572,7 +571,7 @@ impl Inspector {
         self.single_string(output, &parts, level, Some(object))
     }
 
-    fn tag(&self, object: &Object) -> String {
+    fn tag(object: &Object) -> String {
         let key = PropertyKey::from(Symbol::to_string_tag());
         let own = object.get_own_property(&key);
         if matches!(own, Ok(Some(own)) if own.attributes.enumerable) {
@@ -846,16 +845,13 @@ impl Inspector {
         let mut output = Vec::new();
         let mut index = 0;
         while index < length && output.len() < self.options.max_array_length {
-            match object.get_own_property(&PropertyKey::from_index(index)) {
-                Ok(Some(property)) => {
-                    output.push(self.property_value(&property, level));
-                    index += 1;
-                }
-                _ => {
-                    let next = next_element(object, index, length);
-                    output.push(empty_items(next - index));
-                    index = next;
-                }
+            if let Ok(Some(property)) = object.get_own_property(&PropertyKey::from_index(index)) {
+                output.push(self.property_value(&property, level));
+                index += 1;
+            } else {
+                let next = next_element(object, index, length);
+                output.push(empty_items(next - index));
+                index = next;
             }
         }
         if index < length {
@@ -1064,7 +1060,7 @@ pub(crate) fn format(arguments: &[Value]) -> Completion<String> {
             };
             let formatted = match directive {
                 's' => format_string(argument)?,
-                'd' => format_as_number(argument, |value| crate::to_number(value))?,
+                'd' => format_as_number(argument, crate::to_number)?,
                 'i' => format_as_number(argument, |value| parse_number("parseInt", value))?,
                 'f' => format_as_number(argument, |value| parse_number("parseFloat", value))?,
                 'j' => {

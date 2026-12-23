@@ -308,7 +308,7 @@ impl<'a> Lowerer<'_, 'a> {
             let name = format!("js::key!({})", quote(&format!("#{}", id.name)));
             return (format!("&{}", self.private_name(id.node_id.get())), name);
         }
-        if let Some(key) = self.static_key(key) {
+        if let Some(key) = Self::static_key(key) {
             return (key.clone(), key);
         }
         let mut code = self.key(key);

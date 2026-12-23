@@ -1,0 +1,148 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod variables;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        variables::instantiate();
+        variables::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- variables.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    COUNTER, EARLY, SUM, NAMESPACE
+}
+fn sum(call: &js::Call<'_>) -> js::Completion {
+    let values = call.argument(0);
+    let mut result = js::Value::Number(0.0);
+    {
+        let mut iterator = js::iterate(&values, "values")?;
+        while let Some(value) = iterator.step_value()? {
+            result = js::add(&result, &value)?;
+        }
+    }
+    {
+        let mut index = 0.0;
+        while index < 3.0 {
+            {
+                result = js::Value::Number(js::number_operand(&result)? - index);
+            }
+            index += 1.0;
+        }
+    }
+    return Ok(result.clone());
+}
+fn counter(call: &js::Call<'_>) -> js::Completion {
+    let count = js::Binding::new(js::Value::Number(0.0));
+    const STEP: f64 = 2.0;
+    return Ok(
+        js::Value::Object(
+            js::function_create(
+                js::FunctionKind::Method,
+                &js::key!(""),
+                0,
+                [&count],
+                |call| {
+                    let [count] = call.captures();
+                    Ok({
+                        let assigned = js::add(
+                            &count.value(),
+                            &js::Value::Number(STEP),
+                        )?;
+                        count.initialize(assigned.clone());
+                        assigned
+                    })
+                },
+            ),
+        ),
+    );
+}
+fn early(call: &js::Call<'_>) -> js::Completion {
+    let later = js::Binding::uninitialized();
+    let read = js::Value::Object(
+        js::function_create(
+            js::FunctionKind::Method,
+            &js::key!("read"),
+            0,
+            [&later],
+            |call| {
+                let [later] = call.captures();
+                Ok(later.get("later")?)
+            },
+        ),
+    );
+    let before = read.clone();
+    later.initialize(js::Value::Number(1.0));
+    return Ok(js::call_function(&before, &[], "before")?);
+}
+/// Creates the module's functions.
+pub fn instantiate() {
+    SUM.initialize(
+        js::function_create(js::FunctionKind::Normal, &js::key!("sum"), 1, [], sum)
+            .into(),
+    );
+    COUNTER
+        .initialize(
+            js::function_create(
+                    js::FunctionKind::Normal,
+                    &js::key!("counter"),
+                    0,
+                    [],
+                    counter,
+                )
+                .into(),
+        );
+    EARLY
+        .initialize(
+            js::function_create(
+                    js::FunctionKind::Normal,
+                    &js::key!("early"),
+                    0,
+                    [],
+                    early,
+                )
+                .into(),
+        );
+}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let mut total = js::Value::Number(0.0);
+    total = js::add(
+        &js::add(
+            &js::call_function(
+                &SUM.value(),
+                &[
+                    js::Value::Object(
+                        js::create_array_from_list([
+                            js::Value::Number(1.0),
+                            js::Value::Number(2.0),
+                            js::Value::Number(3.0),
+                        ]),
+                    ),
+                ],
+                "sum",
+            )?,
+            &js::call_function(
+                &js::call_function(&COUNTER.value(), &[], "counter")?,
+                &[],
+                "counter(...)",
+            )?,
+        )?,
+        &js::call_function(&EARLY.value(), &[], "early")?,
+    )?;
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &[total.clone()],
+        "console.log",
+    )?;
+    Ok(())
+}

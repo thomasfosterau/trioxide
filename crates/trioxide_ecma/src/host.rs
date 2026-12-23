@@ -307,6 +307,7 @@ fn timer_object(name: &str, id: u64) -> Object {
     object
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
 fn reference(call: &Call<'_>, referenced: bool) -> Completion {
     let id = timer_id(call.this);
     LOOP.with(|own| {
@@ -408,6 +409,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     realm.define_global("performance", performance.into());
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
 fn clear_timer(call: &Call<'_>) -> Completion {
     clear(&call.argument(0));
     Ok(Value::Undefined)

@@ -17,7 +17,6 @@ macro_rules! intrinsics {
         functions { $($function:ident,)* }
     ) => {
         /// The intrinsic objects the runtime itself refers to.
-        #[expect(missing_debug_implementations, reason = "the objects refer to each other")]
         pub(crate) struct Intrinsics {
             pub(crate) object_prototype: Object,
             pub(crate) function_prototype: Object,
@@ -127,7 +126,6 @@ intrinsics! {
         array,
         promise,
         regexp,
-        typed_array,
     }
 }
 

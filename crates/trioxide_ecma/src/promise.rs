@@ -36,7 +36,7 @@ impl Default for State {
     }
 }
 
-/// A PromiseCapability Record.
+/// A `PromiseCapability` Record.
 #[derive(Debug, Clone)]
 pub(crate) struct Capability {
     pub(crate) promise: Value,
@@ -44,7 +44,7 @@ pub(crate) struct Capability {
     pub(crate) reject: Value,
 }
 
-/// The fulfil and reject PromiseReaction Records made by one `then`.
+/// The fulfil and reject `PromiseReaction` Records made by one `then`.
 #[derive(Clone)]
 pub(crate) struct Reaction {
     capability: Option<Capability>,
@@ -124,9 +124,9 @@ pub(crate) fn is_pending(promise: &Object) -> bool {
     matches!(&*slots(promise).state.borrow(), State::Pending(_))
 }
 
-fn settle(promise: &Object, outcome: Completion) {
+fn settle(promise: &Object, outcome: &Completion) {
     let slots = slots(promise);
-    let state = match &outcome {
+    let state = match outcome {
         Ok(value) => State::Fulfilled(value.clone()),
         Err(Throw(reason)) => State::Rejected(reason.clone()),
     };
@@ -143,12 +143,12 @@ fn settle(promise: &Object, outcome: Completion) {
 
 /// `FulfillPromise`.
 pub(crate) fn fulfill_promise(promise: &Object, value: Value) {
-    settle(promise, Ok(value));
+    settle(promise, &Ok(value));
 }
 
 /// `RejectPromise`.
 pub(crate) fn reject_promise(promise: &Object, reason: Value) {
-    settle(promise, Err(Throw(reason)));
+    settle(promise, &Err(Throw(reason)));
 }
 
 /// What a promise's resolve function does the first time.

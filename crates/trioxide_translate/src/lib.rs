@@ -162,7 +162,8 @@ fn evaluation_order(
                          in the program can be imported"
                     ))
                     .with_code(CODE)
-                    .with_file(module.module.path),
+                    .with_file(module.module.path)
+                    .with_label(module.spans[specifier], None),
                 ),
             }
         }

@@ -199,8 +199,7 @@ impl Function {
         let name = match &name {
             PropertyKey::Symbol(symbol) => symbol
                 .description()
-                .map(|text| JsString::from(format!("[{text}]")))
-                .unwrap_or_else(JsString::empty),
+                .map_or_else(JsString::empty, |text| JsString::from(format!("[{text}]"))),
             name => name.to_js_string(),
         };
         let define = |key, value, attributes| {

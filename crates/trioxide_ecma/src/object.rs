@@ -30,7 +30,7 @@ pub(crate) struct Data {
     prototype: RefCell<Option<Object>>,
     /// `[[Extensible]]`.
     extensible: Cell<bool>,
-    properties: RefCell<crate::key::PropertyMap>,
+    properties: RefCell<key::PropertyMap>,
     rare: RefCell<Option<Box<Rare>>>,
     slots: Slots,
 }
@@ -428,7 +428,8 @@ impl Object {
             if matches!(object.slots(), Slots::Proxy(_)) {
                 break;
             }
-            ancestor = object.0.prototype.borrow().clone();
+            let next = object.0.prototype.borrow().clone();
+            ancestor = next;
         }
         *self.0.prototype.borrow_mut() = prototype;
         Ok(true)
@@ -717,10 +718,10 @@ impl Object {
                         return Ok(true);
                     }
                 }
-                (Slots::Array(array), PropertyKey::Index(index)) => {
-                    if array.replace(*index, &value) {
-                        return Ok(true);
-                    }
+                (Slots::Array(array), PropertyKey::Index(index))
+                    if array.replace(*index, &value) =>
+                {
+                    return Ok(true);
                 }
                 _ => {}
             }

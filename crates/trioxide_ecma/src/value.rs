@@ -22,7 +22,7 @@ pub enum Value {
     String(JsString),
     /// The Symbol type.
     Symbol(Symbol),
-    /// The BigInt type.
+    /// The `BigInt` type.
     BigInt(Rc<BigInt>),
     /// The Object type.
     Object(Object),

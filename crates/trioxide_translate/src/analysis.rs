@@ -5,7 +5,7 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
-use std::cell::Cell;
+use std::{cell::Cell, collections::hash_map::Entry};
 
 use oxc_ast::{
     AstKind,
@@ -596,14 +596,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         let mut names: FxHashMap<String, usize> = FxHashMap::default();
         let mut declared = Vec::new();
         let mut declare = |this: &mut Self, name: String| {
-            if !names.contains_key(&name) {
+            if let Entry::Vacant(entry) = names.entry(name) {
                 let id = this.private_names.len();
                 this.private_names.push(PrivateNameInfo {
-                    name: name.clone(),
+                    name: entry.key().clone(),
                     frame: this.current,
                     is_static: is_top_level,
                 });
-                names.insert(name, id);
+                entry.insert(id);
                 declared.push(id);
             }
         };
@@ -905,17 +905,12 @@ fn resolve(
         let function = &frames[outermost(&frames, reference.frame, variable.frame).0];
         let runs = if reference.ordinal == u32::MAX {
             u32::MAX
+        } else if let Some(&first) = function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+            variable.is_early = true;
+            first
         } else {
-            match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
-                Some(&first) => {
-                    variable.is_early = true;
-                    first
-                }
-                None => {
-                    variable.is_early |= function.created < variable.declared;
-                    function.created
-                }
-            }
+            variable.is_early |= function.created < variable.declared;
+            function.created
         };
         if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
             variable.is_checked = true;

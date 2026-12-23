@@ -501,13 +501,12 @@ impl Serializer {
             }
         }
         match &value {
-            Value::Null => self.text.push_str("null"),
             Value::Boolean(value) => self.text.push_str(if *value { "true" } else { "false" }),
             Value::String(value) => quote(value, &mut self.text),
             Value::Number(value) if value.is_finite() => {
                 self.text.push(&crate::number_to_string(*value));
             }
-            Value::Number(_) => self.text.push_str("null"),
+            Value::Null | Value::Number(_) => self.text.push_str("null"),
             Value::BigInt(_) => {
                 return Err(error::type_error("Do not know how to serialize a BigInt"));
             }
@@ -651,6 +650,13 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
         return;
     }
     let units = text.to_units();
+    let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xdc00..0xe000).contains(unit));
+    let is_high = |unit: Option<&u16>| unit.is_some_and(|unit| (0xd800..0xdc00).contains(unit));
+    // Whether it is half of a surrogate pair.
+    let in_pair = |index: usize| {
+        (is_high(units.get(index)) && is_low(units.get(index + 1)))
+            || (index > 0 && is_low(units.get(index)) && is_high(units.get(index - 1)))
+    };
     for (index, &unit) in units.iter().enumerate() {
         match unit {
             8 => output.push_str("\\b"),
@@ -660,18 +666,9 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
             13 => output.push_str("\\r"),
             0x22 => output.push_str("\\\""),
             0x5c => output.push_str("\\\\"),
-            0..0x20 => output.push_str(&format!("\\u{unit:04x}")),
-            0xd800..0xdc00
-                if units
-                    .get(index + 1)
-                    .is_some_and(|u| (0xdc00..0xe000).contains(u)) =>
-            {
-                output.push_unit(unit);
+            0..0x20 | 0xd800..0xe000 if !in_pair(index) => {
+                output.push_str(&format!("\\u{unit:04x}"));
             }
-            0xdc00..0xe000 if index > 0 && (0xd800..0xdc00).contains(&units[index - 1]) => {
-                output.push_unit(unit);
-            }
-            0xd800..0xe000 => output.push_str(&format!("\\u{unit:04x}")),
             unit => output.push_unit(unit),
         }
     }

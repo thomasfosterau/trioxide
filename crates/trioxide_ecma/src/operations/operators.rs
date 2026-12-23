@@ -193,7 +193,7 @@ pub fn typeof_operator(value: &Value) -> Value {
     }
 }
 
-/// `ToNumeric` of an operand whose other operand is a Number: a BigInt can't be mixed with it.
+/// `ToNumeric` of an operand whose other operand is a Number: a `BigInt` can't be mixed with it.
 #[inline]
 pub fn number_operand(value: &Value) -> Completion<f64> {
     match value {

@@ -1,5 +1,6 @@
-//! Snapshots of what `trioxide native` generates for `examples/http-server` and of its errors
-//! for `tests/native/unsupported`. The example's own test runs the binary against Node.
+//! Snapshots of what `trioxide native` generates for `examples/http-server` and for the programs
+//! in `tests/native/generated`, and of its errors for `tests/native/unsupported*`. The example's
+//! own test and `tests/native/native.test.js` run binaries against Node.
 
 use std::{
     fmt::Write as _,
@@ -45,10 +46,34 @@ fn the_example() {
 }
 
 #[test]
-fn unsupported_code() {
-    let dir = repo().join("tests/native/unsupported");
+fn translated_programs() {
+    let dir = repo().join("tests/native/generated");
+    for name in ["variables", "completions", "classes", "coroutines"] {
+        let program = compile(&dir.join(format!("{name}.ts"))).unwrap();
+        let mut text = format!("//- main.rs\n{}", program.main);
+        for (path, source) in &program.modules {
+            write!(text, "\n//- {path}\n{source}").unwrap();
+        }
+        snapshot(&dir, name, &text);
+    }
+}
+
+#[test]
+fn unsupported_server_code() {
+    diagnostics(&repo().join("tests/native/unsupported"), "server.ts");
+}
+
+#[test]
+fn unsupported_programs() {
+    diagnostics(
+        &repo().join("tests/native/unsupported-language"),
+        "input.ts",
+    );
+}
+
+fn diagnostics(dir: &Path, entry: &str) {
     let mut text = String::new();
-    for diagnostic in compile(&dir.join("server.ts")).unwrap_err() {
+    for diagnostic in compile(&dir.join(entry)).unwrap_err() {
         let file = diagnostic.file.as_deref().unwrap();
         let source = std::fs::read_to_string(file).unwrap();
         let span = diagnostic.labels[0].span;
@@ -67,5 +92,5 @@ fn unsupported_code() {
         )
         .unwrap();
     }
-    snapshot(&dir, "diagnostics", &text);
+    snapshot(dir, "diagnostics", &text);
 }

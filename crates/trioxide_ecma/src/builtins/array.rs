@@ -180,7 +180,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 Value::Undefined => ",".into(),
                 separator => to_string(&separator)?,
             };
-            Ok(join(&object, length, &separator, |value| to_string(value))?.into())
+            Ok(join(&object, length, &separator, to_string)?.into())
         }),
         ("keys", 0, |call| {
             Ok(array_iterator(to_object(call.this)?, Items::Keys))
@@ -781,6 +781,7 @@ fn find_any(call: &Call<'_>, from: Search) -> Completion<Option<(usize, Value)>>
     Ok(None)
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "it ends built-in functions")]
 fn index_or_minus_one(found: Option<(usize, Value)>) -> Completion {
     Ok(found.map_or(Value::from(-1), |(index, _)| index.into()))
 }
@@ -900,7 +901,7 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
         }
     } else {
         values = merge_sort(values, &mut |a, b| {
-            let order = self::call(comparator, &Value::Undefined, &[a.clone(), b.clone()])?;
+            let order = call(comparator, &Value::Undefined, &[a.clone(), b.clone()])?;
             Ok(to_number(&order)? > 0.0)
         })?;
     }

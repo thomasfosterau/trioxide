@@ -123,7 +123,7 @@ fn build(
     .into()
 }
 
-fn this_iterator<'v>(this: &'v Value, brand: Brand) -> Completion<&'v BuiltinIterator> {
+fn this_iterator(this: &Value, brand: Brand) -> Completion<&BuiltinIterator> {
     match this.as_object().map(Object::slots) {
         Some(Slots::Iterator(iterator)) if iterator.brand == brand => Ok(iterator),
         _ => Err(super::incompatible_receiver("next", this)),
@@ -391,14 +391,13 @@ fn set_up_iterator(realm: &Intrinsics) {
         ("reduce", 1, |call| {
             let (mut iterator, reducer) = this_and_callback(call)?;
             let mut index = 0_usize;
-            let mut accumulator = match call.arguments.get(1) {
-                Some(initial) => initial.clone(),
-                None => {
-                    index = 1;
-                    iterator.step_value()?.ok_or_else(|| {
-                        error::type_error("Reduce of a done iterator with no initial value")
-                    })?
-                }
+            let mut accumulator = if let Some(initial) = call.arguments.get(1) {
+                initial.clone()
+            } else {
+                index = 1;
+                iterator.step_value()?.ok_or_else(|| {
+                    error::type_error("Reduce of a done iterator with no initial value")
+                })?
             };
             while let Some(value) = iterator.step_value()? {
                 accumulator = self::call(

@@ -178,7 +178,7 @@ pub(crate) fn digits_to_number(digits: &str, radix: u32) -> f64 {
     BigInt::from_str_radix(digits, radix).map_or(f64::NAN, |value| bigint_to_number(&value))
 }
 
-/// The Number nearest to a BigInt, ties to even.
+/// The Number nearest to a `BigInt`, ties to even.
 pub fn bigint_to_number(value: &BigInt) -> f64 {
     // `to_f64` truncates; the shortest exact way to round is through decimal digits.
     let bits = value.bits();
@@ -285,7 +285,7 @@ pub fn number_to_string(value: f64) -> JsString {
         clippy::float_cmp,
         reason = "checks whether it is a small integer"
     )]
-    if value as i32 as f64 == value {
+    if f64::from(value as i32) == value {
         return (value as i32).to_string().into();
     }
     ryu_js::Buffer::new().format(value).into()
@@ -412,7 +412,7 @@ pub(crate) fn number_to_bigint(value: f64) -> Completion<BigInt> {
     Ok(if value < 0.0 { -magnitude } else { magnitude })
 }
 
-/// A BigInt modulo 2^64, as `ToBigInt64` and `ToBigUint64` need.
+/// A `BigInt` modulo 2^64, as `ToBigInt64` and `ToBigUint64` need.
 pub(crate) fn bigint_low_bits(value: &BigInt) -> u64 {
     let (sign, digits) = value.to_u64_digits();
     let low = digits.first().copied().unwrap_or(0);

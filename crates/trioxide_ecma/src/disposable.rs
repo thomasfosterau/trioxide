@@ -1,4 +1,4 @@
-//! Explicit resource management (ECMA-262 §9.5, DisposeCapability Records), for `using`
+//! Explicit resource management (ECMA-262 §9.5, `DisposeCapability` Records), for `using`
 //! declarations and `DisposableStack`.
 
 use std::cell::RefCell;
@@ -8,7 +8,7 @@ use crate::{
     error, get_method, realm::intrinsics,
 };
 
-/// A DisposableResource Record.
+/// A `DisposableResource` Record.
 #[derive(Debug)]
 struct Resource {
     value: Value,
@@ -19,7 +19,7 @@ struct Resource {
     is_argument: bool,
 }
 
-/// A DisposeCapability Record: the resources of a scope.
+/// A `DisposeCapability` Record: the resources of a scope.
 #[derive(Debug, Default)]
 pub struct Disposables(RefCell<Vec<Resource>>);
 

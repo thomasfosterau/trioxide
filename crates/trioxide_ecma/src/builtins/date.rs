@@ -14,7 +14,7 @@ use crate::{
     builtins::create_from_constructor,
     error, function, key,
     realm::{Intrinsics, intrinsics},
-    to_integer_or_infinity, to_number, to_primitive, to_string,
+    to_number, to_primitive, to_string,
 };
 
 const MS_PER_DAY: f64 = 86_400_000.0;
@@ -728,7 +728,7 @@ fn parse_iso(text: &str) -> Option<f64> {
             parts[6] = (parts[6] + 1e-9).floor();
         }
     }
-    let is_midnight = parts[3] == 24.0 && parts[4] == 0.0 && parts[5] == 0.0 && parts[6] == 0.0;
+    let is_midnight = parts[3..] == [24.0, 0.0, 0.0, 0.0];
     if (parts[3] > 23.0 && !is_midnight) || parts[4] > 59.0 || parts[5] > 59.0 {
         return None;
     }
@@ -845,14 +845,11 @@ fn word(found: &mut Legacy, word: &str) -> Option<()> {
         "am" => found.is_afternoon = Some(false),
         "pm" => found.is_afternoon = Some(true),
         "z" | "gmt" | "utc" | "ut" => found.offset = Some(0.0),
-        "est" => found.offset = Some(-300.0),
         "edt" => found.offset = Some(-240.0),
-        "cst" => found.offset = Some(-360.0),
-        "cdt" => found.offset = Some(-300.0),
-        "mst" => found.offset = Some(-420.0),
-        "mdt" => found.offset = Some(-360.0),
+        "est" | "cdt" => found.offset = Some(-300.0),
+        "cst" | "mdt" => found.offset = Some(-360.0),
+        "mst" | "pdt" => found.offset = Some(-420.0),
         "pst" => found.offset = Some(-480.0),
-        "pdt" => found.offset = Some(-420.0),
         "t" if !found.date.is_empty() => {}
         _ => {
             if let Some(month) = MONTHS.iter().position(|name| is_prefix_of(name)) {
@@ -902,14 +899,6 @@ fn legacy_time(found: &Legacy) -> Option<f64> {
         Some(offset) => time - offset * 60_000.0,
         None => utc(time),
     })
-}
-
-/// The time value of a `Date`.
-pub(crate) fn time_value(object: &Object) -> Option<f64> {
-    match object.slots() {
-        Slots::Date(time) => Some(time.get()),
-        _ => None,
-    }
 }
 
 /// A new `Date`.

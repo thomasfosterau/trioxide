@@ -12,6 +12,11 @@
 //!
 //! A program has one realm and one agent per thread.
 
+#![expect(
+    clippy::format_push_string,
+    reason = "texts built this way are short, and `write!` would need its result handled"
+)]
+
 mod array;
 mod builtins;
 mod class;
@@ -74,8 +79,8 @@ pub use self::{
     inspect::inspect,
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     module::{
-        ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call, import_meta,
-        import_module,
+        KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,
+        import_meta, import_module,
     },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,

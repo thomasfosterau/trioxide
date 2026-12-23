@@ -128,7 +128,9 @@ impl TextDecoder {
             }
             Encoding::Utf16Le | Encoding::Utf16Be => {
                 let units: Vec<u16> = input
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| {
                         if self.encoding == Encoding::Utf16Le {
                             u16::from_le_bytes([pair[0], pair[1]])
@@ -242,7 +244,7 @@ fn atob(call: &Call<'_>) -> Completion {
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r'))
         .collect();
-    if text.len() % 4 == 0 {
+    if text.len().is_multiple_of(4) {
         for _ in 0..2 {
             if text.last() == Some(&b'=') {
                 text.pop();

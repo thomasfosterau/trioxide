@@ -1,4 +1,4 @@
-// The differential suite of `trioxide native` (docs/PLAN.md §12): every fixture that exports
+// The differential suite of `trioxide native` (docs/PLAN.md §8): every fixture that exports
 // `main()` is compiled through Rust and must print exactly what Node prints for the same
 // source with its types stripped.
 //

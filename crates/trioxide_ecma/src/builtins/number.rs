@@ -262,6 +262,7 @@ fn to_radix(x: f64, radix: u32) -> String {
     let mut delta = (0.5 * (magnitude.next_up() - magnitude)).max(f64::from_bits(1));
     let mut decimals = Vec::new();
     if fraction >= delta {
+        #[expect(clippy::float_cmp, reason = "exactly half is a tie")]
         loop {
             fraction *= base;
             delta *= base;

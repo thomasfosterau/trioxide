@@ -751,7 +751,7 @@ fn set_up_weak(realm: &Intrinsics) {
             if let Some(value) = map.get(&key) {
                 return Ok(value);
             }
-            let value = self::call(&compute, &Value::Undefined, &[key.clone()])?;
+            let value = self::call(&compute, &Value::Undefined, std::slice::from_ref(&key))?;
             map.set(&key, value.clone());
             Ok(value)
         }),

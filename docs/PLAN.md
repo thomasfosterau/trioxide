@@ -91,8 +91,10 @@ crates/
   trioxide_types/             # the only crate that touches tsrs: program setup, span map, type conversion
   trioxide_analysis/          # linker, call graph, effects, soundness, ranges, escape, builtins
   trioxide_js/                # JS optimisation passes + pass manager
-  trioxide_native/            # `trioxide native`: node:http servers to Rust on Tokio (experimental)
-  trioxide_node/              # runtime crate those binaries depend on (node:http, JS strings)
+  trioxide_native/            # `trioxide native`: programs to binaries through Rust (experimental)
+  trioxide_translate/         # TypeScript modules to Rust, one to one, for `trioxide native`
+  trioxide_ecma/              # runtime crate that Rust calls: ECMA-262's abstract operations and built-ins
+  trioxide_node/              # runtime crate node:http binaries depend on (node:http, JS strings)
   trioxide_svelte/            # `trioxide svelte`: SvelteKit apps to WASM through Rust (experimental)
   trioxide_ui/                # runtime crate those apps depend on (signals, blocks, routing, DOM)
   trioxide_partition/         # eligibility, islands, cost model, directives
@@ -105,6 +107,7 @@ packages/
   trioxide/                   # npm: binding loader, JS API, `trioxide/vite` plugin, CLI shim
 tests/
   fixtures/                   # <case>/input.ts (+ trioxide.json) → snapshots
+  native/                     # programs `trioxide native` compiles, run against Node
   differential/               # runs original vs optimised-JS vs WASM in Node and compares output
   conformance/                # vendored TS libraries built by trioxide, run against their own tests
 examples/
@@ -906,8 +909,35 @@ binary and the napi binding's `runCli` call. Without `--config`, the config file
 `--watch` polls modification times of every module in the graph plus the config and tsconfig.
 `check-toolchain` uses `trioxide_wasm::toolchain`, the same probe the island builder uses.
 
-**Native servers (experimental):** `trioxide native <entry> [-o <binary>]` compiles a small
-`node:http` server to a binary on Tokio; `--emit=rust` prints the Rust. It is a separate path
+**Native programs (experimental):** `trioxide native <entry> [-o <binary>]` compiles a program to
+a binary through Rust; `--emit=rust` prints the Rust. A program that imports `node:http` takes
+the older server path below. Every other program is translated whole (`trioxide_translate`), one
+to one, to calls of `trioxide_ecma`, which implements ECMA-262:
+
+- Each operation is the abstract operation the specification names, in snake case: `a + b` is
+  `js::add(&a, &b)?`, `for (const x of xs)` is `js::iterate` and `step_value`. Objects have the
+  specification's internal methods and exotic objects override them.
+- A Completion Record is a `Result`. `Completion` holds a value or a throw, so `?` means what it
+  means in the specification. Code inside `try`/`finally` that `break`s, `continue`s or
+  `return`s is a closure returning `StatementCompletion`, whose error is any abrupt completion.
+- There is no tracing collector. Values are reference counted, and static analysis keeps
+  variables off the heap (`trioxide_translate::analysis`): a variable no closure shares is a Rust
+  local, one that is always a number or a boolean is an unboxed `f64` or `bool`, and only a
+  variable that closures share is a counted `Binding`. The check for use before initialisation
+  is emitted only where it can fail. Objects that refer to each other in a cycle aren't freed
+  yet, and objects are always on the heap: both are the next steps here.
+- Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
+  event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio.
+- Types only say what isn't there at run time (they are stripped first), so a wrong annotation
+  can't make a program misbehave.
+- What can't be translated is a compile error, since the binary has no JS engine to fall back
+  to. Not supported yet: decorators, `eval` and `new Function`, `with`, `export =`, Node's
+  modules and npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
+- Known differences from Node: functions of `Math` can differ in the last bit; `toString` of a
+  function doesn't return its source; stack traces have no locations.
+
+**Native servers (experimental):** A program that imports `node:http` is compiled to a binary on
+Tokio. It is a separate path
 from everything above, a demo of how far the Rust backend reaches, not a target of the
 partitioner. Numeric functions go through `trioxide_rust` as islands do, and their crates are
 linked natively, called through their scalar ABI shims. `trioxide_native` lowers the rest of the
@@ -981,6 +1011,11 @@ Parallel sessions rely on this to stay safe.
   (expressions, loops, typed arrays), fed through the differential runner, to fuzz the Rust
   backend's semantics (`tests/differential/random.test.js`: 500 programs with a fixed seed in
   CI, `RANDOM_SEED`/`RANDOM_PROGRAMS` for longer runs).
+- **Native programs** (`tests/native/`): every fixture of `tests/native/fixtures`, which cover the
+  language and its library piece by piece, and every `main()` of `tests/fixtures`,
+  `tests/islands` and `tests/wasm` compiled into one binary by `trioxide native`, must print what
+  Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
+  of the programs in `tests/native/generated` is snapshotted.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the
   differential suite) and `"use wasm"` variants of every hand-written island
   (`tests/islands/<case>/wasm/`), with the generated crate snapshotted in `generated.snap`;

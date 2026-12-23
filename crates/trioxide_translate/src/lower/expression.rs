@@ -429,12 +429,11 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     _ => None,
                 };
-                match member {
-                    Some(member) => member.code,
-                    None => {
-                        let function = self.expression(callee).owned();
-                        format!("js::Callee {{ function: {function}, this: js::Value::Undefined }}")
-                    }
+                if let Some(member) = member {
+                    member.code
+                } else {
+                    let function = self.expression(callee).owned();
+                    format!("js::Callee {{ function: {function}, this: js::Value::Undefined }}")
                 }
             }
             callee => {
@@ -523,7 +522,7 @@ impl<'a> Lowerer<'_, 'a> {
         let expressions: Vec<&Expression<'a>> = it
             .arguments
             .iter()
-            .map(|argument| argument.to_expression())
+            .map(oxc_ast::ast::Argument::to_expression)
             .collect();
         let all_numbers = expressions
             .iter()
@@ -658,14 +657,14 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let is_plain = it.properties.iter().all(|property| {
             matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                if self.static_key(&property.key).is_some()
+                if Self::static_key(&property.key).is_some()
                     && !is_proto(&property.key, property.shorthand))
         });
         if is_plain {
             let mut properties = String::new();
             for property in &it.properties {
                 if let ObjectPropertyKind::ObjectProperty(property) = property
-                    && let Some(key) = self.static_key(&property.key)
+                    && let Some(key) = Self::static_key(&property.key)
                 {
                     let value = self.named(&property.value, &key).owned();
                     let _ = write!(properties, "({key}, {value}),");
@@ -691,7 +690,7 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "js::set_literal_prototype(&{object}, {value})?;")
                 }
                 ObjectPropertyKind::ObjectProperty(property) => {
-                    if let Some(key) = self.static_key(&property.key) {
+                    if let Some(key) = Self::static_key(&property.key) {
                         let value = self.named(&property.value, &key).owned();
                         write!(code, "{object}.literal_property({key}, {value});")
                     } else {

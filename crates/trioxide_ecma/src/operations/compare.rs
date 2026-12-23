@@ -41,6 +41,7 @@ pub fn is_strictly_equal(x: &Value, y: &Value) -> bool {
 pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
     Ok(match (x, y) {
         (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+        (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
         (Value::Number(number), Value::String(text))
         | (Value::String(text), Value::Number(number)) => {
             #[expect(clippy::float_cmp, reason = "`==` compares exactly")]
@@ -55,14 +56,10 @@ pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
         | (Value::Number(number), Value::BigInt(big)) => {
             compare_bigint(big, *number) == Some(std::cmp::Ordering::Equal)
         }
-        (Value::Boolean(_), Value::Undefined | Value::Null)
-        | (Value::Undefined | Value::Null, Value::Boolean(_)) => false,
         (Value::Boolean(a), Value::Boolean(b)) => a == b,
         (Value::Boolean(_), _) => is_loosely_equal(&to_number(x)?.into(), y)?,
         (_, Value::Boolean(_)) => is_loosely_equal(x, &to_number(y)?.into())?,
         (Value::Object(a), Value::Object(b)) => a == b,
-        (Value::Object(_), Value::Undefined | Value::Null)
-        | (Value::Undefined | Value::Null, Value::Object(_)) => false,
         (Value::Object(_), _) => is_loosely_equal(&to_primitive(x, Hint::Default)?, y)?,
         (_, Value::Object(_)) => is_loosely_equal(x, &to_primitive(y, Hint::Default)?)?,
         _ => is_strictly_equal(x, y),
@@ -232,7 +229,7 @@ pub(crate) fn ordinary_has_instance(constructor: &Value, value: &Value) -> Compl
     Ok(false)
 }
 
-/// A BigInt as an exact shift distance.
+/// A `BigInt` as an exact shift distance.
 pub(crate) fn shift_distance(value: &BigInt) -> Option<i64> {
     value.to_i64()
 }

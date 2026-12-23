@@ -567,7 +567,7 @@ impl<'a> Lowerer<'_, 'a> {
         keys: &mut Vec<String>,
         out: &mut String,
     ) -> Ex {
-        let is_static = self.static_key(key).is_some();
+        let is_static = Self::static_key(key).is_some();
         let mut key = self.key(key);
         if has_rest && !is_static {
             let name = self.unique("key");

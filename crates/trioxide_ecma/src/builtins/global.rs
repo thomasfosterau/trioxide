@@ -282,8 +282,14 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
             crate::value::length_to_number(crate::length_of_array_like(object)?),
             None,
         )?,
-        Slots::Map(_) => with(&intrinsics.map_prototype, Slots::Map(Default::default())),
-        Slots::Set(_) => with(&intrinsics.set_prototype, Slots::Set(Default::default())),
+        Slots::Map(_) => with(
+            &intrinsics.map_prototype,
+            Slots::Map(super::collections::Table::default()),
+        ),
+        Slots::Set(_) => with(
+            &intrinsics.set_prototype,
+            Slots::Set(super::collections::Table::default()),
+        ),
         Slots::Boolean(own) => with(&intrinsics.boolean_prototype, Slots::Boolean(*own)),
         Slots::Number(own) => with(&intrinsics.number_prototype, Slots::Number(*own)),
         Slots::String(own) => with(&intrinsics.string_prototype, Slots::String(own.clone())),

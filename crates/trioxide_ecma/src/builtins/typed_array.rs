@@ -8,7 +8,7 @@ use crate::{
     call, error,
     function::{get_prototype_from_constructor, named_closure},
     get_iterator_from_method, get_method, get_v, key, length_of_array_like, number_to_uint32,
-    realm::{IntrinsicFunction, Intrinsics, intrinsics},
+    realm::{Intrinsics, intrinsics},
     relative_index, species_constructor, string_to_number, to_bigint, to_boolean, to_index,
     to_integer_or_infinity, to_number, to_object,
     value::length_to_number,
@@ -23,7 +23,7 @@ pub(crate) struct Buffer {
 }
 
 impl Buffer {
-    fn new(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
+    fn slots(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
         Slots::ArrayBuffer(Self {
             bytes: RefCell::new(Some(bytes)),
             max_length,
@@ -213,7 +213,7 @@ pub(super) fn number_to_half(number: f64) -> u16 {
     let exponent = (magnitude.to_bits() >> 52) as i32 - 1023;
     let significand = (magnitude * 2_f64.powi(10 - exponent)).round_ties_even() as u16;
     // A significand rounded up to 2048 carries into the exponent.
-    sign | (((exponent + 14) as u16) << 10) + significand
+    sign | ((((exponent + 14) as u16) << 10) + significand)
 }
 
 /// A typed array's internal slots.
@@ -304,7 +304,7 @@ fn allocate(length: usize) -> Completion<Vec<u8>> {
 fn new_buffer(bytes: Vec<u8>) -> Object {
     Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::new(bytes, None),
+        Buffer::slots(bytes, None),
     )
 }
 
@@ -345,7 +345,7 @@ pub(crate) fn transfer_buffer(value: &Value) -> Option<Object> {
     let bytes = buffer.bytes.take()?;
     Some(Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::new(bytes, buffer.max_length),
+        Buffer::slots(bytes, buffer.max_length),
     ))
 }
 
@@ -389,7 +389,7 @@ fn set_up_buffer(realm: &Intrinsics) {
         if max_length.is_some_and(|max| length > max) {
             return Err(error::range_error("Invalid array buffer max length"));
         }
-        let slots = Buffer::new(allocate(length)?, max_length);
+        let slots = Buffer::slots(allocate(length)?, max_length);
         let default = &intrinsics().array_buffer_prototype;
         Ok(create_from_constructor(call, "ArrayBuffer", default, slots)?.into())
     });
@@ -476,13 +476,13 @@ fn transfer(call: &Call<'_>, method: &str, keep_resizable: bool) -> Completion {
     }
     Ok(Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::new(bytes, buffer.max_length.filter(|_| keep_resizable)),
+        Buffer::slots(bytes, buffer.max_length.filter(|_| keep_resizable)),
     )
     .into())
 }
 
 /// `ValidateTypedArray`, with the length.
-fn validate<'v>(value: &'v Value) -> Completion<(&'v TypedArray, usize)> {
+fn validate(value: &Value) -> Completion<(&TypedArray, usize)> {
     match value.as_object().map(Object::slots) {
         Some(Slots::TypedArray(array)) => {
             let length = array
@@ -692,7 +692,6 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
     base.define(key!("prototype"), base_prototype.into(), Attributes::NONE);
     base_prototype.define(key!("constructor"), (&base).into(), Attributes::HIDDEN);
     base.getter(Symbol::species(), |call| Ok(call.this.clone()));
-    realm.set_function(IntrinsicFunction::typed_array, base.clone());
 
     let codes: [crate::Code; 12] = constructors!(Int8 Uint8 Uint8Clamped Int16 Uint16 Int32 Uint32
         BigInt64 BigUint64 Float16 Float32 Float64);
@@ -870,23 +869,20 @@ fn set_up_own_methods(prototype: &Object) {
                 .length()
                 .ok_or_else(|| detached("%TypedArray%.prototype.set"))?;
             let source = to_object(&call.argument(0))?;
-            let values = match source.slots() {
-                Slots::TypedArray(source) => {
-                    if source.element.is_bigint() != array.element.is_bigint() {
-                        return Err(error::type_error(
-                            "Cannot mix BigInt and other types, use explicit conversions",
-                        ));
-                    }
-                    source.values()
+            let values = if let Slots::TypedArray(source) = source.slots() {
+                if source.element.is_bigint() != array.element.is_bigint() {
+                    return Err(error::type_error(
+                        "Cannot mix BigInt and other types, use explicit conversions",
+                    ));
                 }
-                _ => {
-                    // Checked before any element is read.
-                    let count = length_to_number(length_of_array_like(&source)?);
-                    if count + offset > length_to_number(length) {
-                        return Err(error::range_error("offset is out of bounds"));
-                    }
-                    crate::create_list_from_array_like(&source.into())?
+                source.values()
+            } else {
+                // Checked before any element is read.
+                let count = length_to_number(length_of_array_like(&source)?);
+                if count + offset > length_to_number(length) {
+                    return Err(error::range_error("offset is out of bounds"));
                 }
+                crate::create_list_from_array_like(&source.into())?
             };
             if length_to_number(values.len()) + offset > length_to_number(length) {
                 return Err(error::range_error("offset is out of bounds"));
@@ -999,12 +995,6 @@ fn sorted(array: &TypedArray, comparator: &Value) -> Completion<Vec<Value>> {
 }
 
 fn set_up_data_view(realm: &Intrinsics) {
-    fn view<'v>(call: &Call<'v>) -> Completion<&'v View> {
-        match call.this.as_object().map(Object::slots) {
-            Some(Slots::DataView(view)) => Ok(view),
-            _ => Err(incompatible_receiver("DataView.prototype", call.this)),
-        }
-    }
     let prototype = &realm.data_view_prototype;
     realm.constructor("DataView", 1, prototype, |call| {
         if call.new_target.is_none() {
@@ -1044,57 +1034,68 @@ fn set_up_data_view(realm: &Intrinsics) {
     });
     prototype.to_string_tag("DataView");
 
-    fn get(call: &Call<'_>, element: Element) -> Completion {
-        let view = view(call)?;
-        let index = view_index(call)?;
-        let little_endian = to_boolean(&call.argument(1));
-        let start = position(view, index, element)?;
-        let bytes = buffer(&view.buffer).bytes.borrow();
-        let mut bytes = bytes.as_ref().expect("checked")[start..start + element.size()].to_vec();
-        if !little_endian {
-            bytes.reverse();
-        }
-        Ok(element.read(&bytes))
-    }
-    fn set(call: &Call<'_>, element: Element) -> Completion {
-        let view = view(call)?;
-        let index = view_index(call)?;
-        let bytes = element.to_bytes(&call.argument(1))?;
-        let little_endian = to_boolean(&call.argument(2));
-        let start = position(view, index, element)?;
-        let mut bytes = bytes[..element.size()].to_vec();
-        if !little_endian {
-            bytes.reverse();
-        }
-        if let Some(target) = &mut *buffer(&view.buffer).bytes.borrow_mut() {
-            target[start..start + bytes.len()].copy_from_slice(&bytes);
-        }
-        Ok(Value::Undefined)
-    }
-    fn view_index(call: &Call<'_>) -> Completion<usize> {
-        to_index(&call.argument(0))
-            .map_err(|_| error::range_error("Offset is outside the bounds of the DataView"))
-    }
-    fn position(view: &View, index: usize, element: Element) -> Completion<usize> {
-        let length = view
-            .byte_length()
-            .ok_or_else(|| detached("DataView.prototype method"))?;
-        if index.saturating_add(element.size()) > length {
-            return Err(error::range_error(
-                "Offset is outside the bounds of the DataView",
-            ));
-        }
-        Ok(view.offset + index)
-    }
     macro_rules! accessors {
         ($($element:ident)*) => {
             prototype.methods(&[$(
-                (concat!("get", stringify!($element)), 1, |call| get(call, Element::$element)),
-                (concat!("set", stringify!($element)), 2, |call| set(call, Element::$element)),
+                (concat!("get", stringify!($element)), 1, |call| get_view_value(call, Element::$element)),
+                (concat!("set", stringify!($element)), 2, |call| set_view_value(call, Element::$element)),
             )*]);
         };
     }
     accessors!(Int8 Uint8 Int16 Uint16 Int32 Uint32 BigInt64 BigUint64 Float16 Float32 Float64);
+}
+
+fn view<'v>(call: &Call<'v>) -> Completion<&'v View> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::DataView(view)) => Ok(view),
+        _ => Err(incompatible_receiver("DataView.prototype", call.this)),
+    }
+}
+
+fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
+    let view = view(call)?;
+    let index = view_index(call)?;
+    let little_endian = to_boolean(&call.argument(1));
+    let start = position(view, index, element)?;
+    let bytes = buffer(&view.buffer).bytes.borrow();
+    let mut bytes = bytes.as_ref().expect("checked")[start..start + element.size()].to_vec();
+    if !little_endian {
+        bytes.reverse();
+    }
+    Ok(element.read(&bytes))
+}
+
+fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
+    let view = view(call)?;
+    let index = view_index(call)?;
+    let bytes = element.to_bytes(&call.argument(1))?;
+    let little_endian = to_boolean(&call.argument(2));
+    let start = position(view, index, element)?;
+    let mut bytes = bytes[..element.size()].to_vec();
+    if !little_endian {
+        bytes.reverse();
+    }
+    if let Some(target) = &mut *buffer(&view.buffer).bytes.borrow_mut() {
+        target[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
+    Ok(Value::Undefined)
+}
+
+fn view_index(call: &Call<'_>) -> Completion<usize> {
+    to_index(&call.argument(0))
+        .map_err(|_| error::range_error("Offset is outside the bounds of the DataView"))
+}
+
+fn position(view: &View, index: usize, element: Element) -> Completion<usize> {
+    let length = view
+        .byte_length()
+        .ok_or_else(|| detached("DataView.prototype method"))?;
+    if index.saturating_add(element.size()) > length {
+        return Err(error::range_error(
+            "Offset is outside the bounds of the DataView",
+        ));
+    }
+    Ok(view.offset + index)
 }
 
 #[cfg(test)]

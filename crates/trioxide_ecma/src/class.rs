@@ -53,7 +53,7 @@ impl PartialEq for PrivateName {
     }
 }
 
-/// A PrivateElement.
+/// A `PrivateElement`.
 #[derive(Debug, Clone)]
 pub enum PrivateElement {
     /// A private field's value.
@@ -220,7 +220,7 @@ pub fn super_call(constructor: &Value, arguments: &[Value], new_target: &Value) 
         return Err(error::type_error(&format!(
             "Super constructor {} of {class} is not a constructor",
             // The parent of `class extends null`.
-            if parent.as_object() == Some(&crate::realm::intrinsics().function_prototype) {
+            if parent.as_object() == Some(&intrinsics().function_prototype) {
                 "null".into()
             } else {
                 error::describe(&parent)

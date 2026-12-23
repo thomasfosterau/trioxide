@@ -8,12 +8,12 @@ use oxc_ast::{
     AstKind,
     ast::{
         Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier,
-        ModuleDeclaration, ModuleExportName, Program,
+        ModuleDeclaration, ModuleExportName, Program, StringLiteral,
     },
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
-use oxc_span::GetSpan as _;
+use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::symbol::SymbolId;
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -97,6 +97,8 @@ pub struct Parsed<'a> {
     pub specifiers: Vec<String>,
     /// The constant specifiers of `import()`s.
     pub dynamic: Vec<String>,
+    /// Where each specifier is first requested.
+    pub spans: FxHashMap<String, Span>,
 }
 
 /// Parses a module and removes its TypeScript.
@@ -162,6 +164,7 @@ pub fn parse<'a>(
         stars: Vec::new(),
         specifiers: Vec::new(),
         dynamic: Vec::new(),
+        spans: FxHashMap::default(),
     };
     parsed.collect(diagnostics);
     Some(parsed)
@@ -198,16 +201,19 @@ impl Parsed<'_> {
                 && let Some(specifier) = constant_specifier(&it.source)
                 && !self.dynamic.contains(&specifier)
             {
+                self.spans.entry(specifier.clone()).or_insert(it.span);
                 self.dynamic.push(specifier);
             }
         }
     }
 
-    fn request(&mut self, specifier: &str) -> String {
-        if !self.specifiers.iter().any(|known| known == specifier) {
-            self.specifiers.push(specifier.to_owned());
+    fn request(&mut self, source: &StringLiteral<'_>) -> String {
+        let specifier = source.value.display().to_string();
+        if !self.specifiers.contains(&specifier) {
+            self.specifiers.push(specifier.clone());
+            self.spans.entry(specifier.clone()).or_insert(source.span);
         }
-        specifier.to_owned()
+        specifier
     }
 
     fn collect_declaration(
@@ -217,7 +223,7 @@ impl Parsed<'_> {
     ) {
         match declaration {
             ModuleDeclaration::ImportDeclaration(it) => {
-                let specifier = self.request(&it.source.value.display().to_string());
+                let specifier = self.request(&it.source);
                 for import in it.specifiers.iter().flatten() {
                     let (name, local) = match import {
                         ImportDeclarationSpecifier::ImportSpecifier(it) => {
@@ -236,7 +242,7 @@ impl Parsed<'_> {
                 }
             }
             ModuleDeclaration::ExportAllDeclaration(it) => {
-                let specifier = self.request(&it.source.value.display().to_string());
+                let specifier = self.request(&it.source);
                 match &it.exported {
                     Some(name) => self
                         .exports
@@ -245,7 +251,7 @@ impl Parsed<'_> {
                 }
             }
             ModuleDeclaration::ExportFromDeclaration(it) => {
-                let specifier = self.request(&it.source.value.display().to_string());
+                let specifier = self.request(&it.source);
                 for export in &it.specifiers {
                     let entry =
                         ExportEntry::Indirect(specifier.clone(), export_name(&export.local));

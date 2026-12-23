@@ -7,7 +7,7 @@ use std::{cell::RefCell, pin::Pin, thread::LocalKey};
 
 use crate::{
     Attributes, Binding, Completion, Coroutine, JsString, ModuleBinding as _, Object, PropertyKey,
-    StatementCompletion, Throw, Value, async_function_start, builtins::Slots, key, promise,
+    StatementCompletion, Throw, Value, async_function_start, builtins::Slots, promise,
 };
 
 /// A module's code, once it is called.
@@ -162,8 +162,11 @@ pub fn import_module(module: Module, namespace: fn() -> Value) -> Completion {
     })
 }
 
+/// A module `import()` may load: its specifier, its record and what makes its namespace.
+pub type KnownModule = (&'static str, Module, fn() -> Value);
+
 /// `import(…)` of a specifier that isn't a constant: one of the modules that `known` lists.
-pub fn import_call(specifier: &Value, known: &[(&str, Module, fn() -> Value)]) -> Completion {
+pub fn import_call(specifier: &Value, known: &[KnownModule]) -> Completion {
     let specifier = crate::to_string(specifier);
     let found = specifier.map(|specifier| {
         let module = known.iter().find(|(name, ..)| specifier == **name);

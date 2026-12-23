@@ -480,7 +480,7 @@ pub(super) fn locale_compare(a: &JsString, b: &JsString) -> i32 {
         .then_with(|| cases(&a).cmp(&cases(&b))) as i32
 }
 
-/// `match`, `matchAll` and `search`: the pattern's own method, or a new RegExp's.
+/// `match`, `matchAll` and `search`: the pattern's own method, or a new `RegExp`'s.
 fn match_with(call: &Call<'_>, symbol: &Symbol, method: &str) -> Completion {
     if call.this.is_nullish() {
         this_string(call, method)?;

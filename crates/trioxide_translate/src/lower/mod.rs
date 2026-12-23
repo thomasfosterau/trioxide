@@ -281,7 +281,7 @@ pub fn program(
         let _ = writeln!(main, "mod {};", module.name);
     }
     main.push_str("\nfn main() -> ::std::process::ExitCode {\n js::run(|coroutine| async move {\n");
-    let is_dynamic = graph.0.iter().any(|module| module.has_dynamic_import());
+    let is_dynamic = graph.0.iter().any(Module::has_dynamic_import);
     let entry = graph.0.iter().find(|module| module.id == entry);
     if let Some(entry) = entry.filter(|_| is_dynamic) {
         let _ = writeln!(
@@ -469,15 +469,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             ImportName::Namespace => Some(Resolved::Namespace(target)),
             ImportName::Named(name) => self.graph.resolve_export(target, name),
         };
-        match resolved {
-            Some(resolved) => self.read_export(resolved, self.js_name(symbol)),
-            None => {
-                let span = module.scoping.symbol_span(symbol);
-                self.unsupported(
-                    span,
-                    format!("\"{specifier}\" does not provide an export for this name"),
-                )
-            }
+        if let Some(resolved) = resolved {
+            self.read_export(resolved, self.js_name(symbol))
+        } else {
+            let span = module.scoping.symbol_span(symbol);
+            self.unsupported(
+                span,
+                format!("\"{specifier}\" does not provide an export for this name"),
+            )
         }
     }
 
@@ -606,7 +605,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The property key of a static name in the source.
-    fn static_key(&self, key: &AstPropertyKey<'a>) -> Option<String> {
+    fn static_key(key: &AstPropertyKey<'a>) -> Option<String> {
         Some(match key {
             AstPropertyKey::StaticIdentifier(id) => format!("js::key!({})", quote(&id.name)),
             AstPropertyKey::StaticStringLiteral(text) | AstPropertyKey::StringLiteral(text) => {
@@ -625,7 +624,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// A property key as an owned `js::PropertyKey`.
     fn key(&mut self, key: &AstPropertyKey<'a>) -> String {
-        if let Some(key) = self.static_key(key) {
+        if let Some(key) = Self::static_key(key) {
             return key;
         }
         match key.as_expression() {
@@ -786,7 +785,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     it.expressions.iter().map(|it| self.describe(it)).collect();
                 format!("({})", parts.join(" , "))
             }
-            Expression::Super(_) => "(intermediate value)".to_owned(),
             Expression::StaticMemberExpression(it) => {
                 format!("{}.{}", self.describe(&it.object), it.property.name)
             }

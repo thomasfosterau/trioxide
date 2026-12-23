@@ -194,18 +194,17 @@ macro_rules! regexp {
 fn construct(call: &Call<'_>) -> Completion {
     let (pattern, flags) = (call.argument(0), call.argument(1));
     let is_pattern_regexp = is_regexp(&pattern)?;
-    let new_target = match call.new_target {
-        Some(new_target) => new_target.clone(),
-        None => {
-            let own = intrinsics().regexp();
-            if is_pattern_regexp && flags.is_undefined() {
-                let constructor = get_v(&pattern, &key!("constructor"))?;
-                if same_value(&constructor, &(&own).into()) {
-                    return Ok(pattern);
-                }
+    let new_target = if let Some(new_target) = call.new_target {
+        new_target.clone()
+    } else {
+        let own = intrinsics().regexp();
+        if is_pattern_regexp && flags.is_undefined() {
+            let constructor = get_v(&pattern, &key!("constructor"))?;
+            if same_value(&constructor, &(&own).into()) {
+                return Ok(pattern);
             }
-            own
         }
+        own
     };
     let (source, flags) = if let Some(regexp) = slots(&pattern) {
         let flags = if flags.is_undefined() {

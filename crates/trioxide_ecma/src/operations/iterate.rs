@@ -122,7 +122,7 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
         return Err(not_async_iterable(value, name));
     }
     let sync = get_iterator_from_method(value, &method)?;
-    get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(sync))
+    get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(&sync))
 }
 
 fn not_async_iterable(value: &Value, name: &str) -> Throw {
