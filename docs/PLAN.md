@@ -935,6 +935,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   calls of it by name call directly. What it takes and returns are `f64`s and `bool`s where every
   call and `return` agrees, and otherwise `js::Value`s, borrowed where the function doesn't assign
   the parameter. It has a function object only if something uses it as a value.
+- So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
+  it directly where the analysis proves which method that is: nothing overrides or replaces it
+  for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
 - The translation reads the whole-program analysis of the program the passes left
   (`trioxide_translate::facts`). A value proven to always be a Number or a Boolean, such as a
   field or a parameter, is used as an `f64` or `bool` (`js::known_number(…)`), so operators on it
@@ -946,6 +949,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers the
   last shape it saw and where that had the property, or where its prototype's shape did, so an
   access that keeps seeing one shape looks nothing up.
+  `js::get_number_at` and `js::put_number_at` do the same for fields proven to be Numbers,
+  without making a `Value`.
 - An object literal with fixed keys remembers the shape of its objects too (`js::literal!`), so
   each is made in one step from its values. Memory comes from mimalloc rather than the system,
   because creating and freeing small objects is most of what many programs do. Building it takes

@@ -5,7 +5,9 @@
 
 use std::cell::Cell;
 
-use crate::{Completion, PropertyKey, Value, get_v, key, properties::Shape, put_value};
+use crate::{
+    Completion, PropertyKey, Value, get_v, key, known_number, properties::Shape, put_value,
+};
 
 /// One place in the program that reads or writes the property under a fixed key.
 #[derive(Debug)]
@@ -75,6 +77,28 @@ pub fn put_value_at(value: &Value, site: &'static Site, new: Value) -> Completio
         _ => new,
     };
     put_value(value, &site.key, new)
+}
+
+/// [`get_v_at`] of a property that the compiler proved to be a Number.
+#[inline]
+pub fn get_number_at(value: &Value, site: &'static Site) -> Completion<f64> {
+    if let Value::Object(object) = value
+        && let Some(number) = object.number_at(site)
+    {
+        return Ok(number);
+    }
+    Ok(known_number(&get_v_at(value, site)?))
+}
+
+/// [`put_value_at`] of a Number.
+#[inline]
+pub fn put_number_at(value: &Value, site: &'static Site, new: f64) -> Completion<()> {
+    if let Value::Object(object) = value
+        && object.set_number_at(site, new)
+    {
+        return Ok(());
+    }
+    put_value_at(value, site, Value::Number(new))
 }
 
 #[cfg(test)]

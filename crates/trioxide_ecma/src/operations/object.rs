@@ -319,6 +319,16 @@ impl Callee {
     }
 }
 
+/// The object of a method call whose function is known: checks that it can have properties, as
+/// reading the method would. `site` is that access.
+#[inline]
+pub fn receiver<'v>(value: &'v Value, site: &'static Site) -> Completion<&'v Value> {
+    if value.is_nullish() {
+        get_v_at(value, site)?;
+    }
+    Ok(value)
+}
+
 /// `EvaluateCall`. `source` is the callee's source text, for the error if it isn't callable.
 pub fn evaluate_call(callee: &Callee, arguments: &[Value], source: &str) -> Completion {
     match &callee.function {

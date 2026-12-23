@@ -188,14 +188,14 @@ impl<'a> Lowerer<'_, 'a> {
         format!("&{name}")
     }
 
-    /// `GetValue`.
-    fn get(&mut self, place: &Place) -> Ex {
-        match place {
+    /// `GetValue` of a target that holds a value of type `ty`.
+    fn get(&mut self, place: &Place, ty: Type) -> Ex {
+        let value = match place {
             Place::Variable(symbol) => self.read(*symbol),
             Place::Global(name) => {
                 Ex::value(format!("js::get_global(&js::key!({}))?", quote(name)))
             }
-            Place::Property(object, key) => Ex::value(format!("js::get_v_at({object}, {key})?")),
+            Place::Property(object, site) => Ex::property(object, site, ty),
             Place::Element(object, property) => {
                 Ex::value(format!("js::get_element({object}, {property})?"))
             }
@@ -206,7 +206,8 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, {name})?"))
             }
             Place::Unsupported => Ex::undefined(),
-        }
+        };
+        value.known(ty)
     }
 
     /// `PutValue`, as a statement.
@@ -215,6 +216,9 @@ impl<'a> Lowerer<'_, 'a> {
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
             Place::Global(name) => format!("js::put_global(&js::key!({}), {owned})?;", quote(name)),
+            Place::Property(object, site) if value.ty == Type::Number && value.boxed.is_none() => {
+                format!("js::put_number_at({object}, {site}, {})?;", value.code)
+            }
             Place::Property(object, key) => format!("js::put_value_at({object}, {key}, {owned})?;"),
             Place::Element(object, property) => {
                 format!("js::put_element({object}, {property}, {owned})?;")
@@ -290,7 +294,7 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => self.expression(&it.right),
             };
         };
-        let mut left = self.get(place).known(self.before(target));
+        let mut left = self.get(place, self.before(target));
         self.keep(&mut left, &[&it.right]);
         let right = self.expression(&it.right);
         self.binary_operator(operator, &left, &right)
@@ -351,7 +355,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> String {
         let mut code = "{ ".to_owned();
         let place = self.place(target, &[&it.right], true, &mut code);
-        let current = self.get(&place);
+        let current = self.get(&place, Type::Any);
         let name = self.temporary("current");
         let _ = write!(code, "let {name} = {};", current.owned());
         let bound = Ex::value(name.clone());
@@ -401,7 +405,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             });
         }
-        let current = self.get(&place).known(self.before(&it.argument));
+        let current = self.get(&place, self.before(&it.argument));
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);
         }

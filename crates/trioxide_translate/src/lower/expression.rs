@@ -106,7 +106,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
-                Ex::value(format!("js::get_v_at({object}, {site})?"))
+                Ex::property(&object, &site, self.type_of(expression))
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -276,7 +276,11 @@ impl<'a> Lowerer<'_, 'a> {
         if self.is_shared(Capture::This) {
             return Ex::value("this.value()");
         }
-        Ex::reference("call.this")
+        Ex::reference(if self.body.has_receiver {
+            "this"
+        } else {
+            "call.this"
+        })
     }
 
     /// `ns.name` where `ns` is an imported namespace: the export itself.
@@ -512,21 +516,40 @@ impl<'a> Lowerer<'_, 'a> {
     /// A call of a Rust function.
     fn direct_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let analysis = &self.module.analysis;
-        let (symbol, function) = analysis.direct_call(it)?;
-        let name = self.direct_names.get(&symbol)?.clone();
+        let (id, function) = analysis.direct_call(it)?;
+        let name = self.direct_names.get(&id)?.clone();
+        let receiver = match &it.callee {
+            Expression::StaticMemberExpression(member) if function.is_method() => Some(&**member),
+            _ => None,
+        };
         let expressions: Vec<&Expression<'a>> = it
             .arguments
             .iter()
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
-        let mut arguments: Vec<String> = self
-            .operands(&expressions)
-            .iter()
-            .enumerate()
-            .map(|(index, argument)| self.passed(function, index, argument))
-            .collect();
-        for index in arguments.len()..function.count() {
-            arguments.push(self.passed(function, index, &Ex::undefined()));
+        let mut arguments = Vec::new();
+        if let Some(member) = receiver {
+            let is_super = matches!(member.object, Expression::Super(_));
+            let mut object = if is_super {
+                self.this()
+            } else {
+                self.expression(&member.object)
+            };
+            self.keep(&mut object, &expressions);
+            let object = object.by_ref();
+            let is_object = analysis.known.is_object(member.object.node_id());
+            arguments.push(if is_super || is_object {
+                object
+            } else {
+                let site = super::site(&member.property.name);
+                format!("js::receiver({object}, {site})?")
+            });
+        }
+        let operands = self.operands(&expressions);
+        for index in 0..function.count() {
+            let argument = operands.get(index).cloned();
+            let argument = argument.unwrap_or_else(Ex::undefined);
+            arguments.push(self.passed(function, index, &argument));
         }
         let code = format!("self::{name}({})?", arguments.join(", "));
         Some(match function.returns {

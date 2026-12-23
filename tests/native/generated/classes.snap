@@ -21,6 +21,15 @@ use js::ModuleBinding as _;
 js::module_environment! {
     MADE, SHAPE, NAMESPACE
 }
+fn square_area_direct(this: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::number_exponentiate(
+            js::number_operand(&js::get_v_at(this, js::site!("side"))?)?,
+            2.0,
+        ),
+    );
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -182,18 +191,11 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     0,
                     [],
-                    |call| {
-                        return Ok(
-                            js::Value::Number(
-                                js::number_exponentiate(
-                                    js::number_operand(
-                                        &js::get_v_at(call.this, js::site!("side"))?,
-                                    )?,
-                                    2.0,
-                                ),
-                            ),
-                        );
-                    },
+                    |call| Ok(
+                        js::Value::Number(
+                            js::Depth::replace(|| self::square_area_direct(call.this))?,
+                        ),
+                    ),
                 ),
                 false,
             )?;

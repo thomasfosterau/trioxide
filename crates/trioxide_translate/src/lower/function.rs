@@ -7,7 +7,7 @@ use oxc_ast::ast::{
     Expression, FormalParameters, Function, Statement,
 };
 use oxc_semantic::SymbolFlags;
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
 use crate::analysis::{Capture, Direct, FrameId, PROGRAM, Storage, Type};
@@ -59,6 +59,11 @@ impl<'a> Lowerer<'_, 'a> {
             Some(id) => format!("js::key!({})", quote(&id.name)),
             None => key.to_owned(),
         };
+        let id = it.node_id.get();
+        if let Some(function) = self.module.analysis.direct.get(&id) {
+            self.direct_function(it, function);
+            return self.direct_object(it, function, &key);
+        }
         let (frame, code) = self.function_code(it, false);
         self.create(
             frame,
@@ -241,6 +246,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for shared in &frame.shared {
             let (name, value) = match shared {
+                Capture::This if self.body.has_receiver => ("this", "this.clone()"),
                 Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
                 Capture::Arguments => (
                     "arguments",
@@ -451,12 +457,12 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Chooses the names of the Rust functions that direct calls call.
     pub(super) fn name_direct(&mut self) {
-        let mut symbols: Vec<SymbolId> = self.module.analysis.direct.keys().copied().collect();
-        symbols.sort_unstable();
-        for symbol in symbols {
-            let name = format!("{}_direct", self.js_name(symbol));
+        let mut functions: Vec<(&NodeId, &Direct)> = self.module.analysis.direct.iter().collect();
+        functions.sort_unstable_by_key(|(id, _)| **id);
+        for (id, function) in functions {
+            let name = format!("{}_direct", function.name);
             let name = self.item_names.variable(&name);
-            self.direct_names.insert(symbol, name);
+            self.direct_names.insert(*id, name);
         }
     }
 
@@ -471,22 +477,20 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Lowers a function that direct calls call. Returns code for its object, if something
-    /// needs that.
-    fn direct_function(
-        &mut self,
-        it: &Function<'a>,
-        symbol: SymbolId,
-        function: &Direct,
-    ) -> Option<String> {
+    /// Lowers a function that direct calls call.
+    fn direct_function(&mut self, it: &Function<'a>, function: &Direct) {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&it.node_id.get()];
         let body = Body {
             returns: function.returns,
+            has_receiver: function.is_method(),
             ..Body::PLAIN
         };
         let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
         let mut signature = Vec::new();
+        if function.is_method() {
+            signature.push("this: &js::Value".to_owned());
+        }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
             for index in 0..function.count() {
@@ -524,7 +528,7 @@ impl<'a> Lowerer<'_, 'a> {
             out.push_str(&this.code(None, None, Code::Statements(statements)));
             out
         });
-        let name = self.direct_names[&symbol].clone();
+        let name = self.direct_names[&it.node_id.get()].clone();
         let returns = match function.returns {
             Type::Number => "<f64>",
             Type::Boolean => "<bool>",
@@ -535,15 +539,20 @@ impl<'a> Lowerer<'_, 'a> {
             "\nfn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
             signature.join(", ")
         );
-        if !function.needs_object {
-            return None;
+    }
+
+    /// Code for the object of a function that direct calls call too. `key` is code for its name.
+    fn direct_object(&mut self, it: &Function<'a>, function: &Direct, key: &str) -> String {
+        let id = it.node_id.get();
+        let name = &self.direct_names[&id];
+        let mut arguments = Vec::new();
+        if function.is_method() {
+            arguments.push("call.this".to_owned());
         }
-        let arguments: Vec<String> = (0..function.count())
-            .map(|index| {
-                let argument = Ex::value(format!("call.argument({index})"));
-                self.passed(function, index, &argument)
-            })
-            .collect();
+        for index in 0..function.count() {
+            let argument = Ex::value(format!("call.argument({index})"));
+            arguments.push(self.passed(function, index, &argument));
+        }
         let call = format!(
             "js::Depth::replace(|| self::{name}({}))",
             arguments.join(", ")
@@ -553,14 +562,13 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Boolean => format!("Ok(js::Value::Boolean({call}?))"),
             _ => call,
         };
-        let key = format!("js::key!({})", quote(self.js_name(symbol)));
-        Some(self.create(
-            frame,
-            function_kind(it, false),
-            &key,
+        self.create(
+            self.module.analysis.frame_of[&id],
+            function_kind(it, function.is_method()),
+            key,
             &it.params,
             &format!("|call| {call}"),
-        ))
+        )
     }
 
     /// Lowers a function declaration. A top-level one becomes a Rust function. Returns code for
@@ -569,10 +577,12 @@ impl<'a> Lowerer<'_, 'a> {
         if self.frame != PROGRAM {
             return Some(self.function(it, "js::key!(\"default\")", false));
         }
-        if let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get())
-            && let Some(function) = self.module.analysis.direct.get(&symbol)
-        {
-            return self.direct_function(it, symbol, function);
+        if let Some(function) = self.module.analysis.direct.get(&it.node_id.get()) {
+            self.direct_function(it, function);
+            let key = format!("js::key!({})", quote(&function.name));
+            return function
+                .needs_object
+                .then(|| self.direct_object(it, function, &key));
         }
         let (js_name, key) = match &it.id {
             Some(id) => (id.name.as_str(), format!("js::key!({})", quote(&id.name))),

@@ -28,8 +28,7 @@ fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
 fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::known_number(&js::get_v_at(text, js::site!("length"))?)
-            < self::gcd_direct(12.0, 18.0)?,
+        js::get_number_at(text, js::site!("length"))? < self::gcd_direct(12.0, 18.0)?,
     );
 }
 fn half_direct(n: f64) -> js::Completion<f64> {
