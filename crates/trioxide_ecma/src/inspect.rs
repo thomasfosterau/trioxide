@@ -1,7 +1,7 @@
 //! Showing values the way Node's `util.inspect` and `console.log` do.
 //!
 //! Follows Node's `lib/internal/util/inspect.js`, so that compiled programs print what they
-//! print in Node. `showHidden`, colours and `sorted` aren't supported.
+//! print in Node. Colours and `sorted` aren't supported.
 
 use crate::{
     Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
@@ -13,10 +13,13 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Options {
     /// How deep to look; `None` for no limit.
-    pub(crate) depth: Option<usize>,
+    pub(crate) depth: Option<i32>,
     pub(crate) break_length: usize,
     /// How many inner levels may share a line.
     pub(crate) compact: usize,
+    pub(crate) max_array_length: usize,
+    /// Whether to show properties that aren't enumerable.
+    pub(crate) show_hidden: bool,
 }
 
 impl Default for Options {
@@ -25,10 +28,44 @@ impl Default for Options {
             depth: Some(2),
             break_length: 80,
             compact: 3,
+            max_array_length: MAX_ARRAY_LENGTH,
+            show_hidden: false,
         }
     }
 }
 
+impl Options {
+    /// Reads the options a program passes to `console.dir`.
+    pub(crate) fn from_object(options: &Value) -> Completion<Self> {
+        let mut result = Self::default();
+        if !matches!(options, Value::Object(_)) {
+            return Ok(result);
+        }
+        let limit = |name: &str| -> Completion<Option<Option<f64>>> {
+            Ok(match get_v(options, &name.into())? {
+                Value::Undefined => None,
+                Value::Null => Some(None),
+                value => Some(Some(crate::to_number(&value)?)),
+            })
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "it saturates")]
+        if let Some(depth) = limit("depth")? {
+            result.depth = depth
+                .filter(|depth| depth.is_finite())
+                .map(|depth| depth as i32);
+        }
+        if let Some(length) = limit("breakLength")? {
+            result.break_length = length.map_or(usize::MAX, crate::number_to_index);
+        }
+        if let Some(length) = limit("maxArrayLength")? {
+            result.max_array_length = length.map_or(usize::MAX, crate::number_to_index);
+        }
+        result.show_hidden = crate::to_boolean(&get_v(options, &key!("showHidden"))?);
+        Ok(result)
+    }
+}
+
+/// Longer arrays are cut.
 const MAX_ARRAY_LENGTH: usize = 100;
 const MAX_STRING_LENGTH: usize = 10_000;
 const MIN_LINE_LENGTH: usize = 16;
@@ -74,6 +111,17 @@ pub(crate) fn constructor_name(object: &Object) -> Option<String> {
     None
 }
 
+/// The keys of an object's enumerable properties, with or without those of elements.
+pub(crate) fn enumerable_keys(object: &Object, indices: bool) -> Vec<PropertyKey> {
+    let keys = object.own_property_keys().unwrap_or_default();
+    keys.into_iter()
+        .filter(|key| indices || !matches!(key, PropertyKey::Index(_)))
+        .filter(|key| {
+            matches!(object.get_own_property(key), Ok(Some(own)) if own.attributes.enumerable)
+        })
+        .collect()
+}
+
 /// The parts of an object's text.
 struct Parts {
     base: String,
@@ -97,7 +145,7 @@ fn length(text: &str) -> usize {
 }
 
 /// The columns a text takes in a terminal.
-fn width(text: &str) -> usize {
+pub(crate) fn width(text: &str) -> usize {
     if text.is_ascii() {
         return text.len();
     }
@@ -274,15 +322,15 @@ impl Inspector {
             return None;
         }
         let depth = match self.options.depth {
-            Some(depth) => {
-                crate::value::length_to_number(depth) - crate::value::length_to_number(level)
-            }
+            Some(depth) => f64::from(depth) - crate::value::length_to_number(level),
             None => f64::INFINITY,
         };
         let options = Object::new();
         options.define("depth", depth.into(), Attributes::ALL);
-        let inspector =
-            crate::function::builtin("inspect", 2, |call| Ok(inspect(&call.argument(0)).into()));
+        let inspector = crate::function::builtin("inspect", 2, |call| {
+            let options = Options::from_object(&call.argument(1))?;
+            Ok(inspect_with(&call.argument(0), options).into())
+        });
         let shown = crate::call(
             &method,
             context,
@@ -304,7 +352,11 @@ impl Inspector {
             return Some(name);
         }
         let first = object.get_prototype_of().ok()??;
-        if self.options.depth.is_some_and(|depth| level > depth) {
+        if self
+            .options
+            .depth
+            .is_some_and(|depth| i32::try_from(level).is_ok_and(|level| level > depth))
+        {
             return Some("Object <Complex prototype>".into());
         }
         Some(match self.constructor(&first, level + 1) {
@@ -326,14 +378,13 @@ impl Inspector {
     }
 
     /// `getKeys`, or `getOwnNonIndexProperties` for arrays: the enumerable properties.
-    fn keys(object: &Object, indices: bool) -> Vec<PropertyKey> {
-        let keys = object.own_property_keys().unwrap_or_default();
-        keys.into_iter()
-            .filter(|key| indices || !matches!(key, PropertyKey::Index(_)))
-            .filter(|key| {
-                matches!(object.get_own_property(key), Ok(Some(own)) if own.attributes.enumerable)
-            })
-            .collect()
+    fn keys(&self, object: &Object, indices: bool) -> Vec<PropertyKey> {
+        if self.options.show_hidden {
+            let mut keys = object.own_property_keys().unwrap_or_default();
+            keys.retain(|key| indices || !matches!(key, PropertyKey::Index(_)));
+            return keys;
+        }
+        enumerable_keys(object, indices)
     }
 
     /// `formatRaw`.
@@ -341,7 +392,10 @@ impl Inspector {
         let constructor = self.constructor(object, level);
         let constructor = constructor.as_deref();
         let tag = self.tag(object);
-        let is_deep = self.options.depth.is_some_and(|depth| level > depth);
+        let is_deep = self
+            .options
+            .depth
+            .is_some_and(|depth| i32::try_from(level).is_ok_and(|level| level > depth));
         let prefixed = |fallback: &str| prefix(constructor, &tag, fallback, "");
         let sized =
             |fallback: &str, size: usize| prefix(constructor, &tag, fallback, &format!("({size})"));
@@ -355,7 +409,7 @@ impl Inspector {
         match object.slots() {
             Slots::Array(array) => {
                 let length = array.length() as usize;
-                parts.keys = Self::keys(object, false);
+                parts.keys = self.keys(object, false);
                 parts.is_array = true;
                 parts.close = "]";
                 parts.open = if constructor == Some("Array") && tag.is_empty() {
@@ -369,7 +423,7 @@ impl Inspector {
             }
             Slots::TypedArray(array) => {
                 let length = array.length().unwrap_or(0);
-                parts.keys = Self::keys(object, false);
+                parts.keys = self.keys(object, false);
                 parts.is_array = true;
                 parts.close = "]";
                 parts.open = format!("{}[", sized(array.element.name(), length));
@@ -378,7 +432,7 @@ impl Inspector {
                 }
             }
             slots => {
-                parts.keys = Self::keys(object, true);
+                parts.keys = self.keys(object, true);
                 let is_empty = parts.keys.is_empty();
                 match slots {
                     Slots::Set(table) | Slots::Map(table) => {
@@ -392,6 +446,22 @@ impl Inspector {
                             return format!("{}}}", parts.open);
                         }
                     }
+                    Slots::Iterator(iterator)
+                        if let Some((name, is_entries, _)) = iterator.preview() =>
+                    {
+                        let kind = format!("{name} Iterator");
+                        let shown = if tag == kind {
+                            kind
+                        } else {
+                            format!("{tag}] [{kind}")
+                        };
+                        let shown = if is_entries {
+                            shown.replace(" Iterator", " Entries")
+                        } else {
+                            shown
+                        };
+                        parts.open = format!("[{shown}] {{");
+                    }
                     Slots::Function(_) | Slots::BoundFunction(_) => {
                         parts.base = Self::function(object, constructor, &tag);
                         if is_empty {
@@ -399,11 +469,32 @@ impl Inspector {
                         }
                     }
                     Slots::Arguments => {
-                        // An array-like that prints as an array.
-                        parts.is_array = true;
-                        parts.open = "[Arguments] [".into();
-                        parts.close = "]";
-                        parts.keys = Self::keys(object, false);
+                        parts.open = "[Arguments] {".into();
+                        if is_empty {
+                            return "[Arguments] {}".into();
+                        }
+                    }
+                    Slots::Date(_) | Slots::RegExp(_) => {
+                        let (name, text) = match slots {
+                            Slots::Date(time) => (
+                                "Date",
+                                crate::builtins::date::iso_string(time.get())
+                                    .unwrap_or_else(|| "Invalid Date".into()),
+                            ),
+                            _ => (
+                                "RegExp",
+                                crate::builtins::regexp::literal(object).unwrap_or_default(),
+                            ),
+                        };
+                        let prefix = prefix(constructor, &tag, name, "");
+                        parts.base = if prefix == format!("{name} ") {
+                            text
+                        } else {
+                            format!("{prefix}{text}")
+                        };
+                        if is_empty {
+                            return parts.base;
+                        }
                     }
                     Slots::Error => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
@@ -654,13 +745,9 @@ impl Inspector {
     fn contents(&mut self, object: &Object, level: usize) -> Vec<String> {
         match object.slots() {
             Slots::Array(array) => self.array(object, array.length() as usize, level),
-            Slots::Arguments => {
-                let length = crate::length_of_array_like(object).unwrap_or(0);
-                self.array(object, length, level)
-            }
             Slots::TypedArray(array) => {
                 let length = array.length().unwrap_or(0);
-                let shown = length.min(MAX_ARRAY_LENGTH);
+                let shown = length.min(self.options.max_array_length);
                 let mut output: Vec<_> = (0..shown)
                     .filter_map(|index| array.get(index))
                     .map(|value| self.primitive(&value))
@@ -679,6 +766,9 @@ impl Inspector {
                     format!("{key} => {}", own.value(&value, level))
                 })
             }),
+            Slots::Iterator(iterator) if let Some((_, _, values)) = iterator.preview() => {
+                self.indented(|own| own.items(values, |own, value| own.value(&value, level)))
+            }
             Slots::Promise(promise) => vec![match &*promise.state.borrow() {
                 State::Pending(_) => "<pending>".into(),
                 State::Fulfilled(value) => self.indented(|own| own.value(value, level)),
@@ -698,7 +788,7 @@ impl Inspector {
                 let Some(length) = buffer.len() else {
                     return vec!["(detached)".into(), "[byteLength]: 0".into()];
                 };
-                let shown = length.min(MAX_ARRAY_LENGTH);
+                let shown = length.min(self.options.max_array_length);
                 let bytes: Vec<_> = buffer.to_vec()[..shown]
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
@@ -739,10 +829,10 @@ impl Inspector {
         entries: Vec<T>,
         mut format: impl FnMut(&mut Self, T) -> String,
     ) -> Vec<String> {
-        let remaining = entries.len().saturating_sub(MAX_ARRAY_LENGTH);
+        let remaining = entries.len().saturating_sub(self.options.max_array_length);
         let mut output: Vec<_> = entries
             .into_iter()
-            .take(MAX_ARRAY_LENGTH)
+            .take(self.options.max_array_length)
             .map(|entry| format(self, entry))
             .collect();
         if remaining > 0 {
@@ -755,7 +845,7 @@ impl Inspector {
     fn array(&mut self, object: &Object, length: usize, level: usize) -> Vec<String> {
         let mut output = Vec::new();
         let mut index = 0;
-        while index < length && output.len() < MAX_ARRAY_LENGTH {
+        while index < length && output.len() < self.options.max_array_length {
             match object.get_own_property(&PropertyKey::from_index(index)) {
                 Ok(Some(property)) => {
                     output.push(self.property_value(&property, level));
@@ -860,7 +950,7 @@ impl Inspector {
         reason = "small numbers"
     )]
     fn group(&self, mut output: Vec<String>, value: Option<&Object>) -> Vec<String> {
-        let extra = (output.len() > MAX_ARRAY_LENGTH)
+        let extra = (output.len() > self.options.max_array_length)
             .then(|| output.pop())
             .flatten();
         let total_entries = output.len() + usize::from(extra.is_some());
@@ -986,6 +1076,7 @@ pub(crate) fn format(arguments: &[Value]) -> Completion<String> {
                     argument,
                     Options {
                         depth: Some(4),
+                        show_hidden: true,
                         ..Options::default()
                     },
                 ),

@@ -1,0 +1,42 @@
+open first
+open second
+body first second null undefined
+close second
+close first
+open early
+close early
+returned with early
+open a
+open b
+loop a
+close a
+close b
+open in generator
+in generator
+close in generator
+open bad
+open worse
+close worse
+close bad
+SuppressedError An error was suppressed during disposal closing bad SuppressedError closing worse body
+TypeError
+open c
+async body a b c
+close c
+async closed b
+async closed a
+x
+async closed x
+y
+async closed y
+open awaited
+awaited
+close awaited
+open stacked
+true false
+adopted stacked
+close stacked
+deferred
+async deferred
+async closed in stack
+end

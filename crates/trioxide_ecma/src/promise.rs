@@ -104,6 +104,11 @@ pub(crate) fn new_promise() -> Object {
     )
 }
 
+/// Stops a rejection from being reported when nothing handles it.
+pub(crate) fn mark_handled(promise: &Object) {
+    slots(promise).handled.set(true);
+}
+
 fn slots(promise: &Object) -> &Promise {
     match promise.slots() {
         Slots::Promise(slots) => slots,

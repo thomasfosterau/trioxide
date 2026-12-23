@@ -469,9 +469,11 @@ pub(crate) fn to_property_descriptor(value: &Value) -> Completion<PropertyDescri
         configurable: configurable.as_ref().map(to_boolean),
     };
     if descriptor.is_accessor() && descriptor.is_data() {
-        return Err(error::type_error(
-            "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute",
-        ));
+        return Err(error::type_error(&format!(
+            "Invalid property descriptor. Cannot both specify accessors and a value or writable \
+             attribute, {}",
+            error::describe(value)
+        )));
     }
     Ok(descriptor)
 }

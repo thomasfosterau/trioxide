@@ -44,3 +44,6 @@ examples/http-server/test/.out/
 examples/sveltekit/**/.svelte-kit/
 examples/sveltekit/**/build/
 examples/sveltekit/**/build-wasm/
+
+# Native differential suite output
+tests/native/.out/

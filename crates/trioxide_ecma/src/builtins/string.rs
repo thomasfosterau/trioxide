@@ -14,6 +14,7 @@ use crate::{
 
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.string_prototype;
+    set_up_html(prototype);
     let constructor = realm.constructor("String", 1, prototype, |call| {
         let value = match call.arguments.first() {
             None => JsString::empty(),
@@ -337,6 +338,53 @@ fn relative_end(value: &Value, length: usize, default: usize) -> Completion<usiz
     Ok(crate::number_to_index(
         position.clamp(0.0, crate::value::length_to_number(length)),
     ))
+}
+
+/// `CreateHTML`, of Annex B.
+fn create_html(call: &Call<'_>, method: &str, tag: &str, attribute: &str) -> Completion {
+    let text = this_string(call, method)?;
+    let mut out = StringBuilder::default();
+    out.push_str("<");
+    out.push_str(tag);
+    if !attribute.is_empty() {
+        out.push_str(&format!(" {attribute}=\""));
+        for unit in to_string(&call.argument(0))?.to_units() {
+            if unit == u16::from(b'"') {
+                out.push_str("&quot;");
+            } else {
+                out.push_unit(unit);
+            }
+        }
+        out.push_str("\"");
+    }
+    out.push_str(">");
+    out.push(&text);
+    out.push_str(&format!("</{tag}>"));
+    Ok(out.finish().into())
+}
+
+fn set_up_html(prototype: &crate::Object) {
+    prototype.methods(&[
+        ("anchor", 1, |call| create_html(call, "anchor", "a", "name")),
+        ("big", 0, |call| create_html(call, "big", "big", "")),
+        ("blink", 0, |call| create_html(call, "blink", "blink", "")),
+        ("bold", 0, |call| create_html(call, "bold", "b", "")),
+        ("fixed", 0, |call| create_html(call, "fixed", "tt", "")),
+        ("fontcolor", 1, |call| {
+            create_html(call, "fontcolor", "font", "color")
+        }),
+        ("fontsize", 1, |call| {
+            create_html(call, "fontsize", "font", "size")
+        }),
+        ("italics", 0, |call| create_html(call, "italics", "i", "")),
+        ("link", 1, |call| create_html(call, "link", "a", "href")),
+        ("small", 0, |call| create_html(call, "small", "small", "")),
+        ("strike", 0, |call| {
+            create_html(call, "strike", "strike", "")
+        }),
+        ("sub", 0, |call| create_html(call, "sub", "sub", "")),
+        ("sup", 0, |call| create_html(call, "sup", "sup", "")),
+    ]);
 }
 
 fn not_a_regexp(call: &Call<'_>, method: &str) -> Completion<JsString> {

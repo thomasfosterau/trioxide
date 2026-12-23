@@ -9,7 +9,7 @@ use oxc_ast::ast::{
 use oxc_semantic::SymbolFlags;
 use oxc_syntax::symbol::SymbolId;
 
-use super::{Body, Ex, Jump, Lowerer, quote};
+use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
 use crate::analysis::{Capture, FrameId, PROGRAM, Storage, Type};
 
 /// What a function runs.
@@ -292,6 +292,7 @@ impl<'a> Lowerer<'_, 'a> {
             } else if let Some(default) = &item.initializer {
                 value = self.with_default(&value, default, "js::key!(\"\")");
             }
+            self.destructured = Destructured::Parameter;
             self.bind(&item.pattern, &value, out);
         }
         for rest in rest {
@@ -301,7 +302,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Makes a binding that functions use before its declaration runs.
-    fn declare_early(&self, symbol: SymbolId, out: &mut String) {
+    pub(super) fn declare_early(&self, symbol: SymbolId, out: &mut String) {
         if self
             .variable(symbol)
             .is_some_and(|variable| variable.is_early && variable.storage == Storage::Shared)

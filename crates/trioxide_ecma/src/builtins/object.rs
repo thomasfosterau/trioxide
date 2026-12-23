@@ -9,8 +9,8 @@ use crate::{
     get_iterator, get_v, is_array, key,
     proxy::{from_property_descriptor, to_property_descriptor},
     realm::{Intrinsics, intrinsics},
-    require_object_coercible, same_value, set, set_integrity_level, test_integrity_level,
-    to_object, to_property_key, to_string,
+    same_value, set, set_integrity_level, test_integrity_level, to_object, to_property_key,
+    to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -224,7 +224,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 .map_or(Value::Null, Value::Object))
         },
         Some(|call| {
-            require_object_coercible(call.this)?;
+            if call.this.is_nullish() {
+                return Err(error::type_error(
+                    "Object.prototype.__proto__ called on null or undefined",
+                ));
+            }
             let prototype = match call.argument(0) {
                 Value::Object(prototype) => Some(prototype),
                 Value::Null => None,
@@ -360,7 +364,7 @@ pub(super) fn add_entries(
     iterable: &Value,
     mut add: impl FnMut(Value, Value) -> Completion<()>,
 ) -> Completion<()> {
-    let mut iterator = get_iterator(iterable)?;
+    let mut iterator = get_iterator(iterable, "")?;
     while let Some(entry) = iterator.step_value()? {
         let mut added = || {
             if !matches!(entry, Value::Object(_)) {
@@ -387,7 +391,7 @@ pub(super) fn group_by<K: PartialEq>(
     let items = call.argument(0);
     let callback = super::callback(call, 1)?;
     let mut groups: Vec<(K, Vec<Value>)> = Vec::new();
-    let mut iterator = get_iterator(&items)?;
+    let mut iterator = get_iterator(&items, "")?;
     let mut index = 0_usize;
     while let Some(value) = iterator.step_value()? {
         let key = self::call(&callback, &Value::Undefined, &[value.clone(), index.into()])
@@ -451,6 +455,8 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
             Slots::Boolean(_) => "Boolean",
             Slots::Number(_) => "Number",
             Slots::String(_) => "String",
+            Slots::Date(_) => "Date",
+            Slots::RegExp(_) => "RegExp",
             _ => "Object",
         }
     };

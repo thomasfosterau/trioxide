@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
     StatementCompletion, Symbol, Throw, Value, call, create_array_from_list, error, get_v,
-    inspect::{format, inspect},
+    inspect::inspect,
     key,
     promise::{run_jobs, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
@@ -55,9 +55,6 @@ thread_local! {
     static LOOP: EventLoop = EventLoop::default();
     static START: Instant = Instant::now();
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    static GROUP: RefCell<String> = const { RefCell::new(String::new()) };
-    static COUNTS: RefCell<FxHashMap<String, u32>> = RefCell::default();
-    static CLOCKS: RefCell<FxHashMap<String, Instant>> = RefCell::default();
     static TIMER_ID: PrivateName = PrivateName::new("timer");
 }
 
@@ -113,12 +110,12 @@ pub(crate) fn report_uncaught(throw: &Throw) -> ! {
     exit(1)
 }
 
-fn write_error(text: &str) {
+pub(crate) fn write_error(text: &str) {
     flush();
     let _ = writeln!(std::io::stderr(), "{text}");
 }
 
-fn write_output(text: &str) {
+pub(crate) fn write_output(text: &str) {
     let is_long = OUTPUT.with_borrow_mut(|output| {
         output.extend_from_slice(text.as_bytes());
         output.len() > 1 << 14
@@ -401,7 +398,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("clearInterval", 1, clear_timer),
         ("clearImmediate", 1, clear_timer),
     ]);
-    set_up_console(realm);
+    crate::console::set_up(realm);
     set_up_process(realm);
     let performance = Object::create(Some(realm.object_prototype.clone()));
     performance.methods(&[("now", 0, |_| {
@@ -414,120 +411,6 @@ pub(crate) fn set_up(realm: &Intrinsics) {
 fn clear_timer(call: &Call<'_>) -> Completion {
     clear(&call.argument(0));
     Ok(Value::Undefined)
-}
-
-/// A line of console output, indented by the open groups.
-fn grouped(text: &str) -> String {
-    GROUP.with_borrow(|indentation| {
-        if indentation.is_empty() {
-            format!("{text}\n")
-        } else {
-            let text = text.replace('\n', &format!("\n{indentation}"));
-            format!("{indentation}{text}\n")
-        }
-    })
-}
-
-fn log(call: &Call<'_>) -> Completion {
-    write_output(&grouped(&format(call.arguments)?));
-    Ok(Value::Undefined)
-}
-
-fn log_error(call: &Call<'_>) -> Completion {
-    write_error(grouped(&format(call.arguments)?).trim_end_matches('\n'));
-    Ok(Value::Undefined)
-}
-
-fn label(call: &Call<'_>) -> Completion<String> {
-    match call.argument(0) {
-        Value::Undefined => Ok("default".into()),
-        label => Ok(to_string(&label)?.to_string()),
-    }
-}
-
-fn clock(call: &Call<'_>, stop: bool) -> Completion {
-    let label = label(call)?;
-    let started = CLOCKS.with_borrow_mut(|clocks| {
-        if stop {
-            clocks.remove(&label)
-        } else {
-            clocks.get(&label).copied()
-        }
-    });
-    if let Some(started) = started {
-        let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-        write_output(&grouped(&format!("{label}: {milliseconds:.3}ms")));
-    }
-    Ok(Value::Undefined)
-}
-
-fn set_up_console(realm: &Intrinsics) {
-    let console = Object::create(Some(realm.object_prototype.clone()));
-    console.methods(&[
-        ("log", 0, log),
-        ("info", 0, log),
-        ("debug", 0, log),
-        ("error", 0, log_error),
-        ("warn", 0, log_error),
-        ("trace", 0, |call| {
-            write_error(&grouped(&format!("Trace: {}", format(call.arguments)?)));
-            Ok(Value::Undefined)
-        }),
-        ("dir", 0, |call| {
-            write_output(&grouped(&inspect(&call.argument(0))));
-            Ok(Value::Undefined)
-        }),
-        ("assert", 0, |call| {
-            if !crate::to_boolean(&call.argument(0)) {
-                let rest = call.arguments.get(1..).unwrap_or(&[]);
-                write_error(&if rest.is_empty() {
-                    "Assertion failed".into()
-                } else {
-                    format!("Assertion failed: {}", format(rest)?)
-                });
-            }
-            Ok(Value::Undefined)
-        }),
-        ("group", 0, |call| {
-            if !call.arguments.is_empty() {
-                log(call)?;
-            }
-            GROUP.with_borrow_mut(|indentation| indentation.push_str("  "));
-            Ok(Value::Undefined)
-        }),
-        ("groupEnd", 0, |_| {
-            GROUP.with_borrow_mut(|indentation| {
-                indentation.truncate(indentation.len().saturating_sub(2));
-            });
-            Ok(Value::Undefined)
-        }),
-        ("count", 0, |call| {
-            let label = label(call)?;
-            let count = COUNTS.with_borrow_mut(|counts| {
-                let count = counts.entry(label.clone()).or_default();
-                *count += 1;
-                *count
-            });
-            write_output(&grouped(&format!("{label}: {count}")));
-            Ok(Value::Undefined)
-        }),
-        ("countReset", 0, |call| {
-            let label = label(call)?;
-            COUNTS.with_borrow_mut(|counts| counts.remove(&label));
-            Ok(Value::Undefined)
-        }),
-        ("time", 0, |call| {
-            let label = label(call)?;
-            CLOCKS.with_borrow_mut(|clocks| clocks.insert(label, Instant::now()));
-            Ok(Value::Undefined)
-        }),
-        ("timeEnd", 0, |call| clock(call, true)),
-        ("timeLog", 0, |call| clock(call, false)),
-    ]);
-    let grouped = get_v(&(&console).into(), &key!("group")).expect("just defined");
-    console.define("groupCollapsed", grouped, Attributes::HIDDEN);
-    console.to_string_tag("console");
-    realm.define_global("console", console.into());
 }
 
 fn set_up_process(realm: &Intrinsics) {

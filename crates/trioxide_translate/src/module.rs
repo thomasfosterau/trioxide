@@ -4,9 +4,12 @@
 use std::path::Path;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{
-    Declaration, ExportDefaultDeclarationKind, ImportDeclarationSpecifier, ModuleDeclaration,
-    ModuleExportName, Program,
+use oxc_ast::{
+    AstKind,
+    ast::{
+        Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier,
+        ModuleDeclaration, ModuleExportName, Program,
+    },
 };
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
@@ -55,12 +58,23 @@ pub struct Module<'a> {
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
     pub order: Vec<ModuleId>,
+    /// The specifiers of `import()`s.
+    pub dynamic: Vec<String>,
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
     pub exports: Vec<(String, ExportEntry)>,
     /// `export * from`.
     pub stars: Vec<String>,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
+}
+
+impl Module<'_> {
+    /// Whether it loads modules while it runs.
+    pub fn has_dynamic_import(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| matches!(node.kind(), AstKind::ImportExpression(_)))
+    }
 }
 
 /// What an import takes from its module.
@@ -81,6 +95,8 @@ pub struct Parsed<'a> {
     pub stars: Vec<String>,
     /// Every specifier, in source order.
     pub specifiers: Vec<String>,
+    /// The constant specifiers of `import()`s.
+    pub dynamic: Vec<String>,
 }
 
 /// Parses a module and removes its TypeScript.
@@ -145,6 +161,7 @@ pub fn parse<'a>(
         exports: Vec::new(),
         stars: Vec::new(),
         specifiers: Vec::new(),
+        dynamic: Vec::new(),
     };
     parsed.collect(diagnostics);
     Some(parsed)
@@ -157,6 +174,17 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
     }
 }
 
+/// The specifier of an `import()`, if it is always the same.
+pub fn constant_specifier(source: &Expression<'_>) -> Option<String> {
+    match source {
+        Expression::StringLiteral(text) => Some(text.value.display().to_string()),
+        Expression::TemplateLiteral(it) if it.expressions.is_empty() => {
+            Some(it.quasis.first()?.value.cooked?.display().to_string())
+        }
+        _ => None,
+    }
+}
+
 impl Parsed<'_> {
     fn collect(&mut self, diagnostics: &mut Vec<Diagnostic>) {
         for statement in &self.program.body {
@@ -164,6 +192,14 @@ impl Parsed<'_> {
                 continue;
             };
             self.collect_declaration(declaration, diagnostics);
+        }
+        for node in self.nodes.iter() {
+            if let AstKind::ImportExpression(it) = node.kind()
+                && let Some(specifier) = constant_specifier(&it.source)
+                && !self.dynamic.contains(&specifier)
+            {
+                self.dynamic.push(specifier);
+            }
         }
     }
 
@@ -301,6 +337,19 @@ impl<'a> Graph<'a> {
             .iter()
             .find(|module| module.id == id)
             .expect("only linked modules are looked up")
+    }
+
+    /// Where a module is, relative to the directory all of the program's modules share.
+    pub fn relative_path(&self, id: ModuleId) -> String {
+        let mut shared = self.module(id).path.parent().unwrap_or(Path::new(""));
+        for module in &self.0 {
+            while !module.path.starts_with(shared) {
+                shared = shared.parent().unwrap_or(Path::new(""));
+            }
+        }
+        let path = self.module(id).path;
+        let path = path.strip_prefix(shared).unwrap_or(path);
+        path.to_string_lossy().replace('\\', "/")
     }
 
     /// `ResolveExport`: `None` if there is no such export, or it is ambiguous.

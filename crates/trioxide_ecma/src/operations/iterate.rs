@@ -28,9 +28,10 @@ pub fn create_iter_result_object(value: Value, done: bool) -> Value {
     result.into()
 }
 
-/// `GetIterator` with kind sync.
-pub fn get_iterator(value: &Value) -> Completion<Iterator> {
-    let method = get_method_for(value, Symbol::iterator())?;
+/// `GetIterator` with kind sync. `name` is how the source refers to `value`, for errors; it is
+/// empty where V8 shows the value instead.
+pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
+    let method = get_method_for(value, name)?;
     if let Value::Object(object) = value
         && object.as_array().is_some()
         && matches!(&method, Value::Object(method) if intrinsics().is_unpatched_array_iteration(method))
@@ -45,21 +46,25 @@ pub fn get_iterator(value: &Value) -> Completion<Iterator> {
     get_iterator_from_method(value, &method)
 }
 
-fn get_method_for(value: &Value, symbol: Symbol) -> Completion {
+fn get_method_for(value: &Value, name: &str) -> Completion {
     if value.is_nullish() {
-        return Err(not_iterable(value));
+        return Err(not_iterable(value, name));
     }
-    let method = get_v(value, &symbol.into())?;
+    let method = get_v(value, &Symbol::iterator().into())?;
     if method.as_callable().is_none() {
-        return Err(not_iterable(value));
+        return Err(not_iterable(value, name));
     }
     Ok(method)
 }
 
-fn not_iterable(value: &Value) -> Throw {
+pub(crate) fn not_iterable(value: &Value, name: &str) -> Throw {
+    if !name.is_empty() {
+        return error::type_error(&format!("{name} is not iterable"));
+    }
     let shown = match value {
-        Value::Object(object) if !object.is_callable() => error::describe_object(object),
-        Value::Undefined | Value::Null => error::describe(value),
+        Value::Object(object) if !object.is_callable() => "object".to_owned(),
+        Value::Undefined => "undefined".to_owned(),
+        Value::Null => "object null".to_owned(),
         Value::Object(_) => error::describe(value),
         _ => format!(
             "{} {}",
@@ -70,7 +75,9 @@ fn not_iterable(value: &Value) -> Throw {
             error::describe(value)
         ),
     };
-    error::type_error(&format!("{shown} is not iterable"))
+    error::type_error(&format!(
+        "{shown} is not iterable (cannot read property Symbol(Symbol.iterator))"
+    ))
 }
 
 /// `GetIteratorFromMethod`.
@@ -96,12 +103,9 @@ pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
 }
 
 /// `GetIterator` with kind async. A sync iterator is wrapped (`CreateAsyncFromSyncIterator`).
-pub fn get_async_iterator(value: &Value) -> Completion<Iterator> {
+pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
     if value.is_nullish() {
-        return Err(error::type_error(&format!(
-            "{} is not async iterable",
-            error::describe(value)
-        )));
+        return Err(not_async_iterable(value, name));
     }
     let method = get_method(value, &Symbol::async_iterator().into())?;
     if !method.is_undefined() {
@@ -115,16 +119,19 @@ pub fn get_async_iterator(value: &Value) -> Completion<Iterator> {
     }
     let method = get_method(value, &Symbol::iterator().into())?;
     if method.is_undefined() {
-        return Err(error::type_error(&format!(
-            "{} is not async iterable",
-            match value {
-                Value::Object(object) if !object.is_callable() => error::describe_object(object),
-                _ => error::describe(value),
-            }
-        )));
+        return Err(not_async_iterable(value, name));
     }
     let sync = get_iterator_from_method(value, &method)?;
     get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(sync))
+}
+
+fn not_async_iterable(value: &Value, name: &str) -> Throw {
+    let shown = match value {
+        _ if !name.is_empty() => name.to_owned(),
+        Value::Object(object) if !object.is_callable() => error::describe_object(object),
+        _ => error::describe(value),
+    };
+    error::type_error(&format!("{shown} is not async iterable"))
 }
 
 impl Iterator {
@@ -275,8 +282,8 @@ impl Iterator {
 pub struct Iteration(Iterator);
 
 /// `GetIterator` for a loop or pattern that closes the iterator itself.
-pub fn iterate(value: &Value) -> Completion<Iteration> {
-    get_iterator(value).map(Iteration)
+pub fn iterate(value: &Value, name: &str) -> Completion<Iteration> {
+    get_iterator(value, name).map(Iteration)
 }
 
 impl Iteration {
@@ -345,8 +352,8 @@ pub(crate) fn not_an_object(result: &Value) -> Throw {
 }
 
 /// `IteratorToList`: every value of an iterable, for spread.
-pub fn iterable_to_list(value: &Value) -> Completion<Vec<Value>> {
-    let mut iterator = get_iterator(value)?;
+pub fn iterable_to_list(value: &Value, name: &str) -> Completion<Vec<Value>> {
+    let mut iterator = get_iterator(value, name)?;
     if let Some((array, 0)) = &iterator.array
         && let Some(elements) = array.dense_elements()
     {
@@ -357,6 +364,24 @@ pub fn iterable_to_list(value: &Value) -> Completion<Vec<Value>> {
         values.push(value);
     }
     Ok(values)
+}
+
+/// `ArgumentListEvaluation` of `...value`.
+pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
+    if value.is_nullish() {
+        return Err(error::type_error(&format!(
+            "{name} is not iterable (cannot read property undefined)"
+        )));
+    }
+    if get_v(value, &Symbol::iterator().into())?
+        .as_callable()
+        .is_none()
+    {
+        return Err(error::type_error(
+            "Spread syntax requires ...iterable[Symbol.iterator] to be a function",
+        ));
+    }
+    iterable_to_list(value, name)
 }
 
 /// `EnumerateObjectProperties`: the keys `for…in` visits. A key deleted before its turn is

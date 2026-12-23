@@ -89,13 +89,12 @@ impl Coroutine {
 
     /// `yield* iterable`.
     pub async fn yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
+        if iterable.is_nullish() {
+            return Err(crate::not_iterable(&iterable, "").into());
+        }
         let method = get_v(&iterable, &crate::Symbol::iterator().into())?;
         if method.as_callable().is_none() {
-            return Err(error::type_error(&format!(
-                "{} is not iterable",
-                error::describe(&iterable)
-            ))
-            .into());
+            return Err(crate::not_iterable(&iterable, "").into());
         }
         let iterator = crate::get_iterator_from_method(&iterable, &method)?;
         self.delegate(&iterator, false).await
@@ -103,7 +102,7 @@ impl Coroutine {
 
     /// `yield* iterable` in an async generator.
     pub async fn async_yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
-        let iterator = crate::get_async_iterator(&iterable)?;
+        let iterator = crate::get_async_iterator(&iterable, "")?;
         self.delegate(&iterator, true).await
     }
 

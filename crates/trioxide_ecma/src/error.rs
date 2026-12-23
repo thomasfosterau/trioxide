@@ -36,6 +36,11 @@ pub(crate) fn header_of(error: &Object, message: &str) -> String {
     header(error, message)
 }
 
+/// Throws an `Error`.
+pub(crate) fn error(message: &str) -> Throw {
+    Throw(create(&intrinsics().error_prototype, message).into())
+}
+
 /// Throws a `TypeError`.
 pub fn type_error(message: &str) -> Throw {
     Throw(create(&intrinsics().type_error_prototype, message).into())

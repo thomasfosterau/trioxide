@@ -67,6 +67,23 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("structuredClone", 1, |call| {
             let mut copies = Vec::new();
+            let options = call.argument(1);
+            if !options.is_nullish() {
+                let transfer = crate::get_v(&options, &crate::key!("transfer"))?;
+                if !transfer.is_undefined() {
+                    for value in crate::iterable_to_list(&transfer, "")? {
+                        match (
+                            crate::builtins::typed_array::transfer_buffer(&value),
+                            &value,
+                        ) {
+                            (Some(moved), Value::Object(object)) => {
+                                copies.push((object.clone(), moved));
+                            }
+                            _ => return Err(cannot_clone("Value")),
+                        }
+                    }
+                }
+            }
             structured_clone(&call.argument(0), &mut copies)
         }),
     ]);
@@ -271,6 +288,11 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
         Slots::Number(own) => with(&intrinsics.number_prototype, Slots::Number(*own)),
         Slots::String(own) => with(&intrinsics.string_prototype, Slots::String(own.clone())),
         Slots::BigInt(own) => with(&intrinsics.bigint_prototype, Slots::BigInt(own.clone())),
+        Slots::Date(time) => crate::builtins::date::create(time.get()),
+        Slots::RegExp(regexp) => {
+            let copy = crate::builtins::regexp::regexp_create(&regexp.borrow());
+            return Ok(copy);
+        }
         Slots::Error => {
             let name = crate::get_v(value, &crate::key!("name"))?;
             let message = to_string(&crate::get_v(value, &crate::key!("message"))?)?;

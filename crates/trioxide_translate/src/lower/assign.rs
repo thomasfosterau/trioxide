@@ -17,7 +17,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Ex, Kind, Lowerer, quote};
+use super::{Destructured, Ex, Kind, Lowerer, quote};
 use crate::analysis::{Capture, Storage, Type};
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
@@ -231,6 +231,7 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(target) = it.left.as_simple_assignment_target() else {
             let value = self.expression(&it.right);
             out.push_str("{ ");
+            self.destructured = Destructured::Named(self.describe(&it.right));
             self.assign_target(&it.left, &value, out);
             out.push_str("}\n");
             return;
@@ -304,6 +305,7 @@ impl<'a> Lowerer<'_, 'a> {
                 kind: Kind::Variable(None),
                 ..Ex::value(name)
             };
+            self.destructured = Destructured::Named(self.describe(&it.right));
             self.assign_target(&it.left, &bound, &mut code);
             let _ = write!(code, "{} }}", bound.code);
             return Ex::value(code);
@@ -444,7 +446,8 @@ impl<'a> Lowerer<'_, 'a> {
                 self.bind(&it.left, &value, out);
             }
             BindingPattern::ObjectPattern(it) => {
-                let source = self.object_source(value, out);
+                let first = it.properties.first().map(|property| &property.key);
+                let source = self.object_source(value, first, out);
                 let has_rest = it.rest.is_some();
                 let mut keys = Vec::new();
                 for property in &it.properties {
@@ -458,7 +461,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             BindingPattern::ArrayPattern(it) => {
-                let iterator = self.array_source(value, out);
+                let iterator = self.array_source(value, true, out);
                 for element in &it.elements {
                     match element {
                         ArrayPatternElement::Elision(_) => {
@@ -490,23 +493,66 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
-    /// Keeps the value an object pattern takes apart, and returns a reference to it.
-    fn object_source(&mut self, value: &Ex, out: &mut String) -> String {
-        let source = self.unique("source");
-        let _ = writeln!(
+    /// Keeps the value an object pattern takes apart, and returns a reference to it. `first` is
+    /// the pattern's first key.
+    fn object_source(
+        &mut self,
+        value: &Ex,
+        first: Option<&AstPropertyKey<'a>>,
+        out: &mut String,
+    ) -> String {
+        let named = std::mem::take(&mut self.destructured);
+        let first = first.and_then(AstPropertyKey::static_name);
+        self.checked_source(
+            value,
+            &named,
+            first.map(|name| name.display().to_string()),
             out,
-            "let {source} = {};\njs::require_object_coercible(&{source})?;",
-            value.owned()
-        );
+        )
+    }
+
+    fn checked_source(
+        &mut self,
+        value: &Ex,
+        named: &Destructured,
+        first: Option<String>,
+        out: &mut String,
+    ) -> String {
+        let source = self.unique("source");
+        let _ = writeln!(out, "let {source} = {};", value.owned());
+        // Reading the first property throws the right error.
+        if *named != Destructured::Nested || first.is_none() {
+            let name = match named {
+                Destructured::Named(name) => name.as_str(),
+                _ => "",
+            };
+            let _ = writeln!(
+                out,
+                "js::require_object_coercible(&{source}, {}, {})?;",
+                quote(name),
+                quote(&first.unwrap_or_default())
+            );
+        }
         format!("&{source}")
     }
 
-    fn array_source(&mut self, value: &Ex, out: &mut String) -> String {
+    fn array_source(&mut self, value: &Ex, is_declaration: bool, out: &mut String) -> String {
+        // V8 names what it takes elements from only in declarations, and only if it is simple.
+        let name = match std::mem::take(&mut self.destructured) {
+            Destructured::Named(name)
+                if name == ".for"
+                    || is_declaration && !name.contains(['.', '(', '[']) && !name.is_empty() =>
+            {
+                name
+            }
+            _ => String::new(),
+        };
         let iterator = self.unique("iterator");
         let _ = writeln!(
             out,
-            "let mut {iterator} = js::iterate({})?;",
-            value.by_ref()
+            "let mut {iterator} = js::iterate({}, {})?;",
+            value.by_ref(),
+            quote(&name)
         );
         iterator
     }
@@ -543,7 +589,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) {
         match target {
             AssignmentTarget::ArrayAssignmentTarget(it) => {
-                let iterator = self.array_source(value, out);
+                let iterator = self.array_source(value, false, out);
                 for element in &it.elements {
                     match element {
                         ArrayAssignmentTargetElement::Elision(_) => {
@@ -567,7 +613,19 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             AssignmentTarget::ObjectAssignmentTarget(it) => {
-                let source = self.object_source(value, out);
+                let named = std::mem::take(&mut self.destructured);
+                let first = it.properties.first().and_then(|property| match property {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                        Some(property.binding.name.to_string())
+                    }
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                        property
+                            .name
+                            .static_name()
+                            .map(|name| name.display().to_string())
+                    }
+                });
+                let source = self.checked_source(value, &named, first, out);
                 let has_rest = it.rest.is_some();
                 let mut keys = Vec::new();
                 for property in &it.properties {

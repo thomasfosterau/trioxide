@@ -114,6 +114,8 @@ intrinsics! {
         async_generator_prototype: async_iterator_prototype,
         date_prototype: object_prototype,
         regexp_prototype: object_prototype,
+        text_encoder_prototype: object_prototype,
+        text_decoder_prototype: object_prototype,
         array_buffer_prototype: object_prototype,
         data_view_prototype: object_prototype,
         typed_array_prototype: object_prototype,
@@ -124,6 +126,7 @@ intrinsics! {
         array_values,
         array,
         promise,
+        regexp,
         typed_array,
     }
 }

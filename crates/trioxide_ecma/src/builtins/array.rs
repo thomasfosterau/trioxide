@@ -659,7 +659,7 @@ fn from_async(call: &Call<'_>) -> Completion {
             set_length(&array, length)?;
             return Ok(array.into());
         }
-        let mut iterator = crate::get_async_iterator(&items)?;
+        let mut iterator = crate::get_async_iterator(&items, "")?;
         let array = construct_or_create(&this, None)?;
         let mut index = 0;
         loop {

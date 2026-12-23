@@ -52,6 +52,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/collections.rs"),
     ),
     (
+        "builtins/date.rs",
+        include_str!("../../trioxide_ecma/src/builtins/date.rs"),
+    ),
+    (
         "builtins/disposable.rs",
         include_str!("../../trioxide_ecma/src/builtins/disposable.rs"),
     ),
@@ -100,6 +104,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/reflect.rs"),
     ),
     (
+        "builtins/regexp.rs",
+        include_str!("../../trioxide_ecma/src/builtins/regexp.rs"),
+    ),
+    (
         "builtins/string.rs",
         include_str!("../../trioxide_ecma/src/builtins/string.rs"),
     ),
@@ -110,6 +118,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/typed_array.rs",
         include_str!("../../trioxide_ecma/src/builtins/typed_array.rs"),
+    ),
+    (
+        "builtins/web.rs",
+        include_str!("../../trioxide_ecma/src/builtins/web.rs"),
     ),
     ("class.rs", include_str!("../../trioxide_ecma/src/class.rs")),
     (
@@ -133,7 +145,15 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "function.rs",
         include_str!("../../trioxide_ecma/src/function.rs"),
     ),
+    (
+        "console.rs",
+        include_str!("../../trioxide_ecma/src/console.rs"),
+    ),
     ("host.rs", include_str!("../../trioxide_ecma/src/host.rs")),
+    (
+        "module.rs",
+        include_str!("../../trioxide_ecma/src/module.rs"),
+    ),
     (
         "inspect.rs",
         include_str!("../../trioxide_ecma/src/inspect.rs"),

@@ -20,6 +20,32 @@ pub(super) fn set_up(realm: &Intrinsics) {
             root.define("", value, Attributes::ALL);
             internalize(&root, &"".into(), &reviver)
         }),
+        ("isRawJSON", 1, |call| {
+            Ok(matches!(
+                call.argument(0).as_object().map(Object::slots),
+                Some(Slots::RawJson)
+            )
+            .into())
+        }),
+        ("rawJSON", 1, |call| {
+            let text = to_string(&call.argument(0))?;
+            let is_blank = |unit: Option<u16>| matches!(unit, None | Some(9 | 10 | 13 | 32));
+            if is_blank(text.code_unit_at(0)) || is_blank(text.code_unit_at(text.len() - 1)) {
+                return Err(error::syntax_error("Invalid value for JSON.rawJSON"));
+            }
+            if matches!(text.code_unit_at(0), Some(0x5B | 0x7B)) {
+                return Err(error::syntax_error("Invalid value for JSON.rawJSON"));
+            }
+            crate::call(
+                &get_v(call.this, &key!("parse"))?,
+                call.this,
+                &[text.clone().into()],
+            )?;
+            let raw = Object::with_slots(None, Slots::RawJson);
+            raw.define("rawJSON", text.into(), Attributes::ALL);
+            crate::set_integrity_level(&raw, true)?;
+            Ok(raw.into())
+        }),
         ("stringify", 3, |call| {
             stringify(&call.argument(0), &call.argument(1), &call.argument(2))
         }),
@@ -484,6 +510,10 @@ impl Serializer {
             Value::Number(_) => self.text.push_str("null"),
             Value::BigInt(_) => {
                 return Err(error::type_error("Do not know how to serialize a BigInt"));
+            }
+            Value::Object(object) if matches!(object.slots(), Slots::RawJson) => {
+                let raw = get_v(&value, &key!("rawJSON"))?;
+                self.text.push(&to_string(&raw)?);
             }
             Value::Object(object) if !object.is_callable() => self.container(object, &value)?,
             _ => return Ok(false),

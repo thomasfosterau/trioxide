@@ -79,7 +79,34 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 format!("#{}", info.name)
             };
-            let value = format!("js::PrivateName::new({}).to_value()", quote(&text));
+            let method = it.body.body.iter().find_map(|element| match element {
+                ClassElement::MethodDefinition(method)
+                    if method.key.is_private_identifier()
+                        && method
+                            .key
+                            .private_name()
+                            .is_some_and(|name| *name == *info.name) =>
+                {
+                    Some(method)
+                }
+                _ => None,
+            });
+            let value = match method {
+                Some(method) => {
+                    let class = it.id.as_ref().map_or("anonymous", |id| id.name.as_str());
+                    let receiver = if method.r#static {
+                        format!("class {class}")
+                    } else {
+                        format!("an instance of class {class}")
+                    };
+                    format!(
+                        "js::PrivateName::method({}, {}).to_value()",
+                        quote(&text),
+                        quote(&receiver)
+                    )
+                }
+                None => format!("js::PrivateName::new({}).to_value()", quote(&text)),
+            };
             let _ = if info.is_static {
                 writeln!(out, "{name}.initialize({value});")
             } else {

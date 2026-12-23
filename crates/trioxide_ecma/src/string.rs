@@ -65,6 +65,11 @@ impl JsString {
         Self::from_utf16(&[unit])
     }
 
+    /// Whether both are the same string in memory.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The number of code units.
     pub fn len(&self) -> usize {
         self.0.length

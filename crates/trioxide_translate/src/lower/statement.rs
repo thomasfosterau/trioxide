@@ -10,7 +10,7 @@ use oxc_ast::ast::{
 };
 use oxc_span::GetSpan as _;
 
-use super::{Ex, Exits, Jump, Kind, Lowerer, quote};
+use super::{Destructured, Ex, Exits, Jump, Kind, Lowerer, quote};
 use crate::analysis::{Capture, Storage, Type};
 
 /// What leaves a statement early.
@@ -292,6 +292,9 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Ex::value(resource)
                 };
             }
+            if let Some(init) = &declarator.init {
+                self.destructured = Destructured::Named(self.describe(init));
+            }
             self.bind(&declarator.id, &value, out);
         }
     }
@@ -426,6 +429,26 @@ impl<'a> Lowerer<'_, 'a> {
         };
     }
 
+    /// Declares the variables of a loop's head that something uses before they have a value,
+    /// which includes the expression the loop is over.
+    fn uninitialized_head(&self, left: &ForStatementLeft<'a>) -> String {
+        let mut code = String::new();
+        if let ForStatementLeft::VariableDeclaration(declaration) = left
+            && !declaration.kind.is_var()
+        {
+            for id in declaration
+                .declarations
+                .iter()
+                .flat_map(|it| it.id.get_binding_identifiers())
+            {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.declare_early(symbol, &mut code);
+                }
+            }
+        }
+        code
+    }
+
     /// Gives a loop's variable its next value. Returns the pattern for `Some(…)`, and adds
     /// what else is needed to `out`.
     fn for_left(&mut self, left: &ForStatementLeft<'a>, out: &mut String) -> String {
@@ -452,16 +475,7 @@ impl<'a> Lowerer<'_, 'a> {
                 kind: Kind::Variable(None),
                 ..Ex::value(value.clone())
             };
-            for id in declarator.id.get_binding_identifiers() {
-                if let Some(symbol) = id.symbol_id.get()
-                    && self.variable(symbol).is_some_and(|variable| {
-                        variable.is_early && variable.storage == Storage::Shared
-                    })
-                {
-                    let name = self.name(Capture::Symbol(symbol));
-                    let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
-                }
-            }
+            out.push_str(&self.uninitialized_head(left));
             if declaration.kind.is_using()
                 && let Some(disposables) = self.disposables.last()
             {
@@ -472,6 +486,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let _ = writeln!(out, "{disposables}.{method}(&{value})?;");
             }
+            self.destructured = Destructured::Named(".for".into());
             self.bind(&declarator.id, &bound, out);
             return value;
         }
@@ -481,6 +496,7 @@ impl<'a> Lowerer<'_, 'a> {
                 kind: Kind::Variable(None),
                 ..Ex::value(value.clone())
             };
+            self.destructured = Destructured::Named(".for".into());
             self.assign_target(target, &bound, out);
         }
         value
@@ -488,11 +504,12 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn for_in(&mut self, it: &ForInStatement<'a>, labels: Vec<String>, out: &mut String) {
         let id = self.id();
+        let head = self.uninitialized_head(&it.left);
         let object = self.expression(&it.right).by_ref();
         let keys = self.unique("keys");
         let _ = write!(
             out,
-            "{{ let mut {keys} = js::enumerate_object_properties({object})?;"
+            "{{ {head} let mut {keys} = js::enumerate_object_properties({object})?;"
         );
         let mut pattern = String::new();
         let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
@@ -508,7 +525,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
         let id = self.id();
+        let head = self.uninitialized_head(&it.left);
         let iterable = self.expression(&it.right).by_ref();
+        let name = quote(&self.describe(&it.right));
         let iterator = self.unique("iterator");
         let suspends = self.module.analysis.suspending.contains(&it.node_id.get());
         let using = match &it.left {
@@ -533,7 +552,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if !suspends {
             // The iterator closes itself if an error leaves the loop.
-            let _ = write!(out, "{{ let mut {iterator} = js::iterate({iterable})?;");
+            let _ = write!(
+                out,
+                "{{ {head} let mut {iterator} = js::iterate({iterable}, {name})?;"
+            );
             self.jumps.push(Jump::Target {
                 id,
                 labels,
@@ -559,7 +581,10 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             "get_iterator"
         };
-        let _ = write!(out, "{{ let mut {iterator} = js::{get}({iterable})?;");
+        let _ = write!(
+            out,
+            "{{ {head} let mut {iterator} = js::{get}({iterable}, {name})?;"
+        );
         self.jumps.push(Jump::Target {
             id,
             labels,

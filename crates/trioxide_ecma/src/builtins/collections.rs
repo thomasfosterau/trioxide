@@ -159,6 +159,17 @@ struct Cursor {
 }
 
 impl Cursor {
+    /// Another cursor at the same place.
+    fn fork(&self) -> Self {
+        self.iterators.set(self.iterators.get() + 1);
+        Self {
+            table: self.table.clone(),
+            position: self.position,
+            compaction: self.compaction,
+            iterators: Rc::clone(&self.iterators),
+        }
+    }
+
     fn next(&mut self) -> Option<(Value, Value)> {
         let entries = self.table.0.borrow();
         for removed in entries.compactions.iter().skip(self.compaction) {
@@ -220,7 +231,7 @@ fn fill(collection: &Object, items: &Value, adder: &str, entries: bool) -> Compl
             call(&add, &this, &[key, value]).map(|_| ())
         })?;
     } else {
-        let mut iterator = get_iterator(items)?;
+        let mut iterator = get_iterator(items, "")?;
         while let Some(value) = iterator.step_value()? {
             call(&add, &this, &[value]).map_err(|throw| iterator.close_after_throw(throw))?;
         }
@@ -271,6 +282,7 @@ fn set_up_map(realm: &Intrinsics) {
             Ok(iterate(
                 this_map(call, "entries")?,
                 iterator::Brand::Map,
+                true,
                 |key, value| create_array_from_list([key, value]).into(),
             ))
         }),
@@ -305,6 +317,7 @@ fn set_up_map(realm: &Intrinsics) {
             Ok(iterate(
                 this_map(call, "keys")?,
                 iterator::Brand::Map,
+                false,
                 |key, _| key,
             ))
         }),
@@ -312,6 +325,7 @@ fn set_up_map(realm: &Intrinsics) {
             Ok(iterate(
                 this_map(call, "values")?,
                 iterator::Brand::Map,
+                false,
                 |_, value| value,
             ))
         }),
@@ -329,11 +343,23 @@ fn set_up_map(realm: &Intrinsics) {
 fn iterate(
     table: &Table,
     brand: iterator::Brand,
+    is_entries: bool,
     item: impl Fn(Value, Value) -> Value + 'static,
 ) -> Value {
-    let mut cursor = table.cursor();
-    iterator::create(brand, move || {
-        Ok(cursor.next().map(|(key, value)| item(key, value)))
+    let cursor = Rc::new(RefCell::new(table.cursor()));
+    let item = Rc::new(item);
+    let preview = {
+        let (cursor, item) = (Rc::clone(&cursor), Rc::clone(&item));
+        move || {
+            let mut cursor = cursor.borrow().fork();
+            std::iter::from_fn(|| cursor.next().map(|(key, value)| item(key, value))).collect()
+        }
+    };
+    iterator::create_with_preview(brand, is_entries, preview, move || {
+        Ok(cursor
+            .borrow_mut()
+            .next()
+            .map(|(key, value)| item(key, value)))
     })
 }
 
@@ -437,6 +463,7 @@ fn set_up_set(realm: &Intrinsics) {
             Ok(iterate(
                 this_set(call, "entries")?,
                 iterator::Brand::Set,
+                true,
                 |key, _| create_array_from_list([key.clone(), key]).into(),
             ))
         }),
@@ -453,6 +480,7 @@ fn set_up_set(realm: &Intrinsics) {
             Ok(iterate(
                 this_set(call, "values")?,
                 iterator::Brand::Set,
+                false,
                 |key, _| key,
             ))
         }),

@@ -19,6 +19,7 @@ pub(crate) enum Brand {
     String,
     Map,
     Set,
+    RegExpString,
     Helper,
     WrapForValid,
 }
@@ -32,6 +33,29 @@ pub(crate) struct BuiltinIterator {
     next: RefCell<Option<Next>>,
     /// What `return` closes.
     underlying: Vec<Value>,
+    /// The values left, for `console.log`.
+    preview: Option<Preview>,
+}
+
+/// Whether a `Map` or `Set` iterator gives entries, and what gives those left.
+type Preview = (bool, Box<dyn Fn() -> Vec<Value>>);
+
+impl BuiltinIterator {
+    /// The values left of an iterator over a `Map` or `Set`, and which it is.
+    pub(crate) fn preview(&self) -> Option<(&'static str, bool, Vec<Value>)> {
+        let name = if self.brand == Brand::Map {
+            "Map"
+        } else {
+            "Set"
+        };
+        let (is_entries, preview) = self.preview.as_ref()?;
+        let is_done = self.next.try_borrow().is_ok_and(|next| next.is_none());
+        Some((
+            name,
+            *is_entries,
+            if is_done { Vec::new() } else { preview() },
+        ))
+    }
 }
 
 impl fmt::Debug for BuiltinIterator {
@@ -48,9 +72,33 @@ pub(crate) fn create(
     create_over(brand, Vec::new(), next)
 }
 
+/// [`create`], for an iterator that `console.log` can look into.
+pub(crate) fn create_with_preview(
+    brand: Brand,
+    is_entries: bool,
+    preview: impl Fn() -> Vec<Value> + 'static,
+    next: impl FnMut() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    build(
+        brand,
+        Vec::new(),
+        Some((is_entries, Box::new(preview))),
+        next,
+    )
+}
+
 fn create_over(
     brand: Brand,
     underlying: Vec<Value>,
+    next: impl FnMut() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    build(brand, underlying, None, next)
+}
+
+fn build(
+    brand: Brand,
+    underlying: Vec<Value>,
+    preview: Option<Preview>,
     next: impl FnMut() -> Completion<Option<Value>> + 'static,
 ) -> Value {
     let intrinsics = intrinsics();
@@ -59,6 +107,7 @@ fn create_over(
         Brand::String => &intrinsics.string_iterator_prototype,
         Brand::Map => &intrinsics.map_iterator_prototype,
         Brand::Set => &intrinsics.set_iterator_prototype,
+        Brand::RegExpString => &intrinsics.regexp_string_iterator_prototype,
         Brand::Helper => &intrinsics.iterator_helper_prototype,
         Brand::WrapForValid => &intrinsics.wrap_for_valid_iterator_prototype,
     };
@@ -68,6 +117,7 @@ fn create_over(
             brand,
             next: RefCell::new(Some(Box::new(next))),
             underlying,
+            preview,
         }),
     )
     .into()
@@ -124,7 +174,16 @@ pub(super) fn set_up(realm: &Intrinsics) {
     realm.set_iterator_prototype.methods(&[("next", 0, |call| {
         step(this_iterator(call.this, Brand::Set)?)
     })]);
+    realm
+        .regexp_string_iterator_prototype
+        .methods(&[("next", 0, |call| {
+            step(this_iterator(call.this, Brand::RegExpString)?)
+        })]);
     for (prototype, tag) in [
+        (
+            &realm.regexp_string_iterator_prototype,
+            "RegExp String Iterator",
+        ),
         (&realm.array_iterator_prototype, "Array Iterator"),
         (&realm.string_iterator_prototype, "String Iterator"),
         (&realm.map_iterator_prototype, "Map Iterator"),
@@ -241,6 +300,11 @@ fn set_up_iterator(realm: &Intrinsics) {
         Ok(Value::Undefined)
     });
     // Assigning to these on an iterator defines the property there (SetterThatIgnoresPrototypeProperties).
+    prototype.accessor(
+        key!("constructor"),
+        |_| crate::get_v(&(&intrinsics().global).into(), &key!("Iterator")),
+        Some(|call| set_own(call, &key!("constructor"))),
+    );
     prototype.accessor(
         Symbol::to_string_tag(),
         |_| Ok("Iterator".into()),

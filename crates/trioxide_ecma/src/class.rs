@@ -16,6 +16,17 @@ impl PrivateName {
         Self(Symbol::new(Some(description.into())))
     }
 
+    /// The name of a private method or accessor. Errors call an object that has it `receiver`.
+    pub fn method(description: &str, receiver: &str) -> Self {
+        Self::new(&format!("{description}\0{receiver}"))
+    }
+
+    /// What an object needs to be to have this method.
+    fn receiver(&self) -> Option<String> {
+        let text = self.0.description()?.to_string();
+        Some(text.split_once('\0')?.1.to_owned())
+    }
+
     /// As a value a [`Binding`] can hold, which programs never see.
     pub fn to_value(&self) -> Value {
         Value::Symbol(self.0.clone())
@@ -30,10 +41,9 @@ impl PrivateName {
     }
 
     fn text(&self) -> String {
-        self.0
-            .description()
-            .map(ToString::to_string)
-            .unwrap_or_default()
+        let text = self.0.description().map(ToString::to_string);
+        let text = text.unwrap_or_default();
+        text.split('\0').next().unwrap_or_default().to_owned()
     }
 }
 
@@ -201,9 +211,20 @@ pub fn super_call(constructor: &Value, arguments: &[Value], new_target: &Value) 
     };
     let parent: Value = constructor.get_prototype_of()?.into();
     let Some(parent) = parent.as_constructor() else {
+        let name = crate::function::function_name(constructor);
+        let class = if name.is_empty() {
+            "anonymous class".to_owned()
+        } else {
+            format!("class '{name}'")
+        };
         return Err(error::type_error(&format!(
-            "Super constructor {} of anonymous class is not a constructor",
-            error::describe(&parent)
+            "Super constructor {} of {class} is not a constructor",
+            // The parent of `class extends null`.
+            if parent.as_object() == Some(&crate::realm::intrinsics().function_prototype) {
+                "null".into()
+            } else {
+                error::describe(&parent)
+            }
         )));
     };
     Ok(parent.construct(arguments, new_target)?.into())
@@ -313,6 +334,9 @@ fn find_private(
         .as_object()
         .and_then(|object| Some((object.clone(), object.private_element(name)?)))
         .ok_or_else(|| {
+            if let Some(receiver) = name.receiver() {
+                return error::type_error(&format!("Receiver must be {receiver}"));
+            }
             let preposition = if action == "write" { "to" } else { "from" };
             error::type_error(&format!(
                 "Cannot {action} private member {} {preposition} an object whose class did not declare it",

@@ -39,16 +39,21 @@ pub fn to_primitive(value: &Value, hint: Hint) -> Completion {
         }
         return Ok(result);
     }
-    // OrdinaryToPrimitive.
+    ordinary_to_primitive(object, hint)
+}
+
+/// `OrdinaryToPrimitive`.
+pub(crate) fn ordinary_to_primitive(object: &Object, hint: Hint) -> Completion {
+    let value: Value = object.into();
     let names = if hint == Hint::String {
         [key!("toString"), key!("valueOf")]
     } else {
         [key!("valueOf"), key!("toString")]
     };
     for name in names {
-        let method = object.get(&name, value)?;
+        let method = object.get(&name, &value)?;
         if method.as_callable().is_some() {
-            let result = crate::call(&method, value, &[])?;
+            let result = crate::call(&method, &value, &[])?;
             if !matches!(result, Value::Object(_)) {
                 return Ok(result);
             }

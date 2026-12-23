@@ -452,11 +452,23 @@ pub fn rest_object(source: &Value, excluded: &[PropertyKey]) -> Completion {
 }
 
 /// `RequireObjectCoercible`, before destructuring.
-pub fn require_object_coercible(value: &Value) -> Completion<()> {
+/// `name` is how the source refers to the value and `property` the first property taken, for
+/// the error.
+pub fn require_object_coercible(value: &Value, name: &str, property: &str) -> Completion<()> {
     if value.is_nullish() {
+        let kind = crate::to_string(value)?;
+        let property = if property.is_empty() {
+            String::new()
+        } else {
+            format!("property '{property}' of ")
+        };
+        let name = match value {
+            _ if !name.is_empty() => name,
+            Value::Null => "object null",
+            _ => "undefined",
+        };
         return Err(error::type_error(&format!(
-            "Cannot destructure '{0}' as it is {0}.",
-            crate::to_string(value)?
+            "Cannot destructure {property}'{name}' as it is {kind}."
         )));
     }
     Ok(())

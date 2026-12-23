@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
-    ChainExpression, Expression, LogicalExpression, NewExpression, ObjectExpression,
-    ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression,
-    TemplateLiteral, UnaryExpression, YieldExpression,
+    ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
+    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
+    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
@@ -15,6 +15,7 @@ use super::{Chain, Ex, Kind, Lowerer, js_string, number_literal, quote};
 use crate::analysis::{
     Capture, FrameKind, MathFunction, PROGRAM, Type, binary_type, math_constant,
 };
+use crate::module::constant_specifier;
 
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
@@ -28,7 +29,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::StringLiteral(it) => Ex::value(js_string(it.value)).pure(),
             Expression::RegExpLiteral(it) => {
-                self.unsupported(it.span, "regular expressions can't be compiled to Rust yet")
+                let source = quote(&it.regex.pattern.text);
+                let flags = quote(&it.regex.flags.to_string());
+                Ex::value(format!("js::regexp!({source}, {flags})?"))
             }
             Expression::TemplateLiteral(it) => self.template(it),
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
@@ -128,14 +131,44 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("coroutine.await_value({value}).await?"))
             }
             Expression::YieldExpression(it) => self.yield_expression(it),
-            Expression::ImportExpression(it) => {
-                self.unsupported(it.span, "import() can't be compiled to Rust yet")
-            }
-            Expression::ImportMeta(it) => {
-                self.unsupported(it.span, "import.meta can't be compiled to Rust yet")
+            Expression::ImportExpression(it) => self.import_expression(it),
+            Expression::ImportMeta(_) => {
+                self.uses_import_meta = true;
+                let path = quote(&self.graph.relative_path(self.module.id));
+                Ex::value(format!("js::import_meta(&IMPORT_META, {path})"))
             }
             other => self.unsupported(other.span(), "this syntax can't be compiled to Rust"),
         }
+    }
+
+    /// `import(…)`.
+    fn import_expression(&mut self, it: &ImportExpression<'a>) -> Ex {
+        let target = |specifier: &str| {
+            let id = self.module.requests.get(specifier)?;
+            let name = &self.graph.module(*id).name;
+            Some(format!("&crate::{name}::MODULE, crate::{name}::namespace"))
+        };
+        if let Some(specifier) = constant_specifier(&it.source)
+            && it.options.is_none()
+            && let Some(target) = target(&specifier)
+        {
+            return Ex::value(format!("js::import_module({target})?"));
+        }
+        let known: Vec<String> = self
+            .module
+            .dynamic
+            .iter()
+            .filter_map(|specifier| Some(format!("({}, {})", quote(specifier), target(specifier)?)))
+            .collect();
+        let source = self.expression(&it.source).owned();
+        let options = match &it.options {
+            Some(options) => format!("{};", self.expression(options).code),
+            None => String::new(),
+        };
+        Ex::value(format!(
+            "{{ let specifier = {source}; {options} js::import_call(&specifier, &[{}])? }}",
+            known.join(", ")
+        ))
     }
 
     /// Lowers an expression whose value isn't used, to a statement.
@@ -581,7 +614,8 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = match element {
                 ArrayExpressionElement::SpreadElement(spread) => {
                     let iterable = self.expression(&spread.argument).by_ref();
-                    let values = format!("js::iterable_to_list({iterable})?");
+                    let name = quote(&self.describe(&spread.argument));
+                    let values = format!("js::iterable_to_list({iterable}, {name})?");
                     if has_hole {
                         write!(code, "{list}.extend({values}.into_iter().map(Some));")
                     } else {

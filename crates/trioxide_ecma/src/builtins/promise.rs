@@ -236,7 +236,7 @@ fn combine(
                 "Promise resolve or reject function is not callable",
             ));
         }
-        let mut iterator = get_iterator(&call.argument(0))?;
+        let mut iterator = get_iterator(&call.argument(0), "")?;
         while let Some(value) = iterator.step_value()? {
             let started = || -> Completion<()> {
                 let promise = self::call(&resolve, call.this, &[value])?;

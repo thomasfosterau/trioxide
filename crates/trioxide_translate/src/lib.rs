@@ -105,6 +105,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
                 .filter_map(|specifier| requests.get(specifier).copied())
                 .collect(),
             requests,
+            dynamic: parsed.dynamic,
             analysis,
             scoping: parsed.scoping,
             nodes: parsed.nodes,
@@ -117,7 +118,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    lower::program(&mut Graph(graph), &cyclic)
+    lower::program(&mut Graph(graph), input.entry, &cyclic)
 }
 
 fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
@@ -129,7 +130,8 @@ fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
         .collect()
 }
 
-/// The modules the entry needs, each after those it imports.
+/// The modules the entry needs, each after those it imports. The order of modules that
+/// `import()` loads is only known at run time.
 fn evaluation_order(
     entry: ModuleId,
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
@@ -149,7 +151,7 @@ fn evaluation_order(
             return;
         };
         let requests = requests(module);
-        for specifier in &module.specifiers {
+        for specifier in module.specifiers.iter().chain(&module.dynamic) {
             match requests.get(specifier) {
                 Some(target) if parsed.contains_key(target) => {
                     visit(*target, parsed, seen, order, diagnostics);

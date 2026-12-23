@@ -1,0 +1,921 @@
+//! `Date` (ECMA-262 §21.4).
+
+use std::cell::{Cell, OnceCell};
+
+use jiff::{
+    Timestamp,
+    civil::DateTime,
+    tz::{AmbiguousOffset, TimeZone},
+};
+
+use crate::{
+    Attributes, Call, Completion, Hint, Object, Symbol, Value,
+    builtins::Slots,
+    builtins::create_from_constructor,
+    error, function, key,
+    realm::{Intrinsics, intrinsics},
+    to_integer_or_infinity, to_number, to_primitive, to_string,
+};
+
+const MS_PER_DAY: f64 = 86_400_000.0;
+
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const LONG_DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// A time value split into its parts.
+#[derive(Debug, Clone, Copy)]
+struct Fields {
+    year: f64,
+    month: usize,
+    day: f64,
+    hour: f64,
+    minute: f64,
+    second: f64,
+    millisecond: f64,
+    weekday: usize,
+}
+
+impl Fields {
+    fn as_array(self) -> [f64; 7] {
+        #[expect(clippy::cast_precision_loss, reason = "a month")]
+        let month = self.month as f64;
+        [
+            self.year,
+            month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+            self.millisecond,
+        ]
+    }
+
+    fn month_name(self) -> &'static str {
+        MONTHS[self.month]
+    }
+
+    fn day_name(self) -> &'static str {
+        DAYS[self.weekday]
+    }
+}
+
+/// `YearFromTime`, `MonthFromTime` and the rest, for a finite time value.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "time values are integers under 2^53"
+)]
+fn fields(t: f64) -> Fields {
+    let days = (t / MS_PER_DAY).floor();
+    let ms = t - days * MS_PER_DAY;
+    // Days to a civil date: eras of 400 years from 1 March of year 0.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let month = if shifted_month < 10 {
+        shifted_month + 2
+    } else {
+        shifted_month - 10
+    };
+    let year = year_of_era + era * 400 + i64::from(month < 2);
+    Fields {
+        year: year as f64,
+        month: month as usize,
+        day: (day_of_year - (153 * shifted_month + 2) / 5 + 1) as f64,
+        hour: (ms / 3_600_000.0).floor(),
+        minute: (ms / 60_000.0).floor() % 60.0,
+        second: (ms / 1000.0).floor() % 60.0,
+        millisecond: ms % 1000.0,
+        weekday: (days as i64 + 4).rem_euclid(7) as usize,
+    }
+}
+
+/// `MakeTime`.
+fn make_time(hour: f64, minute: f64, second: f64, ms: f64) -> f64 {
+    if !(hour.is_finite() && minute.is_finite() && second.is_finite() && ms.is_finite()) {
+        return f64::NAN;
+    }
+    hour.trunc() * 3_600_000.0 + minute.trunc() * 60_000.0 + second.trunc() * 1000.0 + ms.trunc()
+}
+
+/// `MakeDay`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "years are checked first"
+)]
+fn make_day(year: f64, month: f64, day: f64) -> f64 {
+    if !(year.is_finite() && month.is_finite() && day.is_finite()) {
+        return f64::NAN;
+    }
+    let (year, month) = (year.trunc(), month.trunc());
+    let year = year + (month / 12.0).floor();
+    if year.abs() > 400_000.0 {
+        return f64::NAN;
+    }
+    let month = month.rem_euclid(12.0) as i64;
+    let year = year as i64 - i64::from(month < 2);
+    let shifted_month = (month + 10) % 12;
+    let year_of_era = year.rem_euclid(400);
+    let day_of_era =
+        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + (153 * shifted_month + 2) / 5;
+    let days = year.div_euclid(400) * 146_097 + day_of_era - 719_468;
+    days as f64 + day.trunc() - 1.0
+}
+
+/// `MakeDate`.
+fn make_date(day: f64, time: f64) -> f64 {
+    day * MS_PER_DAY + time
+}
+
+/// `MakeFullYear`.
+fn make_full_year(year: f64) -> f64 {
+    let truncated = year.trunc();
+    if (0.0..=99.0).contains(&truncated) {
+        1900.0 + truncated
+    } else {
+        truncated
+    }
+}
+
+/// `TimeClip`.
+fn time_clip(time: f64) -> f64 {
+    if time.is_finite() && time.abs() <= 8.64e15 {
+        time.trunc() + 0.0
+    } else {
+        f64::NAN
+    }
+}
+
+fn from_parts(parts: &[f64; 7]) -> f64 {
+    make_date(
+        make_day(parts[0], parts[1], parts[2]),
+        make_time(parts[3], parts[4], parts[5], parts[6]),
+    )
+}
+
+thread_local!(static ZONE: OnceCell<TimeZone> = const { OnceCell::new() });
+
+fn with_zone<T>(action: impl FnOnce(&TimeZone) -> T) -> T {
+    ZONE.with(|zone| action(zone.get_or_init(TimeZone::system)))
+}
+
+/// The instant whose offset stands for `t`'s, in the years the time zone database covers.
+fn timestamp(t: f64) -> Timestamp {
+    #[expect(clippy::cast_possible_truncation, reason = "clamped")]
+    let ms = t.clamp(-3e14, 2.5e14) as i64;
+    Timestamp::from_millisecond(ms).unwrap_or_default()
+}
+
+/// `GetNamedTimeZoneOffsetNanoseconds` of the local time zone, in milliseconds.
+fn offset_at(t: f64) -> f64 {
+    with_zone(|zone| f64::from(zone.to_offset(timestamp(t)).seconds()) * 1000.0)
+}
+
+/// `LocalTime`.
+fn local_time(t: f64) -> f64 {
+    t + offset_at(t)
+}
+
+/// `UTC`.
+fn utc(t: f64) -> f64 {
+    if !t.is_finite() {
+        return f64::NAN;
+    }
+    let civil: DateTime = TimeZone::UTC.to_datetime(timestamp(t));
+    let offset = match with_zone(|zone| zone.to_ambiguous_timestamp(civil).offset()) {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
+    };
+    t - f64::from(offset.seconds()) * 1000.0
+}
+
+/// The long English name of the zone in effect at `t`, or its offset if it isn't a common one.
+fn zone_name(t: f64) -> String {
+    with_zone(|zone| {
+        let info = zone.to_offset_info(timestamp(t));
+        let region = zone.iana_name().unwrap_or_default();
+        let is_in = |area: &str| region.starts_with(area);
+        let name = match info.abbreviation() {
+            "UTC" | "Etc/UTC" => "Coordinated Universal Time",
+            "GMT" => "Greenwich Mean Time",
+            "BST" if is_in("Europe/") => "British Summer Time",
+            "IST" if is_in("Asia/Kolkata") || is_in("Asia/Calcutta") => "India Standard Time",
+            "IST" if is_in("Europe/Dublin") => "Irish Standard Time",
+            "WET" => "Western European Standard Time",
+            "WEST" => "Western European Summer Time",
+            "CET" => "Central European Standard Time",
+            "CEST" => "Central European Summer Time",
+            "EET" => "Eastern European Standard Time",
+            "EEST" => "Eastern European Summer Time",
+            "MSK" => "Moscow Standard Time",
+            "EST" => "Eastern Standard Time",
+            "EDT" => "Eastern Daylight Time",
+            "CST" if is_in("Asia/") => "China Standard Time",
+            "CST" => "Central Standard Time",
+            "CDT" => "Central Daylight Time",
+            "MST" => "Mountain Standard Time",
+            "MDT" => "Mountain Daylight Time",
+            "PST" if is_in("America/") => "Pacific Standard Time",
+            "PDT" => "Pacific Daylight Time",
+            "AKST" => "Alaska Standard Time",
+            "AKDT" => "Alaska Daylight Time",
+            "HST" => "Hawaii-Aleutian Standard Time",
+            "JST" => "Japan Standard Time",
+            "KST" => "Korean Standard Time",
+            "HKT" => "Hong Kong Standard Time",
+            "SAST" => "South Africa Standard Time",
+            "AWST" => "Australian Western Standard Time",
+            "ACST" => "Australian Central Standard Time",
+            "ACDT" => "Australian Central Daylight Time",
+            "AEST" => "Australian Eastern Standard Time",
+            "AEDT" => "Australian Eastern Daylight Time",
+            "NZST" => "New Zealand Standard Time",
+            "NZDT" => "New Zealand Daylight Time",
+            _ => {
+                let (sign, hours, minutes) = split_offset(info.offset().seconds());
+                return format!("GMT{sign}{hours:02}:{minutes:02}");
+            }
+        };
+        name.to_owned()
+    })
+}
+
+fn split_offset(seconds: i32) -> (char, i32, i32) {
+    let minutes = seconds.abs() / 60;
+    (
+        if seconds < 0 { '-' } else { '+' },
+        minutes / 60,
+        minutes % 60,
+    )
+}
+
+fn padded_year(year: f64) -> String {
+    if year < 0.0 {
+        format!("-{:06}", -year)
+    } else {
+        format!("{year:04}")
+    }
+}
+
+/// `DateString`, of a local time.
+fn date_string(it: Fields) -> String {
+    format!(
+        "{} {} {:02} {}",
+        it.day_name(),
+        it.month_name(),
+        it.day,
+        padded_year(it.year)
+    )
+}
+
+/// `TimeString` and `TimeZoneString`.
+fn time_string(t: f64, it: Fields) -> String {
+    #[expect(clippy::cast_possible_truncation, reason = "at most a day")]
+    let (sign, hours, minutes) = split_offset((offset_at(t) / 1000.0) as i32);
+    format!(
+        "{:02}:{:02}:{:02} GMT{sign}{hours:02}{minutes:02} ({})",
+        it.hour,
+        it.minute,
+        it.second,
+        zone_name(t)
+    )
+}
+
+/// `ToDateString`.
+fn to_date_string(t: f64) -> String {
+    if t.is_nan() {
+        return INVALID.to_owned();
+    }
+    let it = fields(local_time(t));
+    format!("{} {}", date_string(it), time_string(t, it))
+}
+
+const INVALID: &str = "Invalid Date";
+
+/// `Date.prototype.toISOString` of a valid time value.
+pub(crate) fn iso_string(t: f64) -> Option<String> {
+    if !t.is_finite() {
+        return None;
+    }
+    let it = fields(t);
+    let year = if (0.0..=9999.0).contains(&it.year) {
+        format!("{:04}", it.year)
+    } else {
+        let sign = if it.year < 0.0 { '-' } else { '+' };
+        format!("{sign}{:06}", it.year.abs())
+    };
+    Some(format!(
+        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        it.month + 1,
+        it.day,
+        it.hour,
+        it.minute,
+        it.second,
+        it.millisecond
+    ))
+}
+
+/// The date and time in the `en-US` locale, as `toLocaleString` writes them.
+fn locale_date(it: Fields) -> String {
+    let year = if it.year > 0.0 {
+        it.year.to_string()
+    } else {
+        format!("{} B", 1.0 - it.year)
+    };
+    format!("{}/{}/{year}", it.month + 1, it.day)
+}
+
+fn locale_time(it: Fields) -> String {
+    let half = if it.hour < 12.0 { "AM" } else { "PM" };
+    let hour = if it.hour % 12.0 == 0.0 {
+        12.0
+    } else {
+        it.hour % 12.0
+    };
+    format!("{hour}:{:02}:{:02} {half}", it.minute, it.second)
+}
+
+/// Formats with the options of `Intl.DateTimeFormat` that need no locale data.
+fn locale_string(call: &Call<'_>, has_date: bool, has_time: bool) -> Completion {
+    let mut t = this_time(call.this)?;
+    if t.is_nan() {
+        return Ok(INVALID.into());
+    }
+    let options = call.argument(1);
+    let zone = if options.is_undefined() {
+        Value::Undefined
+    } else {
+        crate::get_v(&options, &key!("timeZone"))?
+    };
+    if zone.is_undefined() {
+        t = local_time(t);
+    } else {
+        let name = to_string(&zone)?.to_string();
+        let zone = TimeZone::get(&name)
+            .map_err(|_| error::range_error(&format!("Invalid time zone specified: {name}")))?;
+        t += f64::from(zone.to_offset(timestamp(t)).seconds()) * 1000.0;
+    }
+    let it = fields(t);
+    Ok(match (has_date, has_time) {
+        (true, true) => format!("{}, {}", locale_date(it), locale_time(it)),
+        (true, false) => locale_date(it),
+        _ => locale_time(it),
+    }
+    .into())
+}
+
+/// The current time.
+fn now() -> f64 {
+    #[expect(clippy::cast_precision_loss, reason = "under 2^53")]
+    let ms = Timestamp::now().as_millisecond() as f64;
+    ms
+}
+
+fn slot(value: &Value) -> Option<&Cell<f64>> {
+    match value {
+        Value::Object(object) if let Slots::Date(cell) = object.slots() => Some(cell),
+        _ => None,
+    }
+}
+
+/// `thisTimeValue`.
+fn this_slot(value: &Value) -> Completion<&Cell<f64>> {
+    slot(value).ok_or_else(|| error::type_error("this is not a Date object."))
+}
+
+fn this_time(value: &Value) -> Completion<f64> {
+    Ok(this_slot(value)?.get())
+}
+
+fn construct(call: &Call<'_>) -> Completion {
+    if call.new_target.is_none() {
+        return Ok(to_date_string(now()).into());
+    }
+    let time = match call.arguments {
+        [] => now(),
+        [value] => {
+            if let Some(time) = slot(value) {
+                time.get()
+            } else {
+                match to_primitive(value, Hint::Default)? {
+                    Value::String(text) => parse(&text.to_string()),
+                    value => time_clip(to_number(&value)?),
+                }
+            }
+        }
+        _ => time_clip(utc(from_arguments(call)?)),
+    };
+    let slots = Slots::Date(Cell::new(time));
+    Ok(create_from_constructor(call, "Date", &intrinsics().date_prototype, slots)?.into())
+}
+
+/// The time value of the arguments of `new Date(…)` and `Date.UTC(…)`.
+fn from_arguments(call: &Call<'_>) -> Completion<f64> {
+    let mut parts = [f64::NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    for (part, argument) in parts.iter_mut().zip(call.arguments) {
+        *part = to_number(argument)?;
+    }
+    parts[0] = make_full_year(parts[0]);
+    Ok(from_parts(&parts))
+}
+
+/// `Date.prototype.set…`: sets up to `count` parts, starting with the one at `start`.
+fn set(call: &Call<'_>, start: usize, count: usize, is_local: bool) -> Completion {
+    let cell = this_slot(call.this)?;
+    let time = cell.get();
+    let mut values = Vec::new();
+    for index in 0..count.min(call.arguments.len().max(1)) {
+        values.push(to_number(&call.argument(index))?);
+    }
+    // Only a year can make an invalid date valid.
+    let time = if time.is_nan() && start == 0 {
+        0.0
+    } else if time.is_nan() {
+        return Ok(f64::NAN.into());
+    } else if is_local {
+        local_time(time)
+    } else {
+        time
+    };
+    let mut parts = fields(time).as_array();
+    parts[start..start + values.len()].copy_from_slice(&values);
+    let date = from_parts(&parts);
+    let time = time_clip(if is_local { utc(date) } else { date });
+    cell.set(time);
+    Ok(time.into())
+}
+
+fn get(call: &Call<'_>, is_local: bool, part: fn(Fields) -> f64) -> Completion {
+    let time = this_time(call.this)?;
+    if time.is_nan() {
+        return Ok(f64::NAN.into());
+    }
+    Ok(part(fields(if is_local { local_time(time) } else { time })).into())
+}
+
+#[expect(clippy::cast_precision_loss, reason = "small integers")]
+fn set_up_parts(prototype: &Object) {
+    prototype.methods(&[
+        ("getDate", 0, |call| get(call, true, |it| it.day)),
+        ("getDay", 0, |call| get(call, true, |it| it.weekday as f64)),
+        ("getFullYear", 0, |call| get(call, true, |it| it.year)),
+        ("getHours", 0, |call| get(call, true, |it| it.hour)),
+        ("getMilliseconds", 0, |call| {
+            get(call, true, |it| it.millisecond)
+        }),
+        ("getMinutes", 0, |call| get(call, true, |it| it.minute)),
+        ("getMonth", 0, |call| get(call, true, |it| it.month as f64)),
+        ("getSeconds", 0, |call| get(call, true, |it| it.second)),
+        ("getUTCDate", 0, |call| get(call, false, |it| it.day)),
+        ("getUTCDay", 0, |call| {
+            get(call, false, |it| it.weekday as f64)
+        }),
+        ("getUTCFullYear", 0, |call| get(call, false, |it| it.year)),
+        ("getUTCHours", 0, |call| get(call, false, |it| it.hour)),
+        ("getUTCMilliseconds", 0, |call| {
+            get(call, false, |it| it.millisecond)
+        }),
+        ("getUTCMinutes", 0, |call| get(call, false, |it| it.minute)),
+        ("getUTCMonth", 0, |call| {
+            get(call, false, |it| it.month as f64)
+        }),
+        ("getUTCSeconds", 0, |call| get(call, false, |it| it.second)),
+        ("getYear", 0, |call| get(call, true, |it| it.year - 1900.0)),
+        ("setDate", 1, |call| set(call, 2, 1, true)),
+        ("setFullYear", 3, |call| set(call, 0, 3, true)),
+        ("setHours", 4, |call| set(call, 3, 4, true)),
+        ("setMilliseconds", 1, |call| set(call, 6, 1, true)),
+        ("setMinutes", 3, |call| set(call, 4, 3, true)),
+        ("setMonth", 2, |call| set(call, 1, 2, true)),
+        ("setSeconds", 2, |call| set(call, 5, 2, true)),
+        ("setUTCDate", 1, |call| set(call, 2, 1, false)),
+        ("setUTCFullYear", 3, |call| set(call, 0, 3, false)),
+        ("setUTCHours", 4, |call| set(call, 3, 4, false)),
+        ("setUTCMilliseconds", 1, |call| set(call, 6, 1, false)),
+        ("setUTCMinutes", 3, |call| set(call, 4, 3, false)),
+        ("setUTCMonth", 2, |call| set(call, 1, 2, false)),
+        ("setUTCSeconds", 2, |call| set(call, 5, 2, false)),
+    ]);
+}
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    let prototype = &realm.date_prototype;
+    let constructor = realm.constructor("Date", 7, prototype, construct);
+    constructor.methods(&[
+        ("now", 0, |_| Ok(now().into())),
+        ("parse", 1, |call| {
+            Ok(parse(&to_string(&call.argument(0))?.to_string()).into())
+        }),
+        ("UTC", 7, |call| Ok(time_clip(from_arguments(call)?).into())),
+    ]);
+    set_up_parts(prototype);
+    prototype.methods(&[
+        ("getTime", 0, |call| Ok(this_time(call.this)?.into())),
+        ("getTimezoneOffset", 0, |call| {
+            let time = this_time(call.this)?;
+            Ok((-offset_at(time) / 60_000.0 + 0.0 * time).into())
+        }),
+        ("setYear", 1, |call| {
+            let cell = this_slot(call.this)?;
+            let year = make_full_year(to_number(&call.argument(0))?);
+            let time = cell.get();
+            let mut parts = fields(if time.is_nan() { 0.0 } else { local_time(time) }).as_array();
+            parts[0] = year;
+            let time = time_clip(utc(from_parts(&parts)));
+            cell.set(time);
+            Ok(time.into())
+        }),
+        ("setTime", 1, |call| {
+            let cell = this_slot(call.this)?;
+            let time = time_clip(to_number(&call.argument(0))?);
+            cell.set(time);
+            Ok(time.into())
+        }),
+        ("toDateString", 0, |call| {
+            let time = this_time(call.this)?;
+            Ok(if time.is_nan() {
+                INVALID.into()
+            } else {
+                date_string(fields(local_time(time))).into()
+            })
+        }),
+        ("toISOString", 0, |call| {
+            iso_string(this_time(call.this)?)
+                .map(Into::into)
+                .ok_or_else(|| error::range_error("Invalid time value"))
+        }),
+        ("toJSON", 1, |call| {
+            let object: Value = crate::to_object(call.this)?.into();
+            let time = to_primitive(&object, Hint::Number)?;
+            if matches!(time, Value::Number(time) if !time.is_finite()) {
+                return Ok(Value::Null);
+            }
+            crate::invoke(&object, &key!("toISOString"), &[])
+        }),
+        ("toLocaleDateString", 0, |call| {
+            locale_string(call, true, false)
+        }),
+        ("toLocaleString", 0, |call| locale_string(call, true, true)),
+        ("toLocaleTimeString", 0, |call| {
+            locale_string(call, false, true)
+        }),
+        ("toString", 0, |call| {
+            Ok(to_date_string(this_time(call.this)?).into())
+        }),
+        ("toTimeString", 0, |call| {
+            let time = this_time(call.this)?;
+            Ok(if time.is_nan() {
+                INVALID.into()
+            } else {
+                time_string(time, fields(local_time(time))).into()
+            })
+        }),
+        ("valueOf", 0, |call| Ok(this_time(call.this)?.into())),
+    ]);
+    let to_utc_string = function::builtin("toUTCString", 0, |call| {
+        let time = this_time(call.this)?;
+        if time.is_nan() {
+            return Ok(INVALID.into());
+        }
+        let it = fields(time);
+        Ok(format!(
+            "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+            it.day_name(),
+            it.day,
+            it.month_name(),
+            padded_year(it.year),
+            it.hour,
+            it.minute,
+            it.second
+        )
+        .into())
+    });
+    for name in ["toUTCString", "toGMTString"] {
+        prototype.define(name, (&to_utc_string).into(), Attributes::HIDDEN);
+    }
+    let to_primitive = function::builtin(Symbol::to_primitive(), 1, |call| {
+        let Value::Object(object) = call.this else {
+            return Err(super::incompatible_receiver(
+                "Date.prototype [ @@toPrimitive ]",
+                call.this,
+            ));
+        };
+        let hint = match call.argument(0) {
+            Value::String(hint) if hint == *"default" || hint == *"string" => Hint::String,
+            Value::String(hint) if hint == *"number" => Hint::Number,
+            hint => {
+                return Err(error::type_error(&format!(
+                    "Invalid hint: {}",
+                    error::describe(&hint)
+                )));
+            }
+        };
+        crate::operations::ordinary_to_primitive(object, hint)
+    });
+    prototype.define(
+        Symbol::to_primitive(),
+        to_primitive.into(),
+        Attributes::CONFIGURABLE,
+    );
+}
+
+/// `Date.parse`: the specification's format, then what V8 also accepts.
+fn parse(text: &str) -> f64 {
+    let text = text.trim();
+    time_clip(
+        parse_iso(text)
+            .or_else(|| parse_legacy(text))
+            .unwrap_or(f64::NAN),
+    )
+}
+
+/// Reads fixed-width numbers.
+#[derive(Debug)]
+struct Digits<'t>(&'t [u8]);
+
+impl Digits<'_> {
+    fn number(&mut self, width: usize) -> Option<f64> {
+        let digits = self.0.get(..width)?;
+        let mut value = 0.0;
+        for digit in digits {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10.0 + f64::from(digit - b'0');
+        }
+        self.0 = &self.0[width..];
+        Some(value)
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        let is_next = self.0.first() == Some(&byte);
+        if is_next {
+            self.0 = &self.0[1..];
+        }
+        is_next
+    }
+}
+
+/// The Date Time String Format (§21.4.1.32).
+fn parse_iso(text: &str) -> Option<f64> {
+    let mut digits = Digits(text.as_bytes());
+    let year = if digits.eat(b'+') {
+        digits.number(6)?
+    } else if digits.eat(b'-') {
+        let year = digits.number(6)?;
+        if year == 0.0 {
+            return None;
+        }
+        -year
+    } else {
+        digits.number(4)?
+    };
+    let mut parts = [year, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    if digits.eat(b'-') {
+        let month = digits.number(2)?;
+        if !(1.0..=12.0).contains(&month) {
+            return None;
+        }
+        parts[1] = month - 1.0;
+        if digits.eat(b'-') {
+            parts[2] = digits.number(2)?;
+            if !(1.0..=31.0).contains(&parts[2]) {
+                return None;
+            }
+        }
+    }
+    if digits.0.is_empty() {
+        return Some(from_parts(&parts));
+    }
+    if !(digits.eat(b'T') || digits.eat(b't') || digits.eat(b' ')) {
+        return None;
+    }
+    parts[3] = digits.number(2)?;
+    if !digits.eat(b':') {
+        return None;
+    }
+    parts[4] = digits.number(2)?;
+    if digits.eat(b':') {
+        parts[5] = digits.number(2)?;
+        if digits.eat(b'.') {
+            let mut scale = 100.0;
+            let mut count = 0;
+            while let Some(digit) = digits.number(1) {
+                parts[6] += digit * scale;
+                scale /= 10.0;
+                count += 1;
+            }
+            if count == 0 {
+                return None;
+            }
+            parts[6] = (parts[6] + 1e-9).floor();
+        }
+    }
+    let is_midnight = parts[3] == 24.0 && parts[4] == 0.0 && parts[5] == 0.0 && parts[6] == 0.0;
+    if (parts[3] > 23.0 && !is_midnight) || parts[4] > 59.0 || parts[5] > 59.0 {
+        return None;
+    }
+    let time = from_parts(&parts);
+    if digits.0.is_empty() {
+        return Some(utc(time));
+    }
+    if digits.eat(b'Z') || digits.eat(b'z') {
+        return digits.0.is_empty().then_some(time);
+    }
+    let sign = if digits.eat(b'+') {
+        1.0
+    } else if digits.eat(b'-') {
+        -1.0
+    } else {
+        return None;
+    };
+    let hours = digits.number(2)?;
+    digits.eat(b':');
+    let minutes = digits.number(2)?;
+    if !digits.0.is_empty() || hours > 23.0 || minutes > 59.0 {
+        return None;
+    }
+    Some(time - sign * (hours * 60.0 + minutes) * 60_000.0)
+}
+
+/// What `Date.parse` has read of a date in V8's fallback format.
+#[derive(Debug, Default)]
+struct Legacy {
+    date: Vec<f64>,
+    time: Vec<f64>,
+    month: Option<f64>,
+    is_afternoon: Option<bool>,
+    /// Minutes east of UTC.
+    offset: Option<f64>,
+}
+
+/// The dates other than ISO's that V8 reads: a month's name or `/` between numbers, a time with
+/// `:`, a zone's name or offset, and text in parentheses that means nothing.
+fn parse_legacy(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let mut found = Legacy::default();
+    let mut index = 0;
+    let run = |from: usize, test: fn(&u8) -> bool| {
+        from + bytes[from..].iter().take_while(|byte| test(byte)).count()
+    };
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'(' => {
+                let mut depth = 0;
+                while let Some(&byte) = bytes.get(index) {
+                    depth += i32::from(byte == b'(') - i32::from(byte == b')');
+                    index += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            b'0'..=b'9' => {
+                let end = run(index, u8::is_ascii_digit);
+                let value: f64 = text[index..end].parse().ok()?;
+                let next = bytes.get(end).copied();
+                if next == Some(b':')
+                    || (!found.time.is_empty()
+                        && index > 0
+                        && matches!(bytes[index - 1], b':' | b'.'))
+                {
+                    if bytes[index.saturating_sub(1)] == b'.' && index > 0 {
+                        let fraction: f64 = format!("0.{}", &text[index..end]).parse().ok()?;
+                        found.time.resize(3, 0.0);
+                        found.time.push((fraction * 1000.0).floor());
+                    } else {
+                        found.time.push(value);
+                    }
+                    index = end + usize::from(matches!(next, Some(b':' | b'.')));
+                } else {
+                    found.date.push(value);
+                    index = end + usize::from(matches!(next, Some(b'/' | b'-')));
+                }
+            }
+            b'+' | b'-' if found.offset.is_some() || !found.time.is_empty() => {
+                let sign = if byte == b'-' { -1.0 } else { 1.0 };
+                let end = run(index + 1, u8::is_ascii_digit);
+                let digits = &text[index + 1..end];
+                let value: f64 = digits.parse().ok()?;
+                let mut minutes = if digits.len() > 2 {
+                    (value / 100.0).floor() * 60.0 + value % 100.0
+                } else {
+                    value * 60.0
+                };
+                index = end;
+                if digits.len() <= 2 && bytes.get(end) == Some(&b':') {
+                    let end = run(index + 1, u8::is_ascii_digit);
+                    minutes += text[index + 1..end].parse::<f64>().ok()?;
+                    index = end;
+                }
+                found.offset = Some(sign * minutes);
+            }
+            byte if byte.is_ascii_alphabetic() => {
+                let end = run(index, u8::is_ascii_alphabetic);
+                word(&mut found, &text[index..end].to_ascii_lowercase())?;
+                index = end;
+            }
+            byte if byte.is_ascii() => index += 1,
+            _ => return None,
+        }
+    }
+    legacy_time(&found)
+}
+
+fn word(found: &mut Legacy, word: &str) -> Option<()> {
+    let is_prefix_of = |name: &str| word.len() >= 3 && word[..3] == name[..3].to_ascii_lowercase();
+    match word {
+        "am" => found.is_afternoon = Some(false),
+        "pm" => found.is_afternoon = Some(true),
+        "z" | "gmt" | "utc" | "ut" => found.offset = Some(0.0),
+        "est" => found.offset = Some(-300.0),
+        "edt" => found.offset = Some(-240.0),
+        "cst" => found.offset = Some(-360.0),
+        "cdt" => found.offset = Some(-300.0),
+        "mst" => found.offset = Some(-420.0),
+        "mdt" => found.offset = Some(-360.0),
+        "pst" => found.offset = Some(-480.0),
+        "pdt" => found.offset = Some(-420.0),
+        "t" if !found.date.is_empty() => {}
+        _ => {
+            if let Some(month) = MONTHS.iter().position(|name| is_prefix_of(name)) {
+                #[expect(clippy::cast_precision_loss, reason = "a month")]
+                let month = month as f64;
+                found.month = Some(month);
+            } else if !LONG_DAYS.iter().any(|name| is_prefix_of(name)) && !found.date.is_empty() {
+                // V8 skips unknown words only before the first number.
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+fn legacy_time(found: &Legacy) -> Option<f64> {
+    let first = *found.date.first()?;
+    let at = |index: usize| found.date.get(index).copied().unwrap_or(1.0);
+    let is_day = (1.0..=31.0).contains(&first);
+    let (year, month, day) = match found.month {
+        Some(month) if is_day => (at(1), month, first),
+        Some(month) => (first, month, at(1)),
+        None if is_day => (at(2), first - 1.0, at(1)),
+        None => (first, at(1) - 1.0, at(2)),
+    };
+    if !(0.0..=11.0).contains(&month) || !(1.0..=31.0).contains(&day) {
+        return None;
+    }
+    let year = match year {
+        year if (0.0..=49.0).contains(&year) => 2000.0 + year,
+        year if (50.0..=99.0).contains(&year) => 1900.0 + year,
+        year => year,
+    };
+    let part = |index: usize| found.time.get(index).copied().unwrap_or(0.0);
+    let mut hour = part(0);
+    if let Some(is_afternoon) = found.is_afternoon {
+        if !(1.0..=12.0).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12.0 + if is_afternoon { 12.0 } else { 0.0 };
+    }
+    if hour > 24.0 || part(1) > 59.0 || part(2) > 59.0 {
+        return None;
+    }
+    let time = from_parts(&[year, month, day, hour, part(1), part(2), part(3)]);
+    Some(match found.offset {
+        Some(offset) => time - offset * 60_000.0,
+        None => utc(time),
+    })
+}
+
+/// The time value of a `Date`.
+pub(crate) fn time_value(object: &Object) -> Option<f64> {
+    match object.slots() {
+        Slots::Date(time) => Some(time.get()),
+        _ => None,
+    }
+}
+
+/// A new `Date`.
+pub(crate) fn create(time: f64) -> Object {
+    Object::with_slots(
+        Some(intrinsics().date_prototype.clone()),
+        Slots::Date(Cell::new(time)),
+    )
+}

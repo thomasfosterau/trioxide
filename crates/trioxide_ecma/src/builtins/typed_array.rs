@@ -308,6 +308,47 @@ fn new_buffer(bytes: Vec<u8>) -> Object {
     )
 }
 
+/// A `Uint8Array` of its own buffer.
+pub(crate) fn from_bytes(bytes: Vec<u8>) -> Object {
+    let length = bytes.len();
+    Object::with_slots(
+        Some(kind(Element::Uint8).0),
+        Slots::TypedArray(TypedArray {
+            element: Element::Uint8,
+            view: View {
+                buffer: new_buffer(bytes),
+                offset: 0,
+                length: Some(length),
+            },
+        }),
+    )
+}
+
+/// The bytes of an `ArrayBuffer`, or of the part of one that a view shows.
+pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
+    let view = match value.as_object()?.slots() {
+        Slots::ArrayBuffer(buffer) => return Some(buffer.to_vec()),
+        Slots::TypedArray(array) => &array.view,
+        Slots::DataView(view) => view,
+        _ => return None,
+    };
+    let length = view.byte_length().unwrap_or(0);
+    let bytes = buffer(&view.buffer).to_vec();
+    Some(bytes.get(view.offset..view.offset + length)?.to_vec())
+}
+
+/// Moves an `ArrayBuffer`'s bytes to a new one, which leaves it detached.
+pub(crate) fn transfer_buffer(value: &Value) -> Option<Object> {
+    let Slots::ArrayBuffer(buffer) = value.as_object()?.slots() else {
+        return None;
+    };
+    let bytes = buffer.bytes.take()?;
+    Some(Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::new(bytes, buffer.max_length),
+    ))
+}
+
 fn detached(method: &str) -> crate::Throw {
     error::type_error(&format!(
         "Cannot perform {method} on a detached ArrayBuffer"

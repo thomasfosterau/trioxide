@@ -16,6 +16,7 @@ mod array;
 mod builtins;
 mod class;
 mod completion;
+mod console;
 mod coroutine;
 mod disposable;
 mod environment;
@@ -24,6 +25,7 @@ mod function;
 mod host;
 mod inspect;
 mod key;
+mod module;
 mod object;
 mod operations;
 mod promise;
@@ -33,10 +35,25 @@ mod string;
 mod value;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
-pub use trioxide_rt::math;
+pub mod math {
+    pub use trioxide_rt::math::*;
+
+    // V8 takes these two from glibc, as Rust does where there is a glibc.
+
+    /// `Math.cos`.
+    pub fn cos(x: f64) -> f64 {
+        x.cos()
+    }
+
+    /// `Math.sin`.
+    pub fn sin(x: f64) -> f64 {
+        x.sin()
+    }
+}
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
+    builtins::regexp::{RegExp, regexp_create, regexp_literal},
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
         default_derived_constructor, define_field_accessor, define_getter, define_method,
@@ -56,6 +73,10 @@ pub use self::{
     host::run,
     inspect::inspect,
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    module::{
+        ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call, import_meta,
+        import_module,
+    },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
     string::{JsString, StringBuilder},

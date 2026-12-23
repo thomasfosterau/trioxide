@@ -235,6 +235,8 @@ struct Lowerer<'g, 'a> {
     graph: &'g Graph<'a>,
     module: &'g Module<'a>,
     cyclic: &'g FxHashSet<ModuleId>,
+    /// Whether the program uses `import()`.
+    is_dynamic: bool,
     frame: FrameId,
     body: Body,
     jumps: Vec<Jump>,
@@ -249,11 +251,27 @@ struct Lowerer<'g, 'a> {
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
+    uses_import_meta: bool,
+    /// Where the value of the next pattern comes from.
+    destructured: Destructured,
+}
+
+/// How errors refer to a value a pattern takes apart, which follows V8.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Destructured {
+    /// A value inside another pattern: its first property is read without a check.
+    #[default]
+    Nested,
+    /// A parameter.
+    Parameter,
+    /// This source text.
+    Named(String),
 }
 
 /// Lowers every module.
 pub fn program(
     graph: &mut Graph<'_>,
+    entry: ModuleId,
     cyclic: &FxHashSet<ModuleId>,
 ) -> Result<Program, Vec<Diagnostic>> {
     let mut files = Vec::new();
@@ -263,10 +281,20 @@ pub fn program(
         let _ = writeln!(main, "mod {};", module.name);
     }
     main.push_str("\nfn main() -> ::std::process::ExitCode {\n js::run(|coroutine| async move {\n");
-    for module in &graph.0 {
+    let is_dynamic = graph.0.iter().any(|module| module.has_dynamic_import());
+    let entry = graph.0.iter().find(|module| module.id == entry);
+    if let Some(entry) = entry.filter(|_| is_dynamic) {
+        let _ = writeln!(
+            main,
+            "js::evaluate_module(&coroutine, &{}::MODULE).await?;",
+            entry.name
+        );
+    }
+    let statically_run = if is_dynamic { &[] } else { &graph.0[..] };
+    for module in statically_run {
         let _ = writeln!(main, "{}::instantiate();", module.name);
     }
-    for module in &graph.0 {
+    for module in statically_run {
         let _ = if module.is_async {
             writeln!(main, "{}::evaluate(&coroutine).await?;", module.name)
         } else {
@@ -279,6 +307,7 @@ pub fn program(
             graph,
             module,
             cyclic,
+            is_dynamic,
             frame: PROGRAM,
             body: Body {
                 is_async: module.is_async,
@@ -292,6 +321,8 @@ pub fn program(
             item_names: crate::names::Names::default(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
+            uses_import_meta: false,
+            destructured: Destructured::Nested,
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {
@@ -558,7 +589,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let _ = match argument {
                 Argument::SpreadElement(spread) => {
                     let iterable = self.expression(&spread.argument).by_ref();
-                    write!(code, "{list}.extend(js::iterable_to_list({iterable})?);")
+                    let name = quote(&self.describe(&spread.argument));
+                    write!(
+                        code,
+                        "{list}.extend(js::spread_arguments({iterable}, {name})?);"
+                    )
                 }
                 argument => {
                     let value = self.expression(argument.to_expression()).owned();
@@ -644,6 +679,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if has_default {
             out.push_str("DEFAULT,");
         }
+        if self.uses_import_meta {
+            out.push_str("IMPORT_META,");
+        }
         out.push_str("NAMESPACE }\n");
         out.push_str(&self.items);
         let _ = write!(
@@ -661,6 +699,21 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 "\n/// Runs the module.\npub fn evaluate() -> js::Completion<()> {{ {evaluate} Ok(()) }}\n"
             )
         };
+        if self.is_dynamic {
+            let requests: String = module.order.iter().fold(String::new(), |mut out, id| {
+                let _ = write!(out, "crate::{}::MODULE,", self.graph.module(*id).name);
+                out
+            });
+            let call = if module.is_async {
+                "evaluate(&coroutine).await"
+            } else {
+                "Ok(evaluate()?)"
+            };
+            let _ = write!(
+                out,
+                "\njs::module_record! {{ MODULE, [{requests}], |coroutine| ::std::boxed::Box::pin(async move {{ {call} }}) }}\n"
+            );
+        }
         out.push_str(&self.namespace());
         out
     }
@@ -668,16 +721,21 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The function that makes the module's namespace object, if some module uses it.
     fn namespace(&mut self) -> String {
         let id = self.module.id;
-        let is_used = self.graph.0.iter().any(|module| {
+        let is_imported = self.graph.0.iter().any(|module| {
             let requests = |specifier: &String| module.requests.get(specifier) == Some(&id);
-            module
+            module.dynamic.iter().any(requests)
+        });
+        let is_used = is_imported
+            || self.graph.0.iter().any(|module| {
+                let requests = |specifier: &String| module.requests.get(specifier) == Some(&id);
+                module
                 .imports
                 .values()
                 .any(|(specifier, name)| *name == ImportName::Namespace && requests(specifier))
                 || module.exports.iter().any(|(_, entry)| {
                     matches!(entry, ExportEntry::Namespace(specifier) if requests(specifier))
                 })
-        });
+            });
         if !is_used {
             return String::new();
         }
@@ -720,6 +778,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         match expression {
             Expression::Identifier(id) => id.name.to_string(),
             Expression::ThisExpression(_) => "this".to_owned(),
+            Expression::NullLiteral(_) => "null".to_owned(),
+            Expression::NumericLiteral(_) => self.text(expression.span()).to_owned(),
+            Expression::ObjectExpression(it) if it.properties.is_empty() => "{}".to_owned(),
+            Expression::SequenceExpression(it) => {
+                let parts: Vec<String> =
+                    it.expressions.iter().map(|it| self.describe(it)).collect();
+                format!("({})", parts.join(" , "))
+            }
             Expression::Super(_) => "(intermediate value)".to_owned(),
             Expression::StaticMemberExpression(it) => {
                 format!("{}.{}", self.describe(&it.object), it.property.name)
