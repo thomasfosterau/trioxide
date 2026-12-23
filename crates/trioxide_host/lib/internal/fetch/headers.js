@@ -1,0 +1,237 @@
+// Headers (Fetch Standard §5.1).
+
+import {
+  defineIterable, failure, illegalInvocation, isObject, notConvertible, requireArguments,
+  toByteString, toSequence,
+} from 'internal/fetch/webidl';
+import { INTERNAL, custom, defineInterface } from 'internal/streams/common';
+
+const TOKEN = /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$/;
+
+export function isToken(text) {
+  return TOKEN.test(text);
+}
+
+/** A header list. Headers whose names only differ in case are combined. */
+export class HeaderList {
+  /** By the name in lower case, the name as it was first given and the value. */
+  #headers;
+  /** The values of `Set-Cookie`, which can't be combined. */
+  #cookies;
+  #sorted;
+
+  constructor(other = undefined) {
+    this.#headers = new Map(other === undefined ? undefined : other.#headers);
+    this.#cookies = other === undefined ? [] : [...other.#cookies];
+  }
+
+  has(name) {
+    return this.#headers.has(name.toLowerCase());
+  }
+
+  get(name) {
+    return this.#headers.get(name.toLowerCase())?.value ?? null;
+  }
+
+  append(name, value) {
+    this.#sorted = undefined;
+    const lower = name.toLowerCase();
+    const existing = this.#headers.get(lower);
+    if (existing === undefined) {
+      this.#headers.set(lower, { name, value });
+    } else {
+      const separator = lower === 'cookie' ? '; ' : ', ';
+      this.#headers.set(lower, { name: existing.name, value: `${existing.value}${separator}${value}` });
+    }
+    if (lower === 'set-cookie') this.#cookies.push(value);
+  }
+
+  set(name, value) {
+    this.#sorted = undefined;
+    const lower = name.toLowerCase();
+    if (lower === 'set-cookie') this.#cookies = [value];
+    this.#headers.set(lower, { name, value });
+  }
+
+  delete(name) {
+    this.#sorted = undefined;
+    const lower = name.toLowerCase();
+    if (lower === 'set-cookie') this.#cookies = [];
+    this.#headers.delete(lower);
+  }
+
+  clear() {
+    this.#sorted = undefined;
+    this.#headers.clear();
+    this.#cookies = [];
+  }
+
+  get cookies() {
+    return [...this.#cookies];
+  }
+
+  /** The headers by the names that they were given. */
+  toObject() {
+    const headers = {};
+    for (const { name, value } of this.#headers.values()) headers[name] = value;
+    return headers;
+  }
+
+  /** The headers in the order they were given, with each cookie on its own. */
+  toList() {
+    return this.#separate([...this.#headers].map(([lower, { name, value }]) => [lower, name, value]));
+  }
+
+  /** "Sort and combine". */
+  sorted() {
+    this.#sorted ??= this.#separate(
+      [...this.#headers]
+        .map(([lower, { value }]) => [lower, lower, value])
+        .sort(([left], [right]) => (left < right ? -1 : 1)),
+    );
+    return this.#sorted;
+  }
+
+  #separate(headers) {
+    return headers.flatMap(([lower, name, value]) => (
+      lower === 'set-cookie' ? this.#cookies.map((cookie) => [name, cookie]) : [[name, value]]
+    ));
+  }
+}
+
+let headersOf;
+
+export class Headers {
+  /** `{ list, guard }` */
+  #own;
+
+  static {
+    headersOf = (value) => {
+      if (value === null || typeof value !== 'object' || !(#own in value)) throw illegalInvocation();
+      return value.#own;
+    };
+  }
+
+  constructor(init = undefined) {
+    if (init === INTERNAL) {
+      this.#own = arguments[1];
+      return;
+    }
+    this.#own = { list: new HeaderList(), guard: 'none' };
+    if (init !== undefined) fill(this.#own, toHeadersInit(init, 'Headers contructor', 'init'));
+  }
+
+  append(name, value) {
+    const headers = headersOf(this);
+    requireArguments(arguments, 2, 'Headers.append');
+    append(headers, toByteString(name, 'Headers.append', 'name'), toByteString(value, 'Headers.append', 'value'));
+  }
+
+  delete(name) {
+    const headers = headersOf(this);
+    const own = checkedName(arguments, 'Headers.delete');
+    checkGuard(headers);
+    headers.list.delete(own);
+  }
+
+  get(name) {
+    const { list } = headersOf(this);
+    return list.get(checkedName(arguments, 'Headers.get'));
+  }
+
+  has(name) {
+    const { list } = headersOf(this);
+    return list.has(checkedName(arguments, 'Headers.has'));
+  }
+
+  set(name, value) {
+    const headers = headersOf(this);
+    requireArguments(arguments, 2, 'Headers.set');
+    const ownName = toByteString(name, 'Headers.set', 'name');
+    const ownValue = normalized(toByteString(value, 'Headers.set', 'value'));
+    checkHeader(ownName, ownValue, 'Headers.set');
+    checkGuard(headers);
+    headers.list.set(ownName, ownValue);
+  }
+
+  getSetCookie() {
+    return headersOf(this).list.cookies;
+  }
+
+  [custom](depth, options, inspect) {
+    return `Headers ${inspect(headersOf(this).list.toObject(), { ...options, depth: options.depth ?? depth })}`;
+  }
+}
+defineIterable(Headers, (value) => headersOf(value).list.sorted());
+defineInterface(Headers, ['append', 'delete', 'get', 'has', 'set', 'getSetCookie']);
+
+export { headersOf };
+
+/** The public object of a header list. */
+export function createHeaders(list, guard) {
+  return new Headers(INTERNAL, { list, guard });
+}
+
+function checkedName(args, prefix) {
+  requireArguments(args, 1, prefix);
+  const name = toByteString(args[0], prefix, 'name');
+  if (!isToken(name)) throw failure(prefix, `"${name}" is an invalid header name.`);
+  return name;
+}
+
+function normalized(value) {
+  return value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+}
+
+function checkHeader(name, value, prefix) {
+  if (!isToken(name)) throw failure(prefix, `"${name}" is an invalid header name.`);
+  if (/[\n\r\0]/.test(value)) throw failure(prefix, `"${value}" is an invalid header value.`);
+}
+
+function checkGuard({ guard }) {
+  if (guard === 'immutable') throw new TypeError('immutable');
+}
+
+function append(headers, name, value) {
+  const own = normalized(value);
+  checkHeader(name, own, 'Headers.append');
+  checkGuard(headers);
+  headers.list.append(name, own);
+}
+
+/** Appends what `toHeadersInit` returned. */
+export function fill(headers, init) {
+  if (!Array.isArray(init)) {
+    for (const name of Object.keys(init)) append(headers, name, init[name]);
+    return;
+  }
+  for (const header of init) {
+    if (header.length !== 2) {
+      const message = `expected name/value pair to be length 2, found ${header.length}.`;
+      throw failure('Headers constructor', message);
+    }
+    append(headers, header[0], header[1]);
+  }
+}
+
+const toPairs = toSequence(toSequence(toByteString));
+
+/** Pairs, or an object of the headers. */
+export function toHeadersInit(value, prefix, argument) {
+  if (!isObject(value)) {
+    throw notConvertible('Headers constructor', 'Argument 1', [
+      'sequence<sequence<ByteString>>',
+      'record<ByteString, ByteString>',
+    ]);
+  }
+  const iterator = value[Symbol.iterator];
+  if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toList();
+  if (typeof iterator === 'function') {
+    return toPairs(value, prefix, argument, () => Reflect.apply(iterator, value, []));
+  }
+  const record = {};
+  for (const key of Reflect.ownKeys(value)) {
+    record[toByteString(key, prefix, argument)] = toByteString(value[key], prefix, argument);
+  }
+  return record;
+}

@@ -317,7 +317,8 @@ export function pullInto(controller, view, min, request) {
 
 function toView({ buffer, byteOffset, filled, elementSize, View }) {
   const own = buffer.transfer();
-  if (typeof Buffer === 'function' && View === Buffer) return Buffer.from(own, byteOffset, filled);
+  // By `globalThis`, so streams don't bring `Buffer` into every program.
+  if (View === globalThis.Buffer) return View.from(own, byteOffset, filled);
   return new View(own, byteOffset, filled / elementSize);
 }
 

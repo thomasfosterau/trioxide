@@ -934,10 +934,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `events`, `http` (servers), `net`, `stream`, `string_decoder`, `timers`, `url` and `util`, and
   only those a program reaches are translated and linked with it. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
-  module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams` and the classes of
-  `node:stream/web` are globals whose use imports their module.
+  module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
+  `Response` and the like, and the classes of `node:stream/web` are globals whose use imports
+  their module.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
-  operations, with the promise jobs in Node's order.
+  operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
+  `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
