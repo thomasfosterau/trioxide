@@ -358,7 +358,11 @@ function calendar(own) {
   const available = Object.entries(own.dateTimeFormats.availableFormats).filter(([key]) => !/[QwW-]/.test(key));
   const compare = ([a], [b]) => (a < b ? -1 : 1);
   data.set('available', available.sort(compare).map(([key, value]) => `${key}:${text(value)}`).join(FIELD));
-  const { appendItems } = own.dateTimeFormats;
+  const { appendItems, intervalFormats } = own.dateTimeFormats;
+  data.set('interval', intervalFormats.intervalFormatFallback);
+  const intervals = Object.entries(intervalFormats).filter(([, value]) => typeof value !== 'string');
+  data.set('intervals', intervals.sort(compare).flatMap(([key, value]) =>
+    Object.entries(value).map(([field, pattern]) => `${key}/${field}:${pattern}`)).join(FIELD));
   data.set('append', APPENDED.map((key) => appendItems[key] ?? '{0} ├{2}: {1}┤').join(FIELD));
   return data;
 }
@@ -405,7 +409,8 @@ function dates(locale) {
       const { at } = Object.fromEntries(calendars.get('gregorian'));
       own.set('at', findGlue(locale, CALENDARS[name] ?? name, [at, own.get('at'), own.get('glue'), ROOT_GLUE]));
     }
-    own.delete('glue');
+    if (name === 'gregorian') own.set('glue', own.get('glue').split(FIELD)[2]);
+    else own.delete('glue');
     calendars.set(name, own);
     for (const [key, value] of own) {
       // Most of a calendar's data is that of another one.
@@ -414,6 +419,9 @@ function dates(locale) {
     }
   }
   // It has only the root's patterns.
+  if (locale === 'und')
+    // ICU's own differ from CLDR's in the space before `a`.
+    for (const key of ['time', 'available']) data.set(`iso8601 ${key}`, calendars.get('gregorian').get(key).replaceAll(' a', '\u202fa'));
   data.set('iso8601 at', findGlue(locale, 'iso8601', [calendars.get('gregorian').get('at'), ROOT_GLUE]));
   const { days, dayPeriods } = load('gregorian');
   for (const context of ['format', 'stand-alone'])

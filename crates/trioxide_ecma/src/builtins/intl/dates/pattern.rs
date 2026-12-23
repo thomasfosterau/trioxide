@@ -176,6 +176,8 @@ struct Skeleton {
     /// The letter of each field and how often it is written.
     letters: [(char, usize); FIELDS],
     has_default_period: bool,
+    /// Whether the length of the hour matters.
+    matches_hour: bool,
 }
 
 impl Skeleton {
@@ -265,6 +267,16 @@ impl Skeleton {
         }
         (distance, missing)
     }
+}
+
+/// The fields of a pattern in ICU's order, without an `a` that the hour implies.
+pub fn skeleton(pattern: &[Item]) -> String {
+    let own = Skeleton::new(pattern);
+    let letters = own.letters.iter().enumerate();
+    letters
+        .filter(|(field, _)| !(*field == PERIOD && own.has_default_period))
+        .map(|(_, (letter, length))| letter.to_string().repeat(*length))
+        .collect()
 }
 
 /// A pattern and the fields it is for.
@@ -435,7 +447,7 @@ impl Generator {
                 wanted_length = 3;
             }
             let mut own_length = wanted_length;
-            if matches!(field, MINUTE | SECOND) {
+            if matches!(field, MINUTE | SECOND) || (field == HOUR && !skeleton.matches_hour) {
                 own_length = length;
             } else if let Some(specified) = specified
                 && !matches!(wanted, 'c' | 'e')
@@ -499,8 +511,10 @@ impl Generator {
     }
 
     /// The pattern for a skeleton, such as `yMMMd` for a short month's name between numbers.
-    pub fn best_pattern(&self, skeleton: &str) -> Vec<Item> {
-        let skeleton = Skeleton::new(&items(skeleton));
+    /// The hour can have the length of the skeleton's or of the locale's pattern.
+    pub fn best_pattern(&self, skeleton: &str, matches_hour: bool) -> Vec<Item> {
+        let mut skeleton = Skeleton::new(&items(skeleton));
+        skeleton.matches_hour = matches_hour;
         let mask = skeleton.mask();
         if let Some((entry, 0)) = self.best(&skeleton, u32::MAX)
             && entry.skeleton.mask() & !mask == 0
