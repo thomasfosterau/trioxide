@@ -2180,6 +2180,7 @@ dependencies = [
  "trioxide_partition",
  "trioxide_project",
  "trioxide_rust",
+ "trioxide_svelte",
  "trioxide_types",
  "trioxide_wasm",
 ]
@@ -2376,6 +2377,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "trioxide_svelte"
+version = "0.0.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+ "prettyplease",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "syn 3.0.10",
+ "trioxide_analysis",
+ "trioxide_common",
+ "trioxide_native",
+ "trioxide_rust",
+ "trioxide_wasm",
+]
+
+[[package]]
 name = "trioxide_types"
 version = "0.0.0"
 dependencies = [
@@ -2395,6 +2418,13 @@ dependencies = [
  "tsrs_core",
  "tsrs_tsoptions",
  "tsrs_vfs",
+]
+
+[[package]]
+name = "trioxide_ui"
+version = "0.0.0"
+dependencies = [
+ "ryu-js",
 ]
 
 [[package]]

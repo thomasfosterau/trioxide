@@ -63,7 +63,7 @@ pub fn json_string(s: &str) -> String {
 }
 
 /// JavaScript's `WhiteSpace` and `LineTerminator`: `White_Space` without U+0085, plus the BOM.
-fn is_js_whitespace(c: char) -> bool {
+pub fn is_js_whitespace(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 

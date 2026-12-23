@@ -39,3 +39,8 @@ tests/conformance/.out/
 
 # Native server example output
 examples/http-server/test/.out/
+
+# SvelteKit example output
+examples/sveltekit/**/.svelte-kit/
+examples/sveltekit/**/build/
+examples/sveltekit/**/build-wasm/

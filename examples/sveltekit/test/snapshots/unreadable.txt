@@ -1,0 +1,21 @@
+
+  x `<script module>` and `<svelte:options>` aren't supported
+   ,-[/src/routes/+page.svelte:1:1]
+ 1 | ,-> <script module>
+ 2 | |     export const shared = 1;
+ 3 | `-> </script>
+ 4 |
+   `----
+
+  x this kind of file isn't supported: only +page.svelte, +page.ts,
+  | +layout.svelte and the options in +layout.ts are
+   ,-[/src/routes/api/+server.ts:1:1]
+ 1 | export const GET = () => new Response("no");
+   : ^
+   `----
+
+  x Unexpected token
+   ,-[/src/routes/api/+page.svelte:1:12]
+ 1 | <h1>é {1 +}</h1>
+   :           ^
+   `----

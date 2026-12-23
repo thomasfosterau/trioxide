@@ -24,6 +24,7 @@ trioxide_native.workspace = true
 trioxide_partition.workspace = true
 trioxide_project.workspace = true
 trioxide_rust.workspace = true
+trioxide_svelte.workspace = true
 trioxide_types.workspace = true
 trioxide_wasm.workspace = true
 oxc_allocator.workspace = true
