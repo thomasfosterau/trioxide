@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
+    rc::Rc,
 };
 
 use crate::{
@@ -131,7 +132,7 @@ pub(crate) struct Function {
     captures: Box<[Binding]>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
-    pub(crate) class: RefCell<Option<Box<ClassFields>>>,
+    pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
     /// The name and length, until they become properties.
     initial: Cell<Option<(PropertyKey, u32)>>,
 }

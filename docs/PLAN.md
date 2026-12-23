@@ -946,6 +946,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   each is made in one step from its values. Memory comes from mimalloc rather than the system,
   because creating and freeing small objects is most of what many programs do. Building it takes
   a C compiler.
+- A class field whose initialiser is a literal is defined from its value. Others are methods, as in
+  the specification, called for every instance.
 - Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
   reference from an object to a newer one, so only objects that get one after their creation are
   ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the

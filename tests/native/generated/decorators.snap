@@ -60,20 +60,8 @@ pub fn evaluate() -> js::Completion<()> {
             .element(js::ElementKind::Field, false, &js::key!("count"), decorators);
         fields
             .push(
-                js::FieldDefinition::new(
-                        js::key!("count"),
-                        Some({
-                            let initializer = js::function_create(
-                                js::FunctionKind::Method,
-                                &js::key!(""),
-                                0,
-                                [],
-                                |call| { Ok(js::Value::Number(0.0)) },
-                            );
-                            js::make_method(&initializer, &prototype);
-                            initializer
-                        }),
-                    )
+                js::FieldDefinition::new(js::key!("count"), None)
+                    .constant(js::Value::Number(0.0))
                     .decorated(&initializers),
             );
         let decorators = ::std::vec![
@@ -88,20 +76,8 @@ pub fn evaluate() -> js::Completion<()> {
             .element(js::ElementKind::Accessor, false, &js::key!("step"), decorators);
         fields
             .push(
-                js::FieldDefinition::private(
-                        &ACCESSOR_STORAGE.private_name(),
-                        Some({
-                            let initializer = js::function_create(
-                                js::FunctionKind::Method,
-                                &js::key!(""),
-                                0,
-                                [],
-                                |call| { Ok(js::Value::Number(1.0)) },
-                            );
-                            js::make_method(&initializer, &prototype);
-                            initializer
-                        }),
-                    )
+                js::FieldDefinition::private(&ACCESSOR_STORAGE.private_name(), None)
+                    .constant(js::Value::Number(1.0))
                     .decorated(&initializers_2),
             );
         {
@@ -178,20 +154,8 @@ pub fn evaluate() -> js::Completion<()> {
             .apply_to_class(&js::key!("Counter"), &class_decorators)?;
         COUNTER.initialize((&class).into());
         decoration.initialize_static_methods(&class)?;
-        js::FieldDefinition::private(
-                &INSTANCES.private_name(),
-                Some({
-                    let initializer = js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        0,
-                        [],
-                        |call| { Ok(js::Value::Number(0.0)) },
-                    );
-                    js::make_method(&initializer, &constructor);
-                    initializer
-                }),
-            )
+        js::FieldDefinition::private(&INSTANCES.private_name(), None)
+            .constant(js::Value::Number(0.0))
             .decorated(&initializers_3)
             .define(&class)?;
         class_initializers.run(&class)?;

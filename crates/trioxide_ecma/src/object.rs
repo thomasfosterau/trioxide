@@ -793,7 +793,13 @@ impl Object {
     }
 
     fn own(&self, key: &PropertyKey) -> Completion<Own> {
-        if matches!(self.slots(), Slots::Ordinary) {
+        let is_plain = match self.slots() {
+            Slots::Ordinary => true,
+            // Arrays inherit their methods from an array.
+            Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && *key != key!("length"),
+            _ => false,
+        };
+        if is_plain {
             return Ok(match self.0.properties.borrow().slot(key) {
                 None => Own::Missing,
                 Some(Slot::Data(value)) => Own::Data(value.clone()),

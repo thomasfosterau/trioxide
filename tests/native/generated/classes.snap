@@ -143,20 +143,8 @@ pub fn evaluate() -> js::Completion<()> {
         }
         js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
         SHAPE.initialize((&constructor).into());
-        js::FieldDefinition::private(
-                &MADE.private_name(),
-                Some({
-                    let initializer = js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        0,
-                        [],
-                        |call| { Ok(js::Value::Number(0.0)) },
-                    );
-                    js::make_method(&initializer, &constructor);
-                    initializer
-                }),
-            )
+        js::FieldDefinition::private(&MADE.private_name(), None)
+            .constant(js::Value::Number(0.0))
             .define(&constructor)?;
         js::Value::Object(constructor)
     };
