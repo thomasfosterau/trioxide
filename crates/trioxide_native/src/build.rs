@@ -331,6 +331,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "buffer.rs",
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),
+    (
+        "decode.rs",
+        include_str!("../../trioxide_host/src/decode.rs"),
+    ),
+    (
+        "digest.rs",
+        include_str!("../../trioxide_host/src/digest.rs"),
+    ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
