@@ -10,7 +10,7 @@ use trioxide_partition::{
 };
 use trioxide_project::{
     CompilerSettings, ContentCache, ContentHash, GraphOptions, ImportTarget, ModuleGraph,
-    find_tsconfig,
+    find_tsconfig, source_type_of,
 };
 use trioxide_svelte::SvelteProgram;
 use trioxide_types::{SourceText, TypeOracle, default_oracle};
@@ -885,8 +885,7 @@ pub fn strip_types(
     options: &Options,
 ) -> Result<ModuleOutput> {
     let project = Project::new(root.to_path_buf(), options.clone())?;
-    let source_type =
-        oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::ts());
+    let source_type = source_type_of(path);
     let mut facts = trioxide_analysis::Facts::new(false);
     let mut log = ModuleLog::default();
     let keep = trioxide_js::Keep::default();

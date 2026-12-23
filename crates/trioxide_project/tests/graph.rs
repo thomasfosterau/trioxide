@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 
 use trioxide_project::{
     CompilerSettings, GraphOptions, ImportKind, ImportTarget, JsxMode, ModuleGraph, find_tsconfig,
+    source_type_of,
 };
 
 fn write(root: &Path, files: &[(&str, &str)]) {
@@ -172,4 +173,30 @@ fn updates_keep_ids_and_report_dependants() {
         graph.set_source(&root.join("unknown.ts"), Some(String::new())),
         None
     );
+}
+
+#[test]
+fn package_type_decides_the_module_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        &[
+            ("package.json", r#"{ "type": "module" }"#),
+            ("untyped/package.json", "{}"),
+            ("commonjs/package.json", r#"{ "type": "commonjs" }"#),
+            ("broken/package.json", "{"),
+        ],
+    );
+    let is_module = |path: &str| source_type_of(&root.join(path)).is_module();
+    let is_open = |path: &str| source_type_of(&root.join(path)).is_unambiguous();
+
+    assert!(is_module("a.ts"));
+    assert!(is_module("src/deep/a.tsx"));
+    assert!(source_type_of(&root.join("a.cts")).is_commonjs());
+    // The nearest package.json counts, even if it doesn't say.
+    assert!(is_open("untyped/src/a.ts"));
+    assert!(is_module("untyped/a.mts"));
+    assert!(is_open("commonjs/a.ts"));
+    assert!(is_open("broken/a.ts"));
 }
