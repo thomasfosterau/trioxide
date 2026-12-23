@@ -98,10 +98,11 @@ pub fn package_table(name: &str) -> String {
 
 /// The runtime's manifest without what it inherits from trioxide's workspace.
 pub fn runtime_manifest(name: &str, manifest: &str) -> String {
-    // The features, if there are any, and the dependencies.
-    let start = manifest
-        .find("[features]")
-        .or_else(|| manifest.find("[dependencies]"))
+    // The features, if there are any, and the dependencies, in either order.
+    let start = ["[features]", "[dependencies]"]
+        .iter()
+        .filter_map(|table| manifest.find(table))
+        .min()
         .expect("the runtime has dependencies");
     format!("{}\n{}", package_table(name), &manifest[start..])
 }

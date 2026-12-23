@@ -934,8 +934,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `events`, `http` (servers), `net`, `stream`, `string_decoder`, `timers`, `url` and `util`, and
   only those a program reaches are translated and linked with it. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
-  module of the `trioxide_host` crate. `Buffer`, `URL` and `URLSearchParams` are globals whose
-  use imports their module.
+  module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams` and the classes of
+  `node:stream/web` are globals whose use imports their module.
+- Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
+  operations, with the promise jobs in Node's order.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
@@ -951,8 +953,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, HTTP clients, Unix sockets, Node's
-  other modules, and npm packages without source.
+  to. Not supported yet: `eval` and `new Function`, `with`, HTTP clients, Unix sockets,
+  `CompressionStream`, Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's

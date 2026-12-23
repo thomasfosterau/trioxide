@@ -414,7 +414,7 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         let host = staging.join("trioxide_host");
         let manifest = runtime_manifest("trioxide_host", HOST_MANIFEST).replace(
             "trioxide_ecma.workspace = true",
-            "trioxide_ecma = { path = \"../trioxide_ecma\" }",
+            "trioxide_ecma = { path = \"../trioxide_ecma\", default-features = false }",
         );
         write(&host.join("Cargo.toml"), &manifest)?;
         for (path, source) in HOST_SOURCES {
@@ -422,7 +422,7 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         }
         let _ = writeln!(
             dependencies,
-            "trioxide_host = {{ path = \"../trioxide_host\", features = {:?} }}",
+            "trioxide_host = {{ path = \"../trioxide_host\", default-features = false, features = {:?} }}",
             program.host
         );
     }
