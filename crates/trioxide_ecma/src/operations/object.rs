@@ -497,6 +497,7 @@ pub(crate) fn push_dense(object: &Object, value: &Value) -> bool {
     if !array.length_writable.get() {
         return false;
     }
+    object.will_hold(value);
     match &mut *array.elements.borrow_mut() {
         Elements::Dense(elements) if elements.len() < u32::MAX as usize => {
             elements.push(Some(value.clone()));

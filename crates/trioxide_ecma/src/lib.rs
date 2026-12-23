@@ -6,9 +6,10 @@
 //! specification's `?`. Its types are here too: [`Value`], [`Object`] with the internal methods,
 //! [`PropertyKey`], [`PropertyDescriptor`] and so on.
 //!
-//! Memory is reference counted: there is no tracing collector, and no pauses. The
-//! compiler keeps what it can on the stack, and only variables that closures share are counted
-//! [`Binding`]s. Objects that refer to each other in a cycle aren't freed yet.
+//! Memory is reference counted, and freed as soon as nothing refers to it. The compiler keeps
+//! what it can on the stack, and only variables that closures share are counted [`Binding`]s.
+//! Objects that refer to each other in a cycle are found from time to time (`heap.rs`), by
+//! looking only at those that could be part of one.
 //!
 //! A program has one realm and one agent per thread.
 
@@ -27,6 +28,7 @@ mod disposable;
 mod environment;
 mod error;
 mod function;
+mod heap;
 mod host;
 mod inspect;
 mod key;

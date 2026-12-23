@@ -164,6 +164,8 @@ fn settle(promise: &Object, outcome: &Completion) {
         Ok(value) => State::Fulfilled(value.clone()),
         Err(Throw(reason)) => State::Rejected(reason.clone()),
     };
+    let (Ok(value) | Err(Throw(value))) = outcome;
+    promise.will_hold(value);
     let State::Pending(reactions) = slots.state.replace(state) else {
         unreachable!("promises settle once");
     };
@@ -299,6 +301,9 @@ pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion
 
 fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
+    if is_pending(promise) && matches!(reaction.handler, Handler::Functions(..)) {
+        promise.add_candidate();
+    }
     let outcome = match &mut *slots.state.borrow_mut() {
         State::Pending(reactions) => {
             reactions.push(reaction);

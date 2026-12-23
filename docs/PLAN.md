@@ -920,12 +920,18 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
 - A Completion Record is a `Result`. `Completion` holds a value or a throw, so `?` means what it
   means in the specification. Code inside `try`/`finally` that `break`s, `continue`s or
   `return`s is a closure returning `StatementCompletion`, whose error is any abrupt completion.
-- There is no tracing collector. Values are reference counted, and static analysis keeps
-  variables off the heap (`trioxide_translate::analysis`): a variable no closure shares is a Rust
-  local, one that is always a number or a boolean is an unboxed `f64` or `bool`, and only a
-  variable that closures share is a counted `Binding`. The check for use before initialisation
-  is emitted only where it can fail. Objects that refer to each other in a cycle aren't freed
-  yet, and objects are always on the heap: both are the next steps here.
+- Memory is reference counted, so what isn't part of a cycle is freed at once, without pauses.
+  Static analysis keeps variables off the heap (`trioxide_translate::analysis`): a variable no
+  closure shares is a Rust local, one that is always a number or a boolean is an unboxed `f64` or
+  `bool`, and only a variable that closures share is a counted `Binding`. The check for use
+  before initialisation is emitted only where it can fail. Objects are always on the heap:
+  that is the next step here.
+- Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
+  reference from an object to a newer one, so only objects that get one after their creation are
+  ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the
+  variables of suspended functions, what built-in closures capture) keep things alive, so a
+  collection is safe at any time, and a cycle through one of those isn't freed.
+  `TRIOXIDE_COLLECT_EVERY=1` collects at almost every chance, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio.
 - Types only say what isn't there at run time (they are stripped first), so a wrong annotation

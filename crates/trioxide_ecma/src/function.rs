@@ -385,6 +385,7 @@ pub(crate) fn function_prototype(object_prototype: Object) -> Object {
 /// `MakeMethod`: gives a function the object `super` starts from.
 pub fn make_method(function: &Object, home_object: &Object) {
     if let Slots::Function(slots) = function.slots() {
+        function.will_hold(&home_object.into());
         *slots.home_object.borrow_mut() = Some(home_object.clone());
     }
 }

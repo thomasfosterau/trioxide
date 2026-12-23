@@ -67,6 +67,7 @@ where
         .stack_size(STACK_SIZE)
         .spawn(move || {
             START.with(|_| ());
+            crate::heap::set_stack_start();
             let finished = crate::async_function_start(program);
             run_event_loop();
             if let Ok(Value::Object(promise)) = finished
