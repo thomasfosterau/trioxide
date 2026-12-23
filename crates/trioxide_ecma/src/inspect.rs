@@ -5,7 +5,8 @@
 
 use crate::{
     Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
-    builtins::Slots, function::FunctionKind, get_v, key, number_to_string, realm::intrinsics,
+    builtins::Slots, function::FunctionKind, get_v, key, number_to_string, promise::State,
+    realm::intrinsics,
 };
 
 /// The options of `util.inspect` that are supported.
@@ -419,10 +420,31 @@ impl Inspector {
                     return format!("{}]", parts.open);
                 }
             }
+            Slots::TypedArray(array) => {
+                let length = array.length().unwrap_or(0);
+                parts.keys = self.keys(object, false);
+                parts.is_array = true;
+                parts.close = "]";
+                parts.open = format!("{}[", sized(array.element.name(), length));
+                if length == 0 && parts.keys.is_empty() {
+                    return format!("{}]", parts.open);
+                }
+            }
             slots => {
                 parts.keys = self.keys(object, true);
                 let is_empty = parts.keys.is_empty();
                 match slots {
+                    Slots::Set(table) | Slots::Map(table) => {
+                        let name = if matches!(slots, Slots::Set(_)) {
+                            "Set"
+                        } else {
+                            "Map"
+                        };
+                        parts.open = format!("{}{{", sized(name, table.len()));
+                        if table.len() == 0 && is_empty {
+                            return format!("{}}}", parts.open);
+                        }
+                    }
                     Slots::Iterator(iterator)
                         if let Some((name, is_entries, _)) = iterator.preview() =>
                     {
@@ -451,12 +473,42 @@ impl Inspector {
                             return "[Arguments] {}".into();
                         }
                     }
+                    Slots::Date(_) | Slots::RegExp(_) => {
+                        let (name, text) = match slots {
+                            Slots::Date(time) => (
+                                "Date",
+                                crate::builtins::date::iso_string(time.get())
+                                    .unwrap_or_else(|| "Invalid Date".into()),
+                            ),
+                            _ => (
+                                "RegExp",
+                                crate::builtins::regexp::literal(object).unwrap_or_default(),
+                            ),
+                        };
+                        let prefix = prefix(constructor, &tag, name, "");
+                        parts.base = if prefix == format!("{name} ") {
+                            text
+                        } else {
+                            format!("{prefix}{text}")
+                        };
+                        if is_empty {
+                            return parts.base;
+                        }
+                    }
                     Slots::Error => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
                         if parts.keys.is_empty() {
                             return parts.base;
                         }
                     }
+                    Slots::ArrayBuffer(_) => {
+                        parts.open = format!("{}{{", prefixed("ArrayBuffer"));
+                    }
+                    Slots::DataView(_) => parts.open = format!("{}{{", prefixed("DataView")),
+                    Slots::Promise(_) => parts.open = format!("{}{{", prefixed("Promise")),
+                    Slots::WeakSet(_) => parts.open = format!("{}{{", prefixed("WeakSet")),
+                    Slots::WeakMap(_) => parts.open = format!("{}{{", prefixed("WeakMap")),
+                    Slots::WeakRef(_) => parts.open = format!("{}{{", prefixed("WeakRef")),
                     Slots::Namespace(_) => {
                         parts.open = format!("{}{{", prefix(constructor, &tag, "Module", ""));
                     }
@@ -692,9 +744,74 @@ impl Inspector {
     fn contents(&mut self, object: &Object, level: usize) -> Vec<String> {
         match object.slots() {
             Slots::Array(array) => self.array(object, array.length() as usize, level),
+            Slots::TypedArray(array) => {
+                let length = array.length().unwrap_or(0);
+                let shown = length.min(self.options.max_array_length);
+                let mut output: Vec<_> = (0..shown)
+                    .filter_map(|index| array.get(index))
+                    .map(|value| self.primitive(&value))
+                    .collect();
+                if length > shown {
+                    output.push(remaining_text(length - shown));
+                }
+                output
+            }
+            Slots::Set(table) => self.indented(|own| {
+                own.items(table.entries(), |own, (value, _)| own.value(&value, level))
+            }),
+            Slots::Map(table) => self.indented(|own| {
+                own.items(table.entries(), |own, (key, value)| {
+                    let key = own.value(&key, level);
+                    format!("{key} => {}", own.value(&value, level))
+                })
+            }),
             Slots::Iterator(iterator) if let Some((_, _, values)) = iterator.preview() => {
                 self.indented(|own| own.items(values, |own, value| own.value(&value, level)))
             }
+            Slots::Promise(promise) => vec![match &*promise.state.borrow() {
+                State::Pending(_) => "<pending>".into(),
+                State::Fulfilled(value) => self.indented(|own| own.value(value, level)),
+                State::Rejected(reason) => {
+                    format!(
+                        "<rejected> {}",
+                        self.indented(|own| own.value(reason, level))
+                    )
+                }
+            }],
+            Slots::WeakSet(_) | Slots::WeakMap(_) => vec!["<items unknown>".into()],
+            Slots::WeakRef(target) => {
+                let target = target.get();
+                vec![self.indented(|own| own.value(&target, level))]
+            }
+            Slots::ArrayBuffer(buffer) => {
+                let Some(length) = buffer.len() else {
+                    return vec!["(detached)".into(), "[byteLength]: 0".into()];
+                };
+                let shown = length.min(self.options.max_array_length);
+                let bytes: Vec<_> = buffer.to_vec()[..shown]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                let mut bytes = bytes.join(" ");
+                if length > shown {
+                    let remaining = length - shown;
+                    let plural = if remaining > 1 { "s" } else { "" };
+                    bytes += &format!(" ... {remaining} more byte{plural}");
+                }
+                vec![
+                    format!("[Uint8Contents]: <{bytes}>"),
+                    format!("[byteLength]: {length}"),
+                ]
+            }
+            Slots::DataView(_) => ["byteLength", "byteOffset", "buffer"]
+                .map(|name| {
+                    let value = get_v(&object.into(), &name.into()).unwrap_or_default();
+                    format!(
+                        "[{name}]: {}",
+                        self.indented(|own| own.value(&value, level))
+                    )
+                })
+                .into(),
             _ => Vec::new(),
         }
     }
@@ -946,6 +1063,10 @@ pub(crate) fn format(arguments: &[Value]) -> Completion<String> {
                 'd' => format_as_number(argument, crate::to_number)?,
                 'i' => format_as_number(argument, |value| parse_number("parseInt", value))?,
                 'f' => format_as_number(argument, |value| parse_number("parseFloat", value))?,
+                'j' => {
+                    let json = crate::builtins::json_stringify(argument)?;
+                    crate::to_string(&json)?.to_string()
+                }
                 'O' => inspect(argument),
                 'o' => inspect_with(
                     argument,

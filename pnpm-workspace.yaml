@@ -2,5 +2,6 @@ packages:
   - packages/*
   - tests/differential
   - tests/conformance
+  - tests/native
   - benchmarks
   - examples/*

@@ -1,0 +1,201 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod coroutines;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        coroutines::instantiate();
+        coroutines::evaluate(&coroutine).await?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- coroutines.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    COUNT, DELAYED, NAMESPACE
+}
+fn count(call: &js::Call<'_>) -> js::Completion {
+    let limit = call.argument(0);
+    js::generator_start(
+        call,
+        {
+            let call = call.to_owned();
+            move |coroutine| async move {
+                let call = call.borrow();
+                {
+                    let mut index = js::Value::Number(0.0);
+                    while js::is_less_than(&index, &limit)? {
+                        {
+                            let skip = coroutine.yield_value(index.clone()).await?;
+                            index = js::add(
+                                &index,
+                                &{
+                                    let left = skip.clone();
+                                    if left.is_nullish() {
+                                        js::Value::Number(0.0)
+                                    } else {
+                                        left
+                                    }
+                                },
+                            )?;
+                        }
+                        index = js::increment(&index)?;
+                    }
+                }
+                return Ok(js::string!("done"));
+            }
+        },
+    )
+}
+fn delayed(call: &js::Call<'_>) -> js::Completion {
+    let values = call.argument(0);
+    js::async_generator_start(
+        call,
+        {
+            let call = call.to_owned();
+            move |coroutine| async move {
+                let call = call.borrow();
+                {
+                    let mut iterator = js::get_iterator(&values, "values")?;
+                    while let Some(value) = iterator.step_value()? {
+                        match iterator
+                            .close_after(
+                                async {
+                                    coroutine
+                                        .async_yield_value(
+                                            coroutine
+                                                .await_value(
+                                                    js::evaluate_call(
+                                                        &js::Callee::member(
+                                                            js::get_global(&js::key!("Promise"))?,
+                                                            &js::key!("resolve"),
+                                                        )?,
+                                                        &[js::Value::Number(js::number_operand(&value)? * 2.0)],
+                                                        "Promise.resolve",
+                                                    )?,
+                                                )
+                                                .await?,
+                                        )
+                                        .await?;
+                                    Ok::<(), js::Abrupt>(())
+                                }
+                                    .await,
+                            )
+                        {
+                            Ok(()) => {}
+                            Err(js::Abrupt::Throw(error)) => {
+                                return Err(js::Throw(error).into());
+                            }
+                            Err(js::Abrupt::Return(result)) => {
+                                return Ok(result);
+                            }
+                            Err(_) => unreachable!(),
+                        }
+                    }
+                }
+                Ok(js::Value::Undefined)
+            }
+        },
+    )
+}
+/// Creates the module's functions.
+pub fn instantiate() {
+    COUNT
+        .initialize(
+            js::function_create(
+                    js::FunctionKind::Generator,
+                    &js::key!("count"),
+                    1,
+                    [],
+                    count,
+                )
+                .into(),
+        );
+    DELAYED
+        .initialize(
+            js::function_create(
+                    js::FunctionKind::AsyncGenerator,
+                    &js::key!("delayed"),
+                    1,
+                    [],
+                    delayed,
+                )
+                .into(),
+        );
+}
+/// Runs the module.
+pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
+    let collect = js::Value::Object(
+        js::function_create(
+            js::FunctionKind::Async,
+            &js::key!("collect"),
+            0,
+            [],
+            |call| {
+                let call = call.to_owned();
+                js::async_function_start(move |coroutine| async move {
+                    let call = call.borrow();
+                    let all = js::Value::Object(js::create_array_from_list([]));
+                    {
+                        let mut iterator = js::get_async_iterator(
+                            &js::call_function(
+                                &DELAYED.value(),
+                                &[
+                                    js::call_function(
+                                        &COUNT.value(),
+                                        &[js::Value::Number(3.0)],
+                                        "count",
+                                    )?,
+                                ],
+                                "delayed",
+                            )?,
+                            "delayed(...)",
+                        )?;
+                        while let Some(value) = {
+                            let result = coroutine
+                                .await_value(iterator.start_next()?)
+                                .await?;
+                            iterator.complete_next(&result)?
+                        } {
+                            match iterator
+                                .close_after_async(
+                                    &coroutine,
+                                    async {
+                                        js::evaluate_call(
+                                            &js::Callee::member(all.clone(), &js::key!("push"))?,
+                                            &[value.clone()],
+                                            "all.push",
+                                        )?;
+                                        Ok::<(), js::Abrupt>(())
+                                    }
+                                        .await,
+                                )
+                                .await
+                            {
+                                Ok(()) => {}
+                                Err(js::Abrupt::Throw(error)) => {
+                                    return Err(js::Throw(error).into());
+                                }
+                                Err(_) => unreachable!(),
+                            }
+                        }
+                    }
+                    return Ok(all.clone());
+                })
+            },
+        ),
+    );
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &[coroutine.await_value(js::call_function(&collect, &[], "collect")?).await?],
+        "console.log",
+    )?;
+    Ok(())
+}

@@ -1,0 +1,721 @@
+//! Assignment, declaration and destructuring (ECMA-262 §13.15, §14.3).
+
+use std::fmt::Write as _;
+
+use oxc_ast::{
+    AstKind,
+    ast::{
+        ArrayAssignmentTargetElement, ArrayPatternElement, AssignmentExpression, AssignmentTarget,
+        AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern, Expression,
+        PropertyKey as AstPropertyKey, SimpleAssignmentTarget, UpdateExpression,
+    },
+};
+use oxc_semantic::SymbolFlags;
+use oxc_span::GetSpan as _;
+use oxc_syntax::{
+    operator::{AssignmentOperator, LogicalOperator, UpdateOperator},
+    symbol::SymbolId,
+};
+
+use super::{Destructured, Ex, Kind, Lowerer, quote};
+use crate::analysis::{Capture, Storage, Type};
+
+/// A Reference Record: what an assignment assigns, with its parts evaluated.
+#[derive(Debug)]
+pub(super) enum Place {
+    Variable(SymbolId),
+    Global(String),
+    /// `object.key`, both as references.
+    Property(String, String),
+    /// `object[property]`.
+    Element(String, String),
+    /// The base object, key and `this`.
+    Super(String, String, String),
+    Private(String, String),
+    Unsupported,
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Assigns a variable: `PutValue` of an environment reference.
+    pub(super) fn write(&mut self, symbol: SymbolId, value: &Ex) -> String {
+        let scoping = &self.module.scoping;
+        let flags = scoping.symbol_flags(symbol);
+        let is_own_name = flags.is_function()
+            && matches!(
+                self.module.nodes.kind(scoping.symbol_declaration(symbol)),
+                AstKind::Function(function) if function.is_expression()
+            );
+        if flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Import) || is_own_name {
+            return format!(
+                "let _ = {}; js::assign_to_constant::<()>()?;",
+                value.owned()
+            );
+        }
+        let Some(variable) = self.variable(symbol) else {
+            return String::new();
+        };
+        let name = self.name(Capture::Symbol(symbol));
+        match variable.storage {
+            Storage::Constant | Storage::Local => {
+                format!("{name} = {};", value.represented_as(variable.ty))
+            }
+            _ if variable.is_checked => {
+                let js_name = quote(self.js_name(symbol));
+                format!("{name}.set({js_name}, {})?;", value.owned())
+            }
+            _ => format!("{name}.initialize({});", value.owned()),
+        }
+    }
+
+    /// Declares a variable with its first value: `InitializeReferencedBinding`.
+    pub(super) fn declare(&mut self, symbol: SymbolId, value: &Ex, out: &mut String) {
+        let Some(variable) = self.variable(symbol) else {
+            return;
+        };
+        let scoping = &self.module.scoping;
+        let name = self.name(Capture::Symbol(symbol));
+        let _ = match variable.storage {
+            Storage::Constant => Ok(()),
+            Storage::Local if self.is_hoisted(symbol) => {
+                writeln!(out, "{name} = {};", value.represented_as(variable.ty))
+            }
+            Storage::Local => {
+                let mutable = if scoping.symbol_is_mutated(symbol) {
+                    "mut "
+                } else {
+                    ""
+                };
+                writeln!(
+                    out,
+                    "let {mutable}{name} = {};",
+                    value.represented_as(variable.ty)
+                )
+            }
+            Storage::Shared if !variable.is_early && !self.is_hoisted(symbol) => {
+                writeln!(out, "let {name} = js::Binding::new({});", value.owned())
+            }
+            Storage::Shared | Storage::Static => {
+                writeln!(out, "{name}.initialize({});", value.owned())
+            }
+        };
+    }
+
+    /// Whether a variable is a `var`, which functions declare when they start.
+    pub(super) fn is_hoisted(&self, symbol: SymbolId) -> bool {
+        let scoping = &self.module.scoping;
+        let flags = scoping.symbol_flags(symbol);
+        flags.intersects(SymbolFlags::FunctionScopedVariable)
+            && !flags.intersects(SymbolFlags::CatchVariable)
+            && !matches!(
+                self.module.nodes.kind(scoping.symbol_declaration(symbol)),
+                AstKind::FormalParameter(_) | AstKind::FormalParameterRest(_)
+            )
+    }
+
+    /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
+    fn place(
+        &mut self,
+        target: &SimpleAssignmentTarget<'a>,
+        later: &[&Expression<'a>],
+        is_read: bool,
+        out: &mut String,
+    ) -> Place {
+        match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => match self.symbol(id) {
+                Some(symbol) => Place::Variable(symbol),
+                None => Place::Global(id.name.to_string()),
+            },
+            SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                let key = format!("&js::key!({})", quote(&it.property.name));
+                if matches!(it.object, Expression::Super(_)) {
+                    let base = format!("&{}", self.super_base());
+                    return Place::Super(base, key, self.this().by_ref());
+                }
+                let object = self.part("object", &it.object, later, out);
+                Place::Property(object, key)
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(it) => {
+                if matches!(it.object, Expression::Super(_)) {
+                    let property = self.expression(&it.expression).by_ref();
+                    let key = self.temporary("key");
+                    let _ = write!(out, "let {key} = js::to_property_key({property})?;");
+                    let base = format!("&{}", self.super_base());
+                    return Place::Super(base, format!("&{key}"), self.this().by_ref());
+                }
+                let mut all = vec![&it.expression];
+                all.extend(later);
+                let object = self.part("object", &it.object, &all, out);
+                let mut property = self.part("property", &it.expression, later, out);
+                if is_read && self.type_of(&it.expression) != Type::Number {
+                    let name = self.temporary("property");
+                    let _ = write!(
+                        out,
+                        "let {name} = js::element_key({object}, ({property}).clone())?;"
+                    );
+                    property = format!("&{name}");
+                }
+                Place::Element(object, property)
+            }
+            SimpleAssignmentTarget::PrivateFieldExpression(it) => {
+                let object = self.part("object", &it.object, later, out);
+                let name = self.private_name(it.field.node_id.get());
+                Place::Private(object, format!("&{name}"))
+            }
+            other => {
+                self.unsupported(other.span(), "this can't be assigned in Rust");
+                Place::Unsupported
+            }
+        }
+    }
+
+    /// Evaluates a part of a target, as a reference that can be used more than once.
+    fn part(
+        &mut self,
+        name: &str,
+        expression: &Expression<'a>,
+        later: &[&Expression<'a>],
+        out: &mut String,
+    ) -> String {
+        let mut value = self.expression(expression);
+        self.keep(&mut value, later);
+        if value.ty == Type::Any && value.kind != Kind::Owned
+            || value.ty == Type::Number && value.is_pure
+        {
+            return value.by_ref();
+        }
+        let name = self.temporary(name);
+        let _ = write!(out, "let {name} = {};", value.owned());
+        format!("&{name}")
+    }
+
+    /// `GetValue`.
+    fn get(&mut self, place: &Place) -> Ex {
+        match place {
+            Place::Variable(symbol) => self.read(*symbol),
+            Place::Global(name) => {
+                Ex::value(format!("js::get_global(&js::key!({}))?", quote(name)))
+            }
+            Place::Property(object, key) => Ex::value(format!("js::get_v({object}, {key})?")),
+            Place::Element(object, property) => {
+                Ex::value(format!("js::get_element({object}, {property})?"))
+            }
+            Place::Super(base, key, this) => {
+                Ex::value(format!("js::get_super({base}, {key}, {this})?"))
+            }
+            Place::Private(object, name) => {
+                Ex::value(format!("js::private_get({object}, {name})?"))
+            }
+            Place::Unsupported => Ex::undefined(),
+        }
+    }
+
+    /// `PutValue`, as a statement.
+    fn put(&mut self, place: &Place, value: &Ex) -> String {
+        let owned = value.owned();
+        match place {
+            Place::Variable(symbol) => self.write(*symbol, value),
+            Place::Global(name) => format!("js::put_global(&js::key!({}), {owned})?;", quote(name)),
+            Place::Property(object, key) => format!("js::put_value({object}, {key}, {owned})?;"),
+            Place::Element(object, property) => {
+                format!("js::put_element({object}, {property}, {owned})?;")
+            }
+            Place::Super(base, key, this) => {
+                format!("js::put_super({base}, {key}, {owned}, {this})?;")
+            }
+            Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
+            Place::Unsupported => String::new(),
+        }
+    }
+
+    pub(super) fn assignment_statement(&mut self, it: &AssignmentExpression<'a>, out: &mut String) {
+        let Some(target) = it.left.as_simple_assignment_target() else {
+            let value = self.expression(&it.right);
+            out.push_str("{ ");
+            self.destructured = Destructured::Named(self.describe(&it.right));
+            self.assign_target(&it.left, &value, out);
+            out.push_str("}\n");
+            return;
+        };
+        if it.operator.is_logical() {
+            let code = self.logical_assignment(it, target, false);
+            let _ = writeln!(out, "{code}");
+            return;
+        }
+        let mut code = String::new();
+        let place = self.place(
+            target,
+            &[&it.right],
+            it.operator != AssignmentOperator::Assign,
+            &mut code,
+        );
+        if let Place::Variable(symbol) = place
+            && let Some(variable) = self.variable(symbol)
+            && variable.storage == Storage::Local
+            && variable.ty == Type::Number
+            && let Some(symbol_text) = compound_operator(it.operator)
+            && self.type_of(&it.right) == Type::Number
+            && !self.assigns(&it.right, symbol)
+            && !self
+                .module
+                .scoping
+                .symbol_flags(symbol)
+                .intersects(SymbolFlags::ConstVariable)
+        {
+            let right = self.expression(&it.right);
+            let name = self.name(Capture::Symbol(symbol));
+            let _ = writeln!(out, "{name} {symbol_text} {};", right.code);
+            return;
+        }
+        let value = self.assigned_value(it, target, &place);
+        let put = self.put(&place, &value);
+        let _ = if code.is_empty() && !put.starts_with("let ") {
+            writeln!(out, "{put}")
+        } else {
+            writeln!(out, "{{ {code} {put} }}")
+        };
+    }
+
+    /// The value an assignment that isn't logical assigns.
+    fn assigned_value(
+        &mut self,
+        it: &AssignmentExpression<'a>,
+        target: &SimpleAssignmentTarget<'a>,
+        place: &Place,
+    ) -> Ex {
+        let Some(operator) = it.operator.to_binary_operator() else {
+            return match target {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
+                }
+                _ => self.expression(&it.right),
+            };
+        };
+        let mut left = self.get(place);
+        self.keep(&mut left, &[&it.right]);
+        let right = self.expression(&it.right);
+        self.binary_operator(operator, &left, &right)
+    }
+
+    pub(super) fn assignment(&mut self, it: &AssignmentExpression<'a>) -> Ex {
+        let Some(target) = it.left.as_simple_assignment_target() else {
+            let value = self.expression(&it.right);
+            let name = self.unique("assigned");
+            let mut code = format!("{{ let {name} = {};", value.owned());
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            };
+            self.destructured = Destructured::Named(self.describe(&it.right));
+            self.assign_target(&it.left, &bound, &mut code);
+            let _ = write!(code, "{} }}", bound.code);
+            return Ex::value(code);
+        };
+        if it.operator.is_logical() {
+            return Ex::value(self.logical_assignment(it, target, true));
+        }
+        let mut code = "{ ".to_owned();
+        let place = self.place(
+            target,
+            &[&it.right],
+            it.operator != AssignmentOperator::Assign,
+            &mut code,
+        );
+        let value = self.assigned_value(it, target, &place);
+        let name = self.temporary("assigned");
+        let ty = value.ty;
+        let _ = write!(code, "let {name} = {};", value.represented_as(ty));
+        let bound = Ex {
+            ty,
+            kind: Kind::Variable(None),
+            ..Ex::value(name)
+        };
+        let put = self.put(&place, &bound);
+        let _ = write!(code, "{put} {} }}", bound.code);
+        Ex {
+            ty,
+            ..Ex::value(code)
+        }
+    }
+
+    /// `a &&= b` and so on, as a block.
+    fn logical_assignment(
+        &mut self,
+        it: &AssignmentExpression<'a>,
+        target: &SimpleAssignmentTarget<'a>,
+        is_used: bool,
+    ) -> String {
+        let mut code = "{ ".to_owned();
+        let place = self.place(target, &[&it.right], true, &mut code);
+        let current = self.get(&place);
+        let name = self.temporary("current");
+        let _ = write!(code, "let {name} = {};", current.owned());
+        let bound = Ex::value(name.clone());
+        let test = match it.operator.to_logical_operator() {
+            Some(LogicalOperator::And) => bound.condition(),
+            Some(LogicalOperator::Or) => format!("!{}", bound.condition()),
+            _ => format!("{name}.is_nullish()"),
+        };
+        let value = self.assigned_value(it, target, &place);
+        let _ = write!(code, "if {test} {{");
+        if is_used {
+            let assigned = self.temporary("assigned");
+            let _ = write!(code, "let {assigned} = {};", value.owned());
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(assigned)
+            };
+            let put = self.put(&place, &bound);
+            let _ = write!(code, "{put} {} }} else {{ {name} }} }}", bound.code);
+        } else {
+            let put = self.put(&place, &value);
+            let _ = write!(code, "{put} }} }}");
+        }
+        code
+    }
+
+    /// `++` and `--`. If the value isn't used, the result is a statement without its `;`.
+    pub(super) fn update(&mut self, it: &UpdateExpression<'a>, is_used: bool) -> Ex {
+        let (operator, function) = match it.operator {
+            UpdateOperator::Increment => ("+=", "increment"),
+            UpdateOperator::Decrement => ("-=", "decrement"),
+        };
+        let mut code = "{ ".to_owned();
+        let place = self.place(&it.argument, &[], true, &mut code);
+        if let Place::Variable(symbol) = place
+            && let Some(variable) = self.variable(symbol)
+            && variable.storage == Storage::Local
+            && variable.ty == Type::Number
+        {
+            let name = self.name(Capture::Symbol(symbol));
+            return Ex::number(match (is_used, it.prefix) {
+                (false, _) => format!("{name} {operator} 1.0"),
+                (true, true) => format!("{{ {name} {operator} 1.0; {name} }}"),
+                (true, false) => {
+                    let old = self.temporary("old");
+                    format!("{{ let {old} = {name}; {name} {operator} 1.0; {old} }}")
+                }
+            });
+        }
+        let current = self.get(&place).by_ref();
+        if !is_used {
+            let put = self.put(&place, &Ex::value(format!("js::{function}({current})?")));
+            return Ex::value(if code == "{ " && !put.starts_with("let ") {
+                put.trim_end_matches(';').to_owned()
+            } else {
+                format!("{code}{put} }}")
+            });
+        }
+        if it.prefix {
+            let name = self.temporary("updated");
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(name.clone())
+            };
+            let put = self.put(&place, &bound);
+            let _ = write!(
+                code,
+                "let {name} = js::{function}({current})?; {put} {name} }}"
+            );
+        } else {
+            let old = self.temporary("old");
+            let put = self.put(&place, &Ex::value(format!("js::{function}(&{old})?")));
+            let _ = write!(
+                code,
+                "let {old} = js::to_numeric({current})?; {put} {old} }}"
+            );
+        }
+        Ex::value(code)
+    }
+
+    /// Declares the variables of a pattern: `BindingInitialization`.
+    pub(super) fn bind(&mut self, pattern: &BindingPattern<'a>, value: &Ex, out: &mut String) {
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.declare(symbol, value, out);
+                }
+            }
+            BindingPattern::AssignmentPattern(it) => {
+                let key = match &it.left {
+                    BindingPattern::BindingIdentifier(id) => {
+                        format!("js::key!({})", quote(&id.name))
+                    }
+                    _ => "js::key!(\"\")".to_owned(),
+                };
+                let value = self.with_default(value, &it.right, &key);
+                self.bind(&it.left, &value, out);
+            }
+            BindingPattern::ObjectPattern(it) => {
+                let first = it.properties.first().map(|property| &property.key);
+                let source = self.object_source(value, first, out);
+                let has_rest = it.rest.is_some();
+                let mut keys = Vec::new();
+                for property in &it.properties {
+                    let value =
+                        self.property_value(&source, &property.key, has_rest, &mut keys, out);
+                    self.bind(&property.value, &value, out);
+                }
+                if let Some(rest) = &it.rest {
+                    let value = rest_value(&source, &keys);
+                    self.bind(&rest.argument, &value, out);
+                }
+            }
+            BindingPattern::ArrayPattern(it) => {
+                let iterator = self.array_source(value, true, out);
+                for element in &it.elements {
+                    match element {
+                        ArrayPatternElement::Elision(_) => {
+                            let _ = writeln!(out, "{iterator}.next_or_undefined()?;");
+                        }
+                        element => {
+                            let value = Ex::value(format!("{iterator}.next_or_undefined()?"));
+                            self.bind(element.to_binding_pattern(), &value, out);
+                        }
+                    }
+                }
+                if let Some(rest) = &it.rest {
+                    let value = Ex::value(format!("{iterator}.rest()?"));
+                    self.bind(&rest.argument, &value, out);
+                } else {
+                    let _ = writeln!(out, "{iterator}.close()?;");
+                }
+            }
+        }
+    }
+
+    /// `value`, or `default` if it is `undefined`.
+    pub(super) fn with_default(&mut self, value: &Ex, default: &Expression<'a>, key: &str) -> Ex {
+        let name = self.temporary("value");
+        let default = self.named(default, key).owned();
+        Ex::value(format!(
+            "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
+            value.owned()
+        ))
+    }
+
+    /// Keeps the value an object pattern takes apart, and returns a reference to it. `first` is
+    /// the pattern's first key.
+    fn object_source(
+        &mut self,
+        value: &Ex,
+        first: Option<&AstPropertyKey<'a>>,
+        out: &mut String,
+    ) -> String {
+        let named = std::mem::take(&mut self.destructured);
+        let first = first.and_then(AstPropertyKey::static_name);
+        self.checked_source(
+            value,
+            &named,
+            first.map(|name| name.display().to_string()),
+            out,
+        )
+    }
+
+    fn checked_source(
+        &mut self,
+        value: &Ex,
+        named: &Destructured,
+        first: Option<String>,
+        out: &mut String,
+    ) -> String {
+        let source = self.unique("source");
+        let _ = writeln!(out, "let {source} = {};", value.owned());
+        // Reading the first property throws the right error.
+        if *named != Destructured::Nested || first.is_none() {
+            let name = match named {
+                Destructured::Named(name) => name.as_str(),
+                _ => "",
+            };
+            let _ = writeln!(
+                out,
+                "js::require_object_coercible(&{source}, {}, {})?;",
+                quote(name),
+                quote(&first.unwrap_or_default())
+            );
+        }
+        format!("&{source}")
+    }
+
+    fn array_source(&mut self, value: &Ex, is_declaration: bool, out: &mut String) -> String {
+        // V8 names what it takes elements from only in declarations, and only if it is simple.
+        let name = match std::mem::take(&mut self.destructured) {
+            Destructured::Named(name)
+                if name == ".for"
+                    || is_declaration && !name.contains(['.', '(', '[']) && !name.is_empty() =>
+            {
+                name
+            }
+            _ => String::new(),
+        };
+        let iterator = self.unique("iterator");
+        let _ = writeln!(
+            out,
+            "let mut {iterator} = js::iterate({}, {})?;",
+            value.by_ref(),
+            quote(&name)
+        );
+        iterator
+    }
+
+    /// The value of a property in an object pattern. With a rest element, `keys` collects the
+    /// keys taken.
+    fn property_value(
+        &mut self,
+        source: &str,
+        key: &AstPropertyKey<'a>,
+        has_rest: bool,
+        keys: &mut Vec<String>,
+        out: &mut String,
+    ) -> Ex {
+        let is_static = Self::static_key(key).is_some();
+        let mut key = self.key(key);
+        if has_rest && !is_static {
+            let name = self.unique("key");
+            let _ = writeln!(out, "let {name} = {key};");
+            keys.push(format!("{name}.clone()"));
+            key = name;
+        } else if has_rest {
+            keys.push(key.clone());
+        }
+        Ex::value(format!("js::get_v({source}, &{key})?"))
+    }
+
+    /// Assigns to a target that may be a pattern: `DestructuringAssignmentEvaluation`.
+    pub(super) fn assign_target(
+        &mut self,
+        target: &AssignmentTarget<'a>,
+        value: &Ex,
+        out: &mut String,
+    ) {
+        match target {
+            AssignmentTarget::ArrayAssignmentTarget(it) => {
+                let iterator = self.array_source(value, false, out);
+                for element in &it.elements {
+                    match element {
+                        ArrayAssignmentTargetElement::Elision(_) => {
+                            let _ = writeln!(out, "{iterator}.next_or_undefined()?;");
+                        }
+                        element => {
+                            let value = Ex::value(format!("{iterator}.next_or_undefined()?"));
+                            self.assign_maybe_default(
+                                element.to_assignment_target_maybe_default(),
+                                &value,
+                                out,
+                            );
+                        }
+                    }
+                }
+                if let Some(rest) = &it.rest {
+                    let value = Ex::value(format!("{iterator}.rest()?"));
+                    self.assign_target(&rest.target, &value, out);
+                } else {
+                    let _ = writeln!(out, "{iterator}.close()?;");
+                }
+            }
+            AssignmentTarget::ObjectAssignmentTarget(it) => {
+                let named = std::mem::take(&mut self.destructured);
+                let first = it.properties.first().and_then(|property| match property {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                        Some(property.binding.name.to_string())
+                    }
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                        property
+                            .name
+                            .static_name()
+                            .map(|name| name.display().to_string())
+                    }
+                });
+                let source = self.checked_source(value, &named, first, out);
+                let has_rest = it.rest.is_some();
+                let mut keys = Vec::new();
+                for property in &it.properties {
+                    match property {
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                            let name = &property.binding.name;
+                            let key = format!("js::key!({})", quote(name));
+                            if has_rest {
+                                keys.push(key.clone());
+                            }
+                            let mut value = Ex::value(format!("js::get_v({source}, &{key})?"));
+                            if let Some(default) = &property.init {
+                                value = self.with_default(&value, default, &key);
+                            }
+                            let place = match self.symbol(&property.binding) {
+                                Some(symbol) => Place::Variable(symbol),
+                                None => Place::Global(name.to_string()),
+                            };
+                            let put = self.put(&place, &value);
+                            let _ = writeln!(out, "{put}");
+                        }
+                        AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                            let value = self.property_value(
+                                &source,
+                                &property.name,
+                                has_rest,
+                                &mut keys,
+                                out,
+                            );
+                            self.assign_maybe_default(&property.binding, &value, out);
+                        }
+                    }
+                }
+                if let Some(rest) = &it.rest {
+                    let value = rest_value(&source, &keys);
+                    self.assign_target(&rest.target, &value, out);
+                }
+            }
+            target => {
+                if let Some(target) = target.as_simple_assignment_target() {
+                    let mut code = String::new();
+                    let place = self.place(target, &[], false, &mut code);
+                    let put = self.put(&place, value);
+                    let _ = if code.is_empty() {
+                        writeln!(out, "{put}")
+                    } else {
+                        writeln!(out, "{{ {code} {put} }}")
+                    };
+                }
+            }
+        }
+    }
+
+    fn assign_maybe_default(
+        &mut self,
+        target: &AssignmentTargetMaybeDefault<'a>,
+        value: &Ex,
+        out: &mut String,
+    ) {
+        match target {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(it) => {
+                let key = match &it.binding {
+                    AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                        format!("js::key!({})", quote(&id.name))
+                    }
+                    _ => "js::key!(\"\")".to_owned(),
+                };
+                let value = self.with_default(value, &it.init, &key);
+                self.assign_target(&it.binding, &value, out);
+            }
+            target => self.assign_target(target.to_assignment_target(), value, out),
+        }
+    }
+}
+
+fn rest_value(source: &str, keys: &[String]) -> Ex {
+    Ex::value(format!(
+        "js::rest_object({source}, &[{}])?",
+        keys.join(", ")
+    ))
+}
+
+/// The Rust compound assignment that does the same for `f64`s.
+fn compound_operator(operator: AssignmentOperator) -> Option<&'static str> {
+    Some(match operator {
+        AssignmentOperator::Addition => "+=",
+        AssignmentOperator::Subtraction => "-=",
+        AssignmentOperator::Multiplication => "*=",
+        AssignmentOperator::Division => "/=",
+        AssignmentOperator::Remainder => "%=",
+        _ => return None,
+    })
+}

@@ -7,7 +7,11 @@ use std::{
 
 use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Value,
-    builtins::Slots, class::ClassFields, error, key, realm::intrinsics,
+    builtins::Slots,
+    class::ClassFields,
+    error, key,
+    realm::intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// A call in progress: the arguments of `[[Call]]` or `[[Construct]]`.
@@ -135,6 +139,15 @@ pub(crate) struct Function {
 impl fmt::Debug for Function {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Function").finish_non_exhaustive()
+    }
+}
+
+impl Trace for Function {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        // What a `Behaviour::Closure` captured can't be looked into.
+        self.captures.trace(tracer);
+        tracer.cell(&self.home_object);
+        tracer.cell(&self.class);
     }
 }
 
@@ -382,6 +395,14 @@ pub(crate) struct BoundFunction {
     pub(crate) target: Object,
     pub(crate) this: Value,
     pub(crate) arguments: Box<[Value]>,
+}
+
+impl Trace for BoundFunction {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.target.trace(tracer);
+        self.this.trace(tracer);
+        self.arguments.trace(tracer);
+    }
 }
 
 /// `GetPrototypeFromConstructor`.

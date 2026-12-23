@@ -1,0 +1,480 @@
+//! Function definitions (ECMA-262 §15) and declaration instantiation (§10.2.11).
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    ArrowFunctionBody, ArrowFunctionExpression, Declaration, ExportDefaultDeclarationKind,
+    Expression, FormalParameters, Function, Statement,
+};
+use oxc_semantic::SymbolFlags;
+use oxc_syntax::symbol::SymbolId;
+
+use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
+use crate::analysis::{Capture, FrameId, PROGRAM, Storage, Type};
+
+/// What a function runs.
+#[derive(Clone, Copy)]
+enum Code<'l, 'a> {
+    Statements(&'l [Statement<'a>]),
+    /// An arrow function's expression.
+    Value(&'l Expression<'a>),
+}
+
+/// The parts of the lowerer's state that belong to one function.
+struct Saved {
+    frame: FrameId,
+    body: Body,
+    jumps: Vec<Jump>,
+    generated: crate::names::Names,
+    next_id: u32,
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Lowers `lower`'s code as part of another function.
+    pub(super) fn in_function<T>(
+        &mut self,
+        frame: FrameId,
+        body: Body,
+        lower: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = Saved {
+            frame: std::mem::replace(&mut self.frame, frame),
+            body: std::mem::replace(&mut self.body, body),
+            jumps: std::mem::take(&mut self.jumps),
+            generated: std::mem::take(&mut self.generated),
+            next_id: std::mem::replace(&mut self.next_id, 0),
+        };
+        let result = lower(self);
+        self.frame = saved.frame;
+        self.body = saved.body;
+        self.jumps = saved.jumps;
+        self.generated = saved.generated;
+        self.next_id = saved.next_id;
+        result
+    }
+
+    /// Lowers a function or method to a `js::Object`. `key` is code for its name.
+    pub(super) fn function(&mut self, it: &Function<'a>, key: &str, is_method: bool) -> String {
+        let key = match &it.id {
+            Some(id) => format!("js::key!({})", quote(&id.name)),
+            None => key.to_owned(),
+        };
+        let (frame, code) = self.function_code(it, false);
+        self.create(
+            frame,
+            function_kind(it, is_method),
+            &key,
+            &it.params,
+            &format!("|call| {{ {code} }}"),
+        )
+    }
+
+    /// The captured variables of a function are only in its frame, so this comes last.
+    fn create(
+        &self,
+        frame: FrameId,
+        kind: &str,
+        key: &str,
+        params: &FormalParameters<'a>,
+        code: &str,
+    ) -> String {
+        let captures = self.captures(&self.module.analysis.frames[frame.0].captures);
+        format!(
+            "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {captures}, {code})",
+            length(params)
+        )
+    }
+
+    /// Lowers a function's code, which uses a variable `call`.
+    pub(super) fn function_code(
+        &mut self,
+        it: &Function<'a>,
+        is_derived_constructor: bool,
+    ) -> (FrameId, String) {
+        let frame = self.module.analysis.frame_of[&it.node_id.get()];
+        let body = Body {
+            is_async: it.r#async,
+            is_generator: it.generator,
+            is_derived_constructor,
+        };
+        let own_name = it
+            .id
+            .as_ref()
+            .filter(|_| it.is_expression())
+            .and_then(|id| id.symbol_id.get());
+        let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
+        let code = self.in_function(frame, body, |this| {
+            this.code(own_name, Some(&it.params), Code::Statements(statements))
+        });
+        (frame, code)
+    }
+
+    /// Lowers an arrow function to a `js::Object`.
+    pub(super) fn arrow(&mut self, it: &ArrowFunctionExpression<'a>, key: &str) -> String {
+        let frame = self.module.analysis.frame_of[&it.node_id.get()];
+        let body = Body {
+            is_async: it.r#async,
+            ..Body::PLAIN
+        };
+        let code = self.in_function(frame, body, |this| {
+            let code = match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+                body => Code::Value(body.to_expression()),
+            };
+            this.code(None, Some(&it.params), code)
+        });
+        let kind = if it.r#async { "Async" } else { "Method" };
+        self.create(
+            frame,
+            kind,
+            key,
+            &it.params,
+            &format!("|call| {{ {code} }}"),
+        )
+    }
+
+    /// A function that evaluates a field's initialiser, or runs a static block.
+    pub(super) fn class_element_code(
+        &mut self,
+        frame: FrameId,
+        initializer: Result<(&Expression<'a>, &str), &[Statement<'a>]>,
+    ) -> String {
+        let code = self.in_function(frame, Body::PLAIN, |this| match initializer {
+            Ok((expression, key)) => {
+                let mut out = String::new();
+                this.prologue(None, &mut out);
+                let value = this.named(expression, key).owned();
+                format!("{out} Ok({value})")
+            }
+            Err(statements) => this.code(None, None, Code::Statements(statements)),
+        });
+        let captures = self.captures(&self.module.analysis.frames[frame.0].captures);
+        format!(
+            "js::function_create(js::FunctionKind::Method, &js::key!(\"\"), 0, {captures}, |call| {{ {code} }})"
+        )
+    }
+
+    fn code(
+        &mut self,
+        own_name: Option<SymbolId>,
+        params: Option<&FormalParameters<'a>>,
+        code: Code<'_, 'a>,
+    ) -> String {
+        let mut start = String::new();
+        self.prologue(own_name, &mut start);
+        if let Some(params) = params {
+            self.parameters(params, &mut start);
+        }
+        let mut run = String::new();
+        self.hoist_variables(&mut run, None);
+        match code {
+            Code::Value(expression) => {
+                let value = self.expression(expression).owned();
+                let _ = write!(run, "Ok({value})");
+            }
+            Code::Statements(statements) => {
+                self.hoist_block(statements, &mut run, None);
+                self.scoped_statements(statements, &mut run);
+                let is_left = matches!(
+                    statements.last(),
+                    Some(Statement::ReturnStatement(_) | Statement::ThrowStatement(_))
+                ) && !Self::has_using(statements);
+                if !is_left {
+                    run.push_str(if self.body.is_derived_constructor {
+                        "js::derived_constructor_result(js::Value::Undefined, &this)"
+                    } else {
+                        "Ok(js::Value::Undefined)"
+                    });
+                }
+            }
+        }
+        match (self.body.is_async, self.body.is_generator) {
+            (false, false) => format!("{start}{run}"),
+            // An error in an async function's parameters rejects its promise.
+            (true, false) => format!(
+                "let call = call.to_owned(); js::async_function_start(move |coroutine| async move {{ let call = call.borrow(); {start}{run} }})"
+            ),
+            (is_async, true) => {
+                let begin = if is_async {
+                    "async_generator_start"
+                } else {
+                    "generator_start"
+                };
+                let captures = self.capture_list();
+                format!(
+                    "{start} js::{begin}(call, {{ let call = call.to_owned(); move |coroutine| async move {{ let call = call.borrow(); {captures}{run} }} }})"
+                )
+            }
+        }
+    }
+
+    /// `let [a, b] = call.captures();`
+    fn capture_list(&self) -> String {
+        let captures = &self.module.analysis.frames[self.frame.0].captures;
+        if captures.is_empty() {
+            return String::new();
+        }
+        let names: Vec<String> = captures
+            .iter()
+            .map(|capture| self.captured_name(*capture))
+            .collect();
+        format!("let [{}] = call.captures();\n", names.join(", "))
+    }
+
+    /// What a function sets up before its parameters.
+    fn prologue(&mut self, own_name: Option<SymbolId>, out: &mut String) {
+        out.push_str(&self.capture_list());
+        let frame = &self.module.analysis.frames[self.frame.0];
+        if frame.is_derived_constructor {
+            out.push_str("let this = js::Binding::uninitialized();\n");
+        }
+        if frame.uses_arguments && !frame.shared.contains(&Capture::Arguments) {
+            out.push_str(
+                "let arguments = js::Value::Object(js::create_arguments_object(call.arguments));\n",
+            );
+        }
+        for shared in &frame.shared {
+            let (name, value) = match shared {
+                Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
+                Capture::Arguments => (
+                    "arguments",
+                    "js::create_arguments_object(call.arguments).into()",
+                ),
+                Capture::NewTarget => ("new_target", "call.new_target()"),
+                Capture::HomeObject => ("home_object", "call.home_object()"),
+                Capture::ActiveFunction => ("active_function", "call.function.into()"),
+                _ => continue,
+            };
+            let _ = writeln!(out, "let {name} = js::Binding::new({value});");
+        }
+        if let Some(symbol) = own_name
+            && !self.module.scoping.symbol_is_unused(symbol)
+        {
+            let name = self.name(Capture::Symbol(symbol));
+            let _ = match self.variable(symbol).map(|variable| variable.storage) {
+                Some(Storage::Shared) => {
+                    writeln!(out, "let {name} = js::Binding::new(call.function.into());")
+                }
+                _ => writeln!(out, "let {name} = js::Value::from(call.function);"),
+            };
+        }
+    }
+
+    fn parameters(&mut self, params: &FormalParameters<'a>, out: &mut String) {
+        let rest = params.rest.iter().map(|rest| &rest.rest.argument);
+        for pattern in params
+            .items
+            .iter()
+            .map(|item| &item.pattern)
+            .chain(rest.clone())
+        {
+            for id in pattern.get_binding_identifiers() {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.declare_early(symbol, out);
+                }
+            }
+        }
+        for (index, item) in params.items.iter().enumerate() {
+            let mut value = Ex::value(format!("call.argument({index})"));
+            if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &item.pattern {
+                if item.initializer.is_none()
+                    && id
+                        .symbol_id
+                        .get()
+                        .is_some_and(|symbol| self.module.scoping.symbol_is_unused(symbol))
+                {
+                    continue;
+                }
+                if let Some(default) = &item.initializer {
+                    let key = format!("js::key!({})", quote(&id.name));
+                    value = self.with_default(&value, default, &key);
+                }
+            } else if let Some(default) = &item.initializer {
+                value = self.with_default(&value, default, "js::key!(\"\")");
+            }
+            self.destructured = Destructured::Parameter;
+            self.bind(&item.pattern, &value, out);
+        }
+        for rest in rest {
+            let value = Ex::value(format!("call.rest({})", params.items.len()));
+            self.bind(rest, &value, out);
+        }
+    }
+
+    /// Makes a binding that functions use before its declaration runs.
+    pub(super) fn declare_early(&self, symbol: SymbolId, out: &mut String) {
+        if self
+            .variable(symbol)
+            .is_some_and(|variable| variable.is_early && variable.storage == Storage::Shared)
+        {
+            let name = self.name(Capture::Symbol(symbol));
+            let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
+        }
+    }
+
+    /// Declares a function's or module's `var`s. `statics` gets the code for top-level ones.
+    pub(super) fn hoist_variables(&mut self, out: &mut String, statics: Option<&mut String>) {
+        let mut symbols: Vec<SymbolId> = self
+            .module
+            .analysis
+            .variables
+            .iter()
+            .filter(|(symbol, variable)| {
+                variable.frame == self.frame && self.is_hoisted_variable(**symbol)
+            })
+            .map(|(symbol, _)| *symbol)
+            .collect();
+        symbols.sort_unstable();
+        let mut unused = String::new();
+        let statics = statics.unwrap_or(&mut unused);
+        for symbol in symbols {
+            let Some(variable) = self.variable(symbol) else {
+                continue;
+            };
+            let name = self.name(Capture::Symbol(symbol));
+            let _ = match (variable.storage, variable.ty) {
+                (Storage::Constant, _) => Ok(()),
+                (Storage::Static, _) => {
+                    writeln!(statics, "{name}.initialize(js::Value::Undefined);")
+                }
+                (Storage::Shared, _) => {
+                    writeln!(out, "let {name} = js::Binding::new(js::Value::Undefined);")
+                }
+                (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
+                (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
+                (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
+            };
+        }
+    }
+
+    /// Whether a variable is a `var` that is neither a parameter nor a function.
+    fn is_hoisted_variable(&self, symbol: SymbolId) -> bool {
+        !self
+            .module
+            .scoping
+            .symbol_flags(symbol)
+            .intersects(SymbolFlags::Function)
+            && self.is_hoisted(symbol)
+    }
+
+    /// Hoists a module's variables and declarations.
+    pub(super) fn hoist(
+        &mut self,
+        statements: &[Statement<'a>],
+        out: &mut String,
+        instantiate: &mut String,
+    ) {
+        self.hoist_variables(out, Some(instantiate));
+        self.hoist_block(statements, out, Some(instantiate));
+    }
+
+    /// `BlockDeclarationInstantiation`: creates a block's functions, and the bindings they
+    /// need.
+    pub(super) fn hoist_block(
+        &mut self,
+        statements: &[Statement<'a>],
+        out: &mut String,
+        mut statics: Option<&mut String>,
+    ) {
+        let mut functions: Vec<&Function<'a>> = Vec::new();
+        for statement in statements {
+            let mut ids = Vec::new();
+            let declaration = match statement {
+                Statement::ExportDeclaration(it) => Some(&it.declaration),
+                statement => statement.as_declaration(),
+            };
+            match declaration {
+                Some(Declaration::VariableDeclaration(it)) if !it.kind.is_var() => {
+                    for declarator in &it.declarations {
+                        ids.extend(declarator.id.get_binding_identifiers());
+                    }
+                }
+                Some(Declaration::ClassDeclaration(it)) => ids.extend(&it.id),
+                Some(Declaration::FunctionDeclaration(it)) => functions.push(it),
+                _ => {}
+            }
+            if let Statement::ExportDefaultDeclaration(it) = statement {
+                match &it.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(it) => functions.push(it),
+                    ExportDefaultDeclarationKind::ClassDeclaration(it) => ids.extend(&it.id),
+                    _ => {}
+                }
+            }
+            for id in ids {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.declare_early(symbol, out);
+                }
+            }
+        }
+        for function in &functions {
+            if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get())
+                && self
+                    .variable(symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Shared)
+            {
+                let name = self.name(Capture::Symbol(symbol));
+                let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
+            }
+        }
+        for function in functions {
+            if function.body.is_none() {
+                continue;
+            }
+            let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
+            let object = self.function_declaration(function);
+            let Some(symbol) = symbol else {
+                if let Some(statics) = &mut statics {
+                    let _ = writeln!(statics, "DEFAULT.initialize({object}.into());");
+                }
+                continue;
+            };
+            let name = self.name(Capture::Symbol(symbol));
+            let _ = match self.variable(symbol).map(|variable| variable.storage) {
+                Some(Storage::Static) => {
+                    let out = statics.as_deref_mut().unwrap_or(&mut *out);
+                    writeln!(out, "{name}.initialize({object}.into());")
+                }
+                Some(Storage::Shared) => writeln!(out, "{name}.initialize({object}.into());"),
+                _ if self.module.scoping.symbol_is_unused(symbol) => Ok(()),
+                _ => writeln!(out, "let mut {name} = js::Value::Object({object});"),
+            };
+        }
+    }
+
+    /// Lowers a function declaration. A top-level one becomes a Rust function.
+    fn function_declaration(&mut self, it: &Function<'a>) -> String {
+        if self.frame != PROGRAM {
+            return self.function(it, "js::key!(\"default\")", false);
+        }
+        let (js_name, key) = match &it.id {
+            Some(id) => (id.name.as_str(), format!("js::key!({})", quote(&id.name))),
+            None => ("default", "js::key!(\"default\")".to_owned()),
+        };
+        let name = self.item_names.variable(js_name);
+        let (frame, code) = self.function_code(it, false);
+        let _ = write!(
+            self.items,
+            "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
+        );
+        self.create(frame, function_kind(it, false), &key, &it.params, &name)
+    }
+}
+
+fn function_kind(it: &Function<'_>, is_method: bool) -> &'static str {
+    match (it.r#async, it.generator) {
+        (true, true) => "AsyncGenerator",
+        (true, false) => "Async",
+        (false, true) => "Generator",
+        (false, false) if is_method => "Method",
+        (false, false) => "Normal",
+    }
+}
+
+/// `ExpectedArgumentCount`: the function's `length`.
+pub(super) fn length(params: &FormalParameters<'_>) -> usize {
+    params
+        .items
+        .iter()
+        .take_while(|item| item.initializer.is_none())
+        .count()
+}

@@ -2,7 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 
-use crate::{Completion, Object, PropertyKey, Value, builtins::Slots, error, realm::intrinsics};
+use crate::{
+    Completion, Object, PropertyKey, Value,
+    builtins::Slots,
+    error,
+    realm::intrinsics,
+    trace::{Trace, Tracer},
+};
 
 /// An array's internal state.
 #[derive(Debug)]
@@ -19,6 +25,26 @@ pub(crate) enum Elements {
     Dense(Vec<Option<Value>>),
     /// Among the object's properties. The length.
     Sparse(u32),
+}
+
+impl Trace for Array {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.elements);
+    }
+}
+
+impl Default for Elements {
+    fn default() -> Self {
+        Self::Dense(Vec::new())
+    }
+}
+
+impl Trace for Elements {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Self::Dense(elements) = self {
+            elements.trace(tracer);
+        }
+    }
 }
 
 /// Arrays longer than this start sparse.

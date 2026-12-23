@@ -1,0 +1,9 @@
+{
+  "name": "trioxide-native-tests",
+  "private": true,
+  "type": "module",
+  "description": "Compiles fixtures to one native binary with trioxide native and asserts it prints what Node prints.",
+  "scripts": {
+    "test": "node --test \"*.test.js\""
+  }
+}

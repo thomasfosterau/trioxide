@@ -1,0 +1,1130 @@
+//! `ArrayBuffer`, `DataView` and the typed arrays (ECMA-262 §23.2, §25.1, §25.3).
+
+use std::cell::{OnceCell, RefCell};
+
+use crate::{
+    Attributes, BigInt, Call, Completion, Object, PropertyKey, Symbol, Value,
+    builtins::{Slots, array, callback, create_from_constructor, incompatible_receiver},
+    call, error,
+    function::{get_prototype_from_constructor, named_closure},
+    get_iterator_from_method, get_method, get_v, key, length_of_array_like, number_to_uint32,
+    realm::{Intrinsics, intrinsics},
+    relative_index, species_constructor, string_to_number, to_bigint, to_boolean, to_index,
+    to_integer_or_infinity, to_number, to_object,
+    trace::{Trace, Tracer},
+    value::length_to_number,
+};
+
+/// `[[ArrayBufferData]]`: `None` when detached.
+#[derive(Debug)]
+pub(crate) struct Buffer {
+    bytes: RefCell<Option<Vec<u8>>>,
+    /// `[[ArrayBufferMaxByteLength]]`, of a resizable buffer.
+    max_length: Option<usize>,
+}
+
+impl Buffer {
+    fn slots(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
+        Slots::ArrayBuffer(Self {
+            bytes: RefCell::new(Some(bytes)),
+            max_length,
+        })
+    }
+
+    pub(crate) fn len(&self) -> Option<usize> {
+        self.bytes.borrow().as_ref().map(Vec::len)
+    }
+
+    /// A copy of the bytes.
+    pub(crate) fn to_vec(&self) -> Vec<u8> {
+        self.bytes.borrow().clone().unwrap_or_default()
+    }
+}
+
+fn buffer(object: &Object) -> &Buffer {
+    match object.slots() {
+        Slots::ArrayBuffer(buffer) => buffer,
+        _ => unreachable!("views are over buffers"),
+    }
+}
+
+/// Part of a buffer: `None` as length tracks the buffer's.
+#[derive(Debug)]
+pub(crate) struct View {
+    buffer: Object,
+    offset: usize,
+    length: Option<usize>,
+}
+
+impl Trace for View {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.buffer.trace(tracer);
+    }
+}
+
+impl View {
+    /// The length in bytes, unless the view is out of the buffer's bounds.
+    fn byte_length(&self) -> Option<usize> {
+        let available = buffer(&self.buffer).len()?.checked_sub(self.offset)?;
+        match self.length {
+            Some(length) => (length <= available).then_some(length),
+            None => Some(available),
+        }
+    }
+}
+
+/// The element types of Table 73.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Element {
+    Int8,
+    Uint8,
+    Uint8Clamped,
+    Int16,
+    Uint16,
+    Int32,
+    Uint32,
+    BigInt64,
+    BigUint64,
+    Float16,
+    Float32,
+    Float64,
+}
+
+impl Element {
+    const ALL: [Self; 12] = [
+        Self::Int8,
+        Self::Uint8,
+        Self::Uint8Clamped,
+        Self::Int16,
+        Self::Uint16,
+        Self::Int32,
+        Self::Uint32,
+        Self::BigInt64,
+        Self::BigUint64,
+        Self::Float16,
+        Self::Float32,
+        Self::Float64,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Int8 => "Int8Array",
+            Self::Uint8 => "Uint8Array",
+            Self::Uint8Clamped => "Uint8ClampedArray",
+            Self::Int16 => "Int16Array",
+            Self::Uint16 => "Uint16Array",
+            Self::Int32 => "Int32Array",
+            Self::Uint32 => "Uint32Array",
+            Self::BigInt64 => "BigInt64Array",
+            Self::BigUint64 => "BigUint64Array",
+            Self::Float16 => "Float16Array",
+            Self::Float32 => "Float32Array",
+            Self::Float64 => "Float64Array",
+        }
+    }
+
+    fn size(self) -> usize {
+        match self {
+            Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
+            Self::Int16 | Self::Uint16 | Self::Float16 => 2,
+            Self::Int32 | Self::Uint32 | Self::Float32 => 4,
+            Self::BigInt64 | Self::BigUint64 | Self::Float64 => 8,
+        }
+    }
+
+    fn is_bigint(self) -> bool {
+        matches!(self, Self::BigInt64 | Self::BigUint64)
+    }
+
+    /// `RawBytesToNumeric`, from little-endian bytes.
+    fn read(self, bytes: &[u8]) -> Value {
+        fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+            bytes.try_into().expect("as many bytes as the element has")
+        }
+        match self {
+            Self::Int8 => i32::from(i8::from_le_bytes(array(bytes))).into(),
+            Self::Uint8 | Self::Uint8Clamped => u32::from(bytes[0]).into(),
+            Self::Int16 => i32::from(i16::from_le_bytes(array(bytes))).into(),
+            Self::Uint16 => u32::from(u16::from_le_bytes(array(bytes))).into(),
+            Self::Int32 => i32::from_le_bytes(array(bytes)).into(),
+            Self::Uint32 => u32::from_le_bytes(array(bytes)).into(),
+            Self::BigInt64 => BigInt::from(i64::from_le_bytes(array(bytes))).into(),
+            Self::BigUint64 => BigInt::from(u64::from_le_bytes(array(bytes))).into(),
+            Self::Float16 => half_to_number(u16::from_le_bytes(array(bytes))).into(),
+            Self::Float32 => f64::from(f32::from_le_bytes(array(bytes))).into(),
+            Self::Float64 => f64::from_le_bytes(array(bytes)).into(),
+        }
+    }
+
+    /// `NumericToRawBytes`: little-endian, in the first `size` bytes.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the conversions of the element types truncate"
+    )]
+    fn to_bytes(self, value: &Value) -> Completion<[u8; 8]> {
+        let mut bytes = [0; 8];
+        let mut put = |source: &[u8]| bytes[..source.len()].copy_from_slice(source);
+        if self.is_bigint() {
+            put(&crate::bigint_low_bits(&to_bigint(value)?).to_le_bytes());
+            return Ok(bytes);
+        }
+        let number = to_number(value)?;
+        match self {
+            Self::Int8 | Self::Uint8 => put(&[number_to_uint32(number) as u8]),
+            Self::Uint8Clamped => put(&[number.clamp(0.0, 255.0).round_ties_even() as u8]),
+            Self::Int16 | Self::Uint16 => {
+                put(&(number_to_uint32(number) as u16).to_le_bytes());
+            }
+            Self::Int32 | Self::Uint32 => put(&number_to_uint32(number).to_le_bytes()),
+            Self::Float16 => put(&number_to_half(number).to_le_bytes()),
+            Self::Float32 => put(&(number as f32).to_le_bytes()),
+            Self::Float64 | Self::BigInt64 | Self::BigUint64 => put(&number.to_le_bytes()),
+        }
+        Ok(bytes)
+    }
+}
+
+/// A binary16 number's value.
+pub(super) fn half_to_number(bits: u16) -> f64 {
+    let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+    let exponent = i32::from(bits >> 10 & 0x1f);
+    let fraction = f64::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => fraction * 2_f64.powi(-24),
+        31 if fraction == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        _ => (1024.0 + fraction) * 2_f64.powi(exponent - 25),
+    }
+}
+
+/// The nearest binary16 number, ties to even.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "in range by then"
+)]
+pub(super) fn number_to_half(number: f64) -> u16 {
+    let sign = if number.is_sign_negative() { 0x8000 } else { 0 };
+    let magnitude = number.abs();
+    if number.is_nan() {
+        return 0x7e00;
+    }
+    if magnitude >= 65520.0 {
+        return sign | 0x7c00;
+    }
+    if magnitude < 2_f64.powi(-14) {
+        // Subnormal; rounding up to 1024 gives the smallest normal number.
+        return sign | (magnitude * 2_f64.powi(24)).round_ties_even() as u16;
+    }
+    let exponent = (magnitude.to_bits() >> 52) as i32 - 1023;
+    let significand = (magnitude * 2_f64.powi(10 - exponent)).round_ties_even() as u16;
+    // A significand rounded up to 2048 carries into the exponent.
+    sign | ((((exponent + 14) as u16) << 10) + significand)
+}
+
+/// A typed array's internal slots.
+#[derive(Debug)]
+pub(crate) struct TypedArray {
+    pub(crate) element: Element,
+    view: View,
+}
+
+impl Trace for TypedArray {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.view.trace(tracer);
+    }
+}
+
+impl TypedArray {
+    /// `TypedArrayLength`, or `None` when it is out of bounds or detached.
+    #[inline]
+    pub(crate) fn length(&self) -> Option<usize> {
+        self.view
+            .byte_length()
+            .map(|bytes| bytes / self.element.size())
+    }
+
+    /// `TypedArrayGetElement`.
+    pub(crate) fn get(&self, index: usize) -> Option<Value> {
+        if index >= self.length()? {
+            return None;
+        }
+        let size = self.element.size();
+        let start = self.view.offset + index * size;
+        let bytes = buffer(&self.view.buffer).bytes.borrow();
+        Some(self.element.read(&bytes.as_ref()?[start..start + size]))
+    }
+
+    /// `TypedArraySetElement`.
+    pub(crate) fn set(&self, index: usize, value: &Value) -> Completion<()> {
+        let value = self.element.to_bytes(value)?;
+        if self.length().is_some_and(|length| index < length) {
+            let size = self.element.size();
+            let start = self.view.offset + index * size;
+            if let Some(bytes) = &mut *buffer(&self.view.buffer).bytes.borrow_mut() {
+                bytes[start..start + size].copy_from_slice(&value[..size]);
+            }
+        }
+        Ok(())
+    }
+
+    fn values(&self) -> Vec<Value> {
+        (0..self.length().unwrap_or(0))
+            .filter_map(|index| self.get(index))
+            .collect()
+    }
+}
+
+/// `CanonicalNumericIndexString`: the element a key names, `usize::MAX` for one no array has.
+pub(crate) fn numeric_index(key: &PropertyKey) -> Option<usize> {
+    match key {
+        PropertyKey::Index(index) => Some(*index as usize),
+        PropertyKey::Symbol(_) => None,
+        PropertyKey::String(_) => {
+            let text = key.to_js_string();
+            // Every numeric string starts with one of these.
+            let first = text.code_unit_at(0)?;
+            if !matches!(u8::try_from(first), Ok(b'-' | b'0'..=b'9' | b'I' | b'N')) {
+                return None;
+            }
+            let canonical =
+                text == *"-0" || crate::number_to_string(string_to_number(&text)) == text;
+            canonical.then_some(usize::MAX)
+        }
+    }
+}
+
+thread_local! {
+    /// Each element type's prototype and constructor.
+    static KINDS: OnceCell<Vec<(Object, Object)>> = const { OnceCell::new() };
+}
+
+fn kind(element: Element) -> (Object, Object) {
+    KINDS.with(|kinds| kinds.get().expect("set up with the realm")[element as usize].clone())
+}
+
+/// `AllocateArrayBuffer`.
+fn allocate(length: usize) -> Completion<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if length > 1 << 40 || bytes.try_reserve_exact(length).is_err() {
+        return Err(error::range_error("Array buffer allocation failed"));
+    }
+    bytes.resize(length, 0);
+    Ok(bytes)
+}
+
+fn new_buffer(bytes: Vec<u8>) -> Object {
+    Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::slots(bytes, None),
+    )
+}
+
+/// A `Uint8Array` of its own buffer.
+pub(crate) fn from_bytes(bytes: Vec<u8>) -> Object {
+    let length = bytes.len();
+    Object::with_slots(
+        Some(kind(Element::Uint8).0),
+        Slots::TypedArray(TypedArray {
+            element: Element::Uint8,
+            view: View {
+                buffer: new_buffer(bytes),
+                offset: 0,
+                length: Some(length),
+            },
+        }),
+    )
+}
+
+/// The bytes of an `ArrayBuffer`, or of the part of one that a view shows.
+pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
+    let view = match value.as_object()?.slots() {
+        Slots::ArrayBuffer(buffer) => return Some(buffer.to_vec()),
+        Slots::TypedArray(array) => &array.view,
+        Slots::DataView(view) => view,
+        _ => return None,
+    };
+    let length = view.byte_length().unwrap_or(0);
+    let bytes = buffer(&view.buffer).to_vec();
+    Some(bytes.get(view.offset..view.offset + length)?.to_vec())
+}
+
+/// Moves an `ArrayBuffer`'s bytes to a new one, which leaves it detached.
+pub(crate) fn transfer_buffer(value: &Value) -> Option<Object> {
+    let Slots::ArrayBuffer(buffer) = value.as_object()?.slots() else {
+        return None;
+    };
+    let bytes = buffer.bytes.take()?;
+    Some(Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::slots(bytes, buffer.max_length),
+    ))
+}
+
+fn detached(method: &str) -> crate::Throw {
+    error::type_error(&format!(
+        "Cannot perform {method} on a detached ArrayBuffer"
+    ))
+}
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    set_up_buffer(realm);
+    set_up_typed_arrays(realm);
+    set_up_data_view(realm);
+}
+
+fn this_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffer> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::ArrayBuffer(buffer)) => Ok(buffer),
+        _ => Err(incompatible_receiver(
+            &format!("ArrayBuffer.prototype.{method}"),
+            call.this,
+        )),
+    }
+}
+
+fn set_up_buffer(realm: &Intrinsics) {
+    let prototype = &realm.array_buffer_prototype;
+    let constructor = realm.constructor("ArrayBuffer", 1, prototype, |call| {
+        if call.new_target.is_none() {
+            return Err(error::type_error("Constructor ArrayBuffer requires 'new'"));
+        }
+        let length = to_index(&call.argument(0))
+            .map_err(|_| error::range_error("Array buffer allocation failed"))?;
+        let max_length = match call.argument(1) {
+            options @ Value::Object(_) => match get_v(&options, &key!("maxByteLength"))? {
+                Value::Undefined => None,
+                max => Some(to_index(&max)?),
+            },
+            _ => None,
+        };
+        if max_length.is_some_and(|max| length > max) {
+            return Err(error::range_error("Invalid array buffer max length"));
+        }
+        let slots = Buffer::slots(allocate(length)?, max_length);
+        let default = &intrinsics().array_buffer_prototype;
+        Ok(create_from_constructor(call, "ArrayBuffer", default, slots)?.into())
+    });
+    constructor.methods(&[("isView", 1, |call| {
+        Ok(call
+            .argument(0)
+            .as_object()
+            .is_some_and(|object| {
+                matches!(object.slots(), Slots::TypedArray(_) | Slots::DataView(_))
+            })
+            .into())
+    })]);
+    constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
+    prototype.getter(key!("byteLength"), |call| {
+        Ok(this_buffer(call, "byteLength")?.len().unwrap_or(0).into())
+    });
+    prototype.getter(key!("maxByteLength"), |call| {
+        let buffer = this_buffer(call, "maxByteLength")?;
+        let length = buffer.len();
+        Ok(length
+            .map_or(0, |length| buffer.max_length.unwrap_or(length))
+            .into())
+    });
+    prototype.getter(key!("resizable"), |call| {
+        Ok(this_buffer(call, "resizable")?.max_length.is_some().into())
+    });
+    prototype.getter(key!("detached"), |call| {
+        Ok(this_buffer(call, "detached")?.len().is_none().into())
+    });
+    prototype.methods(&[
+        ("slice", 2, |call| {
+            let own = this_buffer(call, "slice")?;
+            let method = "ArrayBuffer.prototype.slice";
+            let length = own.len().ok_or_else(|| detached(method))?;
+            let start = relative_index(&call.argument(0), length, 0)?;
+            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let part = {
+                let bytes = own.bytes.borrow();
+                bytes.as_ref().ok_or_else(|| detached(method))?[start..end].to_vec()
+            };
+            Ok(new_buffer(part).into())
+        }),
+        ("resize", 1, |call| {
+            let buffer = this_buffer(call, "resize")?;
+            let Some(max) = buffer.max_length else {
+                return Err(incompatible_receiver(
+                    "ArrayBuffer.prototype.resize",
+                    call.this,
+                ));
+            };
+            let length = to_index(&call.argument(0))?;
+            let mut bytes = buffer.bytes.borrow_mut();
+            let bytes = bytes
+                .as_mut()
+                .ok_or_else(|| detached("ArrayBuffer.prototype.resize"))?;
+            if length > max {
+                return Err(error::range_error(
+                    "ArrayBuffer.prototype.resize: Invalid length parameter",
+                ));
+            }
+            bytes.resize(length, 0);
+            Ok(Value::Undefined)
+        }),
+        ("transfer", 0, |call| transfer(call, "transfer", true)),
+        ("transferToFixedLength", 0, |call| {
+            transfer(call, "transferToFixedLength", false)
+        }),
+    ]);
+    prototype.to_string_tag("ArrayBuffer");
+}
+
+/// `ArrayBufferCopyAndDetach`.
+fn transfer(call: &Call<'_>, method: &str, keep_resizable: bool) -> Completion {
+    let buffer = this_buffer(call, method)?;
+    let length = match call.argument(0) {
+        Value::Undefined => None,
+        length => Some(to_index(&length)?),
+    };
+    let Some(mut bytes) = buffer.bytes.take() else {
+        return Err(detached(&format!("ArrayBuffer.prototype.{method}")));
+    };
+    if let Some(length) = length {
+        bytes.resize(length, 0);
+    }
+    Ok(Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::slots(bytes, buffer.max_length.filter(|_| keep_resizable)),
+    )
+    .into())
+}
+
+/// `ValidateTypedArray`, with the length.
+fn validate(value: &Value) -> Completion<(&TypedArray, usize)> {
+    match value.as_object().map(Object::slots) {
+        Some(Slots::TypedArray(array)) => {
+            let length = array
+                .length()
+                .ok_or_else(|| detached("%TypedArray%.prototype method"))?;
+            Ok((array, length))
+        }
+        _ => Err(error::type_error("this is not a typed array.")),
+    }
+}
+
+/// `TypedArrayCreateSameType`.
+fn create_same_type(element: Element, values: &[Value]) -> Completion {
+    let (prototype, _) = kind(element);
+    from_values(element, prototype, values)
+}
+
+fn from_values(element: Element, prototype: Object, values: &[Value]) -> Completion {
+    let array = allocate_array(element, prototype, values.len())?;
+    if let Slots::TypedArray(target) = array.slots() {
+        for (index, value) in values.iter().enumerate() {
+            target.set(index, value)?;
+        }
+    }
+    Ok(array.into())
+}
+
+/// `AllocateTypedArrayBuffer`.
+fn allocate_array(element: Element, prototype: Object, length: usize) -> Completion<Object> {
+    let bytes = length
+        .checked_mul(element.size())
+        .filter(|&bytes| bytes <= 1 << 40)
+        .ok_or_else(|| {
+            error::range_error(&format!(
+                "Invalid typed array length: {}",
+                length_to_number(length)
+            ))
+        })?;
+    Ok(Object::with_slots(
+        Some(prototype),
+        Slots::TypedArray(TypedArray {
+            element,
+            view: View {
+                buffer: new_buffer(allocate(bytes)?),
+                offset: 0,
+                length: Some(bytes),
+            },
+        }),
+    ))
+}
+
+/// `TypedArraySpeciesCreate`.
+fn species_create(this: &Object, element: Element, arguments: &[Value]) -> Completion<Object> {
+    let constructor = species_constructor(this, &kind(element).1)?;
+    let created = create_from(&constructor, arguments)?;
+    if let Slots::TypedArray(array) = created.slots()
+        && array.element.is_bigint() != element.is_bigint()
+    {
+        return Err(error::type_error("Content type mismatch"));
+    }
+    Ok(created)
+}
+
+/// `TypedArrayCreateFromConstructor`.
+fn create_from(constructor: &Object, arguments: &[Value]) -> Completion<Object> {
+    let created = constructor.construct(arguments, constructor)?;
+    let created_value = Value::from(&created);
+    let (_, length) = validate(&created_value)?;
+    if let [Value::Number(wanted)] = arguments
+        && length_to_number(length) < *wanted
+    {
+        return Err(error::type_error(
+            "Derived TypedArray constructor created an array which was too small",
+        ));
+    }
+    Ok(created)
+}
+
+/// A typed array constructor.
+fn construct(call: &Call<'_>, element: Element) -> Completion {
+    let Some(new_target) = call.new_target else {
+        return Err(error::type_error(&format!(
+            "Constructor {} requires 'new'",
+            element.name()
+        )));
+    };
+    let prototype = get_prototype_from_constructor(new_target, &kind(element).0)?;
+    let first = call.argument(0);
+    let Value::Object(source) = &first else {
+        let length = to_index(&first).map_err(|_| {
+            error::range_error(&format!(
+                "Invalid typed array length: {}",
+                error::describe(&first)
+            ))
+        })?;
+        return Ok(allocate_array(element, prototype, length)?.into());
+    };
+    match source.slots() {
+        Slots::ArrayBuffer(own) => {
+            let (offset, length) = view_range(call, own, element.size(), element.name())?;
+            Ok(Object::with_slots(
+                Some(prototype),
+                Slots::TypedArray(TypedArray {
+                    element,
+                    view: View {
+                        buffer: source.clone(),
+                        offset,
+                        length,
+                    },
+                }),
+            )
+            .into())
+        }
+        Slots::TypedArray(array) => {
+            if array.length().is_none() {
+                return Err(detached("Construct"));
+            }
+            if array.element.is_bigint() != element.is_bigint() {
+                return Err(error::type_error(
+                    "Cannot mix BigInt and other types, use explicit conversions",
+                ));
+            }
+            from_values(element, prototype, &array.values())
+        }
+        _ => from_values(element, prototype, &list_of(&first)?),
+    }
+}
+
+/// The values of an iterable or array-like object.
+fn list_of(source: &Value) -> Completion<Vec<Value>> {
+    let method = get_method(source, &Symbol::iterator().into())?;
+    if !method.is_undefined() {
+        let mut iterator = get_iterator_from_method(source, &method)?;
+        let mut values = Vec::new();
+        while let Some(value) = iterator.step_value()? {
+            values.push(value);
+        }
+        return Ok(values);
+    }
+    crate::create_list_from_array_like(&to_object(source)?.into())
+}
+
+/// The offset and length a view's constructor is given: arguments 1 and 2.
+fn view_range(
+    call: &Call<'_>,
+    buffer: &Buffer,
+    size: usize,
+    name: &str,
+) -> Completion<(usize, Option<usize>)> {
+    let offset = to_index(&call.argument(1))
+        .map_err(|_| error::range_error(&format!("Start offset is too large for {name}")))?;
+    if offset % size != 0 {
+        return Err(error::range_error(&format!(
+            "start offset of {name} should be a multiple of {size}"
+        )));
+    }
+    let length = match call.argument(2) {
+        Value::Undefined => None,
+        length => Some(to_index(&length)?),
+    };
+    let available = buffer.len().ok_or_else(|| detached("Construct"))?;
+    let outside = || {
+        error::range_error(&format!(
+            "Start offset {offset} is outside the bounds of the buffer"
+        ))
+    };
+    match length {
+        None if buffer.max_length.is_some() => {
+            if offset > available {
+                return Err(outside());
+            }
+            Ok((offset, None))
+        }
+        None => {
+            if available % size != 0 {
+                return Err(error::range_error(&format!(
+                    "byte length of {name} should be a multiple of {size}"
+                )));
+            }
+            let length = available.checked_sub(offset).ok_or_else(outside)?;
+            Ok((offset, Some(length)))
+        }
+        Some(length) => {
+            let bytes = length.saturating_mul(size);
+            if bytes.saturating_add(offset) > available {
+                return Err(error::range_error(&format!(
+                    "Invalid typed array length: {length}"
+                )));
+            }
+            Ok((offset, Some(bytes)))
+        }
+    }
+}
+
+fn set_up_typed_arrays(realm: &Intrinsics) {
+    macro_rules! constructors {
+        ($($element:ident)*) => {
+            [$(|call: &Call<'_>| construct(call, Element::$element),)*]
+        };
+    }
+    let base_prototype = &realm.typed_array_prototype;
+    let base = crate::function::builtin_constructor("TypedArray", 0, |_| {
+        Err(error::type_error(
+            "Abstract class TypedArray not directly constructable",
+        ))
+    });
+    base.define(key!("prototype"), base_prototype.into(), Attributes::NONE);
+    base_prototype.define(key!("constructor"), (&base).into(), Attributes::HIDDEN);
+    base.getter(Symbol::species(), |call| Ok(call.this.clone()));
+
+    let codes: [crate::Code; 12] = constructors!(Int8 Uint8 Uint8Clamped Int16 Uint16 Int32 Uint32
+        BigInt64 BigUint64 Float16 Float32 Float64);
+    let mut kinds = Vec::new();
+    for (element, code) in Element::ALL.into_iter().zip(codes) {
+        let prototype = Object::create(Some(base_prototype.clone()));
+        let constructor = realm.constructor(element.name(), 3, &prototype, code);
+        let _ = constructor.set_prototype_of(Some(base.clone()));
+        for object in [&prototype, &constructor] {
+            object.define(
+                key!("BYTES_PER_ELEMENT"),
+                element.size().into(),
+                Attributes::NONE,
+            );
+        }
+        kinds.push((prototype, constructor));
+    }
+    KINDS.with(|cell| cell.set(kinds).expect("set up once"));
+
+    base.methods(&[
+        ("from", 1, |call| {
+            let Some(constructor) = call.this.as_constructor() else {
+                return Err(error::type_error(&format!(
+                    "{} is not a constructor",
+                    error::describe(call.this)
+                )));
+            };
+            let mapper = match call.argument(1) {
+                Value::Undefined => None,
+                _ => Some(callback(call, 1)?),
+            };
+            let values = list_of(&call.argument(0))?;
+            let created = create_from(constructor, &[values.len().into()])?;
+            for (index, mut value) in values.into_iter().enumerate() {
+                if let Some(mapper) = &mapper {
+                    value = self::call(mapper, &call.argument(2), &[value, index.into()])?;
+                }
+                crate::set(&created, &PropertyKey::from_index(index), value)?;
+            }
+            Ok(created.into())
+        }),
+        ("of", 0, |call| {
+            let Some(constructor) = call.this.as_constructor() else {
+                return Err(error::type_error(&format!(
+                    "{} is not a constructor",
+                    error::describe(call.this)
+                )));
+            };
+            let created = create_from(constructor, &[call.arguments.len().into()])?;
+            for (index, value) in call.arguments.iter().enumerate() {
+                crate::set(&created, &PropertyKey::from_index(index), value.clone())?;
+            }
+            Ok(created.into())
+        }),
+    ]);
+
+    // The array methods that do the same for typed arrays, once those are checked.
+    for (name, length) in [
+        ("at", 1),
+        ("copyWithin", 2),
+        ("entries", 0),
+        ("every", 1),
+        ("find", 1),
+        ("findIndex", 1),
+        ("findLast", 1),
+        ("findLastIndex", 1),
+        ("forEach", 1),
+        ("includes", 1),
+        ("indexOf", 1),
+        ("join", 1),
+        ("keys", 0),
+        ("lastIndexOf", 1),
+        ("reduce", 1),
+        ("reduceRight", 1),
+        ("reverse", 0),
+        ("some", 1),
+        ("toLocaleString", 0),
+        ("values", 0),
+    ] {
+        let original = realm
+            .array_prototype
+            .get(&name.into(), &Value::Undefined)
+            .expect("just defined");
+        let method = named_closure(name, length, move |call| {
+            validate(call.this)?;
+            self::call(&original, call.this, call.arguments)
+        });
+        base_prototype.define(name, (&method).into(), Attributes::HIDDEN);
+        if name == "values" {
+            base_prototype.define(Symbol::iterator(), method.into(), Attributes::HIDDEN);
+        }
+    }
+    let to_string = realm
+        .array_prototype
+        .get(&key!("toString"), &Value::Undefined)
+        .expect("just defined");
+    base_prototype.define(key!("toString"), to_string, Attributes::HIDDEN);
+    set_up_own_methods(base_prototype);
+}
+
+/// The element type and prototype methods that differ from arrays'.
+fn set_up_own_methods(prototype: &Object) {
+    fn this<'v>(call: &Call<'v>) -> Completion<&'v TypedArray> {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::TypedArray(array)) => Ok(array),
+            _ => Err(incompatible_receiver("TypedArray.prototype", call.this)),
+        }
+    }
+    prototype.getter(key!("buffer"), |call| Ok((&this(call)?.view.buffer).into()));
+    prototype.getter(key!("byteLength"), |call| {
+        let array = this(call)?;
+        Ok((array.length().unwrap_or(0) * array.element.size()).into())
+    });
+    prototype.getter(key!("byteOffset"), |call| {
+        let array = this(call)?;
+        Ok(array.length().map_or(0, |_| array.view.offset).into())
+    });
+    prototype.getter(key!("length"), |call| {
+        Ok(this(call)?.length().unwrap_or(0).into())
+    });
+    prototype.getter(Symbol::to_string_tag(), |call| {
+        Ok(this(call).ok().map(|array| array.element.name()).into())
+    });
+    prototype.methods(&[
+        ("fill", 1, |call| {
+            let (array, length) = validate(call.this)?;
+            let value: Value = if array.element.is_bigint() {
+                to_bigint(&call.argument(0))?.into()
+            } else {
+                to_number(&call.argument(0))?.into()
+            };
+            let start = relative_index(&call.argument(1), length, 0)?;
+            let end = relative_index(&call.argument(2), length, length)?;
+            for index in start..end {
+                array.set(index, &value)?;
+            }
+            Ok(call.this.clone())
+        }),
+        ("filter", 1, |call| {
+            let (array, length) = validate(call.this)?;
+            let predicate = callback(call, 0)?;
+            let mut kept = Vec::new();
+            for index in 0..length {
+                let value = array.get(index).unwrap_or_default();
+                let arguments = [value.clone(), index.into(), call.this.clone()];
+                if to_boolean(&self::call(&predicate, &call.argument(1), &arguments)?) {
+                    kept.push(value);
+                }
+            }
+            let created = species_create(this_object(call), array.element, &[kept.len().into()])?;
+            for (index, value) in kept.into_iter().enumerate() {
+                crate::set(&created, &PropertyKey::from_index(index), value)?;
+            }
+            Ok(created.into())
+        }),
+        ("map", 1, |call| {
+            let (array, length) = validate(call.this)?;
+            let mapper = callback(call, 0)?;
+            let created = species_create(this_object(call), array.element, &[length.into()])?;
+            for index in 0..length {
+                let value = array.get(index).unwrap_or_default();
+                let arguments = [value, index.into(), call.this.clone()];
+                let mapped = self::call(&mapper, &call.argument(1), &arguments)?;
+                crate::set(&created, &PropertyKey::from_index(index), mapped)?;
+            }
+            Ok(created.into())
+        }),
+        ("set", 1, |call| {
+            let array = this(call)?;
+            let offset = to_integer_or_infinity(&call.argument(1))?;
+            if offset < 0.0 {
+                return Err(error::range_error("offset is out of bounds"));
+            }
+            let length = array
+                .length()
+                .ok_or_else(|| detached("%TypedArray%.prototype.set"))?;
+            let source = to_object(&call.argument(0))?;
+            let values = if let Slots::TypedArray(source) = source.slots() {
+                if source.element.is_bigint() != array.element.is_bigint() {
+                    return Err(error::type_error(
+                        "Cannot mix BigInt and other types, use explicit conversions",
+                    ));
+                }
+                source.values()
+            } else {
+                // Checked before any element is read.
+                let count = length_to_number(length_of_array_like(&source)?);
+                if count + offset > length_to_number(length) {
+                    return Err(error::range_error("offset is out of bounds"));
+                }
+                crate::create_list_from_array_like(&source.into())?
+            };
+            if length_to_number(values.len()) + offset > length_to_number(length) {
+                return Err(error::range_error("offset is out of bounds"));
+            }
+            let offset = crate::number_to_index(offset);
+            for (index, value) in values.iter().enumerate() {
+                array.set(offset + index, value)?;
+            }
+            Ok(Value::Undefined)
+        }),
+        ("slice", 2, |call| {
+            let (array, length) = validate(call.this)?;
+            let start = relative_index(&call.argument(0), length, 0)?;
+            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let count = end - start;
+            let created = species_create(this_object(call), array.element, &[count.into()])?;
+            for index in start..end {
+                if let Some(value) = array.get(index) {
+                    crate::set(&created, &PropertyKey::from_index(index - start), value)?;
+                }
+            }
+            Ok(created.into())
+        }),
+        ("sort", 1, |call| {
+            let comparator = comparator(call)?;
+            let (array, _) = validate(call.this)?;
+            for (index, value) in sorted(array, &comparator)?.iter().enumerate() {
+                array.set(index, value)?;
+            }
+            Ok(call.this.clone())
+        }),
+        ("subarray", 2, |call| {
+            let array = this(call)?;
+            let length = array.length().unwrap_or(0);
+            let start = relative_index(&call.argument(0), length, 0)?;
+            let end = call.argument(1);
+            let tracks = array.view.length.is_none() && end.is_undefined();
+            let end = relative_index(&end, length, length)?.max(start);
+            let mut arguments = vec![
+                (&array.view.buffer).into(),
+                (array.view.offset + start * array.element.size()).into(),
+            ];
+            if !tracks {
+                arguments.push((end - start).into());
+            }
+            Ok(species_create(this_object(call), array.element, &arguments)?.into())
+        }),
+        ("toReversed", 0, |call| {
+            let (array, _) = validate(call.this)?;
+            let mut values = array.values();
+            values.reverse();
+            create_same_type(array.element, &values)
+        }),
+        ("toSorted", 1, |call| {
+            let comparator = comparator(call)?;
+            let (array, _) = validate(call.this)?;
+            create_same_type(array.element, &sorted(array, &comparator)?)
+        }),
+        ("with", 2, |call| {
+            let (array, length) = validate(call.this)?;
+            let relative = to_integer_or_infinity(&call.argument(0))?;
+            let index = if relative < 0.0 {
+                length_to_number(length) + relative
+            } else {
+                relative
+            };
+            let value: Value = if array.element.is_bigint() {
+                to_bigint(&call.argument(1))?.into()
+            } else {
+                to_number(&call.argument(1))?.into()
+            };
+            if index < 0.0 || index >= length_to_number(array.length().unwrap_or(0)) {
+                return Err(error::range_error("Invalid typed array index"));
+            }
+            let mut values = array.values();
+            values[crate::number_to_index(index)] = value;
+            create_same_type(array.element, &values)
+        }),
+    ]);
+}
+
+fn this_object<'v>(call: &Call<'v>) -> &'v Object {
+    call.this.as_object().expect("already validated")
+}
+
+fn comparator(call: &Call<'_>) -> Completion {
+    let comparator = call.argument(0);
+    if !comparator.is_undefined() && comparator.as_callable().is_none() {
+        return Err(error::type_error(
+            "The comparison function must be either a function or undefined",
+        ));
+    }
+    Ok(comparator)
+}
+
+fn sorted(array: &TypedArray, comparator: &Value) -> Completion<Vec<Value>> {
+    let mut values = array.values();
+    if !comparator.is_undefined() {
+        return array::sort(values, comparator);
+    }
+    values.sort_by(|a, b| match (a, b) {
+        // -0 comes before +0, and NaN last.
+        (Value::Number(a), Value::Number(b)) => {
+            a.is_nan().cmp(&b.is_nan()).then_with(|| a.total_cmp(b))
+        }
+        (Value::BigInt(a), Value::BigInt(b)) => a.cmp(b),
+        _ => std::cmp::Ordering::Equal,
+    });
+    Ok(values)
+}
+
+fn set_up_data_view(realm: &Intrinsics) {
+    let prototype = &realm.data_view_prototype;
+    realm.constructor("DataView", 1, prototype, |call| {
+        if call.new_target.is_none() {
+            return Err(error::type_error("Constructor DataView requires 'new'"));
+        }
+        let Value::Object(source) = call.argument(0) else {
+            return Err(error::type_error(
+                "First argument to DataView constructor must be an ArrayBuffer",
+            ));
+        };
+        let Slots::ArrayBuffer(buffer) = source.slots() else {
+            return Err(error::type_error(
+                "First argument to DataView constructor must be an ArrayBuffer",
+            ));
+        };
+        let (offset, length) = view_range(call, buffer, 1, "DataView")?;
+        let slots = Slots::DataView(View {
+            buffer: source.clone(),
+            offset,
+            length,
+        });
+        let default = &intrinsics().data_view_prototype;
+        Ok(create_from_constructor(call, "DataView", default, slots)?.into())
+    });
+    prototype.getter(key!("buffer"), |call| Ok((&view(call)?.buffer).into()));
+    prototype.getter(key!("byteLength"), |call| {
+        view(call)?
+            .byte_length()
+            .map(Value::from)
+            .ok_or_else(|| detached("DataView.prototype.byteLength"))
+    });
+    prototype.getter(key!("byteOffset"), |call| {
+        let view = view(call)?;
+        view.byte_length()
+            .map(|_| view.offset.into())
+            .ok_or_else(|| detached("DataView.prototype.byteOffset"))
+    });
+    prototype.to_string_tag("DataView");
+
+    macro_rules! accessors {
+        ($($element:ident)*) => {
+            prototype.methods(&[$(
+                (concat!("get", stringify!($element)), 1, |call| get_view_value(call, Element::$element)),
+                (concat!("set", stringify!($element)), 2, |call| set_view_value(call, Element::$element)),
+            )*]);
+        };
+    }
+    accessors!(Int8 Uint8 Int16 Uint16 Int32 Uint32 BigInt64 BigUint64 Float16 Float32 Float64);
+}
+
+fn view<'v>(call: &Call<'v>) -> Completion<&'v View> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::DataView(view)) => Ok(view),
+        _ => Err(incompatible_receiver("DataView.prototype", call.this)),
+    }
+}
+
+fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
+    let view = view(call)?;
+    let index = view_index(call)?;
+    let little_endian = to_boolean(&call.argument(1));
+    let start = position(view, index, element)?;
+    let bytes = buffer(&view.buffer).bytes.borrow();
+    let mut bytes = bytes.as_ref().expect("checked")[start..start + element.size()].to_vec();
+    if !little_endian {
+        bytes.reverse();
+    }
+    Ok(element.read(&bytes))
+}
+
+fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
+    let view = view(call)?;
+    let index = view_index(call)?;
+    let bytes = element.to_bytes(&call.argument(1))?;
+    let little_endian = to_boolean(&call.argument(2));
+    let start = position(view, index, element)?;
+    let mut bytes = bytes[..element.size()].to_vec();
+    if !little_endian {
+        bytes.reverse();
+    }
+    if let Some(target) = &mut *buffer(&view.buffer).bytes.borrow_mut() {
+        target[start..start + bytes.len()].copy_from_slice(&bytes);
+    }
+    Ok(Value::Undefined)
+}
+
+fn view_index(call: &Call<'_>) -> Completion<usize> {
+    to_index(&call.argument(0))
+        .map_err(|_| error::range_error("Offset is outside the bounds of the DataView"))
+}
+
+fn position(view: &View, index: usize, element: Element) -> Completion<usize> {
+    let length = view
+        .byte_length()
+        .ok_or_else(|| detached("DataView.prototype method"))?;
+    if index.saturating_add(element.size()) > length {
+        return Err(error::range_error(
+            "Offset is outside the bounds of the DataView",
+        ));
+    }
+    Ok(view.offset + index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_precision_round_trips() {
+        for bits in (0..=0x7c00_u16).chain(0x8000..=0xfc00) {
+            assert_eq!(number_to_half(half_to_number(bits)), bits, "{bits:#x}");
+        }
+        assert_eq!(
+            number_to_half(1.0 + 2_f64.powi(-11)),
+            0x3c00,
+            "ties to even"
+        );
+        assert_eq!(number_to_half(65519.0), 0x7bff);
+    }
+}

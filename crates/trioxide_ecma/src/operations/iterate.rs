@@ -102,6 +102,38 @@ pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
     })
 }
 
+/// `GetIterator` with kind async. A sync iterator is wrapped (`CreateAsyncFromSyncIterator`).
+pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
+    if value.is_nullish() {
+        return Err(not_async_iterable(value, name));
+    }
+    let method = get_method(value, &Symbol::async_iterator().into())?;
+    if !method.is_undefined() {
+        let iterator = call(&method, value, &[])?;
+        if !matches!(iterator, Value::Object(_)) {
+            return Err(error::type_error(
+                "Result of the Symbol.asyncIterator method is not an object",
+            ));
+        }
+        return get_iterator_direct(iterator);
+    }
+    let method = get_method(value, &Symbol::iterator().into())?;
+    if method.is_undefined() {
+        return Err(not_async_iterable(value, name));
+    }
+    let sync = get_iterator_from_method(value, &method)?;
+    get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(&sync))
+}
+
+fn not_async_iterable(value: &Value, name: &str) -> Throw {
+    let shown = match value {
+        _ if !name.is_empty() => name.to_owned(),
+        Value::Object(object) if !object.is_callable() => error::describe_object(object),
+        _ => error::describe(value),
+    };
+    error::type_error(&format!("{shown} is not async iterable"))
+}
+
 impl Iterator {
     /// `IteratorNext`, without checking the result.
     pub(crate) fn call_next(&self, arguments: &[Value]) -> Completion {
@@ -216,6 +248,32 @@ impl Iterator {
             }
         }
     }
+
+    /// `return` of an async iterator, for `AsyncIteratorClose` to await: `None` if it has none.
+    pub fn call_return(&self) -> Completion<Option<Value>> {
+        let method = get_method(&self.iterator, &key!("return"))?;
+        if method.is_undefined() {
+            return Ok(None);
+        }
+        call(&method, &self.iterator, &[]).map(Some)
+    }
+
+    /// Starts `next` of an async iterator, for `for await` to await.
+    pub fn start_next(&self) -> Completion {
+        self.call_next(&[])
+    }
+
+    /// What an async iterator's awaited result says: the next value, or `None` when done.
+    pub fn complete_next(&mut self, result: &Value) -> Completion<Option<Value>> {
+        if !matches!(result, Value::Object(_)) {
+            return Err(not_an_object(result));
+        }
+        if to_boolean(&get_v(result, &key!("done"))?) {
+            self.done = true;
+            return Ok(None);
+        }
+        get_v(result, &key!("value")).map(Some)
+    }
 }
 
 /// The iterator of a `for…of` loop or an array pattern. If an error leaves the loop, dropping
@@ -255,6 +313,34 @@ impl std::ops::DerefMut for Iteration {
 impl Drop for Iteration {
     fn drop(&mut self) {
         let _ = self.close();
+    }
+}
+
+impl Iterator {
+    /// [`close_after`](Self::close_after) for `for await`: `AsyncIteratorClose`.
+    pub async fn close_after_async(
+        &self,
+        coroutine: &crate::Coroutine,
+        completion: StatementCompletion,
+    ) -> StatementCompletion {
+        let Err(abrupt) = completion else {
+            return Ok(());
+        };
+        let closed = async {
+            let Some(result) = self.call_return()? else {
+                return Ok(());
+            };
+            match coroutine.await_value(result).await? {
+                Value::Object(_) => Ok(()),
+                result => Err(not_an_object(&result)),
+            }
+        }
+        .await;
+        match (abrupt, closed) {
+            (Abrupt::Throw(value), _) => Err(Abrupt::Throw(value)),
+            (_, Err(throw)) => Err(throw.into()),
+            (abrupt, _) => Err(abrupt),
+        }
     }
 }
 

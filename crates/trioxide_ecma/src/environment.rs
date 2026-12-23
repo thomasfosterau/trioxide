@@ -6,7 +6,7 @@
 
 use std::{cell::RefCell, rc::Rc, thread::LocalKey};
 
-use crate::{Completion, PrivateName, Throw, Value, error};
+use crate::{Completion, PrivateName, Throw, Value, error, trace::Tracer};
 
 /// A binding several functions can share.
 #[derive(Debug, Clone, Default)]
@@ -50,6 +50,12 @@ impl Binding {
         }
         *slot = Some(value);
         Ok(())
+    }
+
+    /// Traces what the binding refers to.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
+    pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.0);
     }
 
     /// The private name this binding holds.

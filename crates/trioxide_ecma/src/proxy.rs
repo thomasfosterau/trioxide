@@ -4,9 +4,12 @@ use std::cell::RefCell;
 
 use crate::{
     Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
-    Throw, Value, builtins::Slots, call, create_array_from_list, create_list_from_array_like,
-    error, get_method, get_v, key, object::validate_descriptor, same_value, to_boolean,
-    to_property_key,
+    Throw, Value,
+    builtins::Slots,
+    call, create_array_from_list, create_list_from_array_like, error, get_method, get_v, key,
+    object::validate_descriptor,
+    same_value, to_boolean, to_property_key,
+    trace::{Trace, Tracer},
 };
 
 /// A proxy's internal slots.
@@ -41,6 +44,12 @@ impl Proxy {
         let handler = Value::Object(handler);
         let trap = get_method(&handler, &name.into())?;
         Ok((target, handler, trap))
+    }
+}
+
+impl Trace for Proxy {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.state);
     }
 }
 

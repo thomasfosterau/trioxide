@@ -8,7 +8,10 @@ use std::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{JsString, Symbol, Value};
+use crate::{
+    JsString, Symbol, Value,
+    trace::{Trace, Tracer},
+};
 
 /// A property key: a String or a Symbol. Array indices are kept as integers, and other strings
 /// are interned, so comparing keys never compares text.
@@ -288,6 +291,14 @@ pub(crate) struct PropertyMap {
 }
 
 const MAX_SEARCH: usize = 8;
+
+impl Trace for PropertyMap {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for (_, property) in &self.entries {
+            property.trace(tracer);
+        }
+    }
+}
 
 impl PropertyMap {
     fn position(&self, key: &PropertyKey) -> Option<usize> {

@@ -65,12 +65,13 @@ enum Command {
         #[arg(long, short)]
         watch: bool,
     },
-    /// Compile a small `node:http` server to a native binary on Tokio (experimental).
+    /// Compile a program to a native binary through Rust (experimental).
     ///
-    /// Only a subset of server code is supported, and what isn't is an error: the binary has
-    /// no JS engine. `--emit=rust` prints the generated Rust instead.
+    /// The binary has no JS engine, so what can't be compiled is an error. `node:http`
+    /// servers run on Tokio, and only a subset of server code is supported.
+    /// `--emit=rust` prints the generated Rust instead.
     Native {
-        /// The module that starts the server.
+        /// The module to run.
         entry: PathBuf,
         /// The binary to write. Default: the entry's name without its extension.
         #[arg(long, short)]
@@ -353,7 +354,7 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
     }
 }
 
-/// `trioxide native`: compiles a server to Rust, and unless `--emit=rust` to a binary.
+/// `trioxide native`: compiles a program to Rust, and unless `--emit=rust` to a binary.
 fn native(
     global: &GlobalArgs,
     entry: &Path,
@@ -364,7 +365,12 @@ fn native(
     let mut project = open_project(global, Some(&entry))?;
     let program = compiled(project.native_program(&entry)?, renderer)?;
     if global.emit == Emit::Rust {
-        print_rust("src/main.rs", &program.main, &program.islands);
+        print_rust(
+            "src/main.rs",
+            &program.main,
+            &program.modules,
+            &program.islands,
+        );
         return Ok(());
     }
     let out = match out {
@@ -391,7 +397,7 @@ fn svelte(
     let mut project = open_project(global, None)?;
     let program = compiled(project.svelte_program()?, renderer)?;
     if global.emit == Emit::Rust {
-        print_rust("src/lib.rs", &program.main, &program.islands);
+        print_rust("src/lib.rs", &program.main, &[], &program.islands);
         return Ok(());
     }
     let out = match out {
@@ -417,8 +423,11 @@ fn compiled<T>(result: Result<T, Vec<Diagnostic>>, renderer: &Renderer) -> Resul
     })
 }
 
-fn print_rust(name: &str, main: &str, islands: &[IslandSource]) {
+fn print_rust(name: &str, main: &str, modules: &[(String, String)], islands: &[IslandSource]) {
     let mut text = format!("// {name}\n{main}");
+    for (path, source) in modules {
+        let _ = write!(text, "\n// src/{path}\n{source}");
+    }
     for island in islands {
         for (path, source) in &island.files {
             let _ = write!(text, "\n// {}/{path}\n{source}", island.spec.id);

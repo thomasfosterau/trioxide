@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use trioxide_analysis::{Analysis, AnalysisOptions};
 use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog};
 use trioxide_js::{EmitOptions, PassOptions, transform_options};
-use trioxide_native::NativeProgram;
+use trioxide_native::{NativeProgram, Runtime};
 use trioxide_partition::{
     FileOverride, Partition, PartitionMode, PartitionOptions, Partitioner, Placement, SourceModule,
 };
@@ -43,6 +43,8 @@ pub struct Project {
     oracle: Box<dyn TypeOracle>,
     analysis: Analysis,
     compiler: ModuleCompiler,
+    /// How modules are stripped before they are compiled to Rust.
+    native_transform: oxc_transformer::TransformOptions,
     options_hash: ContentHash,
     outputs: ContentCache<ModuleOutput>,
     logs: Vec<ModuleLog>,
@@ -107,6 +109,11 @@ impl Project {
         }
 
         let (transform, warnings) = transform_options(&settings);
+        // Rust doesn't need new syntax lowered to old.
+        let (native_transform, _) = transform_options(&CompilerSettings {
+            target: None,
+            ..settings.clone()
+        });
         let compiler = ModuleCompiler {
             emit: EmitOptions {
                 transform,
@@ -138,6 +145,7 @@ impl Project {
             oracle: default_oracle(),
             analysis,
             compiler,
+            native_transform,
             options_hash,
             outputs: ContentCache::default(),
             logs: Vec::new(),
@@ -269,14 +277,24 @@ impl Project {
         Ok(self.island_sources())
     }
 
-    /// Compiles the `node:http` server `entry` starts to a Rust program on Tokio, without
-    /// building it (experimental, [`trioxide_native`]). Unlike everywhere else a construct
-    /// it can't compile is an error in the inner result: there is no JS to fall back to.
+    /// Compiles the program `entry` starts to Rust, without building it (experimental).
+    /// `node:http` servers go through [`trioxide_native`], everything else through
+    /// [`trioxide_translate`]. Unlike everywhere else a construct that can't be compiled is an
+    /// error in the inner result: there is no JS to fall back to.
     pub fn native_program(
         &mut self,
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        let is_server = self.graph.modules().iter().any(|module| {
+            module
+                .imports
+                .iter()
+                .any(|import| matches!(&*import.specifier, "node:http" | "http"))
+        });
+        if !is_server {
+            return Ok(self.translated_program(entry));
+        }
         if let Err(errors) = self.analyse_trusted() {
             return Ok(Err(errors));
         }
@@ -291,16 +309,42 @@ impl Project {
         }))
     }
 
-    /// Analyses the program for [`native_program`](Self::native_program) and
-    /// [`svelte_program`](Self::svelte_program), or returns the errors in its modules.
-    fn analyse_trusted(&mut self) -> std::result::Result<(), Vec<Diagnostic>> {
+    /// Translates the graph's modules to Rust.
+    fn translated_program(
+        &mut self,
+        entry: ModuleId,
+    ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         self.built_from_entries = true;
-        // Sound here: the generated code checks every argument it passes to a numeric function
-        // against the parameter's type, and no other code of the program can call one.
-        let trust_types = std::mem::replace(&mut self.options.trust_types, true);
-        self.analyse();
-        self.options.trust_types = trust_types;
-        self.stale = true;
+        self.graph_errors()?;
+        let imports = self.module_imports();
+        let modules: Vec<trioxide_translate::SourceModule<'_>> = self
+            .graph
+            .modules()
+            .iter()
+            .zip(&imports)
+            .map(|(module, imports)| trioxide_translate::SourceModule {
+                id: module.id,
+                path: &module.path,
+                source: &module.source,
+                source_type: module.source_type,
+                imports,
+            })
+            .collect();
+        let program = trioxide_translate::translate(&trioxide_translate::Input {
+            modules: &modules,
+            entry,
+            transform: &self.native_transform,
+        })?;
+        Ok(NativeProgram {
+            runtime: Runtime::Ecma,
+            main: program.main,
+            modules: program.modules,
+            islands: Vec::new(),
+        })
+    }
+
+    /// The errors in the graph's modules, if there are any.
+    fn graph_errors(&self) -> std::result::Result<(), Vec<Diagnostic>> {
         let errors: Vec<Diagnostic> = self
             .graph
             .modules()
@@ -314,6 +358,19 @@ impl Project {
         } else {
             Err(errors)
         }
+    }
+
+    /// Analyses the program for [`native_program`](Self::native_program) and
+    /// [`svelte_program`](Self::svelte_program), or returns the errors in its modules.
+    fn analyse_trusted(&mut self) -> std::result::Result<(), Vec<Diagnostic>> {
+        self.built_from_entries = true;
+        // Sound here: the generated code checks every argument it passes to a numeric function
+        // against the parameter's type, and no other code of the program can call one.
+        let trust_types = std::mem::replace(&mut self.options.trust_types, true);
+        self.analyse();
+        self.options.trust_types = trust_types;
+        self.stale = true;
+        self.graph_errors()
     }
 
     /// Every module of the graph, given the modules each imports.

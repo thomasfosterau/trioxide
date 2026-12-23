@@ -12,12 +12,6 @@
 //!
 //! A program has one realm and one agent per thread.
 
-#![allow(
-    dead_code,
-    clippy::collapsible_match,
-    clippy::single_match,
-    reason = "the built-ins that use the rest follow, with their match arms"
-)]
 #![expect(
     clippy::format_push_string,
     reason = "texts built this way are short, and `write!` would need its result handled"
@@ -27,16 +21,23 @@ mod array;
 mod builtins;
 mod class;
 mod completion;
+mod console;
+mod coroutine;
+mod disposable;
 mod environment;
 mod error;
 mod function;
+mod host;
 mod inspect;
 mod key;
+mod module;
 mod object;
 mod operations;
+mod promise;
 mod proxy;
 mod realm;
 mod string;
+mod trace;
 mod value;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
@@ -58,6 +59,7 @@ pub mod math {
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
+    builtins::regexp::{RegExp, regexp_create, regexp_literal},
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
         default_derived_constructor, define_field_accessor, define_getter, define_method,
@@ -66,14 +68,21 @@ pub use self::{
         super_base, super_call, template_object,
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
+    coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
+    disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
         make_method,
     },
+    host::run,
     inspect::inspect,
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    module::{
+        KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,
+        import_meta, import_module,
+    },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
     string::{JsString, StringBuilder},

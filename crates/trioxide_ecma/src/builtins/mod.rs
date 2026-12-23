@@ -1,21 +1,47 @@
 //! The built-in objects (ECMA-262 §19-28), one module per section.
 
+pub(crate) mod array;
+pub(crate) mod async_iterator;
+mod bigint;
+mod boolean;
+pub(crate) mod collections;
+pub(crate) mod date;
+mod disposable;
+mod errors;
+mod function;
+mod global;
 pub(crate) mod iterator;
+mod json;
+mod math;
+mod number;
+mod object;
+mod promise;
+mod reflect;
+pub(crate) mod regexp;
+pub(crate) mod string;
 mod symbol;
+pub(crate) mod typed_array;
+mod web;
 
 pub(crate) use self::symbol::symbol_for;
 
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use rustc_hash::FxHashMap;
 
 use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,
+    coroutine::{AsyncGenerator, Suspended},
     error,
     function::{BoundFunction, Function, get_prototype_from_constructor},
+    promise::Promise,
     proxy::Proxy,
     realm::Intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// An object's internal slots, which also say what kind of object it is.
@@ -24,24 +50,107 @@ pub(crate) enum Slots {
     Ordinary,
     Arguments,
     Array(Array),
+    ArrayBuffer(typed_array::Buffer),
+    AsyncGenerator(AsyncGenerator),
     BigInt(Rc<BigInt>),
     Boolean(bool),
     BoundFunction(BoundFunction),
+    Date(Cell<f64>),
+    DataView(typed_array::View),
+    DisposableStack(disposable::DisposableStack),
     Error,
+    FinalizationRegistry,
     Function(Function),
+    Generator(Suspended),
     Iterator(iterator::BuiltinIterator),
+    Map(collections::Table),
     /// A module namespace's exports.
     Namespace(FxHashMap<PropertyKey, Binding>),
     Number(f64),
+    Promise(Promise),
     Proxy(Proxy),
+    RawJson,
+    RegExp(RefCell<Rc<regexp::RegExp>>),
+    Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
+    TextDecoder(web::TextDecoder),
+    TypedArray(typed_array::TypedArray),
+    WeakMap(collections::WeakTable),
+    WeakRef(collections::WeakTarget),
+    WeakSet(collections::WeakTable),
+}
+
+/// Lists every variant, so that a new one can't be forgotten: one that can hold objects or
+/// bindings has to report them.
+impl Trace for Slots {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Array(array) => array.trace(tracer),
+            Self::AsyncGenerator(generator) => generator.trace(tracer),
+            Self::BoundFunction(function) => function.trace(tracer),
+            Self::DataView(view) => view.trace(tracer),
+            Self::DisposableStack(stack) => stack.trace(tracer),
+            Self::Function(function) => function.trace(tracer),
+            Self::Iterator(iterator) => iterator.trace(tracer),
+            Self::Map(table) | Self::Set(table) => table.trace(tracer),
+            Self::Namespace(exports) => exports.values().for_each(|export| export.trace(tracer)),
+            Self::Promise(promise) => promise.trace(tracer),
+            Self::Proxy(proxy) => proxy.trace(tracer),
+            Self::TypedArray(array) => array.trace(tracer),
+            Self::WeakMap(table) | Self::WeakSet(table) => table.trace(tracer),
+            // The variables of a suspended body can't be looked into, and weak references aren't
+            // counted.
+            Self::Generator(_)
+            | Self::WeakRef(_)
+            | Self::Ordinary
+            | Self::Arguments
+            | Self::ArrayBuffer(_)
+            | Self::BigInt(_)
+            | Self::Boolean(_)
+            | Self::Date(_)
+            | Self::Error
+            | Self::FinalizationRegistry
+            | Self::Number(_)
+            | Self::RawJson
+            | Self::RegExp(_)
+            | Self::String(_)
+            | Self::Symbol(_)
+            | Self::TextDecoder(_) => {}
+        }
+    }
+}
+
+/// `JSON.stringify(value)`.
+pub(crate) fn json_stringify(value: &Value) -> Completion {
+    json::stringify(value, &Value::Undefined, &Value::Undefined)
 }
 
 /// Sets up every built-in object of a realm.
 pub(crate) fn set_up(realm: &Intrinsics) {
+    object::set_up(realm);
+    function::set_up(realm);
+    errors::set_up(realm);
     symbol::set_up(realm);
+    boolean::set_up(realm);
+    number::set_up(realm);
+    bigint::set_up(realm);
+    math::set_up(realm);
+    date::set_up(realm);
+    string::set_up(realm);
+    regexp::set_up(realm);
     iterator::set_up(realm);
+    async_iterator::set_up(realm);
+    array::set_up(realm);
+    collections::set_up(realm);
+    promise::set_up(realm);
+    json::set_up(realm);
+    reflect::set_up(realm);
+    typed_array::set_up(realm);
+    disposable::set_up(realm);
+    global::set_up(realm);
+    web::set_up(realm);
+    crate::host::set_up(realm);
 }
 
 /// `OrdinaryCreateFromConstructor`, for a constructor that needs `new`.
