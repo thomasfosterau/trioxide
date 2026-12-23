@@ -135,6 +135,18 @@ impl PropertyKey {
         }
     }
 
+    /// `SetFunctionName`'s name with a prefix: `get x`.
+    #[must_use]
+    pub fn prefixed(&self, prefix: &str) -> Self {
+        let name = match self {
+            Self::Symbol(symbol) => symbol
+                .description()
+                .map_or_else(String::new, |text| format!("[{text}]")),
+            key => key.to_js_string().to_string(),
+        };
+        Self::from(&*format!("{prefix} {name}"))
+    }
+
     /// Whether the key is a Symbol.
     pub fn is_symbol(&self) -> bool {
         matches!(self, Self::Symbol(_))
@@ -180,6 +192,26 @@ macro_rules! string {
     ($text:literal) => {{
         ::std::thread_local!(static STRING: $crate::JsString = $crate::JsString::from($text));
         $crate::Value::String(STRING.with(::std::clone::Clone::clone))
+    }};
+}
+
+/// The BigInt of a literal, given its decimal digits.
+#[macro_export]
+macro_rules! bigint {
+    ($digits:literal) => {{
+        ::std::thread_local!(static BIGINT: $crate::Value = $crate::bigint_literal($digits));
+        BIGINT.with(::std::clone::Clone::clone)
+    }};
+}
+
+/// `GetTemplateObject`: the strings of a tagged template, made once per use.
+#[macro_export]
+macro_rules! template_object {
+    ($($part:tt)*) => {{
+        ::std::thread_local!(
+            static TEMPLATE: $crate::Value = $crate::template_object(&[$($part)*])
+        );
+        TEMPLATE.with(::std::clone::Clone::clone)
     }};
 }
 

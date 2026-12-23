@@ -2183,6 +2183,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
+ "oxc_transformer",
  "rustc-hash",
  "schemars",
  "serde",
@@ -2197,6 +2198,7 @@ dependencies = [
  "trioxide_project",
  "trioxide_rust",
  "trioxide_svelte",
+ "trioxide_translate",
  "trioxide_types",
  "trioxide_wasm",
 ]
@@ -2424,6 +2426,26 @@ dependencies = [
  "trioxide_native",
  "trioxide_rust",
  "trioxide_wasm",
+]
+
+[[package]]
+name = "trioxide_translate"
+version = "0.0.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+ "oxc_transformer",
+ "prettyplease",
+ "rustc-hash",
+ "syn 3.0.10",
+ "trioxide_common",
+ "trioxide_js",
 ]
 
 [[package]]

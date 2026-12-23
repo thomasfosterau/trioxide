@@ -43,6 +43,16 @@ impl Call<'_> {
         .expect("compiled code knows what it captured")
     }
 
+    /// A copy that outlives the call, for a body that can suspend.
+    pub fn to_owned(&self) -> OwnedCall {
+        OwnedCall {
+            function: self.function.clone(),
+            this: self.this.clone(),
+            arguments: self.arguments.into(),
+            new_target: self.new_target.cloned(),
+        }
+    }
+
     /// The value of `new.target`.
     pub fn new_target(&self) -> Value {
         self.new_target.into()
@@ -53,6 +63,27 @@ impl Call<'_> {
         match self.function.slots() {
             Slots::Function(function) => function.home_object.borrow().as_ref().into(),
             _ => Value::Undefined,
+        }
+    }
+}
+
+/// A [`Call`] of a function whose body can suspend.
+#[derive(Debug, Clone)]
+pub struct OwnedCall {
+    function: Object,
+    this: Value,
+    arguments: Box<[Value]>,
+    new_target: Option<Object>,
+}
+
+impl OwnedCall {
+    /// The call.
+    pub fn borrow(&self) -> Call<'_> {
+        Call {
+            function: &self.function,
+            this: &self.this,
+            arguments: &self.arguments,
+            new_target: self.new_target.as_ref(),
         }
     }
 }

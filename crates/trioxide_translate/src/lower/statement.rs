@@ -1,0 +1,1003 @@
+//! Statements (ECMA-262 §14).
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    BindingPattern, BlockStatement, Declaration, ExportDefaultDeclarationKind, Expression,
+    ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
+    ModuleDeclaration, Statement, SwitchStatement, TryStatement, VariableDeclaration,
+    VariableDeclarationKind,
+};
+use oxc_span::GetSpan as _;
+
+use super::{Ex, Exits, Jump, Kind, Lowerer, quote};
+use crate::analysis::{Capture, Storage, Type};
+
+/// What leaves a statement early.
+#[derive(Debug, Clone, Copy)]
+enum Leave<'c> {
+    /// `return`, with code for the value.
+    Return(&'c str),
+    Break(u32),
+    Continue(u32),
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    pub(super) fn statements(&mut self, statements: &[Statement<'a>], out: &mut String) {
+        for statement in statements {
+            self.statement(statement, out);
+        }
+    }
+
+    /// Lowers the statements of a block, disposing of its resources at the end.
+    pub(super) fn scoped_statements(&mut self, statements: &[Statement<'a>], out: &mut String) {
+        if Self::has_using(statements) {
+            let is_async = statements.iter().any(|statement| {
+                matches!(statement, Statement::VariableDeclaration(it) if it.kind.is_await_using())
+            });
+            self.disposing(is_async, out, |this, out| this.statements(statements, out));
+        } else {
+            self.statements(statements, out);
+        }
+    }
+
+    /// Runs `body` with a list of resources, and disposes of them.
+    fn disposing(
+        &mut self,
+        is_async: bool,
+        out: &mut String,
+        body: impl FnOnce(&mut Self, &mut String),
+    ) {
+        let name = self.unique("disposables");
+        let _ = writeln!(out, "let {name} = js::Disposables::new();");
+        self.disposables.push(name.clone());
+        let (completion, exits) = self.boundary(None, true, body);
+        self.disposables.pop();
+        let completion = if is_async {
+            format!("{name}.dispose_async(&coroutine, {completion}).await")
+        } else {
+            format!("{name}.dispose({completion})")
+        };
+        self.propagate(&completion, &exits, true, None, out);
+    }
+
+    fn block(&mut self, it: &BlockStatement<'a>, out: &mut String) {
+        self.hoist_block(&it.body, out, None);
+        self.scoped_statements(&it.body, out);
+    }
+
+    pub(super) fn statement(&mut self, statement: &Statement<'a>, out: &mut String) {
+        self.labelled(statement, Vec::new(), out);
+    }
+
+    fn labelled(&mut self, statement: &Statement<'a>, mut labels: Vec<String>, out: &mut String) {
+        match statement {
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
+            Statement::LabeledStatement(it) => {
+                labels.push(it.label.name.to_string());
+                self.labelled(&it.body, labels, out);
+            }
+            Statement::WhileStatement(it) => {
+                let id = self.id();
+                let test = self.expression(&it.test).condition();
+                let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
+                    this.statement(&it.body, out);
+                });
+                let label = label(id, is_labelled);
+                let _ = if test == "true" {
+                    writeln!(out, "{label}loop {{ {body} }}")
+                } else {
+                    writeln!(out, "{label}while {test} {{ {body} }}")
+                };
+            }
+            Statement::DoWhileStatement(it) => {
+                let id = self.id();
+                let (body, is_labelled) = self.loop_body(id, labels, Some(id), |this, out| {
+                    this.statement(&it.body, out);
+                });
+                let test = self.expression(&it.test).condition();
+                let label = label(id, is_labelled);
+                let _ = writeln!(out, "{label}loop {{ {body} if !({test}) {{ break; }} }}");
+            }
+            Statement::ForStatement(it) => self.for_statement(it, labels, out),
+            Statement::ForInStatement(it) => self.for_in(it, labels, out),
+            Statement::ForOfStatement(it) => self.for_of(it, labels, out),
+            Statement::SwitchStatement(it) => self.switch(it, labels, out),
+            statement if !labels.is_empty() => {
+                let id = self.id();
+                self.jumps.push(Jump::Target {
+                    id,
+                    labels,
+                    is_loop: false,
+                    is_breakable: false,
+                    iterator: None,
+                    continue_block: false,
+                    is_broken: false,
+                    is_continued: false,
+                });
+                let mut body = String::new();
+                self.statement(statement, &mut body);
+                let _ = if self.pop_target().0 {
+                    writeln!(out, "'s{id}: {{ {body} }}")
+                } else {
+                    writeln!(out, "{{ {body} }}")
+                };
+            }
+            Statement::BlockStatement(it) => {
+                out.push_str("{ ");
+                self.block(it, out);
+                out.push_str("}\n");
+            }
+            Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
+            Statement::IfStatement(it) => {
+                let test = self.expression(&it.test).condition();
+                let _ = write!(out, "if {test} {{ ");
+                self.nested(&it.consequent, out);
+                out.push('}');
+                if let Some(alternate) = &it.alternate {
+                    out.push_str(" else ");
+                    if let Statement::IfStatement(_) = alternate {
+                        self.statement(alternate, out);
+                    } else {
+                        out.push_str("{ ");
+                        self.nested(alternate, out);
+                        out.push('}');
+                    }
+                }
+                out.push('\n');
+            }
+            Statement::ReturnStatement(it) => {
+                let mut value = match &it.argument {
+                    Some(argument) => self.expression(argument).owned(),
+                    None => "js::Value::Undefined".to_owned(),
+                };
+                if self.body.is_async && self.body.is_generator && it.argument.is_some() {
+                    value = format!("coroutine.await_value({value}).await?");
+                }
+                self.leave(Leave::Return(&value), out);
+            }
+            Statement::ThrowStatement(it) => {
+                let value = self.expression(&it.argument).owned();
+                let _ = writeln!(out, "return Err(js::Throw({value}).into());");
+            }
+            Statement::BreakStatement(it) => {
+                let label = it.label.as_ref().map(|label| label.name.as_str());
+                if let Some(id) = self.jump_target(label, false) {
+                    self.leave(Leave::Break(id), out);
+                }
+            }
+            Statement::ContinueStatement(it) => {
+                let label = it.label.as_ref().map(|label| label.name.as_str());
+                if let Some(id) = self.jump_target(label, true) {
+                    self.leave(Leave::Continue(id), out);
+                }
+            }
+            Statement::TryStatement(it) => self.try_statement(it, out),
+            Statement::WithStatement(it) => {
+                self.unsupported(it.span, "with can't be compiled to Rust");
+            }
+            statement => {
+                if let Some(declaration) = statement.as_declaration() {
+                    self.declaration(declaration, out);
+                } else if let Some(declaration) = statement.as_module_declaration() {
+                    self.module_declaration(declaration, out);
+                } else {
+                    self.unsupported(statement.span(), "this syntax can't be compiled to Rust");
+                }
+            }
+        }
+    }
+
+    /// A statement that already has a Rust block to itself.
+    fn nested(&mut self, statement: &Statement<'a>, out: &mut String) {
+        if let Statement::BlockStatement(it) = statement {
+            self.block(it, out);
+        } else {
+            self.statement(statement, out);
+        }
+    }
+
+    fn declaration(&mut self, declaration: &Declaration<'a>, out: &mut String) {
+        match declaration {
+            Declaration::VariableDeclaration(it) => self.variable_declaration(it, out),
+            // Hoisted.
+            Declaration::FunctionDeclaration(_) => {}
+            Declaration::ClassDeclaration(it) => self.class_declaration(it, out),
+            other => {
+                self.unsupported(
+                    other.span(),
+                    "this TypeScript syntax can't be compiled to Rust",
+                );
+            }
+        }
+    }
+
+    fn module_declaration(&mut self, declaration: &ModuleDeclaration<'a>, out: &mut String) {
+        match declaration {
+            ModuleDeclaration::ExportDeclaration(it) => self.declaration(&it.declaration, out),
+            ModuleDeclaration::ExportDefaultDeclaration(it) => match &it.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(_) => {}
+                ExportDefaultDeclarationKind::ClassDeclaration(class) if class.id.is_some() => {
+                    self.class_declaration(class, out);
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    let value = self.class(class, "js::key!(\"default\")").owned();
+                    let _ = writeln!(out, "DEFAULT.initialize({value});");
+                }
+                declaration => {
+                    if let Some(expression) = declaration.as_expression() {
+                        let value = self.named(expression, "js::key!(\"default\")").owned();
+                        let _ = writeln!(out, "DEFAULT.initialize({value});");
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    fn variable_declaration(&mut self, it: &VariableDeclaration<'a>, out: &mut String) {
+        for declarator in &it.declarations {
+            let id = match &declarator.id {
+                BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                _ => None,
+            };
+            let Some(init) = &declarator.init else {
+                if let Some(symbol) = id
+                    && it.kind != VariableDeclarationKind::Var
+                {
+                    self.declare(symbol, &Ex::undefined(), out);
+                }
+                continue;
+            };
+            if let Some(symbol) = id
+                && let Some(variable) = self.variable(symbol)
+                && variable.storage == Storage::Constant
+            {
+                let value = self.expression(init).code;
+                let name = self.name(Capture::Symbol(symbol));
+                let ty = if variable.ty == Type::Number {
+                    "f64"
+                } else {
+                    "bool"
+                };
+                if self.frame == crate::analysis::PROGRAM {
+                    let _ = writeln!(self.items, "const {name}: {ty} = {value};");
+                } else {
+                    let _ = writeln!(out, "const {name}: {ty} = {value};");
+                }
+                continue;
+            }
+            let mut value = match &declarator.id {
+                BindingPattern::BindingIdentifier(id) => {
+                    self.named(init, &format!("js::key!({})", quote(&id.name)))
+                }
+                _ => self.expression(init),
+            };
+            if it.kind.is_using()
+                && let Some(disposables) = self.disposables.last().cloned()
+            {
+                let resource = self.unique("resource");
+                let method = if it.kind.is_await_using() {
+                    "await_using"
+                } else {
+                    "using"
+                };
+                let _ = writeln!(
+                    out,
+                    "let {resource} = {}; {disposables}.{method}(&{resource})?;",
+                    value.owned()
+                );
+                value = Ex {
+                    kind: Kind::Variable(None),
+                    ..Ex::value(resource)
+                };
+            }
+            self.bind(&declarator.id, &value, out);
+        }
+    }
+
+    /// Lowers a loop's body, and says whether the loop needs its label. If the body is
+    /// followed by more code in the loop, `continue_block` is its number.
+    fn loop_body(
+        &mut self,
+        id: u32,
+        labels: Vec<String>,
+        continue_block: Option<u32>,
+        lower: impl FnOnce(&mut Self, &mut String),
+    ) -> (String, bool) {
+        self.jumps.push(Jump::Target {
+            id,
+            labels,
+            is_loop: true,
+            is_breakable: true,
+            iterator: None,
+            continue_block: continue_block.is_some(),
+            is_broken: false,
+            is_continued: false,
+        });
+        let mut body = String::new();
+        lower(self, &mut body);
+        let (is_broken, is_continued) = self.pop_target();
+        if continue_block.is_some() && is_continued {
+            return (format!("'next{id}: {{ {body} }}"), is_broken);
+        }
+        (body, is_broken || is_continued)
+    }
+
+    /// Whether the statement was left with `break`, and with `continue`.
+    fn pop_target(&mut self) -> (bool, bool) {
+        match self.jumps.pop() {
+            Some(Jump::Target {
+                is_broken,
+                is_continued,
+                ..
+            }) => (is_broken, is_continued),
+            _ => (false, false),
+        }
+    }
+
+    fn for_statement(&mut self, it: &ForStatement<'a>, labels: Vec<String>, out: &mut String) {
+        if let Some(ForStatementInit::VariableDeclaration(declaration)) = &it.init
+            && declaration.kind.is_using()
+        {
+            out.push_str("{ ");
+            self.disposing(declaration.kind.is_await_using(), out, |this, out| {
+                this.variable_declaration(declaration, out);
+                this.for_loop(it, Vec::new(), &[], out);
+            });
+            out.push_str("}\n");
+            return;
+        }
+        let mut init = String::new();
+        let mut shared = Vec::new();
+        match &it.init {
+            Some(ForStatementInit::VariableDeclaration(declaration)) => {
+                if !declaration.kind.is_var() {
+                    for declarator in &declaration.declarations {
+                        for id in declarator.id.get_binding_identifiers() {
+                            if let Some(symbol) = id.symbol_id.get()
+                                && self
+                                    .variable(symbol)
+                                    .is_some_and(|variable| variable.storage == Storage::Shared)
+                                && self.module.scoping.symbol_is_mutated(symbol)
+                            {
+                                shared.push(self.name(Capture::Symbol(symbol)));
+                                if self.variable(symbol).is_some_and(|it| it.is_early) {
+                                    let _ = writeln!(
+                                        init,
+                                        "let {} = js::Binding::uninitialized();",
+                                        self.name(Capture::Symbol(symbol))
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                self.variable_declaration(declaration, &mut init);
+            }
+            Some(other) => {
+                if let Some(expression) = other.as_expression() {
+                    self.discard(expression, &mut init);
+                }
+            }
+            None => {}
+        }
+        // Each iteration has its own copy of the variables that closures share.
+        for name in &shared {
+            let _ = writeln!(init, "let mut {name} = {name}.copy();");
+        }
+        let _ = write!(out, "{{ {init}");
+        self.for_loop(it, labels, &shared, out);
+        out.push_str("}\n");
+    }
+
+    fn for_loop(
+        &mut self,
+        it: &ForStatement<'a>,
+        labels: Vec<String>,
+        shared: &[String],
+        out: &mut String,
+    ) {
+        let id = self.id();
+        let test = it
+            .test
+            .as_ref()
+            .map(|test| self.expression(test).condition());
+        let mut update = String::new();
+        for name in shared {
+            let _ = writeln!(update, "{name} = {name}.copy();");
+        }
+        if let Some(expression) = &it.update {
+            self.discard(expression, &mut update);
+        }
+        let more = (!update.is_empty()).then_some(id);
+        let (body, is_labelled) = self.loop_body(id, labels, more, |this, out| {
+            this.nested(&it.body, out);
+        });
+        let body = if update.is_empty() || body.starts_with('\'') {
+            body
+        } else {
+            format!("{{ {body} }}")
+        };
+        let label = label(id, is_labelled);
+        let _ = match test {
+            Some(test) => writeln!(out, "{label}while {test} {{ {body} {update} }}"),
+            None => writeln!(out, "{label}loop {{ {body} {update} }}"),
+        };
+    }
+
+    /// Gives a loop's variable its next value. Returns the pattern for `Some(…)`, and adds
+    /// what else is needed to `out`.
+    fn for_left(&mut self, left: &ForStatementLeft<'a>, out: &mut String) -> String {
+        if let ForStatementLeft::VariableDeclaration(declaration) = left
+            && let Some(declarator) = declaration.declarations.first()
+        {
+            if let BindingPattern::BindingIdentifier(id) = &declarator.id
+                && !declaration.kind.is_using()
+                && let Some(symbol) = id.symbol_id.get()
+                && self.variable(symbol).is_some_and(|variable| {
+                    variable.storage == Storage::Local && variable.ty == Type::Any
+                })
+                && !self.is_hoisted(symbol)
+            {
+                let name = self.name(Capture::Symbol(symbol));
+                return if self.module.scoping.symbol_is_mutated(symbol) {
+                    format!("mut {name}")
+                } else {
+                    name
+                };
+            }
+            let value = self.unique("value");
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(value.clone())
+            };
+            for id in declarator.id.get_binding_identifiers() {
+                if let Some(symbol) = id.symbol_id.get()
+                    && self.variable(symbol).is_some_and(|variable| {
+                        variable.is_early && variable.storage == Storage::Shared
+                    })
+                {
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
+                }
+            }
+            if declaration.kind.is_using()
+                && let Some(disposables) = self.disposables.last()
+            {
+                let method = if declaration.kind.is_await_using() {
+                    "await_using"
+                } else {
+                    "using"
+                };
+                let _ = writeln!(out, "{disposables}.{method}(&{value})?;");
+            }
+            self.bind(&declarator.id, &bound, out);
+            return value;
+        }
+        let value = self.unique("value");
+        if let Some(target) = left.as_assignment_target() {
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(value.clone())
+            };
+            self.assign_target(target, &bound, out);
+        }
+        value
+    }
+
+    fn for_in(&mut self, it: &ForInStatement<'a>, labels: Vec<String>, out: &mut String) {
+        let id = self.id();
+        let object = self.expression(&it.right).by_ref();
+        let keys = self.unique("keys");
+        let _ = write!(
+            out,
+            "{{ let mut {keys} = js::enumerate_object_properties({object})?;"
+        );
+        let mut pattern = String::new();
+        let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
+            pattern = this.for_left(&it.left, out);
+            this.nested(&it.body, out);
+        });
+        let label = label(id, is_labelled);
+        let _ = writeln!(
+            out,
+            "{label}while let Some({pattern}) = {keys}.step_value()? {{ {body} }} }}"
+        );
+    }
+
+    fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
+        let id = self.id();
+        let iterable = self.expression(&it.right).by_ref();
+        let iterator = self.unique("iterator");
+        let suspends = self.module.analysis.suspending.contains(&it.node_id.get());
+        let using = match &it.left {
+            ForStatementLeft::VariableDeclaration(it) if it.kind.is_using() => {
+                Some(it.kind.is_await_using())
+            }
+            _ => None,
+        };
+        let mut pattern = String::new();
+        let mut body = |this: &mut Self, out: &mut String| {
+            let body = |this: &mut Self, out: &mut String| {
+                let left = this.for_left(&it.left, out);
+                this.nested(&it.body, out);
+                left
+            };
+            match using {
+                Some(is_async) => {
+                    this.disposing(is_async, out, |this, out| pattern = body(this, out));
+                }
+                None => pattern = body(this, out),
+            }
+        };
+        if !suspends {
+            // The iterator closes itself if an error leaves the loop.
+            let _ = write!(out, "{{ let mut {iterator} = js::iterate({iterable})?;");
+            self.jumps.push(Jump::Target {
+                id,
+                labels,
+                is_loop: true,
+                is_breakable: true,
+                iterator: Some(iterator.clone()),
+                continue_block: false,
+                is_broken: false,
+                is_continued: false,
+            });
+            let mut code = String::new();
+            body(self, &mut code);
+            let (is_broken, is_continued) = self.pop_target();
+            let label = label(id, is_broken || is_continued);
+            let _ = writeln!(
+                out,
+                "{label}while let Some({pattern}) = {iterator}.step_value()? {{ {code} }} }}"
+            );
+            return;
+        }
+        let get = if it.r#await {
+            "get_async_iterator"
+        } else {
+            "get_iterator"
+        };
+        let _ = write!(out, "{{ let mut {iterator} = js::{get}({iterable})?;");
+        self.jumps.push(Jump::Target {
+            id,
+            labels,
+            is_loop: true,
+            is_breakable: true,
+            iterator: None,
+            continue_block: false,
+            is_broken: false,
+            is_continued: false,
+        });
+        let (completion, exits) = self.boundary(Some(id), true, &mut body);
+        let step = if it.r#await {
+            format!(
+                "{{ let result = coroutine.await_value({iterator}.start_next()?).await?; {iterator}.complete_next(&result)? }}"
+            )
+        } else {
+            format!("{iterator}.step_value()?")
+        };
+        let close = if it.r#await {
+            format!("{iterator}.close_after_async(&coroutine, {completion}).await")
+        } else {
+            format!("{iterator}.close_after({completion})")
+        };
+        let mut code = String::new();
+        self.propagate(&close, &exits, true, None, &mut code);
+        let (is_broken, is_continued) = self.pop_target();
+        let label = label(id, is_broken || is_continued);
+        let _ = writeln!(
+            out,
+            "{label}while let Some({pattern}) = {step} {{ {code} }} }}"
+        );
+    }
+
+    fn switch(&mut self, it: &SwitchStatement<'a>, labels: Vec<String>, out: &mut String) {
+        let id = self.id();
+        let discriminant = self.expression(&it.discriminant);
+        let name = self.unique("discriminant");
+        let ty = discriminant.ty;
+        let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
+        let discriminant = Ex {
+            ty,
+            kind: Kind::Variable(None),
+            ..Ex::value(name)
+        };
+        for case in &it.cases {
+            self.hoist_block(&case.consequent, out, None);
+        }
+        self.jumps.push(Jump::Target {
+            id,
+            labels,
+            is_loop: false,
+            is_breakable: true,
+            iterator: None,
+            continue_block: false,
+            is_broken: false,
+            is_continued: false,
+        });
+        let code = self
+            .switch_without_fallthrough(it, &discriminant)
+            .unwrap_or_else(|| self.switch_with_fallthrough(it, &discriminant));
+        let is_broken = self.pop_target().0;
+        let _ = if is_broken {
+            writeln!(out, "'s{id}: {{ {code} }} }}")
+        } else {
+            writeln!(out, "{code} }}")
+        };
+    }
+
+    fn case_test(&mut self, discriminant: &Ex, test: &Expression<'a>) -> String {
+        let test = self.expression(test);
+        self.binary_operator(
+            oxc_syntax::operator::BinaryOperator::StrictEquality,
+            discriminant,
+            &test,
+        )
+        .code
+    }
+
+    /// `if … else if … else …`, when no case runs into the next and `default` is last.
+    fn switch_without_fallthrough(
+        &mut self,
+        it: &SwitchStatement<'a>,
+        discriminant: &Ex,
+    ) -> Option<String> {
+        let count = it.cases.len();
+        for (index, case) in it.cases.iter().enumerate() {
+            let is_last = index + 1 == count;
+            if case.test.is_none() && !is_last {
+                return None;
+            }
+            let ends = case.consequent.is_empty() && case.test.is_some()
+                || is_last
+                || matches!(
+                    last_statement(&case.consequent),
+                    Some(
+                        Statement::BreakStatement(_)
+                            | Statement::ReturnStatement(_)
+                            | Statement::ThrowStatement(_)
+                            | Statement::ContinueStatement(_)
+                    )
+                );
+            if !ends {
+                return None;
+            }
+        }
+        // `case 1: case 2: default:` needs no tests, but they still run.
+        let default_shares = it.cases.last().is_some_and(|case| case.test.is_none())
+            && count > 1
+            && it.cases[count - 2].consequent.is_empty();
+        if default_shares {
+            return None;
+        }
+        let mut code = String::new();
+        let mut tests: Vec<String> = Vec::new();
+        for (index, case) in it.cases.iter().enumerate() {
+            if let Some(test) = &case.test {
+                tests.push(self.case_test(discriminant, test));
+            }
+            if case.consequent.is_empty() && index + 1 < count {
+                continue;
+            }
+            if !code.is_empty() {
+                code.push_str(" else ");
+            }
+            if case.test.is_some() {
+                let test = tests.join(" || ");
+                tests.clear();
+                let test = if super::is_block(&test) {
+                    format!("({test})")
+                } else {
+                    test
+                };
+                let _ = write!(code, "if {test} ");
+            }
+            let mut statements = &case.consequent[..];
+            if let Some((Statement::BreakStatement(last), rest)) = statements.split_last()
+                && last.label.is_none()
+            {
+                statements = rest;
+            }
+            code.push_str("{ ");
+            if let [Statement::BlockStatement(block)] = statements
+                && let Some((Statement::BreakStatement(last), rest)) = block.body.split_last()
+                && last.label.is_none()
+                && !Self::has_using(&block.body)
+            {
+                self.hoist_block(&block.body, &mut code, None);
+                self.statements(rest, &mut code);
+            } else {
+                self.statements(statements, &mut code);
+            }
+            code.push('}');
+        }
+        Some(code)
+    }
+
+    fn switch_with_fallthrough(&mut self, it: &SwitchStatement<'a>, discriminant: &Ex) -> String {
+        let name = self.unique("case");
+        let count = it.cases.len();
+        let default = it
+            .cases
+            .iter()
+            .position(|case| case.test.is_none())
+            .unwrap_or(count);
+        let mut code = format!("let {name} = ");
+        for (index, case) in it.cases.iter().enumerate() {
+            if let Some(test) = &case.test {
+                let test = self.case_test(discriminant, test);
+                let test = if super::is_block(&test) {
+                    format!("({test})")
+                } else {
+                    test
+                };
+                let _ = write!(code, "if {test} {{ {index} }} else ");
+            }
+        }
+        let _ = write!(code, "{{ {default} }};");
+        for (index, case) in it.cases.iter().enumerate() {
+            if case.consequent.is_empty() {
+                continue;
+            }
+            let _ = write!(code, "if {name} <= {index} {{ ");
+            self.statements(&case.consequent, &mut code);
+            code.push_str("}\n");
+        }
+        code
+    }
+
+    fn try_statement(&mut self, it: &TryStatement<'a>, out: &mut String) {
+        let Some(finalizer) = &it.finalizer else {
+            self.try_catch(it, out);
+            return;
+        };
+        let (completion, exits) = self.boundary(None, false, |this, out| {
+            if it.handler.is_some() {
+                this.try_catch(it, out);
+            } else {
+                this.block(&it.block, out);
+            }
+        });
+        let name = self.unique("completion");
+        let is_full = self.is_full(&exits);
+        let _ = write!(out, "let {name} = {completion}; {{ ");
+        self.block(finalizer, out);
+        out.push_str("}\n");
+        self.propagate(&name, &exits, is_full, None, out);
+    }
+
+    /// `try` and `catch`, without `finally`.
+    fn try_catch(&mut self, it: &TryStatement<'a>, out: &mut String) {
+        let Some(handler) = &it.handler else {
+            return;
+        };
+        let (completion, exits) = self.boundary(None, false, |this, out| {
+            this.block(&it.block, out);
+        });
+        let error = self.unique("error");
+        let mut code = String::new();
+        if let Some(param) = &handler.param {
+            let bound = Ex::value(error.clone());
+            self.bind(&param.pattern, &bound, &mut code);
+        }
+        self.block(&handler.body, &mut code);
+        let is_full = self.is_full(&exits);
+        self.propagate(&completion, &exits, is_full, Some((&error, &code)), out);
+    }
+
+    /// Whether a boundary's completion has to be a `StatementCompletion`.
+    fn is_full(&self, exits: &Exits) -> bool {
+        !exits.is_empty() || self.body.is_generator
+    }
+
+    /// Lowers `body` so that whatever leaves it is kept as a completion: the code of a
+    /// `js::StatementCompletion`, or a `js::Completion<()>` if it can only throw and
+    /// `is_full` isn't set.
+    fn boundary(
+        &mut self,
+        iteration_of: Option<u32>,
+        is_full: bool,
+        body: impl FnOnce(&mut Self, &mut String),
+    ) -> (String, Exits) {
+        self.jumps.push(Jump::Boundary {
+            exits: Exits::default(),
+            iteration_of,
+        });
+        let mut code = String::new();
+        body(self, &mut code);
+        let exits = match self.jumps.pop() {
+            Some(Jump::Boundary { exits, .. }) => exits,
+            _ => Exits::default(),
+        };
+        let is_full = is_full || self.is_full(&exits);
+        let code = if self.body.suspends() {
+            let error = if is_full { "js::Abrupt" } else { "js::Throw" };
+            format!("async {{ {code} Ok::<(), {error}>(()) }}.await")
+        } else {
+            let ty = if is_full {
+                "js::StatementCompletion"
+            } else {
+                "js::Completion<()>"
+            };
+            format!("(|| -> {ty} {{ {code} Ok(()) }})()")
+        };
+        (code, exits)
+    }
+
+    /// Goes on with a completion a boundary kept: leaves the statement the way it says.
+    /// `catch` is the variable and code of a `catch` clause.
+    fn propagate(
+        &mut self,
+        completion: &str,
+        exits: &Exits,
+        is_full: bool,
+        catch: Option<(&str, &str)>,
+        out: &mut String,
+    ) {
+        if !is_full {
+            let _ = match catch {
+                Some((error, code)) => writeln!(
+                    out,
+                    "if let Err(js::Throw({error})) = {completion} {{ {code} }}"
+                ),
+                None => writeln!(out, "{completion}?;"),
+            };
+            return;
+        }
+        let _ = write!(out, "match {completion} {{ Ok(()) => {{}}");
+        let _ = match catch {
+            Some((error, code)) => {
+                write!(out, "Err(js::Abrupt::Throw({error})) => {{ {code} }}")
+            }
+            None => write!(
+                out,
+                "Err(js::Abrupt::Throw(error)) => return Err(js::Throw(error).into()),"
+            ),
+        };
+        if exits.returns || self.body.is_generator {
+            out.push_str("Err(js::Abrupt::Return(result)) => { ");
+            self.leave(Leave::Return("result"), out);
+            out.push('}');
+        }
+        for &id in &exits.breaks {
+            let _ = write!(out, "Err(js::Abrupt::Break({id})) => {{ ");
+            self.leave(Leave::Break(id), out);
+            out.push('}');
+        }
+        for &id in &exits.continues {
+            let _ = write!(out, "Err(js::Abrupt::Continue({id})) => {{ ");
+            self.leave(Leave::Continue(id), out);
+            out.push('}');
+        }
+        out.push_str("Err(_) => unreachable!(), }\n");
+    }
+
+    /// The statement a `break` or `continue` is for.
+    fn jump_target(&self, label: Option<&str>, is_continue: bool) -> Option<u32> {
+        self.jumps.iter().rev().find_map(|jump| match jump {
+            Jump::Target {
+                id,
+                labels,
+                is_loop,
+                is_breakable,
+                ..
+            } => match label {
+                Some(label) => labels.iter().any(|known| known == label),
+                None if is_continue => *is_loop,
+                None => *is_breakable,
+            }
+            .then_some(*id),
+            Jump::Boundary { .. } => None,
+        })
+    }
+
+    /// `break`, `continue` and `return`: closes the iterators of the loops it leaves, and
+    /// goes there, or to the nearest boundary.
+    fn leave(&mut self, how: Leave<'_>, out: &mut String) {
+        let mut closes = String::new();
+        let mut jump = None;
+        for entry in self.jumps.iter_mut().rev() {
+            match entry {
+                Jump::Boundary {
+                    exits,
+                    iteration_of,
+                } => {
+                    jump = Some(match how {
+                        Leave::Return(_) => {
+                            exits.returns = true;
+                            "return Err(js::Abrupt::Return({}));".to_owned()
+                        }
+                        Leave::Break(id) => {
+                            if !exits.breaks.contains(&id) {
+                                exits.breaks.push(id);
+                            }
+                            format!("return Err(js::Abrupt::Break({id}));")
+                        }
+                        Leave::Continue(id) if *iteration_of == Some(id) => {
+                            "return Ok(());".to_owned()
+                        }
+                        Leave::Continue(id) => {
+                            if !exits.continues.contains(&id) {
+                                exits.continues.push(id);
+                            }
+                            format!("return Err(js::Abrupt::Continue({id}));")
+                        }
+                    });
+                    break;
+                }
+                Jump::Target {
+                    id,
+                    iterator,
+                    is_loop,
+                    continue_block,
+                    is_broken,
+                    is_continued,
+                    ..
+                } => {
+                    let close = iterator
+                        .as_ref()
+                        .map(|iterator| format!("{iterator}.close()?;"))
+                        .unwrap_or_default();
+                    match how {
+                        Leave::Break(target) if target == *id => {
+                            closes.push_str(&close);
+                            *is_broken = true;
+                            let label = if *is_loop { 'l' } else { 's' };
+                            jump = Some(format!("break '{label}{id};"));
+                            break;
+                        }
+                        Leave::Continue(target) if target == *id => {
+                            *is_continued = true;
+                            jump = Some(if *continue_block {
+                                format!("break 'next{id};")
+                            } else {
+                                format!("continue 'l{id};")
+                            });
+                            break;
+                        }
+                        _ => closes.push_str(&close),
+                    }
+                }
+            }
+        }
+        let jump = jump.unwrap_or_else(|| {
+            if self.body.is_derived_constructor {
+                "return js::derived_constructor_result({}, &this);".to_owned()
+            } else {
+                "return Ok({});".to_owned()
+            }
+        });
+        let _ = match how {
+            Leave::Return(value) if closes.is_empty() => {
+                writeln!(out, "{}", jump.replace("{}", value))
+            }
+            Leave::Return(value) => {
+                let result = self.temporary("result");
+                writeln!(
+                    out,
+                    "{{ let {result} = {value}; {closes} {} }}",
+                    jump.replace("{}", &result)
+                )
+            }
+            _ => writeln!(out, "{closes} {jump}"),
+        };
+    }
+}
+
+fn label(id: u32, is_used: bool) -> String {
+    if is_used {
+        format!("'l{id}: ")
+    } else {
+        String::new()
+    }
+}
+
+/// The statement a list ends with, looking into a block that is all there is.
+fn last_statement<'s, 'a>(statements: &'s [Statement<'a>]) -> Option<&'s Statement<'a>> {
+    match statements {
+        [Statement::BlockStatement(block)] => block.body.last(),
+        statements => statements.last(),
+    }
+}

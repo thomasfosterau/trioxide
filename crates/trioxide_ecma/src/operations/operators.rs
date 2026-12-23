@@ -192,3 +192,15 @@ pub fn typeof_operator(value: &Value) -> Value {
         Value::Object(_) => crate::string!("object"),
     }
 }
+
+/// `ToNumeric` of an operand whose other operand is a Number: a BigInt can't be mixed with it.
+#[inline]
+pub fn number_operand(value: &Value) -> Completion<f64> {
+    match value {
+        Value::Number(number) => Ok(*number),
+        value => match to_numeric(value)? {
+            Value::Number(number) => Ok(number),
+            _ => Err(mixed_types()),
+        },
+    }
+}

@@ -42,11 +42,24 @@ pub struct Input<'s> {
     pub facts: &'s Facts,
 }
 
+/// The runtime crate a generated program calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    /// `trioxide_node`: `node:http` on Tokio, for programs this crate lowers.
+    Node,
+    /// `trioxide_ecma`: all of ECMA-262, for programs `trioxide_translate` lowers.
+    Ecma,
+}
+
 /// A generated native program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeProgram {
+    /// What it calls.
+    pub runtime: Runtime,
     /// `src/main.rs`.
     pub main: String,
+    /// The other files in `src`: path and contents.
+    pub modules: Vec<(String, String)>,
     /// The numeric functions, one library crate per module.
     pub islands: Vec<IslandSource>,
 }

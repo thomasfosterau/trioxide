@@ -1,0 +1,806 @@
+//! Lowering: Rust source text for each module.
+
+mod assign;
+mod class;
+mod expression;
+mod function;
+mod statement;
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    Argument, Expression, IdentifierReference, PropertyKey as AstPropertyKey, Statement,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::{GetSpan as _, Span};
+use oxc_str::JSStr;
+use oxc_syntax::{number::ToJsString as _, symbol::SymbolId};
+use rustc_hash::FxHashSet;
+use trioxide_common::{Diagnostic, ModuleId};
+
+use crate::{
+    CODE, Program,
+    analysis::{Capture, FrameId, FrameKind, PROGRAM, Storage, Type, Variable},
+    module::{ExportEntry, Graph, ImportName, Module, Resolved},
+};
+
+const HEADER: &str = "//! Compiled from TypeScript by trioxide. Do not edit.\n";
+
+/// Generated code is written to be close to its source, not to please lints.
+const ALLOW: &str = "#![allow(warnings, clippy::all)]\n";
+
+/// A Rust expression for a JavaScript one.
+#[derive(Debug, Clone)]
+struct Ex {
+    code: String,
+    ty: Type,
+    kind: Kind,
+    /// Whether it needs no parentheses as an operand.
+    is_simple: bool,
+    /// Whether when it is evaluated makes no difference.
+    is_pure: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// An owned value.
+    Owned,
+    /// A Rust variable.
+    Variable(Option<SymbolId>),
+    /// A `&js::Value`.
+    Reference,
+}
+
+impl Ex {
+    /// An owned `js::Value`.
+    fn value(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            ty: Type::Any,
+            kind: Kind::Owned,
+            is_simple: true,
+            is_pure: false,
+        }
+    }
+
+    fn undefined() -> Self {
+        Self::value("js::Value::Undefined").pure()
+    }
+
+    fn reference(code: impl Into<String>) -> Self {
+        Self {
+            kind: Kind::Reference,
+            ..Self::value(code).pure()
+        }
+    }
+
+    /// An `f64` expression that may need parentheses.
+    fn number(code: impl Into<String>) -> Self {
+        Self {
+            ty: Type::Number,
+            is_simple: false,
+            ..Self::value(code)
+        }
+    }
+
+    /// A `bool` expression that may need parentheses.
+    fn boolean(code: impl Into<String>) -> Self {
+        Self {
+            ty: Type::Boolean,
+            is_simple: false,
+            ..Self::value(code)
+        }
+    }
+
+    fn simple(mut self) -> Self {
+        self.is_simple = true;
+        self
+    }
+
+    fn pure(mut self) -> Self {
+        self.is_pure = true;
+        self
+    }
+
+    /// As an owned `js::Value`.
+    fn owned(&self) -> String {
+        match (self.ty, self.kind) {
+            (Type::Number, _) => format!("js::Value::Number({})", self.code),
+            (Type::Boolean, _) => format!("js::Value::Boolean({})", self.code),
+            (_, Kind::Owned) => self.code.clone(),
+            (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
+        }
+    }
+
+    /// As a `&js::Value`.
+    fn by_ref(&self) -> String {
+        match (self.ty, self.kind) {
+            (Type::Any | Type::Unknown, Kind::Reference) => self.code.clone(),
+            (Type::Any | Type::Unknown, _) => format!("&{}", self.code),
+            _ => format!("&{}", self.owned()),
+        }
+    }
+
+    /// The code as an operand of an operator or the receiver of a method.
+    fn operand(&self) -> String {
+        if self.is_simple && !is_block(&self.code) {
+            self.code.clone()
+        } else {
+            format!("({})", self.code)
+        }
+    }
+
+    /// As a `bool`: `ToBoolean`.
+    fn condition(&self) -> String {
+        match self.ty {
+            Type::Boolean if is_block(&self.code) => format!("({})", self.code),
+            Type::Boolean => self.code.clone(),
+            Type::Number => format!("js::number_to_boolean({})", self.code),
+            _ => format!("js::to_boolean({})", self.by_ref()),
+        }
+    }
+
+    /// As an `f64`: `ToNumber`.
+    fn to_number(&self) -> String {
+        match self.ty {
+            Type::Number => self.code.clone(),
+            Type::Boolean => format!("f64::from({})", self.code),
+            _ => format!("js::to_number({})?", self.by_ref()),
+        }
+    }
+
+    /// In the representation of a variable of type `ty`.
+    fn represented_as(&self, ty: Type) -> String {
+        match (ty, self.ty) {
+            (Type::Number, _) => self.to_number(),
+            (Type::Boolean, _) => self.condition(),
+            _ => self.owned(),
+        }
+    }
+}
+
+/// Whether Rust would read `code` as a statement where a statement can start.
+fn is_block(code: &str) -> bool {
+    code.starts_with(['{', '\'']) || code.starts_with("if ") || code.starts_with("match ")
+}
+
+/// Somewhere `break` and `continue` can go, or that they have to pass.
+#[derive(Debug)]
+enum Jump {
+    Target {
+        id: u32,
+        labels: Vec<String>,
+        is_loop: bool,
+        /// Whether `break` without a label stops here.
+        is_breakable: bool,
+        /// The iterator to close when the statement is left early.
+        iterator: Option<String>,
+        /// Whether the loop's body is in a block that `continue` breaks out of.
+        continue_block: bool,
+        is_broken: bool,
+        is_continued: bool,
+    },
+    /// The closure or block a `try` statement runs its body in.
+    Boundary {
+        exits: Exits,
+        /// The loop whose iteration this is: continuing it just returns.
+        iteration_of: Option<u32>,
+    },
+}
+
+/// How control leaves a boundary, other than by completing or throwing.
+#[derive(Debug, Default)]
+struct Exits {
+    returns: bool,
+    breaks: Vec<u32>,
+    continues: Vec<u32>,
+}
+
+impl Exits {
+    fn is_empty(&self) -> bool {
+        !self.returns && self.breaks.is_empty() && self.continues.is_empty()
+    }
+}
+
+/// How the code being generated suspends and returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Body {
+    is_async: bool,
+    is_generator: bool,
+    is_derived_constructor: bool,
+}
+
+impl Body {
+    const PLAIN: Self = Self {
+        is_async: false,
+        is_generator: false,
+        is_derived_constructor: false,
+    };
+
+    fn suspends(self) -> bool {
+        self.is_async || self.is_generator
+    }
+}
+
+/// An optional chain being lowered.
+#[derive(Debug)]
+struct Chain {
+    label: String,
+    /// What it evaluates to when it stops early.
+    otherwise: &'static str,
+}
+
+/// Lowers one module.
+struct Lowerer<'g, 'a> {
+    graph: &'g Graph<'a>,
+    module: &'g Module<'a>,
+    cyclic: &'g FxHashSet<ModuleId>,
+    frame: FrameId,
+    body: Body,
+    jumps: Vec<Jump>,
+    chains: Vec<Chain>,
+    /// The lists of resources `using` declarations add to.
+    disposables: Vec<String>,
+    next_id: u32,
+    /// Functions and constants at the top level of the module.
+    items: String,
+    /// The names of items.
+    item_names: crate::names::Names,
+    /// Names of generated variables that are in scope, by frame.
+    generated: crate::names::Names,
+    errors: Vec<Diagnostic>,
+}
+
+/// Lowers every module.
+pub fn program(
+    graph: &mut Graph<'_>,
+    cyclic: &FxHashSet<ModuleId>,
+) -> Result<Program, Vec<Diagnostic>> {
+    let mut files = Vec::new();
+    let mut errors = Vec::new();
+    let mut main = format!("{HEADER}{ALLOW}\nuse trioxide_ecma as js;\n\n");
+    for module in &graph.0 {
+        let _ = writeln!(main, "mod {};", module.name);
+    }
+    main.push_str("\nfn main() -> ::std::process::ExitCode {\n js::run(|coroutine| async move {\n");
+    for module in &graph.0 {
+        let _ = writeln!(main, "{}::instantiate();", module.name);
+    }
+    for module in &graph.0 {
+        let _ = if module.is_async {
+            writeln!(main, "{}::evaluate(&coroutine).await?;", module.name)
+        } else {
+            writeln!(main, "{}::evaluate()?;", module.name)
+        };
+    }
+    main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    for module in &graph.0 {
+        let mut lowerer = Lowerer {
+            graph,
+            module,
+            cyclic,
+            frame: PROGRAM,
+            body: Body {
+                is_async: module.is_async,
+                ..Body::PLAIN
+            },
+            jumps: Vec::new(),
+            chains: Vec::new(),
+            disposables: Vec::new(),
+            next_id: 0,
+            items: String::new(),
+            item_names: crate::names::Names::default(),
+            generated: crate::names::Names::default(),
+            errors: Vec::new(),
+        };
+        let source = lowerer.module();
+        if lowerer.errors.is_empty() {
+            files.push((format!("{}.rs", module.name), pretty(&source)));
+        }
+        errors.append(&mut lowerer.errors);
+    }
+    if errors.is_empty() {
+        Ok(Program {
+            main: pretty(&main),
+            modules: files,
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+/// Formats generated Rust.
+fn pretty(source: &str) -> String {
+    match syn::parse_file(source) {
+        Ok(file) => prettyplease::unparse(&file),
+        Err(error) => {
+            debug_assert!(false, "generated Rust doesn't parse: {error}\n{source}");
+            source.to_owned()
+        }
+    }
+}
+
+impl<'g, 'a> Lowerer<'g, 'a> {
+    /// Reports something that can't be compiled.
+    fn unsupported(&mut self, span: Span, message: impl Into<String>) -> Ex {
+        self.errors.push(
+            Diagnostic::error(message)
+                .with_code(CODE)
+                .with_file(self.module.path)
+                .with_label(span, None),
+        );
+        Ex::undefined()
+    }
+
+    fn type_of(&self, expression: &Expression<'a>) -> Type {
+        self.module
+            .analysis
+            .type_of(&self.module.scoping, expression)
+    }
+
+    fn variable(&self, symbol: SymbolId) -> Option<Variable> {
+        self.module.analysis.variables.get(&symbol).copied()
+    }
+
+    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
+        self.module
+            .scoping
+            .get_reference(id.reference_id.get()?)
+            .symbol_id()
+    }
+
+    /// The Rust name of a variable or private name where the code being generated uses it.
+    fn name(&self, capture: Capture) -> String {
+        let analysis = &self.module.analysis;
+        analysis
+            .statics
+            .get(&capture)
+            .or_else(|| analysis.frames[self.frame.0].names.get(&capture))
+            .cloned()
+            .unwrap_or_else(|| "unresolved".to_owned())
+    }
+
+    fn js_name(&self, symbol: SymbolId) -> &'g str {
+        self.module.scoping.symbol_name(symbol)
+    }
+
+    /// A temporary's name. Later temporaries can shadow it.
+    fn temporary(&self, name: &str) -> String {
+        self.module.analysis.frames[self.frame.0]
+            .used
+            .temporary(name)
+    }
+
+    /// The name of a generated variable that the program's own statements are nested in.
+    fn unique(&mut self, name: &str) -> String {
+        loop {
+            let candidate = self.generated.unique(name.to_owned());
+            if self.temporary(&candidate) == candidate {
+                return candidate;
+            }
+        }
+    }
+
+    /// A number for a statement's label.
+    fn id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// The frame whose `this` and `arguments` code here uses.
+    fn own_frame(&self) -> FrameId {
+        let frames = &self.module.analysis.frames;
+        let mut frame = self.frame;
+        while frames[frame.0].kind == FrameKind::Arrow {
+            frame = frames[frame.0].parent.unwrap_or(PROGRAM);
+        }
+        frame
+    }
+
+    /// Whether `this`, `arguments` and so on are in a shared binding here.
+    fn is_shared(&self, what: Capture) -> bool {
+        let own = self.own_frame();
+        own != self.frame || self.module.analysis.frames[own.0].shared.contains(&what)
+    }
+
+    /// Reads a variable.
+    fn read(&mut self, symbol: SymbolId) -> Ex {
+        let Some(variable) = self.variable(symbol) else {
+            return self.read_import(symbol);
+        };
+        let name = self.name(Capture::Symbol(symbol));
+        match variable.storage {
+            Storage::Constant | Storage::Local => Ex {
+                code: name,
+                ty: variable.ty,
+                kind: Kind::Variable(Some(symbol)),
+                is_simple: true,
+                // Its value could change before it is used.
+                is_pure: variable.storage == Storage::Constant
+                    || !self.module.scoping.symbol_is_mutated(symbol),
+            },
+            Storage::Shared | Storage::Static if variable.is_checked => {
+                Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))
+            }
+            Storage::Shared | Storage::Static => Ex::value(format!("{name}.value()")),
+        }
+    }
+
+    fn read_import(&mut self, symbol: SymbolId) -> Ex {
+        let module = self.module;
+        let Some((specifier, import)) = module.imports.get(&symbol) else {
+            return self.unsupported(Span::default(), "this name can't be compiled to Rust");
+        };
+        let Some(&target) = module.requests.get(specifier) else {
+            return Ex::undefined();
+        };
+        let resolved = match import {
+            ImportName::Namespace => Some(Resolved::Namespace(target)),
+            ImportName::Named(name) => self.graph.resolve_export(target, name),
+        };
+        match resolved {
+            Some(resolved) => self.read_export(resolved, self.js_name(symbol)),
+            None => {
+                let span = module.scoping.symbol_span(symbol);
+                self.unsupported(
+                    span,
+                    format!("\"{specifier}\" does not provide an export for this name"),
+                )
+            }
+        }
+    }
+
+    /// Reads another module's export.
+    fn read_export(&self, resolved: Resolved, name: &str) -> Ex {
+        let (id, binding) = match resolved {
+            Resolved::Namespace(id) => {
+                let module = &self.graph.module(id).name;
+                return Ex::value(format!("crate::{module}::namespace()"));
+            }
+            Resolved::Default(id) => (id, "DEFAULT".to_owned()),
+            Resolved::Variable(id, symbol) => (
+                id,
+                self.graph.module(id).analysis.statics[&Capture::Symbol(symbol)].clone(),
+            ),
+        };
+        let module = &self.graph.module(id).name;
+        if self.cyclic.contains(&id) {
+            Ex::value(format!("crate::{module}::{binding}.get({})?", quote(name)))
+        } else {
+            Ex::value(format!("crate::{module}::{binding}.value()"))
+        }
+    }
+
+    /// The `&js::Binding`s a function made here captures.
+    fn captures(&self, captures: &[Capture]) -> String {
+        let list: Vec<String> = captures
+            .iter()
+            .map(|capture| format!("&{}", self.captured_name(*capture)))
+            .collect();
+        format!("[{}]", list.join(", "))
+    }
+
+    fn captured_name(&self, capture: Capture) -> String {
+        match capture {
+            Capture::Symbol(_) | Capture::Private(_) => self.name(capture),
+            Capture::This => "this".to_owned(),
+            Capture::Arguments => "arguments".to_owned(),
+            Capture::NewTarget => "new_target".to_owned(),
+            Capture::HomeObject => "home_object".to_owned(),
+            Capture::ActiveFunction => "active_function".to_owned(),
+        }
+    }
+
+    /// Lowers operands that are evaluated in order before they are used together.
+    fn operands(&mut self, expressions: &[&Expression<'a>]) -> Vec<Ex> {
+        let mut operands: Vec<Ex> = expressions
+            .iter()
+            .map(|expression| self.expression(expression))
+            .collect();
+        for index in 0..operands.len() {
+            self.keep(&mut operands[index], &expressions[index + 1..]);
+        }
+        operands
+    }
+
+    /// Copies a variable's value if evaluating `later` could change it.
+    fn keep(&self, operand: &mut Ex, later: &[&Expression<'a>]) {
+        if let Kind::Variable(Some(symbol)) = operand.kind
+            && operand.ty == Type::Any
+            && self.module.scoping.symbol_is_mutated(symbol)
+            && later
+                .iter()
+                .any(|expression| self.assigns(expression, symbol))
+        {
+            operand.code = format!("{}.clone()", operand.code);
+            operand.kind = Kind::Owned;
+        }
+    }
+
+    /// Whether evaluating an expression can assign a stack variable.
+    fn assigns(&self, expression: &Expression<'a>, symbol: SymbolId) -> bool {
+        struct Finder<'l, 'g, 'a>(&'l Lowerer<'g, 'a>, SymbolId, bool);
+        impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
+            fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+                let scoping = &self.0.module.scoping;
+                if let Some(reference) = it.reference_id.get() {
+                    let reference = scoping.get_reference(reference);
+                    self.2 |= reference.is_write() && reference.symbol_id() == Some(self.1);
+                }
+            }
+            fn visit_expression(&mut self, it: &Expression<'a>) {
+                if !self.2 {
+                    walk::walk_expression(self, it);
+                }
+            }
+        }
+        let mut finder = Finder(self, symbol, false);
+        finder.visit_expression(expression);
+        finder.2
+    }
+
+    /// A list of arguments or elements: `[a, b]`, or a `Vec` if some are spread.
+    fn list(&mut self, arguments: &[Argument<'a>]) -> String {
+        if !arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::SpreadElement(_)))
+        {
+            let values: Vec<String> = arguments
+                .iter()
+                .filter_map(Argument::as_expression)
+                .map(|argument| self.expression(argument).owned())
+                .collect();
+            return format!("[{}]", values.join(", "));
+        }
+        let list = self.temporary("list");
+        let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
+        for argument in arguments {
+            let _ = match argument {
+                Argument::SpreadElement(spread) => {
+                    let iterable = self.expression(&spread.argument).by_ref();
+                    write!(code, "{list}.extend(js::iterable_to_list({iterable})?);")
+                }
+                argument => {
+                    let value = self.expression(argument.to_expression()).owned();
+                    write!(code, "{list}.push({value});")
+                }
+            };
+        }
+        let _ = write!(code, "{list} }}");
+        code
+    }
+
+    /// The property key of a static name in the source.
+    fn static_key(&self, key: &AstPropertyKey<'a>) -> Option<String> {
+        Some(match key {
+            AstPropertyKey::StaticIdentifier(id) => format!("js::key!({})", quote(&id.name)),
+            AstPropertyKey::StaticStringLiteral(text) | AstPropertyKey::StringLiteral(text) => {
+                js_key(text.value)
+            }
+            AstPropertyKey::StaticNumericLiteral(number)
+            | AstPropertyKey::NumericLiteral(number) => {
+                format!("js::key!({})", quote(&number.value.to_js_string()))
+            }
+            AstPropertyKey::StaticBigIntLiteral(number) | AstPropertyKey::BigIntLiteral(number) => {
+                format!("js::key!({})", quote(&number.value))
+            }
+            _ => return None,
+        })
+    }
+
+    /// A property key as an owned `js::PropertyKey`.
+    fn key(&mut self, key: &AstPropertyKey<'a>) -> String {
+        if let Some(key) = self.static_key(key) {
+            return key;
+        }
+        match key.as_expression() {
+            Some(expression) => {
+                let value = self.expression(expression);
+                format!("js::to_property_key({})?", value.by_ref())
+            }
+            None => "js::key!(\"\")".to_owned(),
+        }
+    }
+
+    fn private_name(&self, node: oxc_syntax::node::NodeId) -> String {
+        match self.module.analysis.private_references.get(&node) {
+            Some(&id) => format!("{}.private_name()", self.name(Capture::Private(id))),
+            None => "unresolved".to_owned(),
+        }
+    }
+
+    /// The module's file.
+    fn module(&mut self) -> String {
+        let module = self.module;
+        let program = module.program;
+        let mut instantiate = String::new();
+        let mut evaluate = String::new();
+        self.hoist(&program.body, &mut evaluate, &mut instantiate);
+        self.scoped_statements(&program.body, &mut evaluate);
+
+        let mut bindings: Vec<&String> = module
+            .analysis
+            .statics
+            .iter()
+            .filter(|(capture, _)| match capture {
+                Capture::Symbol(symbol) => self
+                    .variable(*symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Static),
+                _ => true,
+            })
+            .map(|(_, name)| name)
+            .collect();
+        bindings.sort_unstable();
+        let has_default = module
+            .exports
+            .iter()
+            .any(|(_, entry)| *entry == ExportEntry::Default);
+        let mut out = format!(
+            "{HEADER}\nuse trioxide_ecma as js;\nuse js::ModuleBinding as _;\n\njs::module_environment! {{"
+        );
+        for binding in bindings {
+            let _ = write!(out, "{binding},");
+        }
+        if has_default {
+            out.push_str("DEFAULT,");
+        }
+        out.push_str("NAMESPACE }\n");
+        out.push_str(&self.items);
+        let _ = write!(
+            out,
+            "\n/// Creates the module's functions.\npub fn instantiate() {{ {instantiate} }}\n"
+        );
+        let _ = if module.is_async {
+            write!(
+                out,
+                "\n/// Runs the module.\npub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {{ {evaluate} Ok(()) }}\n"
+            )
+        } else {
+            write!(
+                out,
+                "\n/// Runs the module.\npub fn evaluate() -> js::Completion<()> {{ {evaluate} Ok(()) }}\n"
+            )
+        };
+        out.push_str(&self.namespace());
+        out
+    }
+
+    /// The function that makes the module's namespace object, if some module uses it.
+    fn namespace(&mut self) -> String {
+        let id = self.module.id;
+        let is_used = self.graph.0.iter().any(|module| {
+            let requests = |specifier: &String| module.requests.get(specifier) == Some(&id);
+            module
+                .imports
+                .values()
+                .any(|(specifier, name)| *name == ImportName::Namespace && requests(specifier))
+                || module.exports.iter().any(|(_, entry)| {
+                    matches!(entry, ExportEntry::Namespace(specifier) if requests(specifier))
+                })
+        });
+        if !is_used {
+            return String::new();
+        }
+        let mut entries = String::new();
+        for name in self.graph.exported_names(id) {
+            let Some(resolved) = self.graph.resolve_export(id, &name) else {
+                continue;
+            };
+            let binding = match resolved {
+                Resolved::Namespace(id) => format!(
+                    "js::Binding::new(crate::{}::namespace())",
+                    self.graph.module(id).name
+                ),
+                Resolved::Default(id) => {
+                    format!("crate::{}::DEFAULT.binding()", self.graph.module(id).name)
+                }
+                Resolved::Variable(id, symbol) => {
+                    let module = self.graph.module(id);
+                    let name = &module.analysis.statics[&Capture::Symbol(symbol)];
+                    format!("crate::{}::{name}.binding()", module.name)
+                }
+            };
+            let _ = write!(entries, "(js::key!({}), {binding}),", quote(&name));
+        }
+        format!(
+            "\n/// The module's namespace object.\npub fn namespace() -> js::Value {{\n if NAMESPACE.value().is_undefined() {{\n NAMESPACE.initialize(js::module_namespace_create([{entries}]).into());\n }}\n NAMESPACE.value()\n}}\n"
+        )
+    }
+
+    /// The source text of a node.
+    fn text(&self, span: Span) -> &'g str {
+        self.module
+            .source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default()
+    }
+
+    /// How V8 names a callee in "… is not a function".
+    fn describe(&self, expression: &Expression<'a>) -> String {
+        match expression {
+            Expression::Identifier(id) => id.name.to_string(),
+            Expression::ThisExpression(_) => "this".to_owned(),
+            Expression::Super(_) => "(intermediate value)".to_owned(),
+            Expression::StaticMemberExpression(it) => {
+                format!("{}.{}", self.describe(&it.object), it.property.name)
+            }
+            Expression::PrivateFieldExpression(it) => {
+                format!("{}.#{}", self.describe(&it.object), it.field.name)
+            }
+            Expression::ComputedMemberExpression(it) => {
+                let property = match &it.expression {
+                    Expression::StringLiteral(text) => {
+                        return format!("{}.{}", self.describe(&it.object), text.value.display());
+                    }
+                    Expression::NumericLiteral(_) => self.text(it.expression.span()).to_owned(),
+                    property => self.describe(property),
+                };
+                format!("{}[{property}]", self.describe(&it.object))
+            }
+            Expression::CallExpression(it) => format!("{}(...)", self.describe(&it.callee)),
+            _ => "(intermediate value)".to_owned(),
+        }
+    }
+
+    /// Whether a statement list declares anything with `using`.
+    fn has_using(statements: &[Statement<'a>]) -> bool {
+        statements.iter().any(|statement| {
+            matches!(statement, Statement::VariableDeclaration(it) if it.kind.is_using())
+        })
+    }
+}
+
+/// A Rust string literal.
+fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if character.is_control() || is_invisible(character) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
+            }
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Characters that would be hard to see in source, or that rustc warns about.
+fn is_invisible(character: char) -> bool {
+    matches!(character, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+fn units(text: JSStr<'_>) -> String {
+    let units: Vec<String> = text.encode_utf16().map(|unit| unit.to_string()).collect();
+    format!("js::JsString::from_utf16(&[{}])", units.join(", "))
+}
+
+/// A String value.
+fn js_string(text: JSStr<'_>) -> String {
+    match text.as_str() {
+        Some(text) => format!("js::string!({})", quote(text)),
+        None => format!("js::Value::String({})", units(text)),
+    }
+}
+
+/// A property key with this text.
+fn js_key(text: JSStr<'_>) -> String {
+    match text.as_str() {
+        Some(text) => format!("js::key!({})", quote(text)),
+        None => format!("js::PropertyKey::from(&{})", units(text)),
+    }
+}
+
+/// An `f64` literal.
+fn number_literal(value: f64) -> String {
+    if value.is_infinite() {
+        "f64::INFINITY".to_owned()
+    } else {
+        format!("{value:?}")
+    }
+}

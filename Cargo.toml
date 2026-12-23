@@ -17,6 +17,7 @@ trioxide_analysis = { path = "crates/trioxide_analysis" }
 trioxide_cli = { path = "crates/trioxide_cli", default-features = false }
 trioxide_common = { path = "crates/trioxide_common" }
 trioxide_ecma = { path = "crates/trioxide_ecma" }
+trioxide_translate = { path = "crates/trioxide_translate" }
 trioxide_js = { path = "crates/trioxide_js" }
 trioxide_native = { path = "crates/trioxide_native" }
 trioxide_partition = { path = "crates/trioxide_partition" }

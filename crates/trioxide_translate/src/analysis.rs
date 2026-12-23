@@ -1,0 +1,1428 @@
+//! What a module's functions and variables need at run time.
+//!
+//! The specification gives every scope an Environment Record of bindings that are checked for
+//! initialisation on every use. This decides, for each variable, how little of that is needed:
+//! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
+//! whether its uses need the check.
+
+use std::cell::Cell;
+
+use oxc_ast::{
+    AstKind,
+    ast::{
+        Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentPattern,
+        AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression, BinaryExpression,
+        BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Expression,
+        ForInStatement, ForOfStatement, Function, IdentifierReference, NewTarget,
+        PrivateIdentifier, Program, PropertyDefinition, SimpleAssignmentTarget, StaticBlock, Super,
+        SwitchCase, SwitchStatement, ThisExpression, UpdateExpression, VariableDeclarator,
+        YieldExpression,
+    },
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
+use oxc_syntax::{
+    node::NodeId,
+    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    scope::{ScopeFlags, ScopeId},
+    symbol::SymbolId,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::names::Names;
+
+/// A function, or something else whose code runs by itself: an index into
+/// [`Analysis::frames`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameId(pub usize);
+
+/// The module's top-level code.
+pub const PROGRAM: FrameId = FrameId(0);
+
+/// What kind of code a frame is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameKind {
+    Program,
+    Function,
+    Arrow,
+    /// A field initialiser or static block, which has its own `this`.
+    ClassElement,
+}
+
+/// Something an inner function uses of an outer one, through a shared binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Capture {
+    Symbol(SymbolId),
+    /// A private name: an index into [`Analysis::private_names`].
+    Private(usize),
+    This,
+    Arguments,
+    NewTarget,
+    HomeObject,
+    /// The constructor, for `super(…)` in an arrow function.
+    ActiveFunction,
+}
+
+/// One frame.
+#[derive(Debug)]
+pub struct Frame {
+    pub parent: Option<FrameId>,
+    pub kind: FrameKind,
+    /// The constructor of a class with `extends`.
+    pub is_derived_constructor: bool,
+    /// The function declaration's variable, if it is one.
+    hoisted: Option<SymbolId>,
+    created: u32,
+    /// What it takes from outer frames.
+    pub captures: Vec<Capture>,
+    /// Which of its own `this`, `arguments` and so on inner arrow functions use.
+    pub shared: Vec<Capture>,
+    /// Whether it uses `arguments` at all.
+    pub uses_arguments: bool,
+    /// Rust names of what it declares and captures.
+    pub names: FxHashMap<Capture, String>,
+    /// The names in use in it.
+    pub used: Names,
+}
+
+/// Where a variable lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    /// In a Rust `const`.
+    Constant,
+    /// On the stack.
+    Local,
+    /// In a counted binding closures share.
+    Shared,
+    /// In a static: a top-level variable that functions or other modules use.
+    Static,
+}
+
+/// The type of a value, as far as it matters to its representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    /// Nothing known yet, while types are inferred.
+    Unknown,
+    Number,
+    Boolean,
+    /// Any ECMAScript language value.
+    Any,
+}
+
+impl Type {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
+            (a, b) if a == b => a,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// One variable.
+#[derive(Debug, Clone, Copy)]
+pub struct Variable {
+    /// The frame that declares it.
+    pub frame: FrameId,
+    pub storage: Storage,
+    pub ty: Type,
+    /// Whether uses must check that it is initialised.
+    pub is_checked: bool,
+    /// Whether the binding must exist before its declaration runs, because a function that
+    /// uses it is made earlier.
+    pub is_early: bool,
+    declared: u32,
+}
+
+/// A `#name` of a class.
+#[derive(Debug)]
+pub struct PrivateNameInfo {
+    pub name: String,
+    pub frame: FrameId,
+    /// Whether it is in a static rather than a shared binding.
+    pub is_static: bool,
+}
+
+/// The results for one module.
+#[derive(Debug)]
+pub struct Analysis {
+    pub frames: Vec<Frame>,
+    pub frame_of: FxHashMap<NodeId, FrameId>,
+    pub variables: FxHashMap<SymbolId, Variable>,
+    pub private_names: Vec<PrivateNameInfo>,
+    /// The private names each class declares.
+    pub class_private_names: FxHashMap<NodeId, Vec<usize>>,
+    /// What each `#name` refers to.
+    pub private_references: FxHashMap<NodeId, usize>,
+    /// Names of statics and constants, and of functions' items.
+    pub statics: FxHashMap<Capture, String>,
+    pub items: Names,
+    /// Whether `Math.x` can't have been changed by the program.
+    pub math_is_intrinsic: bool,
+    /// Nodes that contain `yield` or `await` of their own frame.
+    pub suspending: FxHashSet<NodeId>,
+}
+
+struct Reference {
+    symbol: SymbolId,
+    frame: FrameId,
+    ordinal: u32,
+    /// In the same `case` as the declaration, if that is directly in a `switch`.
+    is_ordered: bool,
+}
+
+/// Assignments whose types matter, by node.
+enum Assigned {
+    Declarator(NodeId),
+    Assignment(NodeId),
+    Update,
+    Anything,
+}
+
+struct Collector<'s, 'a> {
+    scoping: &'s Scoping,
+    nodes: &'s AstNodes<'a>,
+    frames: Vec<Frame>,
+    frame_of: FxHashMap<NodeId, FrameId>,
+    current: FrameId,
+    ordinal: u32,
+    scopes: Vec<ScopeId>,
+    scope_frames: FxHashMap<ScopeId, FrameId>,
+    declared: FxHashMap<SymbolId, u32>,
+    references: Vec<Reference>,
+    assigned: FxHashMap<SymbolId, Vec<Assigned>>,
+    cases: Vec<(ScopeId, usize)>,
+    case_of: FxHashMap<SymbolId, usize>,
+    private_names: Vec<PrivateNameInfo>,
+    class_private_names: FxHashMap<NodeId, Vec<usize>>,
+    private_scopes: Vec<FxHashMap<String, usize>>,
+    private_references: FxHashMap<NodeId, usize>,
+    private_uses: Vec<(usize, FrameId)>,
+    math_is_intrinsic: bool,
+    suspending: FxHashSet<NodeId>,
+    nodes_open: Vec<(NodeId, FrameId)>,
+    hoisted_in_same_frame: Vec<SymbolId>,
+    parameters: FxHashSet<SymbolId>,
+}
+
+impl<'a> Collector<'_, 'a> {
+    fn tick(&mut self) -> u32 {
+        self.ordinal += 1;
+        self.ordinal
+    }
+
+    fn in_frame(
+        &mut self,
+        node: NodeId,
+        kind: FrameKind,
+        hoisted: Option<SymbolId>,
+        visit: impl FnOnce(&mut Self),
+    ) {
+        let created = self.tick();
+        let id = FrameId(self.frames.len());
+        self.frames.push(Frame {
+            parent: Some(self.current),
+            kind,
+            is_derived_constructor: false,
+            hoisted,
+            created,
+            captures: Vec::new(),
+            shared: Vec::new(),
+            uses_arguments: false,
+            names: FxHashMap::default(),
+            used: Names::default(),
+        });
+        self.frame_of.insert(node, id);
+        let outer = std::mem::replace(&mut self.current, id);
+        visit(self);
+        self.current = outer;
+    }
+
+    /// The frame whose `this`, `arguments` and so on code here uses. Marks `what` as shared if
+    /// that is an outer one.
+    fn use_own(&mut self, what: Capture) {
+        let mut frame = self.current;
+        let mut passed = Vec::new();
+        while self.frames[frame.0].kind == FrameKind::Arrow {
+            passed.push(frame);
+            frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
+        }
+        if self.frames[frame.0].kind == FrameKind::Program {
+            return;
+        }
+        if what == Capture::Arguments {
+            self.frames[frame.0].uses_arguments = true;
+        }
+        if passed.is_empty() {
+            return;
+        }
+        add(&mut self.frames[frame.0].shared, what);
+        for frame in passed {
+            add(&mut self.frames[frame.0].captures, what);
+        }
+    }
+
+    fn assigns(&mut self, target: &AssignmentTarget<'a>, how: Assigned) {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => self.assigns_reference(id, how),
+            AssignmentTarget::ArrayAssignmentTarget(_)
+            | AssignmentTarget::ObjectAssignmentTarget(_) => {
+                TargetNames(self).visit_assignment_target(target);
+            }
+            _ => {}
+        }
+    }
+
+    fn assigns_reference(&mut self, id: &IdentifierReference<'a>, how: Assigned) {
+        if let Some(symbol) = self.symbol(id) {
+            self.assigned.entry(symbol).or_default().push(how);
+        }
+    }
+
+    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
+        self.scoping
+            .get_reference(id.reference_id.get()?)
+            .symbol_id()
+    }
+
+    fn suspend(&mut self) {
+        for (node, frame) in self.nodes_open.iter().rev() {
+            if *frame != self.current {
+                break;
+            }
+            self.suspending.insert(*node);
+        }
+    }
+
+    fn uses_private(&mut self, id: &PrivateIdentifier<'a>) {
+        let name = self
+            .private_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&*id.name));
+        if let Some(&name) = name {
+            self.private_references.insert(id.node_id.get(), name);
+            self.private_uses.push((name, self.current));
+        }
+    }
+}
+
+/// Marks every identifier an assignment pattern assigns, without visiting expressions.
+struct TargetNames<'c, 's, 'a>(&'c mut Collector<'s, 'a>);
+
+impl<'a> Visit<'a> for TargetNames<'_, '_, 'a> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+            self.0.assigns_reference(id, Assigned::Anything);
+        }
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.0.assigns_reference(&it.binding, Assigned::Anything);
+    }
+
+    fn visit_expression(&mut self, _: &Expression<'a>) {}
+}
+
+fn add<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    if !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+impl<'a> Visit<'a> for Collector<'_, 'a> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        self.nodes_open.push((kind.node_id(), self.current));
+    }
+
+    fn leave_node(&mut self, _: AstKind<'a>) {
+        self.nodes_open.pop();
+    }
+
+    fn enter_scope(&mut self, _: ScopeFlags, scope: &Cell<Option<ScopeId>>) {
+        if let Some(scope) = scope.get() {
+            self.scopes.push(scope);
+            self.scope_frames.insert(scope, self.current);
+        }
+    }
+
+    fn leave_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        let ordinal = self.tick();
+        if let Some(symbol) = it.symbol_id.get() {
+            self.declared.entry(symbol).or_insert(ordinal);
+            let scope = self.scoping.symbol_scope_id(symbol);
+            if let Some((_, case)) = self.cases.iter().rev().find(|(switch, _)| *switch == scope) {
+                self.case_of.insert(symbol, *case);
+            }
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        let ordinal = self.tick();
+        let Some(symbol) = self.symbol(it) else {
+            match &*it.name {
+                "arguments" => self.use_own(Capture::Arguments),
+                // Reads of `Math.x` skip this, see `visit_static_member_expression`.
+                "Math" | "globalThis" | "global" => self.math_is_intrinsic = false,
+                _ => {}
+            }
+            return;
+        };
+        let scope = self.scoping.symbol_scope_id(symbol);
+        let case = self.cases.iter().rev().find(|(switch, _)| *switch == scope);
+        let is_ordered =
+            case.is_none_or(|(_, case)| self.case_of.get(&symbol).is_some_and(|of| of == case));
+        self.references.push(Reference {
+            symbol,
+            frame: self.current,
+            ordinal,
+            is_ordered,
+        });
+    }
+
+    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        if let Expression::Identifier(id) = &it.object
+            && matches!(&*id.name, "Math" | "globalThis")
+            && self.symbol(id).is_none()
+            && !(id.name == "globalThis" && it.property.name == "Math")
+        {
+            return;
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(member) = it
+            && let Expression::Identifier(id) = &member.object
+        {
+            // `Math.x = …` changes it.
+            self.visit_identifier_reference(id);
+            return;
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        // The initialiser runs before the variables are initialised.
+        self.nodes_open.push((it.node_id.get(), self.current));
+        if let Some(init) = &it.init {
+            self.visit_expression(init);
+        }
+        self.visit_binding_pattern(&it.id);
+        self.nodes_open.pop();
+        if let BindingPattern::BindingIdentifier(id) = &it.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            let how = if it.init.is_some() {
+                Assigned::Declarator(it.node_id.get())
+            } else {
+                Assigned::Anything
+            };
+            self.assigned.entry(symbol).or_default().push(how);
+        } else {
+            for id in it.id.get_binding_identifiers() {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.assigned
+                        .entry(symbol)
+                        .or_default()
+                        .push(Assigned::Anything);
+                }
+            }
+        }
+    }
+
+    fn visit_assignment_pattern(&mut self, it: &AssignmentPattern<'a>) {
+        self.visit_expression(&it.right);
+        self.visit_binding_pattern(&it.left);
+    }
+
+    fn visit_formal_parameter(&mut self, it: &oxc_ast::ast::FormalParameter<'a>) {
+        if let Some(initializer) = &it.initializer {
+            self.visit_expression(initializer);
+        }
+        self.visit_binding_pattern(&it.pattern);
+    }
+
+    fn visit_formal_parameters(&mut self, it: &oxc_ast::ast::FormalParameters<'a>) {
+        walk::walk_formal_parameters(self, it);
+        let rest = it.rest.iter().map(|rest| &rest.rest.argument);
+        for pattern in it.items.iter().map(|item| &item.pattern).chain(rest) {
+            for id in pattern.get_binding_identifiers() {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.parameters.insert(symbol);
+                    self.assigned
+                        .entry(symbol)
+                        .or_default()
+                        .push(Assigned::Anything);
+                }
+            }
+        }
+    }
+
+    fn visit_catch_parameter(&mut self, it: &oxc_ast::ast::CatchParameter<'a>) {
+        walk::walk_catch_parameter(self, it);
+        for id in it.pattern.get_binding_identifiers() {
+            if let Some(symbol) = id.symbol_id.get() {
+                self.assigned
+                    .entry(symbol)
+                    .or_default()
+                    .push(Assigned::Anything);
+            }
+        }
+    }
+
+    fn visit_assignment_target_with_default(&mut self, it: &AssignmentTargetWithDefault<'a>) {
+        self.visit_expression(&it.init);
+        self.visit_assignment_target(&it.binding);
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        let kind = AstKind::ForInStatement(self.alloc(it));
+        self.enter_node(kind);
+        self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        self.visit_expression(&it.right);
+        self.visit_for_statement_left(&it.left);
+        self.for_left(&it.left);
+        self.visit_statement(&it.body);
+        self.leave_scope();
+        self.leave_node(kind);
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        let kind = AstKind::ForOfStatement(self.alloc(it));
+        self.enter_node(kind);
+        self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        self.visit_expression(&it.right);
+        self.visit_for_statement_left(&it.left);
+        self.for_left(&it.left);
+        self.visit_statement(&it.body);
+        if it.r#await {
+            self.suspend();
+        }
+        self.leave_scope();
+        self.leave_node(kind);
+    }
+
+    fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        self.assigns(&it.left, Assigned::Assignment(it.node_id.get()));
+        walk::walk_assignment_expression(self, it);
+    }
+
+    fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &it.argument {
+            self.assigns_reference(id, Assigned::Update);
+        }
+        walk::walk_update_expression(self, it);
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        let kind = AstKind::SwitchStatement(self.alloc(it));
+        self.enter_node(kind);
+        self.visit_expression(&it.discriminant);
+        self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        let scope = it.scope_id.get();
+        for (index, case) in it.cases.iter().enumerate() {
+            self.cases.extend(scope.map(|scope| (scope, index)));
+            self.visit_switch_case(case);
+            if scope.is_some() {
+                self.cases.pop();
+            }
+        }
+        self.leave_scope();
+        self.leave_node(kind);
+    }
+
+    fn visit_switch_case(&mut self, it: &SwitchCase<'a>) {
+        walk::walk_switch_case(self, it);
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        let hoisted = it
+            .is_declaration()
+            .then(|| it.id.as_ref()?.symbol_id.get())
+            .flatten();
+        if let Some(symbol) = hoisted {
+            self.declared.insert(symbol, 0);
+            self.assigned
+                .entry(symbol)
+                .or_default()
+                .push(Assigned::Anything);
+            self.hoisted_in_same_frame.push(symbol);
+        }
+        self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
+            walk::walk_function(this, it, flags);
+        });
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        self.in_frame(it.node_id.get(), FrameKind::Arrow, None, |this| {
+            walk::walk_arrow_function_expression(this, it);
+        });
+    }
+
+    fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        self.visit_property_key(&it.key);
+        if let Some(value) = &it.value {
+            self.in_frame(it.node_id.get(), FrameKind::ClassElement, None, |this| {
+                this.visit_expression(value);
+            });
+        }
+    }
+
+    fn visit_accessor_property(&mut self, it: &oxc_ast::ast::AccessorProperty<'a>) {
+        self.visit_property_key(&it.key);
+        if let Some(value) = &it.value {
+            self.in_frame(it.node_id.get(), FrameKind::ClassElement, None, |this| {
+                this.visit_expression(value);
+            });
+        }
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.in_frame(it.node_id.get(), FrameKind::ClassElement, None, |this| {
+            walk::walk_static_block(this, it);
+        });
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        let is_top_level = self.current == PROGRAM && self.scopes.len() <= 1;
+        let mut names: FxHashMap<String, usize> = FxHashMap::default();
+        let mut declared = Vec::new();
+        let mut declare = |this: &mut Self, name: String| {
+            if !names.contains_key(&name) {
+                let id = this.private_names.len();
+                this.private_names.push(PrivateNameInfo {
+                    name: name.clone(),
+                    frame: this.current,
+                    is_static: is_top_level,
+                });
+                names.insert(name, id);
+                declared.push(id);
+            }
+        };
+        for element in &it.body.body {
+            let key = match element {
+                ClassElement::MethodDefinition(method) => &method.key,
+                ClassElement::PropertyDefinition(property) => &property.key,
+                ClassElement::AccessorProperty(property) => {
+                    // Its value is in a private field nothing else can name.
+                    declare(self, accessor_storage(property.node_id.get()));
+                    &property.key
+                }
+                _ => continue,
+            };
+            if let oxc_ast::ast::PropertyKey::PrivateIdentifier(id) = key {
+                declare(self, id.name.to_string());
+            }
+        }
+        for element in &it.body.body {
+            if let ClassElement::AccessorProperty(property) = element {
+                let id = names[&accessor_storage(property.node_id.get())];
+                self.private_references.insert(property.node_id.get(), id);
+            }
+        }
+        self.class_private_names.insert(it.node_id.get(), declared);
+        self.private_scopes.push(names);
+        let first_frame = self.frames.len();
+        walk::walk_class(self, it);
+        self.private_scopes.pop();
+        if it.heritage.is_some() {
+            for element in &it.body.body {
+                if let ClassElement::MethodDefinition(method) = element
+                    && method.kind.is_constructor()
+                {
+                    let frame = self.frame_of[&method.value.node_id.get()];
+                    self.frames[frame.0].is_derived_constructor = true;
+                }
+            }
+        }
+        if let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) {
+            // Its elements only run once it is initialised; anything else in the class (the
+            // heritage and computed keys) runs before.
+            for reference in &mut self.references {
+                if reference.symbol == symbol && reference.frame.0 >= first_frame {
+                    let mut frame = reference.frame;
+                    while let Some(parent) = self.frames[frame.0].parent
+                        && parent.0 >= first_frame
+                    {
+                        frame = parent;
+                    }
+                    let is_element = self.frames[frame.0].kind != FrameKind::Arrow;
+                    if is_element {
+                        reference.ordinal = u32::MAX;
+                    }
+                }
+            }
+            let declared = self.tick();
+            self.declared.insert(symbol, declared);
+            self.assigned
+                .entry(symbol)
+                .or_default()
+                .push(Assigned::Anything);
+        }
+    }
+
+    fn visit_private_identifier(&mut self, it: &PrivateIdentifier<'a>) {
+        self.uses_private(it);
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.use_own(Capture::This);
+    }
+
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        self.use_own(Capture::NewTarget);
+    }
+
+    fn visit_super(&mut self, _: &Super) {
+        self.use_own(Capture::HomeObject);
+        self.use_own(Capture::This);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if matches!(it.callee, Expression::Super(_)) {
+            for what in [Capture::ActiveFunction, Capture::NewTarget, Capture::This] {
+                self.use_own(what);
+            }
+            for argument in &it.arguments {
+                self.visit_argument(argument);
+            }
+            return;
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
+        self.suspend();
+        walk::walk_await_expression(self, it);
+    }
+
+    fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
+        self.suspend();
+        walk::walk_yield_expression(self, it);
+    }
+
+    fn visit_variable_declaration(&mut self, it: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if it.kind.is_await_using() {
+            self.suspend();
+        }
+        walk::walk_variable_declaration(self, it);
+    }
+}
+
+/// The key of an `accessor` property's storage among its class's private names.
+fn accessor_storage(node: NodeId) -> String {
+    format!("accessor {}", node.index())
+}
+
+impl<'a> Collector<'_, 'a> {
+    /// The variables of a loop's head get values that aren't in the source.
+    fn for_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
+        if let Some(target) = left.as_assignment_target() {
+            self.assigns(target, Assigned::Anything);
+        }
+    }
+}
+
+/// Analyses a module whose TypeScript is stripped. `exported` are the variables it exports.
+/// `is_cyclic` says whether other modules may run code of this one before it is evaluated.
+pub fn analyse<'a>(
+    program: &Program<'a>,
+    scoping: &Scoping,
+    nodes: &AstNodes<'a>,
+    exported: &FxHashSet<SymbolId>,
+    is_cyclic: bool,
+) -> Analysis {
+    let mut collector = Collector {
+        scoping,
+        nodes,
+        frames: vec![Frame {
+            parent: None,
+            kind: FrameKind::Program,
+            is_derived_constructor: false,
+            hoisted: None,
+            created: 0,
+            captures: Vec::new(),
+            shared: Vec::new(),
+            uses_arguments: false,
+            names: FxHashMap::default(),
+            used: Names::default(),
+        }],
+        frame_of: FxHashMap::default(),
+        current: PROGRAM,
+        ordinal: 0,
+        scopes: Vec::new(),
+        scope_frames: FxHashMap::default(),
+        declared: FxHashMap::default(),
+        references: Vec::new(),
+        assigned: FxHashMap::default(),
+        cases: Vec::new(),
+        case_of: FxHashMap::default(),
+        private_names: Vec::new(),
+        class_private_names: FxHashMap::default(),
+        private_scopes: Vec::new(),
+        private_references: FxHashMap::default(),
+        private_uses: Vec::new(),
+        math_is_intrinsic: true,
+        suspending: FxHashSet::default(),
+        nodes_open: Vec::new(),
+        hoisted_in_same_frame: Vec::new(),
+        parameters: FxHashSet::default(),
+    };
+    collector.visit_program(program);
+    resolve(collector, exported, is_cyclic)
+}
+
+fn resolve(
+    collector: Collector<'_, '_>,
+    exported: &FxHashSet<SymbolId>,
+    is_cyclic: bool,
+) -> Analysis {
+    let Collector {
+        scoping,
+        nodes,
+        mut frames,
+        scope_frames,
+        declared,
+        references,
+        assigned,
+        ..
+    } = collector;
+
+    let frame_of_symbol = |symbol: SymbolId| {
+        scope_frames
+            .get(&scoping.symbol_scope_id(symbol))
+            .copied()
+            .unwrap_or(PROGRAM)
+    };
+    // The function between a reference and the frame of its variable that is made last.
+    let outermost = |frames: &[Frame], from: FrameId, to: FrameId| {
+        let mut frame = from;
+        while let Some(parent) = frames[frame.0].parent
+            && parent != to
+        {
+            frame = parent;
+        }
+        frame
+    };
+
+    // When each function declaration could first run.
+    let mut first_use: FxHashMap<SymbolId, u32> = collector
+        .hoisted_in_same_frame
+        .iter()
+        .map(|symbol| {
+            let ordinal = if is_cyclic && exported.contains(symbol) {
+                0
+            } else {
+                u32::MAX
+            };
+            (*symbol, ordinal)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for reference in &references {
+            let Some(&current) = first_use.get(&reference.symbol) else {
+                continue;
+            };
+            let home = frame_of_symbol(reference.symbol);
+            let used = if reference.frame == home {
+                reference.ordinal
+            } else {
+                let function = &frames[outermost(&frames, reference.frame, home).0];
+                match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+                    Some(&first) => first,
+                    None => function.created,
+                }
+            };
+            if used < current {
+                first_use.insert(reference.symbol, used);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut variables: FxHashMap<SymbolId, Variable> = scoping
+        .symbol_ids()
+        .filter(|symbol| {
+            !scoping
+                .symbol_flags(*symbol)
+                .intersects(SymbolFlags::Import)
+        })
+        .map(|symbol| {
+            let is_exported = exported.contains(&symbol);
+            let variable = Variable {
+                frame: frame_of_symbol(symbol),
+                storage: if is_exported {
+                    Storage::Static
+                } else {
+                    Storage::Local
+                },
+                ty: Type::Any,
+                is_checked: false,
+                is_early: false,
+                declared: declared.get(&symbol).copied().unwrap_or(0),
+            };
+            (symbol, variable)
+        })
+        .collect();
+
+    for reference in &references {
+        let Some(variable) = variables.get_mut(&reference.symbol) else {
+            continue;
+        };
+        let flags = scoping.symbol_flags(reference.symbol);
+        // Everything but `var`s and functions starts uninitialised.
+        let has_dead_zone = (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+            || collector.parameters.contains(&reference.symbol))
+            && !flags.is_function()
+            && variable.declared > 0;
+        if reference.frame == variable.frame {
+            if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered) {
+                variable.is_checked = true;
+                variable.is_early = true;
+            }
+            continue;
+        }
+        let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
+        if variable.storage != Storage::Static {
+            variable.storage = if is_top_level {
+                Storage::Static
+            } else {
+                Storage::Shared
+            };
+        }
+        let function = &frames[outermost(&frames, reference.frame, variable.frame).0];
+        let runs = if reference.ordinal == u32::MAX {
+            u32::MAX
+        } else {
+            match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+                Some(&first) => {
+                    variable.is_early = true;
+                    first
+                }
+                None => {
+                    variable.is_early |= function.created < variable.declared;
+                    function.created
+                }
+            }
+        };
+        if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
+            variable.is_checked = true;
+            variable.is_early = true;
+        }
+    }
+    for variable in variables.values_mut() {
+        if variable.is_checked && variable.storage == Storage::Local {
+            variable.storage = Storage::Shared;
+        }
+    }
+
+    let mut analysis = Analysis {
+        frames: Vec::new(),
+        frame_of: collector.frame_of,
+        variables,
+        private_names: collector.private_names,
+        class_private_names: collector.class_private_names,
+        private_references: collector.private_references,
+        statics: FxHashMap::default(),
+        items: Names::default(),
+        math_is_intrinsic: collector.math_is_intrinsic,
+        suspending: collector.suspending,
+    };
+    analysis.find_constants(scoping, nodes, &assigned, exported);
+    analysis.infer_types(scoping, nodes, &assigned, &references);
+
+    // What each function captures.
+    let captured = references
+        .iter()
+        .filter(|reference| {
+            analysis
+                .variables
+                .get(&reference.symbol)
+                .is_some_and(|variable| variable.storage == Storage::Shared)
+        })
+        .map(|reference| {
+            let home = analysis.variables[&reference.symbol].frame;
+            (Capture::Symbol(reference.symbol), reference.frame, home)
+        })
+        .chain(collector.private_uses.iter().filter_map(|&(id, frame)| {
+            let name = &analysis.private_names[id];
+            (!name.is_static).then_some((Capture::Private(id), frame, name.frame))
+        }));
+    for (capture, mut frame, home) in captured {
+        while frame != home {
+            add(&mut frames[frame.0].captures, capture);
+            let Some(parent) = frames[frame.0].parent else {
+                break;
+            };
+            frame = parent;
+        }
+    }
+    analysis.frames = frames;
+    analysis.name(scoping);
+    analysis
+}
+
+impl Analysis {
+    /// Turns `const`s with numeric values into Rust constants.
+    fn find_constants(
+        &mut self,
+        scoping: &Scoping,
+        nodes: &AstNodes<'_>,
+        assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
+        exported: &FxHashSet<SymbolId>,
+    ) {
+        loop {
+            let mut found = Vec::new();
+            for (symbol, assignments) in assigned {
+                let Some(variable) = self.variables.get(symbol) else {
+                    continue;
+                };
+                let [Assigned::Declarator(node)] = &**assignments else {
+                    continue;
+                };
+                if variable.is_checked
+                    || variable.storage == Storage::Constant
+                    || exported.contains(symbol)
+                    || !scoping
+                        .symbol_flags(*symbol)
+                        .intersects(SymbolFlags::ConstVariable)
+                {
+                    continue;
+                }
+                if let AstKind::VariableDeclarator(declarator) = nodes.kind(*node)
+                    && let Some(init) = &declarator.init
+                    && let Some(ty) = self.constant_type(scoping, init)
+                {
+                    found.push((*symbol, ty));
+                }
+            }
+            if found.is_empty() {
+                return;
+            }
+            for (symbol, ty) in found {
+                if let Some(variable) = self.variables.get_mut(&symbol) {
+                    variable.storage = Storage::Constant;
+                    variable.ty = ty;
+                }
+            }
+        }
+    }
+
+    /// The type of an expression Rust can evaluate at compile time.
+    fn constant_type(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<Type> {
+        match expression {
+            Expression::NumericLiteral(_) => Some(Type::Number),
+            Expression::BooleanLiteral(_) => Some(Type::Boolean),
+            Expression::UnaryExpression(unary)
+                if unary.operator == UnaryOperator::UnaryNegation =>
+            {
+                self.constant_type(scoping, &unary.argument)
+                    .filter(|ty| *ty == Type::Number)
+            }
+            Expression::BinaryExpression(binary)
+                if matches!(
+                    binary.operator,
+                    BinaryOperator::Addition
+                        | BinaryOperator::Subtraction
+                        | BinaryOperator::Multiplication
+                        | BinaryOperator::Division
+                        | BinaryOperator::Remainder
+                ) =>
+            {
+                let left = self.constant_type(scoping, &binary.left)?;
+                let right = self.constant_type(scoping, &binary.right)?;
+                (left == Type::Number && right == Type::Number).then_some(Type::Number)
+            }
+            Expression::Identifier(id) => {
+                let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
+                let variable = self.variables.get(&symbol)?;
+                (variable.storage == Storage::Constant).then_some(variable.ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Finds the stack variables that only ever hold Numbers, or only Booleans.
+    fn infer_types(
+        &mut self,
+        scoping: &Scoping,
+        nodes: &AstNodes<'_>,
+        assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
+        references: &[Reference],
+    ) {
+        let mut candidates: Vec<SymbolId> = assigned
+            .iter()
+            .filter(|(symbol, assignments)| {
+                self.variables
+                    .get(*symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Local)
+                    && !assignments
+                        .iter()
+                        .any(|how| matches!(how, Assigned::Anything))
+                    && is_always_initialised(**symbol, scoping, nodes, assignments)
+            })
+            .map(|(symbol, _)| *symbol)
+            .collect();
+        for reference in references {
+            if self
+                .variables
+                .get(&reference.symbol)
+                .is_some_and(|variable| reference.ordinal < variable.declared)
+            {
+                candidates.retain(|symbol| *symbol != reference.symbol);
+            }
+        }
+        candidates.sort_unstable();
+        for symbol in &candidates {
+            if let Some(variable) = self.variables.get_mut(symbol) {
+                variable.ty = Type::Unknown;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for symbol in &candidates {
+                let current = self.variables[symbol].ty;
+                let ty = assigned[symbol].iter().fold(current, |ty, how| {
+                    ty.join(match how {
+                        Assigned::Declarator(node) => match nodes.kind(*node) {
+                            AstKind::VariableDeclarator(declarator) => declarator
+                                .init
+                                .as_ref()
+                                .map_or(Type::Any, |init| self.type_of(scoping, init)),
+                            _ => Type::Any,
+                        },
+                        Assigned::Assignment(node) => match nodes.kind(*node) {
+                            AstKind::AssignmentExpression(assignment) => {
+                                self.type_of_assignment(scoping, assignment)
+                            }
+                            _ => Type::Any,
+                        },
+                        Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
+                            current
+                        }
+                        Assigned::Update | Assigned::Anything => Type::Any,
+                    })
+                });
+                if ty != current {
+                    changed = true;
+                    if let Some(variable) = self.variables.get_mut(symbol) {
+                        variable.ty = ty;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for symbol in &candidates {
+            if let Some(variable) = self.variables.get_mut(symbol)
+                && variable.ty == Type::Unknown
+            {
+                variable.ty = Type::Any;
+            }
+        }
+    }
+
+    fn type_of_assignment(&self, scoping: &Scoping, it: &AssignmentExpression<'_>) -> Type {
+        let right = self.type_of(scoping, &it.right);
+        if it.operator == AssignmentOperator::Assign {
+            return right;
+        }
+        let left = match &it.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => self.type_of_reference(scoping, id),
+            _ => Type::Any,
+        };
+        match it.operator.to_binary_operator() {
+            Some(operator) => binary_type(operator, left, right),
+            None => left.join(right),
+        }
+    }
+
+    fn type_of_reference(&self, scoping: &Scoping, id: &IdentifierReference<'_>) -> Type {
+        let symbol = id
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id());
+        match symbol {
+            Some(symbol) => self
+                .variables
+                .get(&symbol)
+                .map_or(Type::Any, |variable| variable.ty),
+            None if matches!(&*id.name, "NaN" | "Infinity") => Type::Number,
+            None => Type::Any,
+        }
+    }
+
+    /// The type of an expression's value.
+    pub fn type_of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
+        let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
+        match expression {
+            Expression::NumericLiteral(_) => Type::Number,
+            Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => Type::Boolean,
+            Expression::Identifier(id) => self.type_of_reference(scoping, id),
+            Expression::ParenthesizedExpression(it) => ty(&it.expression),
+            Expression::UnaryExpression(it) => match it.operator {
+                UnaryOperator::UnaryPlus => Type::Number,
+                UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot => {
+                    numeric_type(ty(&it.argument), ty(&it.argument))
+                }
+                UnaryOperator::LogicalNot | UnaryOperator::Delete => Type::Boolean,
+                UnaryOperator::Typeof | UnaryOperator::Void => Type::Any,
+            },
+            Expression::BinaryExpression(it) => self.type_of_binary(scoping, it),
+            Expression::LogicalExpression(it) => ty(&it.left).join(ty(&it.right)),
+            Expression::ConditionalExpression(it) => ty(&it.consequent).join(ty(&it.alternate)),
+            Expression::SequenceExpression(it) => it.expressions.last().map_or(Type::Any, ty),
+            Expression::AssignmentExpression(it) => self.type_of_assignment(scoping, it),
+            Expression::UpdateExpression(it) => match &it.argument {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    match self.type_of_reference(scoping, id) {
+                        ty @ (Type::Number | Type::Unknown) => ty,
+                        _ => Type::Any,
+                    }
+                }
+                _ => Type::Any,
+            },
+            Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
+            Expression::StaticMemberExpression(it)
+                if self.is_math(scoping, &it.object)
+                    && math_constant(&it.property.name).is_some() =>
+            {
+                Type::Number
+            }
+            _ => Type::Any,
+        }
+    }
+
+    fn type_of_binary(&self, scoping: &Scoping, it: &BinaryExpression<'_>) -> Type {
+        binary_type(
+            it.operator,
+            self.type_of(scoping, &it.left),
+            self.type_of(scoping, &it.right),
+        )
+    }
+
+    /// Whether an expression is the untouched global `Math`.
+    pub fn is_math(&self, scoping: &Scoping, expression: &Expression<'_>) -> bool {
+        self.math_is_intrinsic
+            && matches!(expression, Expression::Identifier(id)
+            if id.name == "Math"
+                && id.reference_id.get().is_some_and(|reference| {
+                    scoping.get_reference(reference).symbol_id().is_none()
+                }))
+    }
+
+    /// The `Math` function a call can call directly.
+    pub fn math_call(&self, scoping: &Scoping, call: &CallExpression<'_>) -> Option<MathFunction> {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        if member.optional || call.optional || !self.is_math(scoping, &member.object) {
+            return None;
+        }
+        if call
+            .arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::SpreadElement(_)))
+        {
+            return None;
+        }
+        let function = MathFunction::named(&member.property.name)?;
+        let count = call.arguments.len();
+        match function {
+            MathFunction::Function(_) | MathFunction::Method(_) => count == 1,
+            MathFunction::Function2(_) => count == 2,
+            MathFunction::List(_) => true,
+        }
+        .then_some(function)
+    }
+
+    /// Chooses a Rust name for everything.
+    fn name(&mut self, scoping: &Scoping) {
+        let mut statics: Vec<(SymbolId, Variable)> = self
+            .variables
+            .iter()
+            .map(|(symbol, variable)| (*symbol, *variable))
+            .collect();
+        statics.sort_unstable_by_key(|(symbol, _)| *symbol);
+        for (symbol, variable) in &statics {
+            if matches!(variable.storage, Storage::Static | Storage::Constant) {
+                let name = self.items.constant(scoping.symbol_name(*symbol));
+                self.statics.insert(Capture::Symbol(*symbol), name);
+            }
+        }
+        for (id, name) in self.private_names.iter().enumerate() {
+            if name.is_static {
+                let text = private_name_text(&name.name);
+                let name = self.items.constant(text);
+                self.statics.insert(Capture::Private(id), name);
+            }
+        }
+        for index in 0..self.frames.len() {
+            let captures = self.frames[index].captures.clone();
+            let own = statics.iter().filter(|(_, variable)| {
+                variable.frame.0 == index
+                    && matches!(variable.storage, Storage::Local | Storage::Shared)
+            });
+            let private = self
+                .private_names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| !name.is_static && name.frame.0 == index)
+                .map(|(id, _)| Capture::Private(id));
+            let all: Vec<Capture> = captures
+                .into_iter()
+                .chain(own.map(|(symbol, _)| Capture::Symbol(*symbol)))
+                .chain(private)
+                .collect();
+            for capture in all {
+                let text = match capture {
+                    Capture::Symbol(symbol) => scoping.symbol_name(symbol),
+                    Capture::Private(id) => private_name_text(&self.private_names[id].name),
+                    _ => continue,
+                };
+                let frame = &mut self.frames[index];
+                let name = frame.used.variable(text);
+                frame.names.insert(capture, name);
+            }
+        }
+    }
+}
+
+fn private_name_text(name: &str) -> &str {
+    if name.starts_with("accessor ") {
+        "accessor_storage"
+    } else {
+        name
+    }
+}
+
+/// Whether a variable never holds `undefined` because its declaration hasn't run yet.
+fn is_always_initialised(
+    symbol: SymbolId,
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    assignments: &[Assigned],
+) -> bool {
+    if !scoping
+        .symbol_flags(symbol)
+        .intersects(SymbolFlags::FunctionScopedVariable)
+    {
+        return true;
+    }
+    // A `var`: its first declaration has to be something the function always runs, before
+    // any use (which the caller checks).
+    let Some(Assigned::Declarator(node)) = assignments.first() else {
+        return false;
+    };
+    let mut parents = nodes.ancestor_kinds(*node).filter(|kind| {
+        !matches!(
+            kind,
+            AstKind::VariableDeclaration(_) | AstKind::ExportDeclaration(_)
+        )
+    });
+    match parents.next() {
+        Some(AstKind::Program(_) | AstKind::FunctionBody(_)) => true,
+        Some(AstKind::ForStatement(_)) => matches!(
+            parents.next(),
+            Some(AstKind::Program(_) | AstKind::FunctionBody(_))
+        ),
+        _ => false,
+    }
+}
+
+fn numeric_type(left: Type, right: Type) -> Type {
+    match (left, right) {
+        (Type::Number, _) | (_, Type::Number) => Type::Number,
+        (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
+        _ => Type::Any,
+    }
+}
+
+/// The type of `left operator right`.
+pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
+    match operator {
+        BinaryOperator::Addition => match (left, right) {
+            (Type::Number, Type::Number) => Type::Number,
+            (Type::Unknown | Type::Number, Type::Unknown | Type::Number) => Type::Unknown,
+            _ => Type::Any,
+        },
+        BinaryOperator::ShiftRightZeroFill => Type::Number,
+        operator if operator.is_arithmetic() || operator.is_bitwise() => numeric_type(left, right),
+        _ => Type::Boolean,
+    }
+}
+
+/// How to call a function of `Math` from Rust.
+#[derive(Debug, Clone, Copy)]
+pub enum MathFunction {
+    /// A function of the runtime's `math` module.
+    Function(&'static str),
+    /// One with two parameters.
+    Function2(&'static str),
+    /// One that takes a slice.
+    List(&'static str),
+    /// A method of `f64`.
+    Method(&'static str),
+}
+
+impl MathFunction {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "abs" => Self::Function("abs"),
+            "ceil" => Self::Function("ceil"),
+            "floor" => Self::Function("floor"),
+            "trunc" => Self::Function("trunc"),
+            "round" => Self::Function("round"),
+            "sign" => Self::Function("sign"),
+            "sqrt" => Self::Function("sqrt"),
+            "cbrt" => Self::Function("cbrt"),
+            "fround" => Self::Function("fround"),
+            "clz32" => Self::Function("clz32"),
+            "tan" => Self::Function("tan"),
+            "asin" => Self::Function("asin"),
+            "acos" => Self::Function("acos"),
+            "atan" => Self::Function("atan"),
+            "log2" => Self::Function("log2"),
+            "log10" => Self::Function("log10"),
+            "atan2" => Self::Function2("atan2"),
+            "imul" => Self::Function2("imul"),
+            "pow" => Self::Function2("pow"),
+            "max" => Self::List("max_of"),
+            "min" => Self::List("min_of"),
+            "hypot" => Self::List("hypot"),
+            "sin" => Self::Method("sin"),
+            "cos" => Self::Method("cos"),
+            "exp" => Self::Method("exp"),
+            "log" => Self::Method("ln"),
+            _ => return None,
+        })
+    }
+}
+
+/// The Rust constant for a constant of `Math`.
+pub fn math_constant(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "E" => "::std::f64::consts::E",
+        "LN10" => "::std::f64::consts::LN_10",
+        "LN2" => "::std::f64::consts::LN_2",
+        "LOG10E" => "::std::f64::consts::LOG10_E",
+        "LOG2E" => "::std::f64::consts::LOG2_E",
+        "PI" => "::std::f64::consts::PI",
+        "SQRT1_2" => "::std::f64::consts::FRAC_1_SQRT_2",
+        "SQRT2" => "::std::f64::consts::SQRT_2",
+        _ => return None,
+    })
+}

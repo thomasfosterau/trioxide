@@ -1,23 +1,24 @@
 //! Building a [`NativeProgram`] with cargo.
 //!
 //! The program is staged as a cargo workspace in [`BuildOptions::staging_dir`]: the runtime
-//! (`trioxide_node`, embedded in trioxide so an installed copy needs no checkout), the numeric
-//! functions' crates, and the program itself. Its target directory is kept, so only the first
-//! build compiles Tokio.
+//! (`trioxide_node` or `trioxide_ecma`, embedded in trioxide so an installed copy needs no
+//! checkout), the numeric functions' crates, and the program itself. Its target directory is
+//! kept, so only the first build compiles the runtime.
 
 use std::path::{Path, PathBuf};
 
 use trioxide_wasm::BuildError;
 
 use crate::{
-    NativeProgram,
+    NativeProgram, Runtime,
     workspace::{self, io, package_table, runtime_manifest, write},
 };
 
-const RUNTIME_MANIFEST: &str = include_str!("../../trioxide_node/Cargo.toml");
+const NODE_MANIFEST: &str = include_str!("../../trioxide_node/Cargo.toml");
+const ECMA_MANIFEST: &str = include_str!("../../trioxide_ecma/Cargo.toml");
 
-/// The runtime's sources. A test checks the list matches `crates/trioxide_node/src`.
-const RUNTIME_SOURCES: &[(&str, &str)] = &[
+/// `trioxide_node`'s sources. A test checks the list matches `crates/trioxide_node/src`.
+const NODE_SOURCES: &[(&str, &str)] = &[
     (
         "convert.rs",
         include_str!("../../trioxide_node/src/convert.rs"),
@@ -25,6 +26,159 @@ const RUNTIME_SOURCES: &[(&str, &str)] = &[
     ("http.rs", include_str!("../../trioxide_node/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_node/src/lib.rs")),
     ("url.rs", include_str!("../../trioxide_node/src/url.rs")),
+];
+
+/// `trioxide_ecma`'s sources. A test checks the list matches `crates/trioxide_ecma/src`.
+const ECMA_SOURCES: &[(&str, &str)] = &[
+    ("array.rs", include_str!("../../trioxide_ecma/src/array.rs")),
+    (
+        "builtins/array.rs",
+        include_str!("../../trioxide_ecma/src/builtins/array.rs"),
+    ),
+    (
+        "builtins/async_iterator.rs",
+        include_str!("../../trioxide_ecma/src/builtins/async_iterator.rs"),
+    ),
+    (
+        "builtins/bigint.rs",
+        include_str!("../../trioxide_ecma/src/builtins/bigint.rs"),
+    ),
+    (
+        "builtins/boolean.rs",
+        include_str!("../../trioxide_ecma/src/builtins/boolean.rs"),
+    ),
+    (
+        "builtins/collections.rs",
+        include_str!("../../trioxide_ecma/src/builtins/collections.rs"),
+    ),
+    (
+        "builtins/disposable.rs",
+        include_str!("../../trioxide_ecma/src/builtins/disposable.rs"),
+    ),
+    (
+        "builtins/errors.rs",
+        include_str!("../../trioxide_ecma/src/builtins/errors.rs"),
+    ),
+    (
+        "builtins/function.rs",
+        include_str!("../../trioxide_ecma/src/builtins/function.rs"),
+    ),
+    (
+        "builtins/global.rs",
+        include_str!("../../trioxide_ecma/src/builtins/global.rs"),
+    ),
+    (
+        "builtins/iterator.rs",
+        include_str!("../../trioxide_ecma/src/builtins/iterator.rs"),
+    ),
+    (
+        "builtins/json.rs",
+        include_str!("../../trioxide_ecma/src/builtins/json.rs"),
+    ),
+    (
+        "builtins/math.rs",
+        include_str!("../../trioxide_ecma/src/builtins/math.rs"),
+    ),
+    (
+        "builtins/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/mod.rs"),
+    ),
+    (
+        "builtins/number.rs",
+        include_str!("../../trioxide_ecma/src/builtins/number.rs"),
+    ),
+    (
+        "builtins/object.rs",
+        include_str!("../../trioxide_ecma/src/builtins/object.rs"),
+    ),
+    (
+        "builtins/promise.rs",
+        include_str!("../../trioxide_ecma/src/builtins/promise.rs"),
+    ),
+    (
+        "builtins/reflect.rs",
+        include_str!("../../trioxide_ecma/src/builtins/reflect.rs"),
+    ),
+    (
+        "builtins/string.rs",
+        include_str!("../../trioxide_ecma/src/builtins/string.rs"),
+    ),
+    (
+        "builtins/symbol.rs",
+        include_str!("../../trioxide_ecma/src/builtins/symbol.rs"),
+    ),
+    (
+        "builtins/typed_array.rs",
+        include_str!("../../trioxide_ecma/src/builtins/typed_array.rs"),
+    ),
+    ("class.rs", include_str!("../../trioxide_ecma/src/class.rs")),
+    (
+        "completion.rs",
+        include_str!("../../trioxide_ecma/src/completion.rs"),
+    ),
+    (
+        "coroutine.rs",
+        include_str!("../../trioxide_ecma/src/coroutine.rs"),
+    ),
+    (
+        "disposable.rs",
+        include_str!("../../trioxide_ecma/src/disposable.rs"),
+    ),
+    (
+        "environment.rs",
+        include_str!("../../trioxide_ecma/src/environment.rs"),
+    ),
+    ("error.rs", include_str!("../../trioxide_ecma/src/error.rs")),
+    (
+        "function.rs",
+        include_str!("../../trioxide_ecma/src/function.rs"),
+    ),
+    ("host.rs", include_str!("../../trioxide_ecma/src/host.rs")),
+    (
+        "inspect.rs",
+        include_str!("../../trioxide_ecma/src/inspect.rs"),
+    ),
+    ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
+    ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
+    (
+        "object.rs",
+        include_str!("../../trioxide_ecma/src/object.rs"),
+    ),
+    (
+        "operations/compare.rs",
+        include_str!("../../trioxide_ecma/src/operations/compare.rs"),
+    ),
+    (
+        "operations/convert.rs",
+        include_str!("../../trioxide_ecma/src/operations/convert.rs"),
+    ),
+    (
+        "operations/iterate.rs",
+        include_str!("../../trioxide_ecma/src/operations/iterate.rs"),
+    ),
+    (
+        "operations/mod.rs",
+        include_str!("../../trioxide_ecma/src/operations/mod.rs"),
+    ),
+    (
+        "operations/object.rs",
+        include_str!("../../trioxide_ecma/src/operations/object.rs"),
+    ),
+    (
+        "operations/operators.rs",
+        include_str!("../../trioxide_ecma/src/operations/operators.rs"),
+    ),
+    (
+        "promise.rs",
+        include_str!("../../trioxide_ecma/src/promise.rs"),
+    ),
+    ("proxy.rs", include_str!("../../trioxide_ecma/src/proxy.rs")),
+    ("realm.rs", include_str!("../../trioxide_ecma/src/realm.rs")),
+    (
+        "string.rs",
+        include_str!("../../trioxide_ecma/src/string.rs"),
+    ),
+    ("value.rs", include_str!("../../trioxide_ecma/src/value.rs")),
 ];
 
 const WORKSPACE_MANIFEST: &str = r#"# Generated by trioxide. Do not edit.
@@ -76,40 +230,86 @@ pub fn build(
 fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildError> {
     let staging = &options.staging_dir;
     write(&staging.join("Cargo.toml"), WORKSPACE_MANIFEST)?;
-    let runtime = staging.join("trioxide_node");
-    write(
-        &runtime.join("Cargo.toml"),
-        &runtime_manifest("trioxide_node", RUNTIME_MANIFEST),
-    )?;
-    for (name, source) in RUNTIME_SOURCES {
-        write(&runtime.join("src").join(name), source)?;
+    let (name, manifest, sources) = match program.runtime {
+        Runtime::Node => ("trioxide_node", NODE_MANIFEST, NODE_SOURCES),
+        Runtime::Ecma => ("trioxide_ecma", ECMA_MANIFEST, ECMA_SOURCES),
+    };
+    let runtime = staging.join(name);
+    let manifest = runtime_manifest(name, manifest).replace(
+        "trioxide_rt = { workspace = true,",
+        &format!(
+            "trioxide_rt = {{ path = {:?},",
+            options.island_runtime.display().to_string()
+        ),
+    );
+    write(&runtime.join("Cargo.toml"), &manifest)?;
+    for (path, source) in sources {
+        write(&runtime.join("src").join(path), source)?;
     }
     let dependencies =
         workspace::write_islands(staging, &program.islands, &options.island_runtime)?;
     let app = staging.join("app");
+    let source_dir = app.join("src");
+    remove_stale(&source_dir, &program.modules)?;
     write(
         &app.join("Cargo.toml"),
         &format!(
-            "{}\n[dependencies]\ntrioxide_node = {{ path = \"../trioxide_node\" }}\n{dependencies}",
+            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\" }}\n{dependencies}",
             package_table("app")
         ),
     )?;
-    write(&app.join("src/main.rs"), &program.main)
+    for (path, source) in &program.modules {
+        write(&source_dir.join(path), source)?;
+    }
+    write(&source_dir.join("main.rs"), &program.main)
+}
+
+/// Removes another program's modules.
+fn remove_stale(dir: &Path, modules: &[(String, String)]) -> Result<(), BuildError> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name != "main.rs" && !modules.iter().any(|(path, _)| **path == *name) {
+            std::fs::remove_file(entry.path()).map_err(|e| io(&entry.path(), &e))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().into_string().unwrap());
+            if entry.path().is_dir() {
+                files(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+
     #[test]
     fn every_runtime_source_is_embedded() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../trioxide_node/src");
-        let mut files: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        files.sort();
-        let embedded: Vec<&str> = RUNTIME_SOURCES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(files, embedded);
+        for (name, sources) in [
+            ("trioxide_node", NODE_SOURCES),
+            ("trioxide_ecma", ECMA_SOURCES),
+        ] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(name)
+                .join("src");
+            let mut expected = Vec::new();
+            files(&dir, "", &mut expected);
+            expected.sort();
+            let mut embedded: Vec<&str> = sources.iter().map(|(name, _)| *name).collect();
+            embedded.sort_unstable();
+            assert_eq!(expected, embedded);
+        }
     }
 }

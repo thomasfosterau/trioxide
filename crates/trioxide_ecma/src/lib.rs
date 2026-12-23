@@ -32,11 +32,15 @@ mod realm;
 mod string;
 mod value;
 
+/// `Math`'s functions on `f64`s, for calls the compiler resolves.
+pub use trioxide_rt::math;
+
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     class::{
-        FieldDefinition, PrivateElement, PrivateName, class_create, define_getter, define_method,
-        define_setter, initialize_instance_elements, private_get, private_in,
+        FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
+        default_derived_constructor, define_field_accessor, define_getter, define_method,
+        define_setter, evaluate_super_call, initialize_instance_elements, private_get, private_in,
         private_method_or_accessor_add, private_set, set_class_elements, set_literal_prototype,
         super_base, super_call, template_object,
     },
@@ -46,7 +50,8 @@ pub use self::{
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
-        Call, Code, FunctionKind, derived_constructor_result, function_create, make_method,
+        Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
+        make_method,
     },
     host::run,
     inspect::inspect,
@@ -54,5 +59,5 @@ pub use self::{
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
     string::{JsString, StringBuilder},
-    value::{BigInt, Symbol, Value},
+    value::{BigInt, Symbol, Value, bigint_literal},
 };

@@ -6,7 +6,7 @@
 
 use std::{cell::RefCell, rc::Rc, thread::LocalKey};
 
-use crate::{Completion, Throw, Value, error};
+use crate::{Completion, PrivateName, Throw, Value, error};
 
 /// A binding several functions can share.
 #[derive(Debug, Clone, Default)]
@@ -50,6 +50,11 @@ impl Binding {
         }
         *slot = Some(value);
         Ok(())
+    }
+
+    /// The private name this binding holds.
+    pub fn private_name(&self) -> PrivateName {
+        PrivateName::from_value(self.value())
     }
 
     /// One iteration's part of `CreatePerIterationEnvironment`: a new binding with the same
@@ -100,6 +105,8 @@ pub trait ModuleBinding {
     fn value(&'static self) -> Value;
     /// See [`Binding::set`].
     fn set(&'static self, name: &str, value: Value) -> Completion<()>;
+    /// See [`Binding::private_name`].
+    fn private_name(&'static self) -> PrivateName;
     /// The binding itself, for module namespace objects.
     fn binding(&'static self) -> Binding;
 }
@@ -119,6 +126,10 @@ impl ModuleBinding for LocalKey<Binding> {
 
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
         self.with(|binding| binding.set(name, value))
+    }
+
+    fn private_name(&'static self) -> PrivateName {
+        self.with(Binding::private_name)
     }
 
     fn binding(&'static self) -> Binding {

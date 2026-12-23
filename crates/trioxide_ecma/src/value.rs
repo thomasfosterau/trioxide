@@ -241,3 +241,13 @@ well_known_symbols! {
     to_string_tag = "Symbol.toStringTag",
     unscopables = "Symbol.unscopables",
 }
+
+/// The value of a BigInt literal's decimal digits.
+#[doc(hidden)]
+pub fn bigint_literal(digits: &str) -> Value {
+    Value::from(
+        digits
+            .parse::<BigInt>()
+            .expect("the compiler writes decimal digits"),
+    )
+}

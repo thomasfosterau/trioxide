@@ -1,0 +1,1135 @@
+//! Expressions (ECMA-262 §13).
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
+    ChainExpression, Expression, LogicalExpression, NewExpression, ObjectExpression,
+    ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression,
+    TemplateLiteral, UnaryExpression, YieldExpression,
+};
+use oxc_span::GetSpan as _;
+use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
+
+use super::{Chain, Ex, Kind, Lowerer, js_string, number_literal, quote};
+use crate::analysis::{
+    Capture, FrameKind, MathFunction, PROGRAM, Type, binary_type, math_constant,
+};
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Lowers an expression to a Rust one.
+    pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        match expression {
+            Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
+            Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
+            Expression::NumericLiteral(it) => Ex::number(number_literal(it.value)).simple().pure(),
+            Expression::BigIntLiteral(it) => {
+                Ex::value(format!("js::bigint!({})", quote(&it.value))).pure()
+            }
+            Expression::StringLiteral(it) => Ex::value(js_string(it.value)).pure(),
+            Expression::RegExpLiteral(it) => {
+                self.unsupported(it.span, "regular expressions can't be compiled to Rust yet")
+            }
+            Expression::TemplateLiteral(it) => self.template(it),
+            Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
+            Expression::Identifier(it) => match self.symbol(it) {
+                Some(symbol) => self.read(symbol),
+                None => self.read_global(&it.name),
+            },
+            Expression::ThisExpression(_) => self.this(),
+            Expression::NewTarget(_) => {
+                if self.is_shared(Capture::NewTarget) {
+                    Ex::value("new_target.value()")
+                } else if self.module.analysis.frames[self.own_frame().0].kind
+                    == FrameKind::ClassElement
+                {
+                    Ex::undefined()
+                } else {
+                    Ex::value("call.new_target()")
+                }
+            }
+            Expression::ArrayExpression(it) => self.array(it),
+            Expression::ObjectExpression(it) => self.object(it),
+            Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::ClassExpression(_) => self.named(expression, "js::key!(\"\")"),
+            Expression::ParenthesizedExpression(it) => self.expression(&it.expression),
+            Expression::SequenceExpression(it) => {
+                let Some((last, rest)) = it.expressions.split_last() else {
+                    return Ex::undefined();
+                };
+                let mut code = "{ ".to_owned();
+                for expression in rest {
+                    self.discard(expression, &mut code);
+                }
+                self.block_value(code, last)
+            }
+            Expression::UnaryExpression(it) => self.unary(it),
+            Expression::BinaryExpression(it) => self.binary(it),
+            Expression::LogicalExpression(it) => self.logical(it),
+            Expression::ConditionalExpression(it) => {
+                let test = self.expression(&it.test).condition();
+                let ty = self.type_of(expression);
+                let consequent = self.expression(&it.consequent).represented_as(ty);
+                let alternate = self.expression(&it.alternate).represented_as(ty);
+                Ex {
+                    ty,
+                    ..Ex::value(format!(
+                        "if {test} {{ {consequent} }} else {{ {alternate} }}"
+                    ))
+                }
+            }
+            Expression::AssignmentExpression(it) => self.assignment(it),
+            Expression::UpdateExpression(it) => self.update(it, true),
+            Expression::StaticMemberExpression(it) => {
+                if self
+                    .module
+                    .analysis
+                    .is_math(&self.module.scoping, &it.object)
+                    && let Some(constant) = math_constant(&it.property.name)
+                {
+                    return Ex::number(constant).simple().pure();
+                }
+                if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
+                    return export;
+                }
+                let key = format!("js::key!({})", quote(&it.property.name));
+                if matches!(it.object, Expression::Super(_)) {
+                    return self.super_property(&key);
+                }
+                let object = self.object_of(&it.object, it.optional).by_ref();
+                Ex::value(format!("js::get_v({object}, &{key})?"))
+            }
+            Expression::ComputedMemberExpression(it) => {
+                if matches!(it.object, Expression::Super(_)) {
+                    let property = self.expression(&it.expression).by_ref();
+                    return self.super_property(&format!("js::to_property_key({property})?"));
+                }
+                let mut object = self.object_of(&it.object, it.optional);
+                self.keep(&mut object, &[&it.expression]);
+                let property = self.expression(&it.expression).by_ref();
+                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let object = self.object_of(&it.object, it.optional).by_ref();
+                let name = self.private_name(it.field.node_id.get());
+                Ex::value(format!("js::private_get({object}, &{name})?"))
+            }
+            Expression::PrivateInExpression(it) => {
+                let name = self.private_name(it.left.node_id.get());
+                let object = self.expression(&it.right).by_ref();
+                Ex::boolean(format!("js::private_in(&{name}, {object})?")).simple()
+            }
+            Expression::CallExpression(it) => self.call(it),
+            Expression::NewExpression(it) => self.new_expression(it),
+            Expression::ChainExpression(it) => self.chain(it, "js::Value::Undefined"),
+            Expression::AwaitExpression(it) => {
+                let value = self.expression(&it.argument).owned();
+                Ex::value(format!("coroutine.await_value({value}).await?"))
+            }
+            Expression::YieldExpression(it) => self.yield_expression(it),
+            Expression::ImportExpression(it) => {
+                self.unsupported(it.span, "import() can't be compiled to Rust yet")
+            }
+            Expression::ImportMeta(it) => {
+                self.unsupported(it.span, "import.meta can't be compiled to Rust yet")
+            }
+            other => self.unsupported(other.span(), "this syntax can't be compiled to Rust"),
+        }
+    }
+
+    /// Lowers an expression whose value isn't used, to a statement.
+    pub(super) fn discard(&mut self, expression: &Expression<'a>, out: &mut String) {
+        match expression {
+            Expression::AssignmentExpression(it) => {
+                self.assignment_statement(it, out);
+                return;
+            }
+            Expression::UpdateExpression(it) => {
+                let code = self.update(it, false).code;
+                let _ = writeln!(out, "{code};");
+                return;
+            }
+            Expression::SequenceExpression(it) => {
+                for expression in &it.expressions {
+                    self.discard(expression, out);
+                }
+                return;
+            }
+            Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
+                let left = self.expression(&it.left);
+                let test = match it.operator {
+                    LogicalOperator::And => left.condition(),
+                    _ => format!("!({})", left.condition()),
+                };
+                let _ = write!(out, "if {test} {{");
+                self.discard(&it.right, out);
+                out.push_str("}\n");
+                return;
+            }
+            Expression::ConditionalExpression(it) => {
+                let test = self.expression(&it.test).condition();
+                let _ = write!(out, "if {test} {{");
+                self.discard(&it.consequent, out);
+                out.push_str("} else {");
+                self.discard(&it.alternate, out);
+                out.push_str("}\n");
+                return;
+            }
+            Expression::UnaryExpression(it) if it.operator == UnaryOperator::Void => {
+                self.discard(&it.argument, out);
+                return;
+            }
+            Expression::StringLiteral(_) => return,
+            _ => {}
+        }
+        let value = self.expression(expression);
+        if value.is_pure {
+            return;
+        }
+        let _ = if value.code.ends_with('?') && !super::is_block(&value.code) {
+            writeln!(out, "{};", value.code)
+        } else {
+            writeln!(out, "let _ = {};", value.code)
+        };
+    }
+
+    /// Ends a block that evaluates to an expression. `code` starts with `{`.
+    fn block_value(&mut self, mut code: String, last: &Expression<'a>) -> Ex {
+        let value = self.expression(last);
+        let ty = value.ty;
+        code.push_str(&value.represented_as(ty));
+        code.push_str(" }");
+        Ex {
+            ty,
+            ..Ex::value(code)
+        }
+    }
+
+    fn read_global(&mut self, name: &str) -> Ex {
+        match name {
+            "undefined" => Ex::undefined(),
+            "NaN" => Ex::number("f64::NAN").simple().pure(),
+            "Infinity" => Ex::number("f64::INFINITY").simple().pure(),
+            "arguments" if self.own_frame() != PROGRAM => {
+                if self.is_shared(Capture::Arguments) {
+                    Ex::value("arguments.value()")
+                } else {
+                    Ex {
+                        kind: Kind::Variable(None),
+                        ..Ex::value("arguments").pure()
+                    }
+                }
+            }
+            name => Ex::value(format!("js::get_global(&js::key!({}))?", quote(name))),
+        }
+    }
+
+    /// `ResolveThisBinding`.
+    pub(super) fn this(&mut self) -> Ex {
+        let own = self.own_frame();
+        let frame = &self.module.analysis.frames[own.0];
+        if frame.kind == FrameKind::Program {
+            return Ex::undefined();
+        }
+        if frame.is_derived_constructor {
+            return Ex::value("this.this()?");
+        }
+        if self.is_shared(Capture::This) {
+            return Ex::value("this.value()");
+        }
+        Ex::reference("call.this")
+    }
+
+    /// `ns.name` where `ns` is an imported namespace: the export itself.
+    fn namespace_member(&mut self, object: &Expression<'a>, name: &str) -> Option<Ex> {
+        let Expression::Identifier(id) = object else {
+            return None;
+        };
+        let symbol = self.symbol(id)?;
+        let (specifier, crate::module::ImportName::Namespace) = self.module.imports.get(&symbol)?
+        else {
+            return None;
+        };
+        let target = *self.module.requests.get(specifier)?;
+        let resolved = self.graph.resolve_export(target, name)?;
+        Some(self.read_export(resolved, name))
+    }
+
+    /// The object of a member expression, which ends an optional chain if `?.` follows it and
+    /// it is nullish.
+    fn object_of(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
+        let value = self.expression(object);
+        if !optional {
+            return value;
+        }
+        let base = self.temporary("base");
+        let stop = self.stop_chain();
+        Ex::value(format!(
+            "{{ let {base} = {}; if {base}.is_nullish() {{ {stop} }} {base} }}",
+            value.owned()
+        ))
+    }
+
+    fn stop_chain(&self) -> String {
+        match self.chains.last() {
+            Some(chain) => format!("break {} {};", chain.label, chain.otherwise),
+            None => String::new(),
+        }
+    }
+
+    fn chain(&mut self, it: &ChainExpression<'a>, otherwise: &'static str) -> Ex {
+        self.in_chain(otherwise, |this| match &it.expression {
+            ChainElement::CallExpression(call) => this.call(call).owned(),
+            ChainElement::TSNonNullExpression(it) => this.expression(&it.expression).owned(),
+            element => match element.as_member_expression() {
+                Some(member) => {
+                    let member = this.member(member);
+                    member.owned()
+                }
+                None => Ex::undefined().code,
+            },
+        })
+    }
+
+    fn in_chain(&mut self, otherwise: &'static str, lower: impl FnOnce(&mut Self) -> String) -> Ex {
+        let id = self.id();
+        let label = format!("'chain{id}");
+        self.chains.push(Chain {
+            label: label.clone(),
+            otherwise,
+        });
+        let code = lower(self);
+        self.chains.pop();
+        Ex::value(format!("{label}: {{ {code} }}"))
+    }
+
+    fn member(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) -> Ex {
+        use oxc_ast::ast::MemberExpression;
+        match member {
+            MemberExpression::StaticMemberExpression(it) => {
+                let object = self.object_of(&it.object, it.optional).by_ref();
+                Ex::value(format!(
+                    "js::get_v({object}, &js::key!({}))?",
+                    quote(&it.property.name)
+                ))
+            }
+            MemberExpression::ComputedMemberExpression(it) => {
+                let mut object = self.object_of(&it.object, it.optional);
+                self.keep(&mut object, &[&it.expression]);
+                let property = self.expression(&it.expression).by_ref();
+                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+            }
+            MemberExpression::PrivateFieldExpression(it) => {
+                let object = self.object_of(&it.object, it.optional).by_ref();
+                let name = self.private_name(it.field.node_id.get());
+                Ex::value(format!("js::private_get({object}, &{name})?"))
+            }
+        }
+    }
+
+    fn super_property(&mut self, key: &str) -> Ex {
+        let base = self.super_base();
+        let this = self.this().by_ref();
+        Ex::value(format!("js::get_super(&{base}, &{key}, {this})?"))
+    }
+
+    /// `GetSuperBase`.
+    pub(super) fn super_base(&self) -> String {
+        if self.is_shared(Capture::HomeObject) {
+            "js::super_base(&home_object.value())?".to_owned()
+        } else {
+            "js::super_base(&call.home_object())?".to_owned()
+        }
+    }
+
+    /// The function and `this` value of a call, as a `js::Callee`.
+    fn callee(&mut self, callee: &Expression<'a>) -> String {
+        match callee {
+            Expression::StaticMemberExpression(it) => {
+                let key = format!("js::key!({})", quote(&it.property.name));
+                if matches!(it.object, Expression::Super(_)) {
+                    return self.super_callee(&key);
+                }
+                let object = self.object_of(&it.object, it.optional).owned();
+                format!("js::Callee::member({object}, &{key})?")
+            }
+            Expression::ComputedMemberExpression(it) => {
+                if matches!(it.object, Expression::Super(_)) {
+                    let property = self.expression(&it.expression).by_ref();
+                    return self.super_callee(&format!("js::to_property_key({property})?"));
+                }
+                let object = self.object_of(&it.object, it.optional).owned();
+                let property = self.expression(&it.expression).by_ref();
+                format!("js::Callee::element({object}, {property})?")
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let object = self.object_of(&it.object, it.optional).owned();
+                let name = self.private_name(it.field.node_id.get());
+                let base = self.temporary("object");
+                format!(
+                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, &{name})?, this: {base} }} }}"
+                )
+            }
+            // `(a?.b)()` keeps `a` as `this`.
+            Expression::ChainExpression(it) => {
+                let nothing =
+                    "js::Callee { function: js::Value::Undefined, this: js::Value::Undefined }";
+                let member = match &it.expression {
+                    ChainElement::StaticMemberExpression(member) => {
+                        let object = |this: &mut Self| {
+                            let object = this.object_of(&member.object, member.optional).owned();
+                            format!(
+                                "js::Callee::member({object}, &js::key!({}))?",
+                                quote(&member.property.name)
+                            )
+                        };
+                        Some(self.in_chain(nothing, object))
+                    }
+                    ChainElement::ComputedMemberExpression(member) => {
+                        let object = |this: &mut Self| {
+                            let object = this.object_of(&member.object, member.optional).owned();
+                            let property = this.expression(&member.expression).by_ref();
+                            format!("js::Callee::element({object}, {property})?")
+                        };
+                        Some(self.in_chain(nothing, object))
+                    }
+                    _ => None,
+                };
+                match member {
+                    Some(member) => member.code,
+                    None => {
+                        let function = self.expression(callee).owned();
+                        format!("js::Callee {{ function: {function}, this: js::Value::Undefined }}")
+                    }
+                }
+            }
+            callee => {
+                let function = self.expression(callee).owned();
+                format!("js::Callee {{ function: {function}, this: js::Value::Undefined }}")
+            }
+        }
+    }
+
+    fn super_callee(&mut self, key: &str) -> String {
+        let function = self.super_property(key).code;
+        let this = self.this().owned();
+        format!("js::Callee {{ function: {function}, this: {this} }}")
+    }
+
+    fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+        if matches!(it.callee, Expression::Super(_)) {
+            return self.super_call(it);
+        }
+        if let Some(function) = self.module.analysis.math_call(&self.module.scoping, it) {
+            return self.math_call(function, it);
+        }
+        if let Expression::Identifier(id) = &it.callee
+            && id.name == "eval"
+            && self.symbol(id).is_none()
+        {
+            return self.unsupported(it.span, "eval can't be compiled ahead of time");
+        }
+        let source = quote(&self.describe(&it.callee));
+        let has_this = matches!(
+            it.callee,
+            Expression::StaticMemberExpression(_)
+                | Expression::ComputedMemberExpression(_)
+                | Expression::PrivateFieldExpression(_)
+                | Expression::ChainExpression(_)
+        );
+        if !has_this && !it.optional {
+            let mut function = self.expression(&it.callee);
+            let expressions: Vec<&Expression<'a>> = it
+                .arguments
+                .iter()
+                .map(|argument| match argument {
+                    oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
+                    argument => argument.to_expression(),
+                })
+                .collect();
+            self.keep(&mut function, &expressions);
+            let arguments = self.list(&it.arguments);
+            return Ex::value(format!(
+                "js::call_function({}, &{arguments}, {source})?",
+                function.by_ref()
+            ));
+        }
+        let mut callee = self.callee(&it.callee);
+        if it.optional {
+            let name = self.temporary("callee");
+            let stop = self.stop_chain();
+            callee = format!(
+                "{{ let {name} = {callee}; if {name}.function.is_nullish() {{ {stop} }} {name} }}"
+            );
+        }
+        let arguments = self.list(&it.arguments);
+        Ex::value(format!(
+            "js::evaluate_call(&{callee}, &{arguments}, {source})?"
+        ))
+    }
+
+    fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {
+        let arguments = self.list(&it.arguments);
+        let function = if self.is_shared(Capture::ActiveFunction) {
+            "active_function.value()"
+        } else {
+            "call.function.into()"
+        };
+        let new_target = if self.is_shared(Capture::NewTarget) {
+            "new_target.value()"
+        } else {
+            "call.new_target()"
+        };
+        Ex::value(format!(
+            "js::evaluate_super_call(&{function}, &{arguments}, &{new_target}, &this)?"
+        ))
+    }
+
+    fn math_call(&mut self, function: MathFunction, it: &CallExpression<'a>) -> Ex {
+        let expressions: Vec<&Expression<'a>> = it
+            .arguments
+            .iter()
+            .map(|argument| argument.to_expression())
+            .collect();
+        let all_numbers = expressions
+            .iter()
+            .all(|expression| self.type_of(expression) == Type::Number);
+        let operands = self.operands(&expressions);
+        // Arguments are all evaluated before the first is converted.
+        let mut code = String::new();
+        let arguments: Vec<String> = if all_numbers || operands.len() == 1 {
+            operands.iter().map(Ex::to_number).collect()
+        } else {
+            code.push_str("{ ");
+            let names: Vec<String> = (0..operands.len())
+                .map(|index| self.temporary(&format!("argument_{index}")))
+                .collect();
+            for (name, operand) in names.iter().zip(&operands) {
+                let _ = write!(code, "let {name} = {};", operand.owned());
+            }
+            names
+                .iter()
+                .map(|name| format!("js::to_number(&{name})?"))
+                .collect()
+        };
+        let result = match function {
+            MathFunction::Function("clz32") => {
+                format!("f64::from(js::math::clz32({}))", arguments[0])
+            }
+            MathFunction::Function2("imul") => {
+                format!("f64::from(js::math::imul({}))", arguments.join(", "))
+            }
+            MathFunction::Function2("pow") => {
+                format!("js::number_exponentiate({})", arguments.join(", "))
+            }
+            MathFunction::Function(name) | MathFunction::Function2(name) => {
+                format!("js::math::{name}({})", arguments.join(", "))
+            }
+            MathFunction::List(name) => format!("js::math::{name}(&[{}])", arguments.join(", ")),
+            MathFunction::Method(name) => {
+                format!("f64::{name}({})", arguments[0])
+            }
+        };
+        if !code.is_empty() {
+            code.push_str(&result);
+            code.push_str(" }");
+            return Ex::number(code);
+        }
+        Ex::number(result).simple()
+    }
+
+    fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
+        let source = quote(&self.describe(&it.callee));
+        let constructor = self.expression(&it.callee);
+        // The value could be reassigned by an argument.
+        let constructor = if it.arguments.is_empty() {
+            constructor.by_ref()
+        } else {
+            format!("&{}", constructor.owned())
+        };
+        let arguments = self.list(&it.arguments);
+        Ex::value(format!(
+            "js::evaluate_new({constructor}, &{arguments}, {source})?"
+        ))
+    }
+
+    fn array(&mut self, it: &ArrayExpression<'a>) -> Ex {
+        let has_spread = it
+            .elements
+            .iter()
+            .any(|element| matches!(element, ArrayExpressionElement::SpreadElement(_)));
+        let has_hole = it
+            .elements
+            .iter()
+            .any(|element| matches!(element, ArrayExpressionElement::Elision(_)));
+        if !has_spread && !has_hole {
+            let elements: Vec<String> = it
+                .elements
+                .iter()
+                .filter_map(ArrayExpressionElement::as_expression)
+                .map(|element| self.expression(element).owned())
+                .collect();
+            return Ex::value(format!(
+                "js::Value::Object(js::create_array_from_list([{}]))",
+                elements.join(", ")
+            ));
+        }
+        let list = self.temporary("list");
+        let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
+        for element in &it.elements {
+            let _ = match element {
+                ArrayExpressionElement::SpreadElement(spread) => {
+                    let iterable = self.expression(&spread.argument).by_ref();
+                    let values = format!("js::iterable_to_list({iterable})?");
+                    if has_hole {
+                        write!(code, "{list}.extend({values}.into_iter().map(Some));")
+                    } else {
+                        write!(code, "{list}.extend({values});")
+                    }
+                }
+                ArrayExpressionElement::Elision(_) => write!(code, "{list}.push(None);"),
+                element => {
+                    let value = self.expression(element.to_expression()).owned();
+                    if has_hole {
+                        write!(code, "{list}.push(Some({value}));")
+                    } else {
+                        write!(code, "{list}.push({value});")
+                    }
+                }
+            };
+        }
+        let create = if has_hole {
+            "create_array_from_literal"
+        } else {
+            "create_array_from_list"
+        };
+        let _ = write!(code, "js::Value::Object(js::{create}({list})) }}");
+        Ex::value(code)
+    }
+
+    fn object(&mut self, it: &ObjectExpression<'a>) -> Ex {
+        if it.properties.is_empty() {
+            return Ex::value("js::Value::Object(js::Object::new())");
+        }
+        let is_proto = |key: &AstPropertyKey<'a>, shorthand: bool| {
+            !shorthand
+                && match key {
+                    AstPropertyKey::StaticIdentifier(id) => id.name == "__proto__",
+                    AstPropertyKey::StaticStringLiteral(text) => {
+                        text.value.as_str() == Some("__proto__")
+                    }
+                    _ => false,
+                }
+        };
+        let is_plain = it.properties.iter().all(|property| {
+            matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                if self.static_key(&property.key).is_some()
+                    && !is_proto(&property.key, property.shorthand))
+        });
+        if is_plain {
+            let mut properties = String::new();
+            for property in &it.properties {
+                if let ObjectPropertyKind::ObjectProperty(property) = property
+                    && let Some(key) = self.static_key(&property.key)
+                {
+                    let value = self.named(&property.value, &key).owned();
+                    let _ = write!(properties, "({key}, {value}),");
+                }
+            }
+            return Ex::value(format!(
+                "js::Value::Object(js::object_literal([{properties}]))"
+            ));
+        }
+        let object = self.temporary("object");
+        let key_name = self.temporary("key");
+        let mut code = format!("{{ let {object} = js::Object::new();");
+        for property in &it.properties {
+            let _ = match property {
+                ObjectPropertyKind::SpreadProperty(spread) => {
+                    let source = self.expression(&spread.argument).by_ref();
+                    write!(code, "js::copy_data_properties(&{object}, {source}, &[])?;")
+                }
+                ObjectPropertyKind::ObjectProperty(property)
+                    if is_proto(&property.key, property.shorthand) =>
+                {
+                    let value = self.expression(&property.value).by_ref();
+                    write!(code, "js::set_literal_prototype(&{object}, {value})?;")
+                }
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    if let Some(key) = self.static_key(&property.key) {
+                        let value = self.named(&property.value, &key).owned();
+                        write!(code, "{object}.literal_property({key}, {value});")
+                    } else {
+                        let key = self.key(&property.key);
+                        let value = self.named(&property.value, &key_name).owned();
+                        write!(
+                            code,
+                            "{{ let {key_name} = {key}; let value = {value}; {object}.literal_property({key_name}, value); }}"
+                        )
+                    }
+                }
+                ObjectPropertyKind::MethodProperty(method) => {
+                    let define = match method.kind {
+                        ObjectMethodKind::Method => "define_method",
+                        ObjectMethodKind::Get => "define_getter",
+                        ObjectMethodKind::Set => "define_setter",
+                    };
+                    let key = self.key(&method.key);
+                    let name = accessor_name(method.kind, &key_name);
+                    let function = self.function(&method.value, &name, true);
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; js::{define}(&{object}, &{key_name}, &{function}, true)?; }}"
+                    )
+                }
+            };
+        }
+        let _ = write!(code, "js::Value::Object({object}) }}");
+        Ex::value(code)
+    }
+
+    fn template(&mut self, it: &TemplateLiteral<'a>) -> Ex {
+        if it.expressions.is_empty() {
+            let text = it.quasis.first().and_then(|quasi| quasi.value.cooked);
+            return text.map_or_else(Ex::undefined, |text| Ex::value(js_string(text)).pure());
+        }
+        let text = self.temporary("text");
+        let mut code = format!("{{ let mut {text} = js::StringBuilder::default();");
+        for (index, quasi) in it.quasis.iter().enumerate() {
+            if let Some(cooked) = quasi.value.cooked
+                && !cooked.is_empty()
+            {
+                let _ = match cooked.as_str() {
+                    Some(part) => write!(code, "{text}.push_str({});", quote(part)),
+                    None => write!(code, "{text}.push(&{});", super::units(cooked)),
+                };
+            }
+            if let Some(expression) = it.expressions.get(index) {
+                let value = self.expression(expression);
+                let _ = match value.ty {
+                    Type::Number => {
+                        write!(code, "{text}.push(&js::number_to_string({}));", value.code)
+                    }
+                    _ => write!(code, "{text}.push(&js::to_string({})?);", value.by_ref()),
+                };
+            }
+        }
+        let _ = write!(code, "js::Value::String({text}.finish()) }}");
+        Ex::value(code)
+    }
+
+    fn tagged_template(&mut self, it: &TaggedTemplateExpression<'a>) -> Ex {
+        let source = quote(&self.describe(&it.tag));
+        let callee = self.callee(&it.tag);
+        let mut parts = String::new();
+        for quasi in &it.quasi.quasis {
+            let cooked = match quasi.value.cooked {
+                Some(text) => match text.as_str() {
+                    Some(text) => format!("Some(js::JsString::from({}))", quote(text)),
+                    None => format!("Some({})", super::units(text)),
+                },
+                None => "None".to_owned(),
+            };
+            let _ = write!(parts, "({cooked}, {}),", quote(&quasi.value.raw));
+        }
+        let mut arguments = format!("js::template_object!({parts})");
+        for expression in &it.quasi.expressions {
+            let value = self.expression(expression).owned();
+            let _ = write!(arguments, ", {value}");
+        }
+        Ex::value(format!(
+            "js::evaluate_call(&{callee}, &[{arguments}], {source})?"
+        ))
+    }
+
+    fn unary(&mut self, it: &UnaryExpression<'a>) -> Ex {
+        match it.operator {
+            UnaryOperator::LogicalNot => {
+                let value = self.expression(&it.argument);
+                let condition = value.condition();
+                // A call or a name binds tighter than `!`.
+                let is_tight = value.ty != Type::Boolean || value.is_simple;
+                if is_tight && !super::is_block(&condition) {
+                    Ex::boolean(format!("!{condition}"))
+                } else {
+                    Ex::boolean(format!("!({condition})"))
+                }
+            }
+            UnaryOperator::UnaryPlus => {
+                let value = self.expression(&it.argument);
+                Ex::number(value.to_number())
+            }
+            UnaryOperator::UnaryNegation => {
+                let value = self.expression(&it.argument);
+                match value.ty {
+                    Type::Number => {
+                        let negated = Ex::number(format!("-{}", value.operand()));
+                        if value.is_pure {
+                            negated.pure()
+                        } else {
+                            negated
+                        }
+                    }
+                    _ => Ex::value(format!("js::unary_minus({})?", value.by_ref())),
+                }
+            }
+            UnaryOperator::BitwiseNot => {
+                let value = self.expression(&it.argument);
+                match value.ty {
+                    Type::Number => {
+                        Ex::number(format!("f64::from(!js::number_to_int32({}))", value.code))
+                            .simple()
+                    }
+                    _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
+                }
+            }
+            UnaryOperator::Typeof => {
+                if let Expression::Identifier(id) = &it.argument
+                    && self.symbol(id).is_none()
+                    && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
+                {
+                    return Ex::value(format!(
+                        "js::typeof_global(&js::key!({}))?",
+                        quote(&id.name)
+                    ));
+                }
+                let value = self.expression(&it.argument);
+                Ex::value(format!("js::typeof_operator({})", value.by_ref()))
+            }
+            UnaryOperator::Void => {
+                let mut code = "{ ".to_owned();
+                self.discard(&it.argument, &mut code);
+                if code == "{ " {
+                    return Ex::undefined();
+                }
+                code.push_str("js::Value::Undefined }");
+                Ex::value(code)
+            }
+            UnaryOperator::Delete => self.delete(&it.argument),
+        }
+    }
+
+    fn delete(&mut self, argument: &Expression<'a>) -> Ex {
+        match argument {
+            Expression::StaticMemberExpression(it) => {
+                if matches!(it.object, Expression::Super(_)) {
+                    return Ex::boolean(
+                        "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())",
+                    );
+                }
+                let object = self.object_of(&it.object, it.optional).by_ref();
+                Ex::boolean(format!(
+                    "js::delete_property({object}, &js::key!({}))?",
+                    quote(&it.property.name)
+                ))
+                .simple()
+            }
+            Expression::ComputedMemberExpression(it) => {
+                let mut object = self.object_of(&it.object, it.optional);
+                self.keep(&mut object, &[&it.expression]);
+                let property = self.expression(&it.expression).by_ref();
+                Ex::boolean(format!(
+                    "js::delete_property({}, &js::to_property_key({property})?)?",
+                    object.by_ref()
+                ))
+                .simple()
+            }
+            Expression::ChainExpression(it) => {
+                let chain = self.in_chain("true", |this| match &it.expression {
+                    ChainElement::StaticMemberExpression(it) => {
+                        let object = this.object_of(&it.object, it.optional).by_ref();
+                        format!(
+                            "js::delete_property({object}, &js::key!({}))?",
+                            quote(&it.property.name)
+                        )
+                    }
+                    ChainElement::ComputedMemberExpression(it) => {
+                        let object = this.object_of(&it.object, it.optional).owned();
+                        let property = this.expression(&it.expression).by_ref();
+                        format!(
+                            "js::delete_property(&{object}, &js::to_property_key({property})?)?"
+                        )
+                    }
+                    ChainElement::CallExpression(call) => {
+                        let call = this.call(call).code;
+                        format!("{{ let _ = {call}; true }}")
+                    }
+                    _ => "true".to_owned(),
+                });
+                Ex::boolean(chain.code)
+            }
+            other => {
+                let mut code = "{ ".to_owned();
+                self.discard(other, &mut code);
+                code.push_str("true }");
+                Ex::boolean(code)
+            }
+        }
+    }
+
+    fn binary(&mut self, it: &BinaryExpression<'a>) -> Ex {
+        if let Some(result) = self.nullish_comparison(it) {
+            return result;
+        }
+        let operands = self.operands(&[&it.left, &it.right]);
+        let [left, right] = &operands[..] else {
+            return Ex::undefined();
+        };
+        self.binary_operator(it.operator, left, right)
+    }
+
+    /// `x === undefined`, `x == null` and so on.
+    fn nullish_comparison(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let is_undefined = |this: &Self, expression: &Expression<'a>| {
+            matches!(expression, Expression::Identifier(id)
+                if id.name == "undefined" && this.symbol(id).is_none())
+        };
+        let is_null =
+            |expression: &Expression<'a>| matches!(expression, Expression::NullLiteral(_));
+        let (is_strict, is_negated) = match it.operator {
+            BinaryOperator::StrictEquality => (true, false),
+            BinaryOperator::StrictInequality => (true, true),
+            BinaryOperator::Equality => (false, false),
+            BinaryOperator::Inequality => (false, true),
+            _ => return None,
+        };
+        let right_is_undefined = is_undefined(self, &it.right);
+        if !right_is_undefined && !is_null(&it.right) || self.type_of(&it.left) != Type::Any {
+            return None;
+        }
+        let left = self.expression(&it.left);
+        let not = if is_negated { "!" } else { "" };
+        Some(if !is_strict {
+            Ex::boolean(format!("{not}{}.is_nullish()", left.operand()))
+        } else if right_is_undefined {
+            Ex::boolean(format!("{not}{}.is_undefined()", left.operand()))
+        } else {
+            Ex::boolean(format!("{not}matches!({}, js::Value::Null)", left.code)).simple()
+        })
+    }
+
+    /// `ApplyStringOrNumericBinaryOperator`, and the comparison operators.
+    pub(super) fn binary_operator(
+        &mut self,
+        operator: BinaryOperator,
+        left: &Ex,
+        right: &Ex,
+    ) -> Ex {
+        use BinaryOperator as Op;
+        let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
+        let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
+        let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
+        let compare = |symbol: &str, name: &str| {
+            if both_numbers {
+                Ex::boolean(native(symbol))
+            } else {
+                Ex::boolean(runtime(name)).simple()
+            }
+        };
+        match operator {
+            Op::LessThan => return compare("<", "is_less_than"),
+            Op::GreaterThan => return compare(">", "is_greater_than"),
+            Op::LessEqualThan => return compare("<=", "is_less_than_or_equal"),
+            Op::GreaterEqualThan => return compare(">=", "is_greater_than_or_equal"),
+            Op::StrictEquality | Op::StrictInequality | Op::Equality | Op::Inequality => {
+                let is_strict = matches!(operator, Op::StrictEquality | Op::StrictInequality);
+                let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+                if left.ty == right.ty && left.ty != Type::Any {
+                    return Ex::boolean(native(if is_negated { "!=" } else { "==" }));
+                }
+                let not = if is_negated { "!" } else { "" };
+                return Ex::boolean(if is_strict {
+                    format!(
+                        "{not}js::is_strictly_equal({}, {})",
+                        left.by_ref(),
+                        right.by_ref()
+                    )
+                } else {
+                    format!("{not}{}", runtime("is_loosely_equal"))
+                });
+            }
+            Op::In => {
+                return Ex::boolean(format!(
+                    "{{ let key = {}; js::has_property({}, &key)? }}",
+                    left.owned(),
+                    right.by_ref()
+                ));
+            }
+            Op::Instanceof => return Ex::boolean(runtime("instanceof_operator")).simple(),
+            _ => {}
+        }
+        let ty = binary_type(operator, left.ty, right.ty);
+        let name = match operator {
+            Op::Addition => "add",
+            Op::Subtraction => "subtract",
+            Op::Multiplication => "multiply",
+            Op::Division => "divide",
+            Op::Remainder => "remainder",
+            Op::Exponential => "exponentiate",
+            Op::ShiftLeft => "left_shift",
+            Op::ShiftRight => "signed_right_shift",
+            Op::ShiftRightZeroFill => "unsigned_right_shift",
+            Op::BitwiseAnd => "bitwise_and",
+            Op::BitwiseOR => "bitwise_or",
+            _ => "bitwise_xor",
+        };
+        if ty != Type::Number {
+            return Ex::value(runtime(name));
+        }
+        if both_numbers {
+            return number_operator(operator, left, right);
+        }
+        if left.ty == Type::Any && right.ty == Type::Any
+            || left.ty == Type::Boolean
+            || right.ty == Type::Boolean
+        {
+            // `>>>`, whose result is a Number whatever its operands.
+            return Ex::number(format!("js::to_number(&{})?", runtime(name))).simple();
+        }
+        // The other operand can't be a BigInt either.
+        let convert = |operand: &Ex| match operand.ty {
+            Type::Number => operand.clone(),
+            _ => Ex::number(format!("js::number_operand({})?", operand.by_ref())).simple(),
+        };
+        if left.ty == Type::Number || right.is_pure || matches!(right.kind, Kind::Variable(_)) {
+            return number_operator(operator, &convert(left), &convert(right));
+        }
+        // Both are evaluated before the left one is converted.
+        let (x, y) = (self.temporary("left"), self.temporary("right"));
+        let result = number_operator(
+            operator,
+            &Ex::number(format!("js::number_operand(&{x})?")).simple(),
+            &Ex::number(y.clone()).simple(),
+        );
+        Ex::number(format!(
+            "{{ let {x} = {}; let {y} = {}; {} }}",
+            left.owned(),
+            right.code,
+            result.code
+        ))
+    }
+
+    fn logical(&mut self, it: &LogicalExpression<'a>) -> Ex {
+        let left = self.expression(&it.left);
+        let right = self.expression(&it.right);
+        if left.ty == Type::Boolean && right.ty == Type::Boolean {
+            let operator = match it.operator {
+                LogicalOperator::And => "&&",
+                LogicalOperator::Or => "||",
+                LogicalOperator::Coalesce => return left,
+            };
+            return Ex::boolean(format!("{} {operator} {}", left.operand(), right.operand()));
+        }
+        let ty = if left.ty == right.ty {
+            left.ty
+        } else {
+            Type::Any
+        };
+        let name = self.temporary("left");
+        let bound = Ex {
+            code: name.clone(),
+            ..left.clone()
+        };
+        let bound = Ex {
+            ty: left.ty,
+            kind: Kind::Owned,
+            is_simple: true,
+            is_pure: true,
+            ..bound
+        };
+        let test = match it.operator {
+            LogicalOperator::And => bound.condition(),
+            LogicalOperator::Or => format!("!{}", bound.condition()),
+            LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
+            LogicalOperator::Coalesce => return left,
+        };
+        Ex {
+            ty,
+            ..Ex::value(format!(
+                "{{ let {name} = {}; if {test} {{ {} }} else {{ {} }} }}",
+                left.represented_as(left.ty),
+                right.represented_as(ty),
+                bound.represented_as(ty)
+            ))
+        }
+    }
+
+    fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
+        let value = match &it.argument {
+            Some(argument) => self.expression(argument).owned(),
+            None => "js::Value::Undefined".to_owned(),
+        };
+        let method = match (self.body.is_async, it.delegate) {
+            (false, false) => "yield_value",
+            (false, true) => "yield_delegate",
+            (true, false) => "async_yield_value",
+            (true, true) => "async_yield_delegate",
+        };
+        Ex::value(format!("coroutine.{method}({value}).await?"))
+    }
+
+    /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
+    /// `key` is Rust code for a `js::PropertyKey`.
+    pub(super) fn named(&mut self, expression: &Expression<'a>, key: &str) -> Ex {
+        match expression {
+            Expression::FunctionExpression(function) => {
+                let code = self.function(function, key, false);
+                Ex::value(format!("js::Value::Object({code})"))
+            }
+            Expression::ArrowFunctionExpression(function) => {
+                let code = self.arrow(function, key);
+                Ex::value(format!("js::Value::Object({code})"))
+            }
+            Expression::ClassExpression(class) => self.class(class, key),
+            Expression::ParenthesizedExpression(it) => self.named(&it.expression, key),
+            expression => self.expression(expression),
+        }
+    }
+}
+
+/// The name of a method: getters and setters have a prefix.
+pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
+    match kind {
+        ObjectMethodKind::Method => key.to_owned(),
+        ObjectMethodKind::Get => format!("{key}.prefixed(\"get\")"),
+        ObjectMethodKind::Set => format!("{key}.prefixed(\"set\")"),
+    }
+}
+
+/// `Number::add` and so on, for two `f64`s.
+fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
+    use BinaryOperator as Op;
+    let is_pure = left.is_pure && right.is_pure;
+    let native =
+        |symbol: &str| Ex::number(format!("{} {symbol} {}", left.operand(), right.operand()));
+    let int32 = |operand: &Ex| format!("js::number_to_int32({})", operand.code);
+    let count = format!("(js::number_to_uint32({}) & 31)", right.code);
+    let result = match operator {
+        Op::Addition => native("+"),
+        Op::Subtraction => native("-"),
+        Op::Multiplication => native("*"),
+        Op::Division => native("/"),
+        Op::Remainder => native("%"),
+        Op::Exponential => Ex::number(format!(
+            "js::number_exponentiate({}, {})",
+            left.code, right.code
+        ))
+        .simple(),
+        Op::ShiftLeft => Ex::number(format!("f64::from({} << {count})", int32(left))).simple(),
+        Op::ShiftRight => Ex::number(format!("f64::from({} >> {count})", int32(left))).simple(),
+        Op::ShiftRightZeroFill => Ex::number(format!(
+            "f64::from(js::number_to_uint32({}) >> {count})",
+            left.code
+        ))
+        .simple(),
+        Op::BitwiseAnd => {
+            Ex::number(format!("f64::from({} & {})", int32(left), int32(right))).simple()
+        }
+        Op::BitwiseOR => {
+            Ex::number(format!("f64::from({} | {})", int32(left), int32(right))).simple()
+        }
+        _ => Ex::number(format!("f64::from({} ^ {})", int32(left), int32(right))).simple(),
+    };
+    if is_pure { result.pure() } else { result }
+}

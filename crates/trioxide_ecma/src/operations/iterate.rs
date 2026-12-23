@@ -269,6 +269,74 @@ impl Iterator {
     }
 }
 
+/// The iterator of a `for…of` loop or an array pattern. If an error leaves the loop, dropping
+/// this closes the iterator.
+#[derive(Debug)]
+pub struct Iteration(Iterator);
+
+/// `GetIterator` for a loop or pattern that closes the iterator itself.
+pub fn iterate(value: &Value) -> Completion<Iteration> {
+    get_iterator(value).map(Iteration)
+}
+
+impl Iteration {
+    /// `IteratorClose` with a normal, `break` or `return` completion; nothing once it is done.
+    pub fn close(&mut self) -> Completion<()> {
+        if std::mem::replace(&mut self.0.done, true) {
+            return Ok(());
+        }
+        self.0.close()
+    }
+}
+
+impl std::ops::Deref for Iteration {
+    type Target = Iterator;
+
+    fn deref(&self) -> &Iterator {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Iteration {
+    fn deref_mut(&mut self) -> &mut Iterator {
+        &mut self.0
+    }
+}
+
+impl Drop for Iteration {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+impl Iterator {
+    /// [`close_after`](Self::close_after) for `for await`: `AsyncIteratorClose`.
+    pub async fn close_after_async(
+        &self,
+        coroutine: &crate::Coroutine,
+        completion: StatementCompletion,
+    ) -> StatementCompletion {
+        let Err(abrupt) = completion else {
+            return Ok(());
+        };
+        let closed = async {
+            let Some(result) = self.call_return()? else {
+                return Ok(());
+            };
+            match coroutine.await_value(result).await? {
+                Value::Object(_) => Ok(()),
+                result => Err(not_an_object(&result)),
+            }
+        }
+        .await;
+        match (abrupt, closed) {
+            (Abrupt::Throw(value), _) => Err(Abrupt::Throw(value)),
+            (_, Err(throw)) => Err(throw.into()),
+            (abrupt, _) => Err(abrupt),
+        }
+    }
+}
+
 pub(crate) fn not_an_object(result: &Value) -> Throw {
     error::type_error(&format!(
         "Iterator result {} is not an object",

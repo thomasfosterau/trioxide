@@ -1,27 +1,45 @@
 //! Class definitions and private names (ECMA-262 §15.7, §7.3.27-7.3.34).
 
-use std::rc::Rc;
-
 use crate::{
-    Attributes, Binding, Code, Completion, FunctionKind, JsString, Object, Property,
-    PropertyDescriptor, PropertyKey, PropertyValue, Value, builtins::Slots, error, function_create,
-    key, make_method, realm::intrinsics,
+    Attributes, Binding, Call, Code, Completion, FunctionKind, JsString, Object, Property,
+    PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value, builtins::Slots, error,
+    function_create, key, make_method, realm::intrinsics,
 };
 
 /// A Private Name: equal only to itself.
 #[derive(Debug, Clone)]
-pub struct PrivateName(Rc<str>);
+pub struct PrivateName(Symbol);
 
 impl PrivateName {
-    /// A new private name, with its description (`#x`).
+    /// A new name, different from every other. `description` starts with `#`.
     pub fn new(description: &str) -> Self {
-        Self(description.into())
+        Self(Symbol::new(Some(description.into())))
+    }
+
+    /// As a value a [`Binding`] can hold, which programs never see.
+    pub fn to_value(&self) -> Value {
+        Value::Symbol(self.0.clone())
+    }
+
+    /// The name in a binding made with [`to_value`](Self::to_value).
+    pub(crate) fn from_value(value: Value) -> Self {
+        match value {
+            Value::Symbol(name) => Self(name),
+            _ => unreachable!("compiled code resolves private names"),
+        }
+    }
+
+    fn text(&self) -> String {
+        self.0
+            .description()
+            .map(ToString::to_string)
+            .unwrap_or_default()
     }
 }
 
 impl PartialEq for PrivateName {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.0 == other.0
     }
 }
 
@@ -298,7 +316,7 @@ fn find_private(
             let preposition = if action == "write" { "to" } else { "from" };
             error::type_error(&format!(
                 "Cannot {action} private member {} {preposition} an object whose class did not declare it",
-                name.0
+                name.text()
             ))
         })
 }
@@ -309,7 +327,7 @@ pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
         PrivateElement::Field(value) | PrivateElement::Method(value) => Ok(value),
         PrivateElement::Accessor(Value::Undefined, _) => Err(error::type_error(&format!(
             "'{}' was defined without a getter",
-            name.0
+            name.text()
         ))),
         PrivateElement::Accessor(getter, _) => crate::call(&getter, value, &[]),
     }
@@ -325,11 +343,11 @@ pub fn private_set(target: &Value, name: &PrivateName, value: Value) -> Completi
         }
         PrivateElement::Method(_) => Err(error::type_error(&format!(
             "Private method '{}' is not writable",
-            name.0
+            name.text()
         ))),
         PrivateElement::Accessor(_, Value::Undefined) => Err(error::type_error(&format!(
             "'{}' was defined without a setter",
-            name.0
+            name.text()
         ))),
         PrivateElement::Accessor(_, setter) => {
             crate::call(&setter, target, &[value])?;
@@ -344,7 +362,7 @@ pub fn private_in(name: &PrivateName, value: &Value) -> Completion<bool> {
         Value::Object(object) => Ok(object.private_element(name).is_some()),
         _ => Err(error::type_error(&format!(
             "Cannot use 'in' operator to search for '{}' in {}",
-            name.0,
+            name.text(),
             error::describe(value)
         ))),
     }
@@ -382,4 +400,53 @@ pub fn template_object(strings: &[(Option<JsString>, &str)]) -> Value {
     );
     freeze(&template);
     template.into()
+}
+
+/// `SuperCall`: constructs the superclass, binds `this` and initialises the class's fields.
+/// `constructor` is the running constructor.
+pub fn evaluate_super_call(
+    constructor: &Value,
+    arguments: &[Value],
+    new_target: &Value,
+    this: &Binding,
+) -> Completion {
+    let result = this.bind_this(super_call(constructor, arguments, new_target)?)?;
+    if let (Value::Object(object), Value::Object(constructor)) = (&result, constructor) {
+        initialize_instance_elements(object, constructor)?;
+    }
+    Ok(result)
+}
+
+/// The constructor of a class that doesn't declare one.
+pub fn default_constructor(_: &Call<'_>) -> Completion {
+    Ok(Value::Undefined)
+}
+
+/// The constructor of a derived class that doesn't declare one: passes everything on.
+pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
+    evaluate_super_call(
+        &call.function.into(),
+        call.arguments,
+        &call.new_target(),
+        &Binding::uninitialized(),
+    )
+}
+
+/// Defines the getter and setter of an `accessor` field, whose value is in a private field.
+pub fn define_field_accessor(
+    object: &Object,
+    key: &PropertyKey,
+    storage: &PrivateName,
+) -> Completion<()> {
+    let name = storage.clone();
+    let getter = crate::function::named_closure(key.prefixed("get"), 0, move |call| {
+        private_get(call.this, &name)
+    });
+    let name = storage.clone();
+    let setter = crate::function::named_closure(key.prefixed("set"), 1, move |call| {
+        private_set(call.this, &name, call.argument(0))?;
+        Ok(Value::Undefined)
+    });
+    define_getter(object, key, &getter, false)?;
+    define_setter(object, key, &setter, false)
 }

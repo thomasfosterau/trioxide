@@ -1,0 +1,399 @@
+//! Module Records: parsing modules and resolving what they import and export
+//! (ECMA-262 §16.2.1).
+
+use std::path::Path;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    Declaration, ExportDefaultDeclarationKind, ImportDeclarationSpecifier, ModuleDeclaration,
+    ModuleExportName, Program,
+};
+use oxc_parser::{ParseOptions, Parser};
+use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
+use oxc_span::GetSpan as _;
+use oxc_syntax::symbol::SymbolId;
+use oxc_transformer::{TransformOptions, Transformer};
+use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_common::{Diagnostic, ModuleId};
+
+use crate::{CODE, SourceModule, analysis::Analysis, names::Names};
+
+/// What a name of a module refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportEntry {
+    /// A variable of the module.
+    Local(SymbolId),
+    /// The value of `export default` when it has no name.
+    Default,
+    /// An export of another module, by its specifier.
+    Indirect(String, String),
+    /// Another module's namespace object.
+    Namespace(String),
+}
+
+/// What an imported name refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    Variable(ModuleId, SymbolId),
+    Default(ModuleId),
+    Namespace(ModuleId),
+}
+
+/// One module: its syntax without TypeScript, and what is known about it.
+#[derive(Debug)]
+pub struct Module<'a> {
+    pub id: ModuleId,
+    pub path: &'a Path,
+    pub source: &'a str,
+    pub program: &'a Program<'a>,
+    pub scoping: Scoping,
+    pub nodes: AstNodes<'a>,
+    pub analysis: Analysis,
+    /// Its Rust module's name.
+    pub name: String,
+    /// The module each specifier stands for.
+    pub requests: FxHashMap<String, ModuleId>,
+    /// The specifiers in the order they are evaluated.
+    pub order: Vec<ModuleId>,
+    pub imports: FxHashMap<SymbolId, (String, ImportName)>,
+    pub exports: Vec<(String, ExportEntry)>,
+    /// `export * from`.
+    pub stars: Vec<String>,
+    /// Whether it uses `await` outside functions.
+    pub is_async: bool,
+}
+
+/// What an import takes from its module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportName {
+    Named(String),
+    Namespace,
+}
+
+/// A module after parsing and stripping, before analysis.
+pub struct Parsed<'a> {
+    pub module: SourceModule<'a>,
+    pub program: &'a Program<'a>,
+    pub scoping: Scoping,
+    pub nodes: AstNodes<'a>,
+    pub imports: FxHashMap<SymbolId, (String, ImportName)>,
+    pub exports: Vec<(String, ExportEntry)>,
+    pub stars: Vec<String>,
+    /// Every specifier, in source order.
+    pub specifiers: Vec<String>,
+}
+
+/// Parses a module and removes its TypeScript.
+pub fn parse<'a>(
+    allocator: &'a Allocator,
+    module: SourceModule<'a>,
+    options: &TransformOptions,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Parsed<'a>> {
+    let parsed = Parser::new(allocator, module.source, module.source_type)
+        .with_options(ParseOptions {
+            preserve_parens: false,
+            ..ParseOptions::default()
+        })
+        .parse();
+    let mut report = |errors: &mut dyn Iterator<Item = Diagnostic>| {
+        let before = diagnostics.len();
+        diagnostics.extend(errors);
+        diagnostics[before..].iter().any(Diagnostic::is_error)
+    };
+    let path = Some(module.path.to_path_buf());
+    let program = allocator.alloc(parsed.program);
+    if report(
+        &mut parsed
+            .diagnostics
+            .iter()
+            .map(|error| Diagnostic::from_oxc(error, path.clone())),
+    ) {
+        return None;
+    }
+    let scoping = trioxide_js::rebuild_scoping(program);
+    let transformed =
+        Transformer::new(allocator, module.path, options).build_with_scoping(scoping, program);
+    if report(
+        &mut transformed
+            .diagnostics
+            .iter()
+            .map(|error| Diagnostic::from_oxc(error, path.clone())),
+    ) {
+        return None;
+    }
+    let program: &'a Program<'a> = program;
+    let built = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .with_check_syntax_error(true)
+        .build(program);
+    if report(
+        &mut built
+            .diagnostics
+            .iter()
+            .map(|error| Diagnostic::from_oxc(error, path.clone())),
+    ) {
+        return None;
+    }
+    let (scoping, nodes) = built.semantic.into_scoping_and_nodes();
+    let mut parsed = Parsed {
+        module,
+        program,
+        scoping,
+        nodes,
+        imports: FxHashMap::default(),
+        exports: Vec::new(),
+        stars: Vec::new(),
+        specifiers: Vec::new(),
+    };
+    parsed.collect(diagnostics);
+    Some(parsed)
+}
+
+fn export_name(name: &ModuleExportName<'_>) -> String {
+    match name {
+        ModuleExportName::StringLiteral(text) => text.value.display().to_string(),
+        name => name.name().to_string(),
+    }
+}
+
+impl Parsed<'_> {
+    fn collect(&mut self, diagnostics: &mut Vec<Diagnostic>) {
+        for statement in &self.program.body {
+            let Some(declaration) = statement.as_module_declaration() else {
+                continue;
+            };
+            self.collect_declaration(declaration, diagnostics);
+        }
+    }
+
+    fn request(&mut self, specifier: &str) -> String {
+        if !self.specifiers.iter().any(|known| known == specifier) {
+            self.specifiers.push(specifier.to_owned());
+        }
+        specifier.to_owned()
+    }
+
+    fn collect_declaration(
+        &mut self,
+        declaration: &ModuleDeclaration<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match declaration {
+            ModuleDeclaration::ImportDeclaration(it) => {
+                let specifier = self.request(&it.source.value.display().to_string());
+                for import in it.specifiers.iter().flatten() {
+                    let (name, local) = match import {
+                        ImportDeclarationSpecifier::ImportSpecifier(it) => {
+                            (ImportName::Named(export_name(&it.imported)), &it.local)
+                        }
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(it) => {
+                            (ImportName::Named("default".into()), &it.local)
+                        }
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(it) => {
+                            (ImportName::Namespace, &it.local)
+                        }
+                    };
+                    if let Some(symbol) = local.symbol_id.get() {
+                        self.imports.insert(symbol, (specifier.clone(), name));
+                    }
+                }
+            }
+            ModuleDeclaration::ExportAllDeclaration(it) => {
+                let specifier = self.request(&it.source.value.display().to_string());
+                match &it.exported {
+                    Some(name) => self
+                        .exports
+                        .push((export_name(name), ExportEntry::Namespace(specifier))),
+                    None => self.stars.push(specifier),
+                }
+            }
+            ModuleDeclaration::ExportFromDeclaration(it) => {
+                let specifier = self.request(&it.source.value.display().to_string());
+                for export in &it.specifiers {
+                    let entry =
+                        ExportEntry::Indirect(specifier.clone(), export_name(&export.local));
+                    self.exports.push((export_name(&export.exported), entry));
+                }
+            }
+            ModuleDeclaration::ExportNamedDeclaration(it) => {
+                for export in &it.specifiers {
+                    if let ModuleExportName::IdentifierReference(id) = &export.local
+                        && let Some(symbol) = id
+                            .reference_id
+                            .get()
+                            .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
+                    {
+                        self.export_symbol(export_name(&export.exported), symbol);
+                    }
+                }
+            }
+            ModuleDeclaration::ExportDeclaration(it) => {
+                let mut ids = Vec::new();
+                match &it.declaration {
+                    Declaration::VariableDeclaration(it) => {
+                        for declarator in &it.declarations {
+                            ids.extend(declarator.id.get_binding_identifiers());
+                        }
+                    }
+                    Declaration::FunctionDeclaration(it) => ids.extend(&it.id),
+                    Declaration::ClassDeclaration(it) => ids.extend(&it.id),
+                    _ => {}
+                }
+                for id in ids {
+                    if let Some(symbol) = id.symbol_id.get() {
+                        self.export_symbol(id.name.to_string(), symbol);
+                    }
+                }
+            }
+            ModuleDeclaration::ExportDefaultDeclaration(it) => {
+                let id = match &it.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(it) => it.id.as_ref(),
+                    ExportDefaultDeclarationKind::ClassDeclaration(it) => it.id.as_ref(),
+                    _ => None,
+                };
+                let entry = match id.and_then(|id| id.symbol_id.get()) {
+                    Some(symbol) => ExportEntry::Local(symbol),
+                    None => ExportEntry::Default,
+                };
+                self.exports.push(("default".into(), entry));
+            }
+            other => diagnostics.push(
+                Diagnostic::error("this TypeScript module syntax can't be compiled to Rust")
+                    .with_code(CODE)
+                    .with_file(self.module.path)
+                    .with_label(other.span(), None),
+            ),
+        }
+    }
+
+    /// Exports a variable; exporting an import passes it on.
+    fn export_symbol(&mut self, name: String, symbol: SymbolId) {
+        let entry = match self.imports.get(&symbol) {
+            None => ExportEntry::Local(symbol),
+            Some((specifier, ImportName::Named(import))) => {
+                ExportEntry::Indirect(specifier.clone(), import.clone())
+            }
+            Some((specifier, ImportName::Namespace)) => ExportEntry::Namespace(specifier.clone()),
+        };
+        self.exports.push((name, entry));
+    }
+
+    /// The variables other modules can see.
+    pub fn exported_symbols(&self) -> FxHashSet<SymbolId> {
+        self.exports
+            .iter()
+            .filter_map(|(_, entry)| match entry {
+                ExportEntry::Local(symbol) => Some(*symbol),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Every module of the program.
+#[derive(Debug)]
+pub struct Graph<'a>(pub Vec<Module<'a>>);
+
+impl<'a> Graph<'a> {
+    pub fn module(&self, id: ModuleId) -> &Module<'a> {
+        self.0
+            .iter()
+            .find(|module| module.id == id)
+            .expect("only linked modules are looked up")
+    }
+
+    /// `ResolveExport`: `None` if there is no such export, or it is ambiguous.
+    pub fn resolve_export(&self, module: ModuleId, name: &str) -> Option<Resolved> {
+        self.resolve(module, name, &mut Vec::new())
+    }
+
+    fn resolve(
+        &self,
+        id: ModuleId,
+        name: &str,
+        seen: &mut Vec<(ModuleId, String)>,
+    ) -> Option<Resolved> {
+        if seen.iter().any(|(seen, of)| *seen == id && of == name) {
+            return None;
+        }
+        seen.push((id, name.to_owned()));
+        let module = self.module(id);
+        let request = |specifier: &str| module.requests.get(specifier).copied();
+        if let Some((_, entry)) = module.exports.iter().find(|(export, _)| export == name) {
+            return match entry {
+                ExportEntry::Local(symbol) => Some(Resolved::Variable(id, *symbol)),
+                ExportEntry::Default => Some(Resolved::Default(id)),
+                ExportEntry::Namespace(specifier) => request(specifier).map(Resolved::Namespace),
+                ExportEntry::Indirect(specifier, name) => {
+                    self.resolve(request(specifier)?, name, seen)
+                }
+            };
+        }
+        if name == "default" {
+            return None;
+        }
+        let mut found = None;
+        for star in &module.stars {
+            if let Some(resolved) = self.resolve(request(star)?, name, seen) {
+                match found {
+                    None => found = Some(resolved),
+                    Some(other) if other == resolved => {}
+                    // Ambiguous.
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
+    }
+
+    /// `GetExportedNames`, in the order a namespace object lists them.
+    pub fn exported_names(&self, id: ModuleId) -> Vec<String> {
+        fn collect(
+            graph: &Graph<'_>,
+            id: ModuleId,
+            seen: &mut Vec<ModuleId>,
+            names: &mut Vec<String>,
+        ) {
+            if seen.contains(&id) {
+                return;
+            }
+            let is_root = seen.is_empty();
+            seen.push(id);
+            let module = graph.module(id);
+            for (name, _) in &module.exports {
+                if (is_root || name != "default") && !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            for star in &module.stars {
+                if let Some(target) = module.requests.get(star) {
+                    collect(graph, *target, seen, names);
+                }
+            }
+        }
+        let mut names = Vec::new();
+        collect(self, id, &mut Vec::new(), &mut names);
+        names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+        names
+    }
+}
+
+/// The Rust module for each file: its stem, or more of its path if several share it.
+pub fn module_names(paths: &[&Path]) -> Vec<String> {
+    let mut names = Names::default();
+    names.unique("main".into());
+    paths
+        .iter()
+        .map(|path| {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let stem = stem.strip_suffix(".d").unwrap_or(&stem);
+            if stem == "index"
+                && let Some(parent) = path.parent().and_then(Path::file_name)
+            {
+                return names.variable(&parent.to_string_lossy());
+            }
+            names.variable(stem)
+        })
+        .collect()
+}

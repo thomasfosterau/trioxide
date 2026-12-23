@@ -322,6 +322,14 @@ pub fn evaluate_call(callee: &Callee, arguments: &[Value], source: &str) -> Comp
     }
 }
 
+/// `EvaluateCall` of a function that isn't a property, so its `this` is `undefined`.
+pub fn call_function(function: &Value, arguments: &[Value], source: &str) -> Completion {
+    match function {
+        Value::Object(object) if object.is_callable() => object.call(&Value::Undefined, arguments),
+        _ => Err(error::type_error(&format!("{source} is not a function"))),
+    }
+}
+
 /// `EvaluateNew`.
 pub fn evaluate_new(constructor: &Value, arguments: &[Value], source: &str) -> Completion {
     match constructor.as_constructor() {
@@ -520,4 +528,22 @@ pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
         "{} is not defined",
         key.to_js_string()
     )))
+}
+
+/// An object literal whose properties are all plain values.
+pub fn object_literal(properties: impl IntoIterator<Item = (PropertyKey, Value)>) -> Object {
+    let object = Object::new();
+    for (key, value) in properties {
+        object.literal_property(key, value);
+    }
+    object
+}
+
+/// The property key of `value[property]` where it is both read and assigned: `ToPropertyKey`
+/// runs once.
+pub fn element_key(value: &Value, property: Value) -> Completion {
+    if matches!(property, Value::Object(_)) && !value.is_nullish() {
+        return Ok(to_property_key(&property)?.to_value());
+    }
+    Ok(property)
 }

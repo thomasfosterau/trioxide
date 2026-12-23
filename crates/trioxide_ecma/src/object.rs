@@ -328,6 +328,11 @@ impl Object {
         }
     }
 
+    /// Adds a property an object literal declares.
+    pub fn literal_property(&self, key: PropertyKey, value: Value) {
+        self.define(key, value, Attributes::ALL);
+    }
+
     pub(crate) fn define_on_map(&self, key: PropertyKey, property: Property) {
         self.0.properties.borrow_mut().insert(key, property);
     }

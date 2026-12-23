@@ -1,0 +1,207 @@
+//! Translates TypeScript and JavaScript modules into Rust, one to one.
+//!
+//! The output calls [`trioxide_ecma`](https://docs.rs/trioxide_ecma), whose functions are the
+//! abstract operations of ECMA-262: `a.b` becomes `js::get_v(&a, &js::key!("b"))?`, `f(x)`
+//! becomes `js::evaluate_call(…)?`, and `?` passes throw completions on. Each module becomes a
+//! Rust module, each function a Rust function, each statement a Rust statement.
+//!
+//! Before lowering, [`analysis`] decides which variables need the counted bindings of the
+//! naive translation and which are plain Rust variables, `f64`s and constants.
+//!
+//! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
+
+mod analysis;
+mod lower;
+mod module;
+mod names;
+
+use std::path::Path;
+
+use oxc_allocator::Allocator;
+use oxc_span::SourceType;
+use oxc_transformer::TransformOptions;
+use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_common::{Diagnostic, ModuleId};
+
+use crate::module::{Graph, Module, Parsed};
+
+pub(crate) const CODE: &str = "trioxide(native)";
+
+/// One module of the program.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceModule<'s> {
+    /// Its id in the module graph.
+    pub id: ModuleId,
+    /// Its path.
+    pub path: &'s Path,
+    /// Its source.
+    pub source: &'s str,
+    /// How to parse it.
+    pub source_type: SourceType,
+    /// Its imports: each specifier with the module it resolved to, if it is in the program.
+    pub imports: &'s [(String, Option<ModuleId>)],
+}
+
+/// The program to compile.
+#[derive(Debug, Clone, Copy)]
+pub struct Input<'s> {
+    /// Every module of the program.
+    pub modules: &'s [SourceModule<'s>],
+    /// The module to run.
+    pub entry: ModuleId,
+    /// How to strip TypeScript.
+    pub transform: &'s TransformOptions,
+}
+
+/// A generated Rust program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// `src/main.rs`.
+    pub main: String,
+    /// A file in `src` for each module: path and contents.
+    pub modules: Vec<(String, String)>,
+}
+
+/// Translates `input` to Rust, or says why it can't be.
+pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
+    let allocator = Allocator::default();
+    let mut diagnostics = Vec::new();
+    let mut parsed: FxHashMap<ModuleId, Parsed<'_>> = FxHashMap::default();
+    for module in input.modules {
+        if let Some(result) = module::parse(&allocator, *module, input.transform, &mut diagnostics)
+        {
+            parsed.insert(module.id, result);
+        }
+    }
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return Err(diagnostics);
+    }
+
+    let order = evaluation_order(input.entry, &parsed, &mut diagnostics);
+    let cyclic = cyclic_modules(&order, &parsed);
+    let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
+    let mut graph = Vec::new();
+    for (id, name) in order.iter().zip(module::module_names(&paths)) {
+        let Some(parsed) = parsed.remove(id) else {
+            continue;
+        };
+        let analysis = analysis::analyse(
+            parsed.program,
+            &parsed.scoping,
+            &parsed.nodes,
+            &parsed.exported_symbols(),
+            cyclic.contains(id),
+        );
+        let requests = requests(&parsed);
+        graph.push(Module {
+            id: *id,
+            path: parsed.module.path,
+            source: parsed.module.source,
+            program: parsed.program,
+            is_async: analysis.suspending.contains(&parsed.program.node_id.get()),
+            order: parsed
+                .specifiers
+                .iter()
+                .filter_map(|specifier| requests.get(specifier).copied())
+                .collect(),
+            requests,
+            analysis,
+            scoping: parsed.scoping,
+            nodes: parsed.nodes,
+            name,
+            imports: parsed.imports,
+            exports: parsed.exports,
+            stars: parsed.stars,
+        });
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    lower::program(&mut Graph(graph), &cyclic)
+}
+
+fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
+    parsed
+        .module
+        .imports
+        .iter()
+        .filter_map(|(specifier, id)| Some((specifier.clone(), (*id)?)))
+        .collect()
+}
+
+/// The modules the entry needs, each after those it imports.
+fn evaluation_order(
+    entry: ModuleId,
+    parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ModuleId> {
+    fn visit(
+        id: ModuleId,
+        parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+        seen: &mut FxHashSet<ModuleId>,
+        order: &mut Vec<ModuleId>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        if !seen.insert(id) {
+            return;
+        }
+        let Some(module) = parsed.get(&id) else {
+            return;
+        };
+        let requests = requests(module);
+        for specifier in &module.specifiers {
+            match requests.get(specifier) {
+                Some(target) if parsed.contains_key(target) => {
+                    visit(*target, parsed, seen, order, diagnostics);
+                }
+                _ => diagnostics.push(
+                    Diagnostic::error(format!(
+                        "\"{specifier}\" can't be compiled to Rust: only modules with source \
+                         in the program can be imported"
+                    ))
+                    .with_code(CODE)
+                    .with_file(module.module.path),
+                ),
+            }
+        }
+        order.push(id);
+    }
+    let mut order = Vec::new();
+    visit(
+        entry,
+        parsed,
+        &mut FxHashSet::default(),
+        &mut order,
+        diagnostics,
+    );
+    order
+}
+
+/// The modules that import themselves through others: some of their code may run before they
+/// are evaluated.
+fn cyclic_modules(
+    order: &[ModuleId],
+    parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+) -> FxHashSet<ModuleId> {
+    let imports: FxHashMap<ModuleId, Vec<ModuleId>> = order
+        .iter()
+        .map(|id| (*id, requests(&parsed[id]).into_values().collect()))
+        .collect();
+    order
+        .iter()
+        .copied()
+        .filter(|start| {
+            let mut stack = imports[start].clone();
+            let mut seen = FxHashSet::default();
+            while let Some(id) = stack.pop() {
+                if id == *start {
+                    return true;
+                }
+                if seen.insert(id) {
+                    stack.extend(imports.get(&id).into_iter().flatten());
+                }
+            }
+            false
+        })
+        .collect()
+}
