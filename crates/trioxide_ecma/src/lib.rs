@@ -32,6 +32,7 @@ mod heap;
 mod host;
 mod inspect;
 mod key;
+mod literal;
 mod module;
 mod object;
 mod operations;
@@ -43,6 +44,10 @@ mod site;
 mod string;
 mod trace;
 mod value;
+
+/// Programs create and free objects all the time, which this does faster than most systems.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub mod math {
@@ -83,6 +88,7 @@ pub use self::{
     host::run,
     inspect::inspect,
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    literal::{Literal, object_literal},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,
         import_meta, import_module,

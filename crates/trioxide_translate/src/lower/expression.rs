@@ -691,17 +691,18 @@ impl<'a> Lowerer<'_, 'a> {
                     && !is_proto(&property.key, property.shorthand))
         });
         if is_plain {
-            let mut properties = String::new();
+            let (mut keys, mut values) = (String::new(), String::new());
             for property in &it.properties {
                 if let ObjectPropertyKind::ObjectProperty(property) = property
                     && let Some(key) = Self::static_key(&property.key)
                 {
                     let value = self.named(&property.value, &key).owned();
-                    let _ = write!(properties, "({key}, {value}),");
+                    let _ = write!(keys, "{key},");
+                    let _ = write!(values, "{value},");
                 }
             }
             return Ex::value(format!(
-                "js::Value::Object(js::object_literal([{properties}]))"
+                "js::Value::Object(js::object_literal(js::literal![{keys}], [{values}]))"
             ));
         }
         let object = self.temporary("object");

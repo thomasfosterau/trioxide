@@ -941,6 +941,10 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
 - `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers the
   last shape it saw and where that had the property, or where its prototype's shape did, so an
   access that keeps seeing one shape looks nothing up.
+- An object literal with fixed keys remembers the shape of its objects too (`js::literal!`), so
+  each is made in one step from its values. Memory comes from mimalloc rather than the system,
+  because creating and freeing small objects is most of what many programs do. Building it takes
+  a C compiler.
 - Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
   reference from an object to a newer one, so only objects that get one after their creation are
   ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the

@@ -298,6 +298,25 @@ impl Object {
         Self::create(Some(crate::realm::intrinsics().object_prototype.clone()))
     }
 
+    /// An object literal's object with the properties of `shape`, which are plain values.
+    #[inline]
+    pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
+        Self(Rc::new(Data {
+            header: Header::new(),
+            prototype: RefCell::new(Some(crate::realm::intrinsics().object_prototype.clone())),
+            extensible: Cell::new(true),
+            properties: RefCell::new(Properties::with_shape(shape, values)),
+            rare: RefCell::new(None),
+            slots: Slots::Ordinary,
+        }))
+    }
+
+    /// The shape, if the object shares its keys and has `count`.
+    pub(crate) fn shape_with(&self, count: usize) -> Option<&'static Shape> {
+        let shape = self.0.properties.borrow().shape()?;
+        (shape.len() == count).then_some(shape)
+    }
+
     pub(crate) fn header(&self) -> &Header {
         &self.0.header
     }

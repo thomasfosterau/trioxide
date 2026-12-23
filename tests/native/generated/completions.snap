@@ -57,7 +57,10 @@ fn search_direct(rows: &js::Value, wanted: &js::Value) -> js::Completion {
                                                         js::Value::String(text.finish())
                                                     },
                                                     js::Value::Object(
-                                                        js::object_literal([(js::key!("cause"), error.clone())]),
+                                                        js::object_literal(
+                                                            js::literal![js::key!("cause"),],
+                                                            [error.clone()],
+                                                        ),
                                                     ),
                                                 ],
                                                 "Error",

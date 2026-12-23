@@ -15,6 +15,7 @@ workspace = true
 # manifest it generates (trioxide_native `runtime_manifest`).
 [dependencies]
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+mimalloc = "=3.7.3"
 num-bigint = "=0.4.8"
 num-traits = "=0.2.19"
 regress = { version = "=0.12.0", features = ["utf16"] }
