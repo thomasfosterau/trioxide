@@ -5,5 +5,8 @@
   "description": "Compiles fixtures to one native binary with trioxide native and asserts it prints what Node prints.",
   "scripts": {
     "test": "node --test \"*.test.js\""
+  },
+  "devDependencies": {
+    "@oxc-project/runtime": "0.164.0"
   }
 }
