@@ -20,6 +20,11 @@ use crate::module::constant_specifier;
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        let ty = self.type_of(expression);
+        self.evaluated(expression).known(ty)
+    }
+
+    fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         match expression {
             Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
@@ -216,7 +221,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::StringLiteral(_) => return,
             _ => {}
         }
-        let value = self.expression(expression);
+        let value = self.evaluated(expression);
         if value.is_pure {
             return;
         }
@@ -1097,6 +1102,7 @@ impl<'a> Lowerer<'_, 'a> {
             kind: Kind::Owned,
             is_simple: true,
             is_pure: true,
+            boxed: None,
             ..bound
         };
         let test = match it.operator {

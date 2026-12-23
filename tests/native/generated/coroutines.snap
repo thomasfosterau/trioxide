@@ -22,7 +22,7 @@ js::module_environment! {
     COUNT, DELAYED, NAMESPACE
 }
 fn count(call: &js::Call<'_>) -> js::Completion {
-    let limit = call.argument(0);
+    let limit = js::to_number(&call.argument(0))?;
     js::generator_start(
         call,
         {
@@ -31,7 +31,7 @@ fn count(call: &js::Call<'_>) -> js::Completion {
                 let call = call.borrow();
                 {
                     let mut index = js::Value::Number(0.0);
-                    while js::is_less_than(&index, &limit)? {
+                    while js::is_less_than(&index, &js::Value::Number(limit))? {
                         {
                             let skip = coroutine.yield_value(index.clone()).await?;
                             index = js::add(

@@ -54,20 +54,19 @@ fn counter_direct() -> js::Completion {
                 [&count],
                 |call| {
                     let [count] = call.captures();
-                    Ok({
-                        let assigned = js::add(
-                            &count.value(),
-                            &js::Value::Number(STEP),
-                        )?;
-                        count.initialize(assigned.clone());
-                        assigned
-                    })
+                    Ok(
+                        js::Value::Number({
+                            let assigned = js::known_number(&count.value()) + STEP;
+                            count.initialize(js::Value::Number(assigned));
+                            assigned
+                        }),
+                    )
                 },
             ),
         ),
     );
 }
-fn early_direct() -> js::Completion {
+fn early_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let later = js::Binding::uninitialized();
     let read = js::Value::Object(
@@ -84,7 +83,7 @@ fn early_direct() -> js::Completion {
     );
     let before = read.clone();
     later.initialize(js::Value::Number(1.0));
-    return Ok(js::call_function(&before, &[], "before")?);
+    return Ok(js::known_number(&js::call_function(&before, &[], "before")?));
 }
 /// Creates the module's functions.
 pub fn instantiate() {
@@ -116,7 +115,9 @@ pub fn instantiate() {
                     &js::key!("early"),
                     0,
                     [],
-                    |call| js::Depth::replace(|| self::early_direct()),
+                    |call| Ok(
+                        js::Value::Number(js::Depth::replace(|| self::early_direct())?),
+                    ),
                 )
                 .into(),
         );
@@ -137,7 +138,7 @@ pub fn evaluate() -> js::Completion<()> {
             )?,
             &js::call_function(&self::counter_direct()?, &[], "counter(...)")?,
         )?,
-        &self::early_direct()?,
+        &js::Value::Number(self::early_direct()?),
     )?;
     js::evaluate_call(
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,

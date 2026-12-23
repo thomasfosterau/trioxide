@@ -39,6 +39,8 @@ struct Ex {
     is_simple: bool,
     /// Whether when it is evaluated makes no difference.
     is_pure: bool,
+    /// The `js::Value` that a proven Number or Boolean is taken out of.
+    boxed: Option<Box<Ex>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,7 @@ impl Ex {
             kind: Kind::Owned,
             is_simple: true,
             is_pure: false,
+            boxed: None,
         }
     }
 
@@ -102,8 +105,33 @@ impl Ex {
         self
     }
 
+    /// The same value, which is proven to always be of type `ty`.
+    fn known(self, ty: Type) -> Self {
+        let function = match (self.ty, ty) {
+            (Type::Any, Type::Number) => "known_number",
+            (Type::Any, Type::Boolean) => "known_boolean",
+            _ => return self,
+        };
+        Self {
+            ty,
+            is_pure: self.is_pure,
+            ..Self::value(format!("js::{function}({})", self.by_ref()))
+        }
+        .boxed(self)
+    }
+
+    fn boxed(self, value: Self) -> Self {
+        Self {
+            boxed: Some(Box::new(value)),
+            ..self
+        }
+    }
+
     /// As an owned `js::Value`.
     fn owned(&self) -> String {
+        if let Some(value) = &self.boxed {
+            return value.owned();
+        }
         match (self.ty, self.kind) {
             (Type::Number, _) => format!("js::Value::Number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::Boolean({})", self.code),
@@ -114,6 +142,9 @@ impl Ex {
 
     /// As a `&js::Value`.
     fn by_ref(&self) -> String {
+        if let Some(value) = &self.boxed {
+            return value.by_ref();
+        }
         match (self.ty, self.kind) {
             (Type::Any | Type::Unknown, Kind::Reference) => self.code.clone(),
             (Type::Any | Type::Unknown, _) => format!("&{}", self.code),
@@ -462,6 +493,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 // Its value could change before it is used.
                 is_pure: variable.storage == Storage::Constant
                     || !self.module.scoping.symbol_is_mutated(symbol),
+                boxed: None,
             },
             Storage::Shared | Storage::Static if variable.is_checked => {
                 Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))

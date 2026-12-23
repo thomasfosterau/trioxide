@@ -2874,8 +2874,10 @@ dependencies = [
  "prettyplease",
  "rustc-hash",
  "syn 3.0.10",
+ "trioxide_analysis",
  "trioxide_common",
  "trioxide_js",
+ "trioxide_types",
 ]
 
 [[package]]

@@ -12,8 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+trioxide_analysis.workspace = true
 trioxide_common.workspace = true
 trioxide_js.workspace = true
+trioxide_types.workspace = true
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true

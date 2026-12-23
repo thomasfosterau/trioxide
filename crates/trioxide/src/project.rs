@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 
-use trioxide_analysis::{Analysis, AnalysisOptions};
+use trioxide_analysis::{Analysis, AnalysisOptions, Facts};
 use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog};
 use trioxide_js::{EmitOptions, PassOptions, transform_options};
 use trioxide_native::{NativeProgram, Runtime};
@@ -336,7 +336,7 @@ impl Project {
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         self.graph_errors()?;
         // Errors have to point at the program as it was written.
-        let program = self.translate(entry)?;
+        let program = self.translate(entry, None)?;
         if program.has_commonjs {
             // The passes print JS, where this syntax is CommonJS itself: calls of `require` and
             // assignments to `module.exports`.
@@ -344,7 +344,10 @@ impl Project {
         }
         let optimised = self
             .optimised_for_native(entry)
-            .and_then(|(project, entry)| project.translate(entry).ok());
+            .and_then(|(project, entry)| {
+                let facts = &project.analysis.facts;
+                project.translate(entry, Some(facts)).ok()
+            });
         debug_assert!(
             optimised.is_some(),
             "passes only write what can be compiled"
@@ -412,16 +415,20 @@ impl Project {
                 }
             }
             if !changed {
-                break;
+                return Some((project, entry));
             }
         }
+        // The translation needs facts about the last round's output.
+        project.analyse();
         Some((project, entry))
     }
 
-    /// Translates the graph's modules to Rust.
+    /// Translates the graph's modules to Rust. `facts` are what an analysis of the graph as it
+    /// is now found.
     fn translate(
         &self,
         entry: ModuleId,
+        facts: Option<&Facts>,
     ) -> std::result::Result<trioxide_translate::Program, Vec<Diagnostic>> {
         let imports = self.module_imports();
         let modules: Vec<trioxide_translate::SourceModule<'_>> = self
@@ -441,6 +448,7 @@ impl Project {
             modules: &modules,
             entry,
             transform: &self.native_transform,
+            facts,
         })
     }
 
@@ -713,7 +721,7 @@ impl Project {
     }
 
     /// The analysis facts from the last build or [`facts`](Self::facts) call.
-    pub fn analysis(&self) -> &trioxide_analysis::Facts {
+    pub fn analysis(&self) -> &Facts {
         &self.analysis.facts
     }
 
@@ -734,7 +742,7 @@ impl Project {
     /// The project keeps these facts (and the oracle the replaced text) until the next
     /// [`build`](Self::build), [`facts`](Self::facts) or [`transform`](Self::transform), which
     /// analyse the graph's own sources again. Cached outputs are dropped.
-    pub fn reanalyse(&mut self, sources: &[(PathBuf, String)]) -> &trioxide_analysis::Facts {
+    pub fn reanalyse(&mut self, sources: &[(PathBuf, String)]) -> &Facts {
         let overrides: FxHashMap<ModuleId, &str> = sources
             .iter()
             .filter_map(|(path, source)| Some((self.graph.get(path)?, source.as_str())))
@@ -999,7 +1007,7 @@ pub fn strip_types(
 ) -> Result<ModuleOutput> {
     let project = Project::new(root.to_path_buf(), options.clone())?;
     let source_type = source_type_of(path);
-    let mut facts = trioxide_analysis::Facts::new(false);
+    let mut facts = Facts::new(false);
     let mut log = ModuleLog::default();
     let keep = trioxide_js::Keep::default();
     let input = ModuleSource {

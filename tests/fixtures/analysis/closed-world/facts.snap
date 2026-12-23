@@ -24,7 +24,7 @@ nodes:
   8:16 object `{ count: 0 }`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven escape=known stable-shape
   10:10 bind `bump`: function@proven
   11:3 unary `shared.count++`: number[0, inf] int nonNaN nonNegZero@proven
-  11:3 member `shared.count`: unknown
+  11:3 member `shared.count`: number[0, inf] int nonNaN nonNegZero@proven
   11:3 ref `shared`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven
   12:10 member `shared.count`: number[0, inf] int nonNaN nonNegZero@proven
   12:10 ref `shared`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven

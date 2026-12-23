@@ -34,7 +34,7 @@ nodes:
   8:3 ref `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
   8:17 bind `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven
   9:5 assign `sums[row.key] += row.amount`: number[0, inf] nonNaN nonNegZero@proven
-  9:5 member `sums[row.key]`: unknown
+  9:5 member `sums[row.key]`: number[0, inf] nonNaN nonNegZero@proven
   9:5 ref `sums`: (number[0, inf] nonNaN nonNegZero)[]@proven
   9:10 member `row.key`: number[0, 7] int nonNaN nonNegZero@proven
   9:10 ref `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven
@@ -52,7 +52,7 @@ nodes:
   16:14 bind `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven
   16:21 ref `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
   16:27 unary `seen[row.key]++`: number[0, inf] int nonNaN nonNegZero@proven
-  16:27 member `seen[row.key]`: unknown
+  16:27 member `seen[row.key]`: number[0, inf] int nonNaN nonNegZero@proven
   16:27 ref `seen`: (number[0, inf] int nonNaN nonNegZero)[]@proven
   16:32 member `row.key`: number[0, 7] int nonNaN nonNegZero@proven
   16:32 ref `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven

@@ -91,6 +91,7 @@ fn translated_programs() {
         "coroutines",
         "decorators",
         "direct",
+        "proven-types",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));

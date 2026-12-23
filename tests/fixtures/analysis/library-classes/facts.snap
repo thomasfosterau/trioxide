@@ -22,7 +22,7 @@ nodes:
   4:14 bind `Account`: function@proven
   6:11 bind `amount`: number@declared
   7:5 assign `this.balance += amount`: number@declared
-  7:5 member `this.balance`: unknown
+  7:5 member `this.balance`: number@declared
   7:5 this `this`: Account@declared
   7:21 ref `amount`: number@declared
   8:12 member `this.balance`: number@declared

@@ -1265,7 +1265,9 @@ impl<'a> Cx<'_, '_, 'a> {
                 let node = member.node_id();
                 let value = self.read_prop_at(object, key, node, member);
                 self.require_object(object);
-                self.or_declared(value, node, member.span())
+                let value = self.or_declared(value, node, member.span());
+                self.record_node(node, &value);
+                value
             }
             _ => self.simple_target_value(simple),
         };
@@ -1311,7 +1313,11 @@ impl<'a> Cx<'_, '_, 'a> {
             SimpleAssignmentTarget::TSNonNullExpression(cast) => self.expr(&cast.expression),
             SimpleAssignmentTarget::TSTypeAssertion(cast) => self.expr(&cast.expression),
             member => match member.as_member_expression() {
-                Some(member) => self.member(member),
+                Some(member) => {
+                    let value = self.member(member);
+                    self.record_node(member.node_id(), &value);
+                    value
+                }
                 None => Val::unknown(),
             },
         }

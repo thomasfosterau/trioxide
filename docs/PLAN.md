@@ -935,6 +935,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   calls of it by name call directly. What it takes and returns are `f64`s and `bool`s where every
   call and `return` agrees, and otherwise `js::Value`s, borrowed where the function doesn't assign
   the parameter. It has a function object only if something uses it as a value.
+- The translation reads the whole-program analysis of the program the passes left
+  (`trioxide_translate::facts`). A value proven to always be a Number or a Boolean, such as a
+  field or a parameter, is used as an `f64` or `bool` (`js::known_number(…)`), so operators on it
+  are Rust's. Only `Proven` facts count: types that are just declared can be wrong at run time.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
