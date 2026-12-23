@@ -75,7 +75,7 @@ fn delayed(call: &js::Call<'_>) -> js::Completion {
                                                     js::evaluate_call(
                                                         &js::Callee::member(
                                                             js::get_global(&js::key!("Promise"))?,
-                                                            &js::key!("resolve"),
+                                                            js::site!("resolve"),
                                                         )?,
                                                         &[js::Value::Number(js::number_operand(&value)? * 2.0)],
                                                         "Promise.resolve",
@@ -169,7 +169,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                     &coroutine,
                                     async {
                                         js::evaluate_call(
-                                            &js::Callee::member(all.clone(), &js::key!("push"))?,
+                                            &js::Callee::member(all.clone(), js::site!("push"))?,
                                             &[value.clone()],
                                             "all.push",
                                         )?;
@@ -193,7 +193,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
         ),
     );
     js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[coroutine.await_value(js::call_function(&collect, &[], "collect")?).await?],
         "console.log",
     )?;

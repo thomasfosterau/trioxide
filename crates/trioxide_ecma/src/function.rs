@@ -156,16 +156,27 @@ const MAX_DEPTH: u32 = 9000;
 
 thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
 
-struct Depth;
+/// A call that is running, for `Maximum call stack size exceeded`.
+#[derive(Debug)]
+pub struct Depth(());
 
 impl Depth {
-    fn enter() -> Completion<Self> {
+    /// Starts a call, which ends when this is dropped.
+    pub fn enter() -> Completion<Self> {
         let depth = DEPTH.get();
         if depth >= MAX_DEPTH {
             return Err(error::range_error("Maximum call stack size exceeded"));
         }
         DEPTH.set(depth + 1);
-        Ok(Self)
+        Ok(Self(()))
+    }
+
+    /// Runs a call that enters by itself as the one that is running, so it isn't counted twice.
+    pub fn replace<T>(call: impl FnOnce() -> T) -> T {
+        DEPTH.set(DEPTH.get() - 1);
+        let result = call();
+        DEPTH.set(DEPTH.get() + 1);
+        result
     }
 }
 
@@ -216,7 +227,7 @@ impl Function {
             name => name.to_js_string(),
         };
         let define = |key, value, attributes| {
-            object.define_on_map(key, Property::data(value, attributes));
+            object.define_on_map(&key, Property::data(value, attributes));
         };
         define(key!("length"), length.into(), Attributes::CONFIGURABLE);
         define(key!("name"), name.into(), Attributes::CONFIGURABLE);
@@ -325,7 +336,7 @@ pub fn function_create<const N: usize>(
     };
     let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
     function.captures = captures.into_iter().cloned().collect();
-    Object::with_slots(Some(prototype.clone()), Slots::Function(function))
+    Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
 }
 
 /// `CreateBuiltinFunction`.
@@ -336,7 +347,7 @@ pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> 
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -348,7 +359,7 @@ pub(crate) fn builtin_constructor(name: &str, length: u32, code: Code) -> Object
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -366,7 +377,7 @@ pub(crate) fn named_closure(
     let behaviour = Behaviour::Closure(Box::new(code));
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -378,13 +389,14 @@ pub(crate) fn function_prototype(object_prototype: Object) -> Object {
     };
     Object::with_slots(
         Some(object_prototype),
-        Slots::Function(Function::new(behaviour, "".into(), 0)),
+        Slots::Function(Box::new(Function::new(behaviour, "".into(), 0))),
     )
 }
 
 /// `MakeMethod`: gives a function the object `super` starts from.
 pub fn make_method(function: &Object, home_object: &Object) {
     if let Slots::Function(slots) = function.slots() {
+        function.will_hold(&home_object.into());
         *slots.home_object.borrow_mut() = Some(home_object.clone());
     }
 }
@@ -445,5 +457,5 @@ pub(crate) fn throw_type_error() -> Slots {
         },
         constructor: false,
     };
-    Slots::Function(Function::new(behaviour, "".into(), 0))
+    Slots::Function(Box::new(Function::new(behaviour, "".into(), 0)))
 }

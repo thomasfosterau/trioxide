@@ -148,7 +148,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ReturnStatement(it) => {
                 let mut value = match &it.argument {
-                    Some(argument) => self.expression(argument).owned(),
+                    Some(argument) => {
+                        let value = self.expression(argument);
+                        if self.is_in_boundary() {
+                            value.owned()
+                        } else {
+                            value.represented_as(self.body.returns)
+                        }
+                    }
                     None => "js::Value::Undefined".to_owned(),
                 };
                 if self.body.is_async && self.body.is_generator && it.argument.is_some() {
@@ -883,7 +890,18 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if exits.returns || self.body.is_generator {
             out.push_str("Err(js::Abrupt::Return(result)) => { ");
-            self.leave(Leave::Return("result"), out);
+            let result = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value("result")
+            };
+            // A boundary keeps a `js::Value`.
+            let result = match self.body.returns {
+                Type::Number | Type::Boolean if !self.is_in_boundary() => {
+                    result.represented_as(self.body.returns)
+                }
+                _ => result.code,
+            };
+            self.leave(Leave::Return(&result), out);
             out.push('}');
         }
         for &id in &exits.breaks {
@@ -897,6 +915,12 @@ impl<'a> Lowerer<'_, 'a> {
             out.push('}');
         }
         out.push_str("Err(_) => unreachable!(), }\n");
+    }
+
+    fn is_in_boundary(&self) -> bool {
+        self.jumps
+            .iter()
+            .any(|jump| matches!(jump, Jump::Boundary { .. }))
     }
 
     /// The statement a `break` or `continue` is for.

@@ -25,10 +25,10 @@ pub(crate) struct Buffer {
 
 impl Buffer {
     fn slots(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
-        Slots::ArrayBuffer(Self {
+        Slots::ArrayBuffer(Box::new(Self {
             bytes: RefCell::new(Some(bytes)),
             max_length,
-        })
+        }))
     }
 
     pub(crate) fn len(&self) -> Option<usize> {

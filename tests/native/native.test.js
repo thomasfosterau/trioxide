@@ -2,6 +2,9 @@
 // `main()` is compiled through Rust and must print exactly what Node prints for the same
 // source with its types stripped.
 //
+// Each program also runs with a collection of cycles at nearly every chance, which must not change
+// anything: freeing something in use would.
+//
 // A fixture that Node can't run has the right output in `expected.txt` instead.
 //
 // Fixtures are compiled into one program, so the runtime is linked once; its argument picks
@@ -96,9 +99,13 @@ function withoutPositions(text) {
 }
 
 /** Runs a program to its end, whatever its exit code. */
-async function execute(file, args) {
+async function execute(file, args, env = {}) {
   try {
-    const { stdout, stderr } = await run(file, args, { encoding: 'utf8', timeout: 60_000 });
+    const { stdout, stderr } = await run(file, args, {
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, ...env },
+    });
     return { code: 0, stdout, stderr };
   } catch (error) {
     if (typeof error.code !== 'number') throw error;
@@ -139,12 +146,14 @@ for (const name of fixtures) {
     }
     const module = path.join(outDir, 'node', name, 'input.js');
     const script = `await (await import(${JSON.stringify(module)})).main();`;
-    const [node, native] = await Promise.all([
+    const [node, native, collecting] = await Promise.all([
       execute(process.execPath, ['--input-type=module', '--eval', script]),
       execute(binary(name), [name]),
+      execute(binary(name), [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
     ]);
     assert.equal(node.code, 0, `the fixture failed in Node:\n${node.stderr}`);
     assert.equal(native.stdout, withoutPositions(node.stdout), native.stderr);
     assert.equal(native.code, 0, native.stderr);
+    assert.deepEqual(collecting, native);
   });
 }

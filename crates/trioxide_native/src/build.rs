@@ -153,6 +153,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "console.rs",
         include_str!("../../trioxide_ecma/src/console.rs"),
     ),
+    ("heap.rs", include_str!("../../trioxide_ecma/src/heap.rs")),
     ("host.rs", include_str!("../../trioxide_ecma/src/host.rs")),
     (
         "module.rs",
@@ -196,8 +197,13 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "promise.rs",
         include_str!("../../trioxide_ecma/src/promise.rs"),
     ),
+    (
+        "properties.rs",
+        include_str!("../../trioxide_ecma/src/properties.rs"),
+    ),
     ("proxy.rs", include_str!("../../trioxide_ecma/src/proxy.rs")),
     ("realm.rs", include_str!("../../trioxide_ecma/src/realm.rs")),
+    ("site.rs", include_str!("../../trioxide_ecma/src/site.rs")),
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
