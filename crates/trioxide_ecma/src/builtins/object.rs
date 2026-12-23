@@ -455,6 +455,8 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
             Slots::Boolean(_) => "Boolean",
             Slots::Number(_) => "Number",
             Slots::String(_) => "String",
+            Slots::Date(_) => "Date",
+            Slots::RegExp(_) => "RegExp",
             _ => "Object",
         }
     };

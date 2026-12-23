@@ -294,6 +294,11 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
         Slots::Number(own) => with(&intrinsics.number_prototype, Slots::Number(*own)),
         Slots::String(own) => with(&intrinsics.string_prototype, Slots::String(own.clone())),
         Slots::BigInt(own) => with(&intrinsics.bigint_prototype, Slots::BigInt(own.clone())),
+        Slots::Date(time) => crate::builtins::date::create(time.get()),
+        Slots::RegExp(regexp) => {
+            let copy = crate::builtins::regexp::regexp_create(&regexp.borrow());
+            return Ok(copy);
+        }
         Slots::Error => {
             let name = crate::get_v(value, &crate::key!("name"))?;
             let message = to_string(&crate::get_v(value, &crate::key!("message"))?)?;

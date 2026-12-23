@@ -14,8 +14,10 @@ workspace = true
 # Pinned here rather than in the workspace: the native builder copies this table into the
 # manifest it generates (trioxide_native `runtime_manifest`).
 [dependencies]
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 num-bigint = "=0.4.8"
 num-traits = "=0.2.19"
+regress = { version = "=0.12.0", features = ["utf16"] }
 rustc-hash = "=2.1.5"
 ryu-js = "=1.0.4"
 trioxide_rt = { workspace = true, features = ["std"] }

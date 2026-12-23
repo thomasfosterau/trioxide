@@ -12,7 +12,6 @@
 //!
 //! A program has one realm and one agent per thread.
 
-#![allow(dead_code, reason = "the built-ins that use the rest follow")]
 #![expect(
     clippy::format_push_string,
     reason = "texts built this way are short, and `write!` would need its result handled"
@@ -59,6 +58,7 @@ pub mod math {
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
+    builtins::regexp::{RegExp, regexp_create, regexp_literal},
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
         default_derived_constructor, define_field_accessor, define_getter, define_method,

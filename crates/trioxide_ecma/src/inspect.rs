@@ -473,6 +473,28 @@ impl Inspector {
                             return "[Arguments] {}".into();
                         }
                     }
+                    Slots::Date(_) | Slots::RegExp(_) => {
+                        let (name, text) = match slots {
+                            Slots::Date(time) => (
+                                "Date",
+                                crate::builtins::date::iso_string(time.get())
+                                    .unwrap_or_else(|| "Invalid Date".into()),
+                            ),
+                            _ => (
+                                "RegExp",
+                                crate::builtins::regexp::literal(object).unwrap_or_default(),
+                            ),
+                        };
+                        let prefix = prefix(constructor, &tag, name, "");
+                        parts.base = if prefix == format!("{name} ") {
+                            text
+                        } else {
+                            format!("{prefix}{text}")
+                        };
+                        if is_empty {
+                            return parts.base;
+                        }
+                    }
                     Slots::Error => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
                         if parts.keys.is_empty() {
