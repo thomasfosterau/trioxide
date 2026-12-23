@@ -337,6 +337,11 @@ impl Project {
         self.graph_errors()?;
         // Errors have to point at the program as it was written.
         let program = self.translate(entry)?;
+        if program.has_commonjs {
+            // The passes print JS, where this syntax is CommonJS itself: calls of `require` and
+            // assignments to `module.exports`.
+            return Ok(ecma_program(program));
+        }
         let optimised = self
             .optimised_for_native(entry)
             .and_then(|(project, entry)| project.translate(entry).ok());
@@ -344,7 +349,7 @@ impl Project {
             optimised.is_some(),
             "passes only write what can be compiled"
         );
-        Ok(optimised.unwrap_or(program))
+        Ok(ecma_program(optimised.unwrap_or(program)))
     }
 
     /// The program after the JS passes: a project of its own, and its entry.
@@ -414,7 +419,10 @@ impl Project {
     }
 
     /// Translates the graph's modules to Rust.
-    fn translate(&self, entry: ModuleId) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
+    fn translate(
+        &self,
+        entry: ModuleId,
+    ) -> std::result::Result<trioxide_translate::Program, Vec<Diagnostic>> {
         let imports = self.module_imports();
         let modules: Vec<trioxide_translate::SourceModule<'_>> = self
             .graph
@@ -429,18 +437,10 @@ impl Project {
                 imports,
             })
             .collect();
-        let program = trioxide_translate::translate(&trioxide_translate::Input {
+        trioxide_translate::translate(&trioxide_translate::Input {
             modules: &modules,
             entry,
             transform: &self.native_transform,
-        })?;
-        Ok(NativeProgram {
-            runtime: Runtime::Ecma,
-            main: program.main,
-            modules: program.modules,
-            host: program.host,
-            untyped_because: Vec::new(),
-            islands: Vec::new(),
         })
     }
 
@@ -972,6 +972,18 @@ impl Project {
                 .collect(),
             diagnostics: self.diagnostics.clone(),
         }
+    }
+}
+
+fn ecma_program(program: trioxide_translate::Program) -> NativeProgram {
+    NativeProgram {
+        runtime: Runtime::Ecma,
+        features: program.features,
+        main: program.main,
+        modules: program.modules,
+        host: program.host,
+        untyped_because: Vec::new(),
+        islands: Vec::new(),
     }
 }
 

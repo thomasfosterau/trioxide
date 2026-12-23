@@ -31,6 +31,7 @@ extern crate std;
 pub mod abi;
 pub mod array;
 pub mod conv;
+mod fdlibm;
 mod fpu;
 pub mod math;
 pub mod ops;

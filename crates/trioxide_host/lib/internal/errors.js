@@ -10,6 +10,13 @@ export function codedError(Base, code, message) {
     configurable: true,
     writable: true,
   });
+  Object.defineProperty(error, 'toString', {
+    value() {
+      return `${this.name} [${code}]: ${this.message}`;
+    },
+    configurable: true,
+    writable: true,
+  });
   error.code = code;
   return error;
 }

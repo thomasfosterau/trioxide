@@ -1,0 +1,84 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/namespace-variables
+input_file: tests/fixtures/namespace-variables/input.ts
+---
+//- input.ts
+// Variables that a namespace exports are properties of it: uses inside and outside agree.
+let Counter;
+(function(_Counter) {
+	Counter.count = 0;
+	Counter.step = 1;
+	let { width, size: [height = width * 2, ...others] = [] } = {
+		width: 3,
+		size: [
+			undefined,
+			5,
+			6
+		]
+	};
+	Counter.width = width;
+	Counter.height = height;
+	Counter.others = others;
+	const LIMIT = _Counter.LIMIT = 3;
+	Counter.onChange = function() {
+		return this === undefined;
+	};
+	function increment() {
+		Counter.count += Counter.step;
+		if (Counter.count > LIMIT) Counter.count = 0;
+		return Counter.count++;
+	}
+	_Counter.increment = increment;
+	function shadowed(count) {
+		return {
+			count,
+			step: Counter.step
+		};
+	}
+	_Counter.shadowed = shadowed;
+	function assign() {
+		({count: Counter.count, step: Counter.step = 7} = { count: 40 });
+		[Counter.width, Counter.height] = [Counter.height, Counter.width];
+		for (Counter.count of [1, 2]);
+		return [
+			Counter.count,
+			Counter.step,
+			Counter.width,
+			Counter.height,
+			typeof Counter.unset,
+			Counter.onChange()
+		];
+	}
+	_Counter.assign = assign;
+	let Inner;
+	(function(_Inner) {
+		Inner.depth = 1;
+		const outer = _Inner.outer = () => [Inner.depth++, Counter.count];
+	})(Inner || (Inner = _Counter.Inner || (_Counter.Inner = {})));
+})(Counter || (Counter = {}));
+// Another block sees what the first one exports, and only that.
+(function(_Counter2) {
+	const local = Counter.increment() + Counter.LIMIT;
+	const total = _Counter2.total = () => local + Counter.count + Counter.Inner.depth;
+	Counter.late = [Counter.step, Counter.others.length];
+})(Counter || (Counter = {}));
+let A;
+(function(_A) {
+	let B;
+	(function(_B) {
+		B.c = "nested";
+		const read = _B.read = () => B.c;
+	})(B || (B = _A.B || (_A.B = {})));
+})(A || (A = {}));
+export function main() {
+	console.log(Counter.count, Counter.step, "unset" in Counter, Counter.width, Counter.height, Counter.others);
+	Counter.count = 2;
+	console.log(Counter.increment(), Counter.count, Counter.increment(), Counter.count);
+	console.log(Counter.shadowed(9), Counter.assign());
+	Counter.count = 10;
+	console.log(Counter.Inner.outer(), Counter.Inner.outer(), Counter.Inner.depth);
+	console.log(Counter.total(), Counter.late);
+	A.B.c = "changed";
+	console.log(A.B.read(), Object.keys(Counter).join());
+}

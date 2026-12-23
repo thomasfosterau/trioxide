@@ -98,10 +98,13 @@ pub fn package_table(name: &str) -> String {
 
 /// The runtime's manifest without what it inherits from trioxide's workspace.
 pub fn runtime_manifest(name: &str, manifest: &str) -> String {
-    let (_, dependencies) = manifest
-        .split_once("[dependencies]")
+    // The features, if there are any, and the dependencies, in either order.
+    let start = ["[features]", "[dependencies]"]
+        .iter()
+        .filter_map(|table| manifest.find(table))
+        .min()
         .expect("the runtime has dependencies");
-    format!("{}\n[dependencies]{dependencies}", package_table(name))
+    format!("{}\n{}", package_table(name), &manifest[start..])
 }
 
 fn island_manifest(island: &IslandSource, runtime: &Path) -> String {
@@ -124,8 +127,9 @@ fn without_symbols(source: &str) -> String {
 }
 
 /// Writes a file, unless it is already the same: cargo goes by modification times.
-pub fn write(path: &Path, contents: &str) -> Result<(), BuildError> {
-    if std::fs::read(path).is_ok_and(|existing| existing == contents.as_bytes()) {
+pub fn write(path: &Path, contents: &(impl AsRef<[u8]> + ?Sized)) -> Result<(), BuildError> {
+    let contents = contents.as_ref();
+    if std::fs::read(path).is_ok_and(|existing| existing == contents) {
         return Ok(());
     }
     if let Some(parent) = path.parent() {

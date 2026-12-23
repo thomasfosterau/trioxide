@@ -297,6 +297,95 @@ fn set_last_index(object: &Object, index: usize) -> Completion<()> {
     set(object, &key!("lastIndex"), index.into())
 }
 
+/// What `RegExp.$1` and the like are about, from the legacy features proposal: the last
+/// successful match of any expression.
+struct LastMatch {
+    text: JsString,
+    /// The match and its first nine groups.
+    ranges: [Option<regress::Range>; 10],
+    last_group: Option<regress::Range>,
+}
+
+thread_local! {
+    static LAST_MATCH: RefCell<Option<LastMatch>> = const { RefCell::new(None) };
+    /// `RegExp.input`: the last match's text, or what the program set it to since.
+    static LAST_INPUT: RefCell<JsString> = RefCell::new(JsString::empty());
+}
+
+impl LastMatch {
+    fn new(text: &JsString, found: &Match) -> Self {
+        let mut ranges = [const { None }; 10];
+        for (range, group) in ranges.iter_mut().zip(found.groups()) {
+            *range = group;
+        }
+        let last_group = found.captures.last().cloned().flatten();
+        Self {
+            text: text.clone(),
+            ranges,
+            last_group,
+        }
+    }
+
+    /// Part of the last match's text; empty before anything has matched.
+    fn part(select: impl FnOnce(&Self) -> Option<regress::Range>) -> Value {
+        LAST_MATCH.with_borrow(|last| {
+            let part = last.as_ref().and_then(|last| {
+                select(last).map(|range| last.text.substring(range.start, range.end))
+            });
+            part.unwrap_or_else(JsString::empty).into()
+        })
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
+    fn group<const N: usize>(_: &Call<'_>) -> Completion {
+        Ok(Self::part(|last| last.ranges[N].clone()))
+    }
+}
+
+/// `RegExp.$1` to `$9`, `lastMatch` and the others.
+fn set_up_last_match(constructor: &Object) {
+    fn matched(last: &LastMatch) -> regress::Range {
+        last.ranges[0].clone().unwrap_or_default()
+    }
+    let ignore: function::Code = |_| Ok(Value::Undefined);
+    let input: function::Code = |_| Ok(LAST_INPUT.with_borrow(JsString::clone).into());
+    let set_input: function::Code = |call| {
+        LAST_INPUT.set(to_string(&call.argument(0))?);
+        Ok(Value::Undefined)
+    };
+    let last_group: function::Code = |_| Ok(LastMatch::part(|last| last.last_group.clone()));
+    let left: function::Code = |_| Ok(LastMatch::part(|last| Some(0..matched(last).start)));
+    let right: function::Code = |_| {
+        Ok(LastMatch::part(|last| {
+            Some(matched(last).end..last.text.len())
+        }))
+    };
+    for (name, get, set) in [
+        ("input", input, set_input),
+        ("$_", input, set_input),
+        ("lastMatch", LastMatch::group::<0>, ignore),
+        ("$&", LastMatch::group::<0>, ignore),
+        ("lastParen", last_group, ignore),
+        ("$+", last_group, ignore),
+        ("leftContext", left, ignore),
+        ("$`", left, ignore),
+        ("rightContext", right, ignore),
+        ("$'", right, ignore),
+        ("$1", LastMatch::group::<1>, ignore),
+        ("$2", LastMatch::group::<2>, ignore),
+        ("$3", LastMatch::group::<3>, ignore),
+        ("$4", LastMatch::group::<4>, ignore),
+        ("$5", LastMatch::group::<5>, ignore),
+        ("$6", LastMatch::group::<6>, ignore),
+        ("$7", LastMatch::group::<7>, ignore),
+        ("$8", LastMatch::group::<8>, ignore),
+        ("$9", LastMatch::group::<9>, ignore),
+    ] as [(&str, function::Code, function::Code); 19]
+    {
+        constructor.accessor(name, get, Some(set));
+    }
+}
+
 /// The start of `RegExpBuiltinExec`: matches, and updates `lastIndex`.
 fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<Match>> {
     let start = last_index(object)?;
@@ -307,6 +396,10 @@ fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<
     } else {
         regexp.find(text, start)
     };
+    if let Some(found) = &found {
+        LAST_MATCH.set(Some(LastMatch::new(text, found)));
+        LAST_INPUT.set(text.clone());
+    }
     if keeps_index {
         set_last_index(object, found.as_ref().map_or(0, Match::end))?;
     }
@@ -728,6 +821,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let constructor = realm.constructor("RegExp", 2, prototype, construct);
     constructor.methods(&[("escape", 1, escape)]);
     constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
+    set_up_last_match(&constructor);
     realm.set_function(crate::realm::IntrinsicFunction::regexp, constructor);
 
     let exec_method = function::builtin("exec", 1, |call| {

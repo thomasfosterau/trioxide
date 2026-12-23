@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, StringBuilder, Throw, Value,
-    builtins::{Slots, create_from_constructor, typed_array},
+    builtins::{Slots, create_from_constructor, dom_exception, typed_array},
     error, get_v, key,
     realm::{Intrinsics, intrinsics},
     to_boolean, to_string,
@@ -199,16 +199,6 @@ fn decode_utf8(mut input: &[u8], is_stream: bool, is_fatal: bool) -> Option<(JsS
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// A `DOMException`, as far as programs look at one.
-fn dom_exception(name: &str, message: &str) -> Throw {
-    let error = error::error(message);
-    if let Value::Object(object) = &error.0 {
-        object.define(key!("name"), name.into(), Attributes::HIDDEN);
-        error::install_stack(object, &format!("{name}: {message}"));
-    }
-    error
-}
-
 fn btoa(call: &Call<'_>) -> Completion {
     let text = to_string(&call.argument(0))?;
     let bytes: Option<Vec<u8>> = text
@@ -216,7 +206,8 @@ fn btoa(call: &Call<'_>) -> Completion {
         .iter()
         .map(|&unit| u8::try_from(unit).ok())
         .collect();
-    let bytes = bytes.ok_or_else(|| dom_exception("InvalidCharacterError", "Invalid character"))?;
+    let bytes =
+        bytes.ok_or_else(|| dom_exception::throw("InvalidCharacterError", "Invalid character"))?;
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let part = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
@@ -233,36 +224,30 @@ fn btoa(call: &Call<'_>) -> Completion {
 }
 
 fn atob(call: &Call<'_>) -> Completion {
-    let invalid = || {
-        dom_exception(
-            "InvalidCharacterError",
-            "The string to be decoded is not correctly encoded.",
-        )
-    };
+    let error = |message| dom_exception::throw("InvalidCharacterError", message);
     let text = to_string(&call.argument(0))?.to_string();
-    let mut text: Vec<u8> = text
+    let text: Vec<u8> = text
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r'))
         .collect();
-    if text.len().is_multiple_of(4) {
-        for _ in 0..2 {
-            if text.last() == Some(&b'=') {
-                text.pop();
-            }
-        }
+    let padding = text.iter().rev().take_while(|&&byte| byte == b'=').count();
+    let is_padded = text.len().is_multiple_of(4);
+    let text = &text[..text.len() - padding.min(2)];
+    if text.iter().any(|byte| !BASE64.contains(byte)) {
+        return Err(error("Invalid character"));
     }
     if text.len() % 4 == 1 {
-        return Err(invalid());
+        return Err(error("The string to be decoded is not correctly encoded."));
+    }
+    if padding > 0 && !is_padded {
+        return Err(error("Invalid character"));
     }
     let mut units = Vec::with_capacity(text.len() * 3 / 4);
     for chunk in text.chunks(4) {
         let mut bits = 0_u32;
         for index in 0..4 {
             let digit = match chunk.get(index) {
-                Some(byte) => BASE64
-                    .iter()
-                    .position(|digit| digit == byte)
-                    .ok_or_else(invalid)?,
+                Some(byte) => BASE64.iter().position(|digit| digit == byte).unwrap_or(0),
                 None => 0,
             };
             bits = bits << 6 | u32::try_from(digit).unwrap_or(0);

@@ -334,7 +334,8 @@ impl Inspector {
             None => f64::INFINITY,
         };
         let options = Object::new();
-        options.define("depth", depth.into(), Attributes::ALL);
+        let full = self.options.depth.map_or(f64::INFINITY, f64::from);
+        options.define("depth", full.into(), Attributes::ALL);
         let inspector = crate::function::builtin("inspect", 2, |call| {
             let options = Options::from_object(&call.argument(1))?;
             Ok(inspect_with(&call.argument(0), options).into())
@@ -509,8 +510,13 @@ impl Inspector {
                             return parts.base;
                         }
                     }
-                    Slots::ArrayBuffer(_) => {
-                        parts.open = format!("{}{{", prefixed("ArrayBuffer"));
+                    Slots::ArrayBuffer(buffer) => {
+                        let name = if buffer.is_shared {
+                            "SharedArrayBuffer"
+                        } else {
+                            "ArrayBuffer"
+                        };
+                        parts.open = format!("{}{{", prefixed(name));
                     }
                     Slots::DataView(_) => parts.open = format!("{}{{", prefixed("DataView")),
                     Slots::Promise(_) => parts.open = format!("{}{{", prefixed("Promise")),

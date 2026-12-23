@@ -14,7 +14,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
     SourceModule,
-    module::{Graph, Parsed, parse},
+    module::{Graph, ImportName, Parsed, parse},
 };
 
 macro_rules! sources {
@@ -28,10 +28,25 @@ const MODULES: &[Source] = sources![
     "buffer",
     "events",
     "http",
+    "internal/blob",
     "internal/errors",
+    "internal/fetch",
+    "internal/fetch/body",
+    "internal/fetch/formdata",
+    "internal/fetch/headers",
+    "internal/fetch/mime",
+    "internal/fetch/request",
+    "internal/fetch/response",
+    "internal/fetch/webidl",
+    "internal/streams/bytes",
+    "internal/streams/common",
+    "internal/streams/readable",
+    "internal/streams/transform",
+    "internal/streams/writable",
     "net",
     "stream",
     "stream/promises",
+    "stream/web",
     "string_decoder",
     "timers",
     "timers/promises",
@@ -39,11 +54,37 @@ const MODULES: &[Source] = sources![
     "util",
 ];
 
-/// The globals that a module of Node's defines, once something imports it.
+/// The module that `node:buffer` has too, but only if the program asks it for these.
+const BLOB: &str = "global:internal/blob";
+const BLOB_NAMES: &[&str] = &["Blob", "File"];
+
+/// The globals that a module of Node's defines, once something imports it. `global:` stands for
+/// a module that programs can't import.
 const GLOBALS: &[(&str, &str)] = &[
+    ("Blob", BLOB),
     ("Buffer", "node:buffer"),
+    ("ByteLengthQueuingStrategy", "node:stream/web"),
+    ("CountQueuingStrategy", "node:stream/web"),
+    ("File", BLOB),
+    ("FormData", "global:internal/fetch"),
+    ("Headers", "global:internal/fetch"),
+    ("ReadableByteStreamController", "node:stream/web"),
+    ("ReadableStream", "node:stream/web"),
+    ("ReadableStreamBYOBReader", "node:stream/web"),
+    ("ReadableStreamBYOBRequest", "node:stream/web"),
+    ("ReadableStreamDefaultController", "node:stream/web"),
+    ("ReadableStreamDefaultReader", "node:stream/web"),
+    ("Request", "global:internal/fetch"),
+    ("Response", "global:internal/fetch"),
+    ("TextDecoderStream", "node:stream/web"),
+    ("TextEncoderStream", "node:stream/web"),
+    ("TransformStream", "node:stream/web"),
+    ("TransformStreamDefaultController", "node:stream/web"),
     ("URL", "node:url"),
     ("URLSearchParams", "node:url"),
+    ("WritableStream", "node:stream/web"),
+    ("WritableStreamDefaultController", "node:stream/web"),
+    ("WritableStreamDefaultWriter", "node:stream/web"),
 ];
 
 /// Which of Node's modules are in the program.
@@ -60,10 +101,11 @@ impl Library {
 type Source = (&'static str, &'static str, &'static str);
 
 fn find(specifier: &str, is_library: bool) -> Option<&'static Source> {
-    let name = specifier.strip_prefix("node:").unwrap_or(specifier);
+    let global = specifier.strip_prefix("global:");
+    let name = global.unwrap_or_else(|| specifier.strip_prefix("node:").unwrap_or(specifier));
     MODULES
         .iter()
-        .find(|(own, ..)| *own == name && (is_library || !is_internal(own)))
+        .find(|(own, ..)| *own == name && (is_library || global.is_some() || !is_internal(own)))
 }
 
 fn is_internal(name: &str) -> bool {
@@ -107,6 +149,7 @@ pub fn add<'a>(
     let mut library = Library::default();
     let mut wanted = Vec::new();
     let mut next = 0;
+    let has_blobs = parsed.values().any(imports_blobs);
     for module in parsed.values_mut() {
         next = next.max(module.module.id.index() + 1);
         request_globals(module);
@@ -129,6 +172,9 @@ pub fn add<'a>(
         if let Some(mut module) = parse(allocator, module, options, diagnostics) {
             module.is_library = true;
             request_globals(&mut module);
+            if name == "buffer" && has_blobs {
+                module.specifiers.insert(0, BLOB.to_owned());
+            }
             wanted.extend(requested(&module));
             parsed.insert(id, module);
         }
@@ -145,12 +191,32 @@ fn requested(module: &Parsed<'_>) -> Vec<&'static Source> {
         .collect()
 }
 
+/// Whether a module takes `Blob` or `File`, or everything, from `node:buffer`.
+fn imports_blobs(module: &Parsed<'_>) -> bool {
+    let is_buffer = |specifier: &str| find(specifier, false).is_some_and(|it| it.0 == "buffer");
+    module.stars.iter().any(|own| is_buffer(own))
+        || module.imports.values().any(|(specifier, name)| {
+            let takes = match name {
+                ImportName::Named(name) => BLOB_NAMES.contains(&&**name),
+                ImportName::Namespace | ImportName::Required => true,
+            };
+            takes && is_buffer(specifier)
+        })
+}
+
 /// Makes a module that uses a global of the library import what defines it, before the rest.
 fn request_globals(module: &mut Parsed<'_>) {
     let unresolved = module.scoping.root_unresolved_references();
     for (global, specifier) in GLOBALS {
         let is_used = unresolved.keys().any(|name| *name == **global);
-        let is_itself = module.module.path == Path::new(specifier);
+        let is_itself = module.module.path == Path::new(specifier)
+            || specifier.strip_prefix("global:").is_some_and(|name| {
+                module
+                    .module
+                    .path
+                    .to_str()
+                    .is_some_and(|path| path.ends_with(name))
+            });
         if is_used && !is_itself && !module.specifiers.iter().any(|own| own == specifier) {
             module.specifiers.insert(0, (*specifier).to_owned());
         }

@@ -192,7 +192,7 @@ pub(crate) fn write_output(text: &str) {
     }
 }
 
-fn flush() {
+pub(crate) fn flush() {
     OUTPUT.with_borrow_mut(|output| {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(output);
@@ -551,11 +551,59 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     crate::console::set_up(realm);
     set_up_process(realm);
     let performance = Object::create(Some(realm.object_prototype.clone()));
-    performance.methods(&[("now", 0, |_| {
-        Ok((START.with(Instant::elapsed).as_secs_f64() * 1000.0).into())
-    })]);
+    performance.methods(&[("now", 0, |_| Ok(now().into()))]);
     performance.to_string_tag("Performance");
     realm.define_global("performance", performance.into());
+}
+
+/// `performance.now()`.
+pub(crate) fn now() -> f64 {
+    START.with(Instant::elapsed).as_secs_f64() * 1000.0
+}
+
+/// Throws in a later tick, where nothing can catch it.
+pub(crate) fn throw_later(throw: Throw) {
+    let task: Task = Box::new(move || Err(throw));
+    LOOP.with(|own| own.ticks.borrow_mut().push_back(task));
+}
+
+/// Runs `task` in a later turn of the event loop.
+pub(crate) fn queue_task(task: impl FnOnce() + 'static) {
+    let task: Task = Box::new(move || {
+        task();
+        Ok(Value::Undefined)
+    });
+    LOOP.with(|own| {
+        let id = next_id(own);
+        own.immediates.borrow_mut().push_back((id, task));
+    });
+}
+
+/// Runs `task` after so many milliseconds, unless the program has ended by then.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "saturates"
+)]
+pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
+    let delay = delay.ceil() as u64;
+    let callback = crate::function::closure(0, move |_| {
+        task();
+        Ok(Value::Undefined)
+    });
+    let call = create_array_from_list([Value::from(callback)]);
+    LOOP.with(|own| {
+        let id = next_id(own);
+        let object = Object::create(None);
+        FIELDS.with(|fields| set_timer_field(&object, &fields.call, call.into()));
+        let timer = Timer {
+            due: own.now.get().max(elapsed()).saturating_add(delay),
+            order: id,
+            is_referenced: false,
+            object,
+        };
+        own.timers.borrow_mut().insert(id, timer);
+    });
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]

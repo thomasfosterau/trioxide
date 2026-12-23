@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::lower_namespace_variables;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_codegen::{Codegen, CodegenOptions};
@@ -123,12 +124,18 @@ pub fn emit_with<'a>(
     options: &EmitOptions,
     after_strip: &mut dyn FnMut(&'a Allocator, &mut Program<'a>, &Scoping),
 ) -> EmitOutput {
+    let (is_changed, errors) = lower_namespace_variables(allocator, program, &scoping);
+    let scoping = if is_changed {
+        crate::rebuild_scoping(program)
+    } else {
+        scoping
+    };
     let transformed =
         Transformer::new(allocator, path, &options.transform).build_with_scoping(scoping, program);
     after_strip(allocator, program, &transformed.scoping);
-    let diagnostics = transformed
-        .diagnostics
+    let diagnostics = errors
         .iter()
+        .chain(&transformed.diagnostics)
         .map(|diagnostic| Diagnostic::from_oxc(diagnostic, Some(path.to_path_buf())))
         .collect();
 

@@ -485,9 +485,14 @@ export function SlowBuffer(size) {
 
 Object.defineProperty(globalThis, 'Buffer', { value: Buffer, configurable: true, writable: true });
 
-export { atob, btoa };
+// `internal/blob` runs before this module if the program takes these from it.
+const { Blob, File } = globalThis;
+
+export { Blob, File, atob, btoa };
 export default {
+  Blob,
   Buffer,
+  File,
   INSPECT_MAX_BYTES,
   SlowBuffer,
   atob,

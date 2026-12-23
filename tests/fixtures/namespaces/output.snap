@@ -30,7 +30,7 @@ function Counter() {
 	return ++Counter.calls;
 }
 (function(_Counter) {
-	let calls = _Counter.calls = 0;
+	Counter.calls = 0;
 })(Counter || (Counter = {}));
 export function main() {
 	const v = Geometry.Vec.add([3, 0], [0, 4]);
@@ -40,4 +40,3 @@ export function main() {
 	Counter();
 	console.log(Counter.calls);
 }
-//! input.ts:550: warning: Namespaces exporting non-const are not supported by Oxc. Change to const or see: https://oxc.rs/docs/guide/usage/transformer/typescript.html#partial-namespace-support

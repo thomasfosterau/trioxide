@@ -14,6 +14,8 @@
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
+mod commonjs;
+mod features;
 mod library;
 mod lower;
 mod module;
@@ -28,6 +30,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
+    features::Features,
     library::Library,
     module::{Graph, Module, Parsed},
 };
@@ -67,8 +70,12 @@ pub struct Program {
     pub main: String,
     /// A file in `src` for each module: path and contents.
     pub modules: Vec<(String, String)>,
+    /// The features of the runtime it needs.
+    pub features: Vec<&'static str>,
     /// The modules of `trioxide_host` it calls, which are also that crate's features.
     pub host: Vec<String>,
+    /// Whether it has TypeScript's syntax for `CommonJS` modules, which JS has no equal of.
+    pub has_commonjs: bool,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -91,6 +98,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Vec::new();
+    let mut features = Features::default();
+    let mut has_commonjs = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
         let Some(parsed) = parsed.remove(id) else {
             continue;
@@ -103,6 +112,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             cyclic.contains(id),
         );
         let requests = requests(&parsed, &library);
+        features = features.union(Features::of(&parsed.nodes));
+        has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
         graph.push(Module {
             id: *id,
             path: parsed.module.path,
@@ -125,12 +136,20 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             helpers: parsed.helpers,
             exports: parsed.exports,
             stars: parsed.stars,
+            has_export_assignment: parsed.has_export_assignment,
         });
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    lower::program(&mut Graph(graph), input.entry, &cyclic)
+    let mut graph = Graph(graph);
+    graph.resolve_required();
+    let program = lower::program(&mut graph, input.entry, &cyclic)?;
+    Ok(Program {
+        features: features.list(),
+        has_commonjs,
+        ..program
+    })
 }
 
 fn requests(parsed: &Parsed<'_>, library: &Library) -> FxHashMap<String, ModuleId> {

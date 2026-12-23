@@ -320,6 +320,12 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
             }
             return Ok(copy.into());
         }
+        // Shared memory stays shared. Structured cloning gives a new object for it, which only a
+        // comparison of the two could tell.
+        Slots::ArrayBuffer(buffer) if buffer.is_shared => return Ok(value.clone()),
+        Slots::TypedArray(array) if array.is_shared() => {
+            return crate::invoke(value, &crate::key!("subarray"), &[]);
+        }
         Slots::ArrayBuffer(_) | Slots::TypedArray(_) => {
             let copy = crate::invoke(value, &crate::key!("slice"), &[])?;
             return Ok(copy);
@@ -360,12 +366,5 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
 
 /// A `DataCloneError`, which is a `DOMException`.
 fn cannot_clone(what: &str) -> crate::Throw {
-    let prototype = &crate::realm::intrinsics().error_prototype;
-    let error = error::create(prototype, &format!("{what} could not be cloned."));
-    error.define("name", "DataCloneError".into(), Attributes::HIDDEN);
-    error::install_stack(
-        &error,
-        &format!("DataCloneError: {what} could not be cloned."),
-    );
-    crate::Throw(error.into())
+    super::dom_exception::throw("DataCloneError", &format!("{what} could not be cloned."))
 }

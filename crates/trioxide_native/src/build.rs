@@ -44,6 +44,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/async_iterator.rs"),
     ),
     (
+        "builtins/atomics.rs",
+        include_str!("../../trioxide_ecma/src/builtins/atomics.rs"),
+    ),
+    (
         "builtins/bigint.rs",
         include_str!("../../trioxide_ecma/src/builtins/bigint.rs"),
     ),
@@ -68,12 +72,104 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/errors.rs"),
     ),
     (
+        "builtins/dom_exception.rs",
+        include_str!("../../trioxide_ecma/src/builtins/dom_exception.rs"),
+    ),
+    (
+        "builtins/events.rs",
+        include_str!("../../trioxide_ecma/src/builtins/events.rs"),
+    ),
+    (
         "builtins/function.rs",
         include_str!("../../trioxide_ecma/src/builtins/function.rs"),
     ),
     (
         "builtins/global.rs",
         include_str!("../../trioxide_ecma/src/builtins/global.rs"),
+    ),
+    (
+        "builtins/intl/case.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/case.rs"),
+    ),
+    (
+        "builtins/intl/collator.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/collator.rs"),
+    ),
+    (
+        "builtins/intl/data.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/data.rs"),
+    ),
+    (
+        "builtins/intl/dates/calendar.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/calendar.rs"),
+    ),
+    (
+        "builtins/intl/dates/format.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/format.rs"),
+    ),
+    (
+        "builtins/intl/dates/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/mod.rs"),
+    ),
+    (
+        "builtins/intl/dates/moon.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/moon.rs"),
+    ),
+    (
+        "builtins/intl/dates/pattern.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/pattern.rs"),
+    ),
+    (
+        "builtins/intl/dates/range.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/range.rs"),
+    ),
+    (
+        "builtins/intl/dates/zone.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/zone.rs"),
+    ),
+    (
+        "builtins/intl/decimal.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/decimal.rs"),
+    ),
+    (
+        "builtins/intl/display_names.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/display_names.rs"),
+    ),
+    (
+        "builtins/intl/list.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/list.rs"),
+    ),
+    (
+        "builtins/intl/locale.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/locale.rs"),
+    ),
+    (
+        "builtins/intl/locales.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/locales.rs"),
+    ),
+    (
+        "builtins/intl/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/mod.rs"),
+    ),
+    (
+        "builtins/intl/number.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/number.rs"),
+    ),
+    (
+        "builtins/intl/number_format.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/number_format.rs"),
+    ),
+    (
+        "builtins/intl/plural.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/plural.rs"),
+    ),
+    (
+        "builtins/intl/relative_time.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/relative_time.rs"),
+    ),
+    (
+        "builtins/intl/segmenter.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/segmenter.rs"),
     ),
     (
         "builtins/iterator.rs",
@@ -216,6 +312,25 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("value.rs", include_str!("../../trioxide_ecma/src/value.rs")),
 ];
 
+/// The locale data of `trioxide_ecma`, by the feature that needs it.
+const ECMA_DATA: &[(&str, &str, &[u8])] = &[
+    (
+        "intl",
+        "numbers.bin",
+        include_bytes!("../../trioxide_ecma/data/numbers.bin"),
+    ),
+    (
+        "intl-dates",
+        "dates.bin",
+        include_bytes!("../../trioxide_ecma/data/dates.bin"),
+    ),
+    (
+        "intl-names",
+        "names.bin",
+        include_bytes!("../../trioxide_ecma/data/names.bin"),
+    ),
+];
+
 /// `trioxide_host`'s sources. A test checks the list matches `crates/trioxide_host/src`.
 const HOST_SOURCES: &[(&str, &str)] = &[
     (
@@ -294,13 +409,18 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
     for (path, source) in sources {
         write(&runtime.join("src").join(path), source)?;
     }
+    for (feature, path, contents) in ECMA_DATA {
+        if program.features.contains(feature) {
+            write(&runtime.join("data").join(path), contents)?;
+        }
+    }
     let mut dependencies =
         workspace::write_islands(staging, &program.islands, &options.island_runtime)?;
     if !program.host.is_empty() {
         let host = staging.join("trioxide_host");
         let manifest = runtime_manifest("trioxide_host", HOST_MANIFEST).replace(
             "trioxide_ecma.workspace = true",
-            "trioxide_ecma = { path = \"../trioxide_ecma\" }",
+            "trioxide_ecma = { path = \"../trioxide_ecma\", default-features = false }",
         );
         write(&host.join("Cargo.toml"), &manifest)?;
         for (path, source) in HOST_SOURCES {
@@ -308,7 +428,7 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         }
         let _ = writeln!(
             dependencies,
-            "trioxide_host = {{ path = \"../trioxide_host\", features = {:?} }}",
+            "trioxide_host = {{ path = \"../trioxide_host\", default-features = false, features = {:?} }}",
             program.host
         );
     }
@@ -318,8 +438,9 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
     write(
         &app.join("Cargo.toml"),
         &format!(
-            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\" }}\n{dependencies}",
-            package_table("app")
+            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\", default-features = false, features = {:?} }}\n{dependencies}",
+            package_table("app"),
+            program.features
         ),
     )?;
     for (path, source) in &program.modules {

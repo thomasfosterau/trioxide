@@ -2,7 +2,8 @@
 
 use oxc_ast::ast::{
     BindingPattern, Declaration, ExportDefaultDeclarationKind, Expression, ForStatementInit,
-    ForStatementLeft, FormalParameters, Statement, VariableDeclaration, VariableDeclarationKind,
+    ForStatementLeft, FormalParameters, Statement, TSNamespaceDeclaration,
+    TSNamespaceDeclarationBody, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_syntax::node::GetNodeId;
 use rustc_hash::FxHashSet;
@@ -325,27 +326,7 @@ impl<'a> Cx<'_, '_, 'a> {
                     self.write_symbol(symbol, Val::unknown(), Some(declaration.id.node_id.get()));
                 }
             }
-            Declaration::TSNamespaceDeclaration(namespace) => {
-                if let oxc_ast::ast::TSNamespaceDeclarationBody::TSModuleBlock(block) =
-                    &namespace.body
-                {
-                    self.hoist(&block.body);
-                    self.statements(&block.body);
-                }
-                // Its members become properties of the namespace object, which trioxide doesn't
-                // model: they escape.
-                if let Some(scope) = namespace.scope_id.get() {
-                    let scoping = self.module.semantic.scoping();
-                    let members: Vec<_> = scoping.iter_bindings_in(scope).collect();
-                    for symbol in members {
-                        let value = self.read_symbol(symbol);
-                        self.escape_value(&value, Escape::Unknown);
-                    }
-                }
-                if let Some(symbol) = namespace.id.symbol_id.get() {
-                    self.write_symbol(symbol, Val::unknown(), Some(namespace.id.node_id.get()));
-                }
-            }
+            Declaration::TSNamespaceDeclaration(namespace) => self.namespace(namespace),
             Declaration::TSImportEqualsDeclaration(declaration) => {
                 // `import x = require("./m")` of a graph module: its namespace object, which
                 // the CommonJS interop may hand out wholesale, so its exports escape.
@@ -365,6 +346,30 @@ impl<'a> Cx<'_, '_, 'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn namespace(&mut self, namespace: &'a TSNamespaceDeclaration<'a>) {
+        match &namespace.body {
+            // `namespace A.B {}`
+            TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => self.namespace(inner),
+            TSNamespaceDeclarationBody::TSModuleBlock(block) => {
+                self.hoist(&block.body);
+                self.statements(&block.body);
+            }
+        }
+        // Its members become properties of the namespace object, which trioxide doesn't model:
+        // they escape.
+        if let Some(scope) = namespace.scope_id.get() {
+            let scoping = self.module.semantic.scoping();
+            let members: Vec<_> = scoping.iter_bindings_in(scope).collect();
+            for symbol in members {
+                let value = self.read_symbol(symbol);
+                self.escape_value(&value, Escape::Unknown);
+            }
+        }
+        if let Some(symbol) = namespace.id.symbol_id.get() {
+            self.write_symbol(symbol, Val::unknown(), Some(namespace.id.node_id.get()));
         }
     }
 
