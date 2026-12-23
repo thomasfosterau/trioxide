@@ -37,7 +37,7 @@ pub fn evaluate() -> js::Completion<()> {
                     let value = call.argument(0);
                     if value.is_undefined() { js::string!("shape") } else { value }
                 };
-                js::put_value(call.this, &js::key!("name"), name.clone())?;
+                js::put_value_at(call.this, js::site!("name"), name.clone())?;
                 {
                     let object = SHAPE.value();
                     js::private_set(
@@ -115,7 +115,7 @@ pub fn evaluate() -> js::Completion<()> {
                         };
                         let rest = js::rest_object(&source, &[js::key!("unit")])?;
                         let mut iterator = js::iterate(
-                            &js::get_v(call.this, &js::key!("tags"))?,
+                            &js::get_v_at(call.this, js::site!("tags"))?,
                             "",
                         )?;
                         let first = iterator.next_or_undefined()?;
@@ -123,9 +123,9 @@ pub fn evaluate() -> js::Completion<()> {
                         return Ok(
                             js::Value::Object(
                                 js::create_array_from_list([
-                                    js::get_v(call.this, &js::key!("name"))?,
+                                    js::get_v_at(call.this, js::site!("name"))?,
                                     js::evaluate_call(
-                                        &js::Callee::member(call.this.clone(), &js::key!("area"))?,
+                                        &js::Callee::member(call.this.clone(), js::site!("area"))?,
                                         &[],
                                         "this.area",
                                     )?,
@@ -177,7 +177,7 @@ pub fn evaluate() -> js::Completion<()> {
                 )?;
                 {
                     let object = this.this()?;
-                    js::put_value(&object, &js::key!("side"), side.clone())?;
+                    js::put_value_at(&object, js::site!("side"), side.clone())?;
                 }
                 js::derived_constructor_result(js::Value::Undefined, &this)
             },
@@ -199,7 +199,7 @@ pub fn evaluate() -> js::Completion<()> {
                             js::Value::Number(
                                 js::number_exponentiate(
                                     js::number_operand(
-                                        &js::get_v(call.this, &js::key!("side"))?,
+                                        &js::get_v_at(call.this, js::site!("side"))?,
                                     )?,
                                     2.0,
                                 ),
@@ -237,7 +237,7 @@ pub fn evaluate() -> js::Completion<()> {
                                         &[options.clone()],
                                         "(intermediate value).describe",
                                     )?,
-                                    &js::key!("concat"),
+                                    js::site!("concat"),
                                 )?,
                                 &[js::string!("!")],
                                 "(intermediate value).describe(...).concat",
@@ -252,7 +252,7 @@ pub fn evaluate() -> js::Completion<()> {
         js::Value::Object(constructor_2)
     };
     js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
             js::evaluate_call(
                 &js::Callee::member(
@@ -261,12 +261,12 @@ pub fn evaluate() -> js::Completion<()> {
                         &[js::Value::Number(3.0)],
                         "Square",
                     )?,
-                    &js::key!("describe"),
+                    js::site!("describe"),
                 )?,
                 &[],
                 "(intermediate value).describe",
             )?,
-            js::get_v(&SHAPE.value(), &js::key!("made"))?,
+            js::get_v_at(&SHAPE.value(), js::site!("made"))?,
         ],
         "console.log",
     )?;

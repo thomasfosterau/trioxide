@@ -309,12 +309,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
             }
             Ok(to_boolean(&get_v(&options, &name)?))
         };
-        let slots = Slots::TextDecoder(TextDecoder {
+        let slots = Slots::TextDecoder(Box::new(TextDecoder {
             encoding,
             is_fatal: option(key!("fatal"))?,
             ignores_mark: option(key!("ignoreBOM"))?,
             pending: RefCell::default(),
-        });
+        }));
         let prototype = &intrinsics().text_decoder_prototype;
         Ok(create_from_constructor(call, "TextDecoder", prototype, slots)?.into())
     });

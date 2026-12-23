@@ -36,8 +36,10 @@ mod module;
 mod object;
 mod operations;
 mod promise;
+mod properties;
 mod proxy;
 mod realm;
+mod site;
 mod string;
 mod trace;
 mod value;
@@ -75,7 +77,7 @@ pub use self::{
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
-        Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
+        Call, Code, Depth, FunctionKind, OwnedCall, derived_constructor_result, function_create,
         make_method,
     },
     host::run,
@@ -87,6 +89,7 @@ pub use self::{
     },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
+    site::{Site, get_v_at, put_value_at},
     string::{JsString, StringBuilder},
     value::{BigInt, Symbol, Value, bigint_literal},
 };

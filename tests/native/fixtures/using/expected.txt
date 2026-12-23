@@ -40,3 +40,5 @@ deferred
 async deferred
 async closed in stack
 end
+disposed 1
+number 3
