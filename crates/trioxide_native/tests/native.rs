@@ -92,6 +92,7 @@ fn translated_programs() {
         "decorators",
         "direct",
         "methods",
+        "constructors",
         "proven-types",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();

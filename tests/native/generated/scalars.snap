@@ -21,6 +21,26 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+fn vec_constructor_direct(
+    this: &js::Value,
+    x: &js::Value,
+    y: &js::Value,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::put_value_at(this, js::site!("x"), x.clone())?;
+    js::put_value_at(this, js::site!("y"), y.clone())?;
+    Ok(js::Value::Undefined)
+}
+fn vec_new(
+    class: &js::Value,
+    argument_0: &js::Value,
+    argument_1: &js::Value,
+) -> js::Completion {
+    js::construct_with(
+        class,
+        |this| self::vec_constructor_direct(this, argument_0, argument_1),
+    )
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -31,13 +51,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| {
-                let x = call.argument(0);
-                let y = call.argument(1);
-                js::put_value_at(call.this, js::site!("x"), x.clone())?;
-                js::put_value_at(call.this, js::site!("y"), y.clone())?;
-                Ok(js::Value::Undefined)
-            },
+            |call| js::Depth::replace(|| self::vec_constructor_direct(
+                call.this,
+                &call.argument(0),
+                &call.argument(1),
+            )),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));

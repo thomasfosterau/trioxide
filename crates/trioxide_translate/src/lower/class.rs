@@ -168,6 +168,15 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         });
         let code = match constructor {
+            Some(function)
+                if let Some(direct) = self.module.analysis.direct.get(&function.node_id.get()) =>
+            {
+                let id = function.node_id.get();
+                self.direct_function(function, direct);
+                self.direct_new_function(id, direct);
+                let code = self.direct_object_code(id, direct);
+                format!("{}, [], |call| {code}", length(&function.params))
+            }
             Some(function) => {
                 let (frame, code) = self.function_code(function, it.heritage.is_some());
                 let captures = self.captures(&self.module.analysis.frames[frame.0].captures);
