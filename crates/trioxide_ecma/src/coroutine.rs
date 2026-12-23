@@ -1,0 +1,459 @@
+//! Async functions and generators (ECMA-262 §27.3-27.7).
+//!
+//! The specification suspends execution contexts. Here a body that can suspend is a Rust
+//! future: `yield` and `await` leave what they suspend with in the body's [`Coroutine`] and
+//! return `Pending`, and resuming polls the future again with a completion.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    fmt,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll, Waker},
+};
+
+use crate::{
+    Abrupt, Call, Completion, Object, StatementCompletion, Throw, Value,
+    builtins::Slots,
+    create_iter_result_object, error, function_result, get_v, key,
+    promise::{self, Capability},
+    realm::intrinsics,
+    to_boolean,
+};
+
+/// The body's side of a suspended function.
+#[derive(Debug, Clone, Default)]
+pub struct Coroutine(Rc<Channel>);
+
+#[derive(Debug, Default)]
+struct Channel {
+    suspended_with: RefCell<Option<Suspension>>,
+    resumed_with: RefCell<Option<StatementCompletion<Value>>>,
+}
+
+/// Why a body suspended.
+#[derive(Debug)]
+enum Suspension {
+    Await(Value),
+    Yield(Value),
+    /// A result object passed on by `yield*` as it is.
+    YieldResult(Value),
+}
+
+/// Suspends once.
+struct Suspend(bool);
+
+impl Future for Suspend {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        Poll::Pending
+    }
+}
+
+impl Coroutine {
+    async fn suspend(&self, with: Suspension) -> StatementCompletion<Value> {
+        *self.0.suspended_with.borrow_mut() = Some(with);
+        Suspend(false).await;
+        self.0
+            .resumed_with
+            .borrow_mut()
+            .take()
+            .unwrap_or(Ok(Value::Undefined))
+    }
+
+    /// `Await`.
+    pub async fn await_value(&self, value: Value) -> Completion {
+        function_result(self.suspend(Suspension::Await(value)).await)
+    }
+
+    /// `Yield` in a generator. A `return` completion is what `generator.return()` resumes with.
+    pub async fn yield_value(&self, value: Value) -> StatementCompletion<Value> {
+        self.suspend(Suspension::Yield(value)).await
+    }
+
+    /// `Yield` in an async generator.
+    pub async fn async_yield_value(&self, value: Value) -> StatementCompletion<Value> {
+        let value = self.await_value(value).await?;
+        match self.suspend(Suspension::Yield(value)).await {
+            Err(Abrupt::Return(value)) => Err(Abrupt::Return(self.await_value(value).await?)),
+            resumed => resumed,
+        }
+    }
+
+    /// `yield* iterable`.
+    pub async fn yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
+        if iterable.is_nullish() {
+            return Err(crate::not_iterable(&iterable, "").into());
+        }
+        let method = get_v(&iterable, &crate::Symbol::iterator().into())?;
+        if method.as_callable().is_none() {
+            return Err(crate::not_iterable(&iterable, "").into());
+        }
+        let iterator = crate::get_iterator_from_method(&iterable, &method)?;
+        self.delegate(&iterator, false).await
+    }
+
+    /// `yield* iterable` in an async generator.
+    pub async fn async_yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
+        let iterator = crate::get_async_iterator(&iterable, "")?;
+        self.delegate(&iterator, true).await
+    }
+
+    async fn delegate(
+        &self,
+        iterator: &crate::Iterator,
+        is_async: bool,
+    ) -> StatementCompletion<Value> {
+        let settle = async |result: Value| -> StatementCompletion<Value> {
+            let result = if is_async {
+                self.await_value(result).await?
+            } else {
+                result
+            };
+            if matches!(result, Value::Object(_)) {
+                Ok(result)
+            } else {
+                Err(crate::not_an_object(&result).into())
+            }
+        };
+        let target = &iterator.iterator;
+        let mut received = Ok(Value::Undefined);
+        loop {
+            let (result, returning) = match received {
+                Ok(value) => (settle(iterator.call_next(&[value])?).await?, false),
+                Err(Abrupt::Throw(value)) => {
+                    let method = crate::get_method(target, &key!("throw"))?;
+                    if method.is_undefined() {
+                        if let Some(closing) = iterator.call_return()? {
+                            settle(closing).await?;
+                        }
+                        return Err(error::type_error(
+                            "The iterator does not provide a 'throw' method",
+                        )
+                        .into());
+                    }
+                    (
+                        settle(crate::call(&method, target, &[value])?).await?,
+                        false,
+                    )
+                }
+                Err(Abrupt::Return(value)) => {
+                    let method = crate::get_method(target, &key!("return"))?;
+                    if method.is_undefined() {
+                        return Err(Abrupt::Return(value));
+                    }
+                    (settle(crate::call(&method, target, &[value])?).await?, true)
+                }
+                Err(abrupt) => return Err(abrupt),
+            };
+            if to_boolean(&get_v(&result, &key!("done"))?) {
+                let value = get_v(&result, &key!("value"))?;
+                return if returning {
+                    Err(Abrupt::Return(value))
+                } else {
+                    Ok(value)
+                };
+            }
+            received = if is_async {
+                let value = get_v(&result, &key!("value"))?;
+                match self.suspend(Suspension::Yield(value)).await {
+                    Err(Abrupt::Return(value)) => match self.await_value(value).await {
+                        Ok(value) => Err(Abrupt::Return(value)),
+                        Err(throw) => Err(throw.into()),
+                    },
+                    resumed => resumed,
+                }
+            } else {
+                self.suspend(Suspension::YieldResult(result)).await
+            };
+        }
+    }
+}
+
+type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
+
+/// A function body that can suspend, and its state.
+pub(crate) struct Suspended {
+    body: RefCell<Option<Body>>,
+    channel: Coroutine,
+    started: Cell<bool>,
+}
+
+impl fmt::Debug for Suspended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Suspended").finish_non_exhaustive()
+    }
+}
+
+enum Step {
+    Suspended(Suspension),
+    Completed(Completion),
+}
+
+impl Suspended {
+    fn new<F>(body: impl FnOnce(Coroutine) -> F) -> Self
+    where
+        F: Future<Output = StatementCompletion<Value>> + 'static,
+    {
+        let channel = Coroutine::default();
+        Self {
+            body: RefCell::new(Some(Box::pin(body(channel.clone())))),
+            channel,
+            started: Cell::new(false),
+        }
+    }
+
+    /// Runs the body until it next suspends. The body must not be running already.
+    fn resume(&self, with: StatementCompletion<Value>) -> Step {
+        self.started.set(true);
+        *self.channel.0.resumed_with.borrow_mut() = Some(with);
+        let mut slot = self.body.borrow_mut();
+        let Some(body) = &mut *slot else {
+            unreachable!("only suspended bodies are resumed");
+        };
+        match body.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(completion) => {
+                *slot = None;
+                Step::Completed(function_result(completion))
+            }
+            Poll::Pending => {
+                let suspension = self.channel.0.suspended_with.borrow_mut().take();
+                Step::Suspended(suspension.expect("bodies only suspend through the channel"))
+            }
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.body.try_borrow_mut().is_err()
+    }
+
+    fn is_completed(&self) -> bool {
+        self.body.try_borrow().is_ok_and(|body| body.is_none())
+    }
+}
+
+/// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
+fn when_settled(value: &Value, continuation: impl Fn(Completion) + 'static) {
+    match promise::promise_resolve(&intrinsics().promise(), value) {
+        Ok(Value::Object(promise)) => promise::then_native(&promise, continuation),
+        Ok(_) => unreachable!("PromiseResolve returns an object"),
+        // Awaiting it throws at once, but the body is still suspended here.
+        Err(throw) => continuation(Err(throw)),
+    }
+}
+
+/// `AsyncFunctionStart`: runs an async function's body up to its first `await`, and returns
+/// the promise for its result.
+pub fn async_function_start<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    fn step(body: &Rc<Suspended>, promise: &Object, with: Completion) {
+        match body.resume(with.map_err(Into::into)) {
+            Step::Completed(Ok(value)) => promise::resolve_promise(promise, value),
+            Step::Completed(Err(Throw(reason))) => promise::reject_promise(promise, reason),
+            Step::Suspended(Suspension::Await(value)) => {
+                let (body, promise) = (Rc::clone(body), promise.clone());
+                when_settled(&value, move |outcome| step(&body, &promise, outcome));
+            }
+            Step::Suspended(_) => unreachable!("async functions can't yield"),
+        }
+    }
+    let promise = promise::new_promise();
+    let body = Rc::new(Suspended::new(body));
+    step(&body, &promise, Ok(Value::Undefined));
+    Ok(promise.into())
+}
+
+/// `GeneratorStart`: a generator object for a call of a generator function.
+pub fn generator_start<F>(call: &Call<'_>, body: impl FnOnce(Coroutine) -> F) -> Completion
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    let prototype = crate::function::get_prototype_from_constructor(
+        call.function,
+        &intrinsics().generator_prototype,
+    )?;
+    Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
+}
+
+/// `GeneratorResume` and `GeneratorResumeAbrupt`.
+pub(crate) fn generator_resume(
+    generator: &Value,
+    with: StatementCompletion<Value>,
+    method: &str,
+) -> Completion {
+    let Some(Slots::Generator(body)) = generator.as_object().map(Object::slots) else {
+        return Err(error::type_error(&format!(
+            "{method} method called on incompatible receiver {}",
+            error::describe(generator)
+        )));
+    };
+    if body.is_running() {
+        return Err(error::type_error("Generator is already running"));
+    }
+    if with.is_err() && !body.started.get() {
+        // Suspended at the start: it completes without running.
+        *body.body.borrow_mut() = None;
+    }
+    if body.is_completed() {
+        return match with {
+            Ok(_) => Ok(create_iter_result_object(Value::Undefined, true)),
+            abrupt => Ok(create_iter_result_object(function_result(abrupt)?, true)),
+        };
+    }
+    match body.resume(with) {
+        Step::Completed(result) => Ok(create_iter_result_object(result?, true)),
+        Step::Suspended(Suspension::Yield(value)) => Ok(create_iter_result_object(value, false)),
+        Step::Suspended(Suspension::YieldResult(result)) => Ok(result),
+        Step::Suspended(Suspension::Await(_)) => unreachable!("generators can't await"),
+    }
+}
+
+/// An async generator's internal slots.
+#[derive(Debug)]
+pub(crate) struct AsyncGenerator {
+    body: Suspended,
+    queue: RefCell<VecDeque<(StatementCompletion<Value>, Capability)>>,
+    /// Running, or awaiting something.
+    executing: Cell<bool>,
+}
+
+/// `AsyncGeneratorStart`: an async generator object for a call.
+pub fn async_generator_start<F>(call: &Call<'_>, body: impl FnOnce(Coroutine) -> F) -> Completion
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    let prototype = crate::function::get_prototype_from_constructor(
+        call.function,
+        &intrinsics().async_generator_prototype,
+    )?;
+    Ok(Object::with_slots(
+        Some(prototype),
+        Slots::AsyncGenerator(AsyncGenerator {
+            body: Suspended::new(body),
+            queue: RefCell::default(),
+            executing: Cell::new(false),
+        }),
+    )
+    .into())
+}
+
+fn async_generator(object: &Object) -> &AsyncGenerator {
+    match object.slots() {
+        Slots::AsyncGenerator(generator) => generator,
+        _ => unreachable!("only called with async generators"),
+    }
+}
+
+/// `next`, `throw` and `return` of an async generator.
+pub(crate) fn async_generator_enqueue(
+    generator: &Value,
+    with: StatementCompletion<Value>,
+) -> Completion {
+    let capability = promise::new_promise_capability(&intrinsics().promise().into())?;
+    let result = capability.promise.clone();
+    match generator.as_object() {
+        Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {
+            let slots = async_generator(object);
+            slots.queue.borrow_mut().push_back((with, capability));
+            if !slots.executing.get() {
+                async_generator_drain(object);
+            }
+        }
+        _ => {
+            let Throw(reason) = error::type_error(&format!(
+                "next method called on incompatible receiver {}",
+                error::describe(generator)
+            ));
+            crate::call(&capability.reject, &Value::Undefined, &[reason])?;
+        }
+    }
+    Ok(result)
+}
+
+/// Serves requests until the generator is busy or none are left.
+fn async_generator_drain(object: &Object) {
+    let generator = async_generator(object);
+    loop {
+        let Some((with, _)) = generator.queue.borrow().front().cloned() else {
+            return;
+        };
+        if with.is_err() && !generator.body.started.get() {
+            *generator.body.body.borrow_mut() = None;
+        }
+        if generator.body.is_completed() {
+            match with {
+                Ok(_) => async_generator_complete(generator, Ok((Value::Undefined, true))),
+                Err(Abrupt::Return(value)) => {
+                    // AsyncGeneratorAwaitReturn.
+                    generator.executing.set(true);
+                    let object = object.clone();
+                    when_settled(&value, move |outcome| {
+                        let generator = async_generator(&object);
+                        generator.executing.set(false);
+                        async_generator_complete(generator, outcome.map(|value| (value, true)));
+                        async_generator_drain(&object);
+                    });
+                    return;
+                }
+                abrupt => async_generator_complete(
+                    generator,
+                    function_result(abrupt).map(|value| (value, true)),
+                ),
+            }
+            continue;
+        }
+        async_generator_step(object, with);
+        if generator.executing.get() {
+            return;
+        }
+    }
+}
+
+/// Runs the body until it yields, awaits or completes.
+fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
+    let generator = async_generator(object);
+    generator.executing.set(true);
+    match generator.body.resume(with) {
+        Step::Completed(result) => {
+            generator.executing.set(false);
+            async_generator_complete(generator, result.map(|value| (value, true)));
+        }
+        Step::Suspended(Suspension::Yield(value) | Suspension::YieldResult(value)) => {
+            generator.executing.set(false);
+            async_generator_complete(generator, Ok((value, false)));
+        }
+        Step::Suspended(Suspension::Await(value)) => {
+            let object = object.clone();
+            when_settled(&value, move |outcome| {
+                async_generator_step(&object, outcome.map_err(Into::into));
+                if !async_generator(&object).executing.get() {
+                    async_generator_drain(&object);
+                }
+            });
+        }
+    }
+}
+
+/// `AsyncGeneratorCompleteStep`: settles the oldest request.
+fn async_generator_complete(generator: &AsyncGenerator, result: Completion<(Value, bool)>) {
+    let Some((_, capability)) = generator.queue.borrow_mut().pop_front() else {
+        return;
+    };
+    let _ = match result {
+        Ok((value, done)) => crate::call(
+            &capability.resolve,
+            &Value::Undefined,
+            &[create_iter_result_object(value, done)],
+        ),
+        Err(Throw(reason)) => crate::call(&capability.reject, &Value::Undefined, &[reason]),
+    };
+}

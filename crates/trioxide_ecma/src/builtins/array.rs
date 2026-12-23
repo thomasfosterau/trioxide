@@ -41,6 +41,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     realm.set_function(IntrinsicFunction::array, constructor.clone());
     constructor.methods(&[
         ("from", 1, from),
+        ("fromAsync", 1, from_async),
         ("isArray", 1, |call| Ok(is_array(&call.argument(0))?.into())),
         ("of", 0, |call| {
             let array = construct_or_create(call.this, Some(call.arguments.len()))?;
@@ -55,9 +56,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(array.into())
         }),
     ]);
-    constructor.getter(PropertyKey::from(Symbol::species()), |call| {
-        Ok(call.this.clone())
-    });
+    constructor.getter(crate::promise::species_key(), |call| Ok(call.this.clone()));
 
     prototype.methods(&[
         ("at", 1, |call| {
@@ -626,6 +625,62 @@ fn from(call: &Call<'_>) -> Completion {
     }
     set_length(&array, length)?;
     Ok(array.into())
+}
+
+fn from_async(call: &Call<'_>) -> Completion {
+    let (this, items, this_argument) = (call.this.clone(), call.argument(0), call.argument(2));
+    let mapper = match call.argument(1) {
+        Value::Undefined => Ok(None),
+        _ => callback(call, 1).map(Some),
+    };
+    crate::async_function_start(|coroutine| async move {
+        let mapper = mapper?;
+        let is_iterable = !get_method(&items, &Symbol::async_iterator().into())?.is_undefined()
+            || !get_method(&items, &Symbol::iterator().into())?.is_undefined();
+        if !is_iterable {
+            let source = to_object(&items)?;
+            let length = length_of_array_like(&source)?;
+            let array = construct_or_create(&this, Some(length))?;
+            for index in 0..length {
+                let mut value = coroutine.await_value(at(&source, index)?).await?;
+                if let Some(mapper) = &mapper {
+                    let mapped = self::call(mapper, &this_argument, &[value, index.into()])?;
+                    value = coroutine.await_value(mapped).await?;
+                }
+                append(&array, index, value)?;
+            }
+            set_length(&array, length)?;
+            return Ok(array.into());
+        }
+        let mut iterator = crate::get_async_iterator(&items, "")?;
+        let array = construct_or_create(&this, None)?;
+        let mut index = 0;
+        loop {
+            let result = coroutine.await_value(iterator.start_next()?).await?;
+            let Some(mut value) = iterator.complete_next(&result)? else {
+                set_length(&array, index)?;
+                return Ok(array.into());
+            };
+            let mut added = Ok(());
+            if let Some(mapper) = &mapper {
+                let mapped = self::call(mapper, &this_argument, &[value.clone(), index.into()]);
+                match mapped {
+                    Ok(mapped) => match coroutine.await_value(mapped).await {
+                        Ok(mapped) => value = mapped,
+                        Err(throw) => added = Err(throw),
+                    },
+                    Err(throw) => added = Err(throw),
+                }
+            }
+            if let Err(throw) = added.and_then(|()| append(&array, index, value)) {
+                if let Ok(Some(closing)) = iterator.call_return() {
+                    let _ = coroutine.await_value(closing).await;
+                }
+                return Err(throw.into());
+            }
+            index += 1;
+        }
+    })
 }
 
 fn concat(call: &Call<'_>) -> Completion {

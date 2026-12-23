@@ -2,8 +2,9 @@
 //! (§27.3-27.7).
 
 use crate::{
-    Attributes, Object, Symbol, Value,
+    Abrupt, Attributes, Object, Symbol, Value,
     builtins::Slots,
+    coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
     function::{BoundFunction, builtin_constructor, function_to_string},
     get_v, key, ordinary_has_instance,
@@ -117,6 +118,28 @@ pub(super) fn set_up(realm: &Intrinsics) {
         functions.to_string_tag(functions_tag);
         generators.to_string_tag(tag);
     }
+    realm.generator_prototype.methods(&[
+        ("next", 1, |call| {
+            generator_resume(call.this, Ok(call.argument(0)), "next")
+        }),
+        ("return", 1, |call| {
+            generator_resume(call.this, Err(Abrupt::Return(call.argument(0))), "return")
+        }),
+        ("throw", 1, |call| {
+            generator_resume(call.this, Err(Abrupt::Throw(call.argument(0))), "throw")
+        }),
+    ]);
+    realm.async_generator_prototype.methods(&[
+        ("next", 1, |call| {
+            async_generator_enqueue(call.this, Ok(call.argument(0)))
+        }),
+        ("return", 1, |call| {
+            async_generator_enqueue(call.this, Err(Abrupt::Return(call.argument(0))))
+        }),
+        ("throw", 1, |call| {
+            async_generator_enqueue(call.this, Err(Abrupt::Throw(call.argument(0))))
+        }),
+    ]);
 }
 
 fn this_function<'v>(this: &'v Value, method: &str) -> crate::Completion<&'v Object> {

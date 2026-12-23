@@ -1,6 +1,7 @@
 //! The built-in objects (ECMA-262 §19-28), one module per section.
 
 pub(crate) mod array;
+pub(crate) mod async_iterator;
 mod bigint;
 mod boolean;
 mod errors;
@@ -10,6 +11,7 @@ pub(crate) mod iterator;
 mod math;
 mod number;
 mod object;
+mod promise;
 mod reflect;
 pub(crate) mod string;
 mod symbol;
@@ -23,8 +25,10 @@ use rustc_hash::FxHashMap;
 use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,
+    coroutine::{AsyncGenerator, Suspended},
     error,
     function::{BoundFunction, Function, get_prototype_from_constructor},
+    promise::Promise,
     proxy::Proxy,
     realm::Intrinsics,
 };
@@ -35,15 +39,18 @@ pub(crate) enum Slots {
     Ordinary,
     Arguments,
     Array(Array),
+    AsyncGenerator(AsyncGenerator),
     BigInt(Rc<BigInt>),
     Boolean(bool),
     BoundFunction(BoundFunction),
     Error,
     Function(Function),
+    Generator(Suspended),
     Iterator(iterator::BuiltinIterator),
     /// A module namespace's exports.
     Namespace(FxHashMap<PropertyKey, Binding>),
     Number(f64),
+    Promise(Promise),
     Proxy(Proxy),
     String(JsString),
     Symbol(Symbol),
@@ -61,9 +68,12 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     math::set_up(realm);
     string::set_up(realm);
     iterator::set_up(realm);
+    async_iterator::set_up(realm);
     array::set_up(realm);
+    promise::set_up(realm);
     reflect::set_up(realm);
     global::set_up(realm);
+    crate::host::set_up(realm);
 }
 
 /// `OrdinaryCreateFromConstructor`, for a constructor that needs `new`.

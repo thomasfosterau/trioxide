@@ -5,7 +5,8 @@
 
 use crate::{
     Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
-    builtins::Slots, function::FunctionKind, get_v, key, number_to_string, realm::intrinsics,
+    builtins::Slots, function::FunctionKind, get_v, key, number_to_string, promise::State,
+    realm::intrinsics,
 };
 
 /// The options of `util.inspect` that are supported.
@@ -457,6 +458,7 @@ impl Inspector {
                             return parts.base;
                         }
                     }
+                    Slots::Promise(_) => parts.open = format!("{}{{", prefixed("Promise")),
                     Slots::Namespace(_) => {
                         parts.open = format!("{}{{", prefix(constructor, &tag, "Module", ""));
                     }
@@ -695,6 +697,16 @@ impl Inspector {
             Slots::Iterator(iterator) if let Some((_, _, values)) = iterator.preview() => {
                 self.indented(|own| own.items(values, |own, value| own.value(&value, level)))
             }
+            Slots::Promise(promise) => vec![match &*promise.state.borrow() {
+                State::Pending(_) => "<pending>".into(),
+                State::Fulfilled(value) => self.indented(|own| own.value(value, level)),
+                State::Rejected(reason) => {
+                    format!(
+                        "<rejected> {}",
+                        self.indented(|own| own.value(reason, level))
+                    )
+                }
+            }],
             _ => Vec::new(),
         }
     }

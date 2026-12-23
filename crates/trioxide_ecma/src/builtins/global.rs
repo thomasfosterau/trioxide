@@ -2,8 +2,11 @@
 
 use crate::{
     Attributes, Call, Code, Completion, JsString, Object, PropertyKey, StringBuilder, Value,
-    builtins::Slots, digits_to_number, error, is_whitespace, realm::Intrinsics, to_int32,
-    to_number, to_string,
+    builtins::{Slots, callback},
+    digits_to_number, error, is_whitespace,
+    promise::enqueue_job,
+    realm::Intrinsics,
+    to_int32, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -52,6 +55,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 index += length;
             }
             Ok(text.finish().into())
+        }),
+        ("queueMicrotask", 1, |call| {
+            let callback = callback(call, 0)?;
+            enqueue_job(move || {
+                if let Err(throw) = crate::call(&callback, &Value::Undefined, &[]) {
+                    crate::host::report_uncaught(&throw);
+                }
+            });
+            Ok(Value::Undefined)
         }),
         ("structuredClone", 1, |call| {
             structured_clone(&call.argument(0), &mut Vec::new())

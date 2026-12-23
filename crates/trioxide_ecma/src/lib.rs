@@ -27,13 +27,18 @@ mod array;
 mod builtins;
 mod class;
 mod completion;
+mod console;
+mod coroutine;
 mod environment;
 mod error;
 mod function;
+mod host;
 mod inspect;
 mod key;
+mod module;
 mod object;
 mod operations;
+mod promise;
 mod proxy;
 mod realm;
 mod string;
@@ -66,14 +71,20 @@ pub use self::{
         super_base, super_call, template_object,
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
+    coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
         make_method,
     },
+    host::run,
     inspect::inspect,
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    module::{
+        KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,
+        import_meta, import_module,
+    },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
     string::{JsString, StringBuilder},
