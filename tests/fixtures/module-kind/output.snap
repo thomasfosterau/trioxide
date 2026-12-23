@@ -1,0 +1,26 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/module-kind
+input_file: tests/fixtures/module-kind/input.ts
+---
+//- input.ts
+import "./setup.js";
+export function main() {
+	console.log("main");
+}
+
+//- setup.ts
+import _usingCtx2 from "@oxc-project/runtime/helpers/usingCtx";
+// No imports or exports, but still an ES module: the package.json above says so. Lowering
+// `using` must import its helper, not `require` it.
+try {
+	var _usingCtx = _usingCtx2();
+	const resource = _usingCtx.u({ [Symbol.dispose]() {
+		console.log("disposed");
+	} });
+	console.log("using", typeof resource);
+} catch (_) {
+	_usingCtx.e = _;
+} finally {
+	_usingCtx.d();
+}

@@ -96,12 +96,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
                     return export;
                 }
-                let key = format!("js::key!({})", quote(&it.property.name));
                 if matches!(it.object, Expression::Super(_)) {
-                    return self.super_property(&key);
+                    return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
-                Ex::value(format!("js::get_v({object}, &{key})?"))
+                let site = super::site(&it.property.name);
+                Ex::value(format!("js::get_v_at({object}, {site})?"))
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -343,8 +343,8 @@ impl<'a> Lowerer<'_, 'a> {
             MemberExpression::StaticMemberExpression(it) => {
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::value(format!(
-                    "js::get_v({object}, &js::key!({}))?",
-                    quote(&it.property.name)
+                    "js::get_v_at({object}, {})?",
+                    super::site(&it.property.name)
                 ))
             }
             MemberExpression::ComputedMemberExpression(it) => {
@@ -380,12 +380,12 @@ impl<'a> Lowerer<'_, 'a> {
     fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
-                let key = format!("js::key!({})", quote(&it.property.name));
                 if matches!(it.object, Expression::Super(_)) {
-                    return self.super_callee(&key);
+                    return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 let object = self.object_of(&it.object, it.optional).owned();
-                format!("js::Callee::member({object}, &{key})?")
+                let site = super::site(&it.property.name);
+                format!("js::Callee::member({object}, {site})?")
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -413,8 +413,8 @@ impl<'a> Lowerer<'_, 'a> {
                         let object = |this: &mut Self| {
                             let object = this.object_of(&member.object, member.optional).owned();
                             format!(
-                                "js::Callee::member({object}, &js::key!({}))?",
-                                quote(&member.property.name)
+                                "js::Callee::member({object}, {})?",
+                                super::site(&member.property.name)
                             )
                         };
                         Some(self.in_chain(nothing, object))
@@ -462,6 +462,9 @@ impl<'a> Lowerer<'_, 'a> {
         {
             return self.unsupported(it.span, "eval can't be compiled ahead of time");
         }
+        if let Some(call) = self.direct_call(it) {
+            return call;
+        }
         let source = quote(&self.describe(&it.callee));
         let has_this = matches!(
             it.callee,
@@ -499,6 +502,33 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::value(format!(
             "js::evaluate_call(&{callee}, &{arguments}, {source})?"
         ))
+    }
+
+    /// A call of a Rust function.
+    fn direct_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let (symbol, function) = analysis.direct_call(it)?;
+        let name = self.direct_names.get(&symbol)?.clone();
+        let expressions: Vec<&Expression<'a>> = it
+            .arguments
+            .iter()
+            .filter_map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let mut arguments: Vec<String> = self
+            .operands(&expressions)
+            .iter()
+            .enumerate()
+            .map(|(index, argument)| self.passed(function, index, argument))
+            .collect();
+        for index in arguments.len()..function.count() {
+            arguments.push(self.passed(function, index, &Ex::undefined()));
+        }
+        let code = format!("self::{name}({})?", arguments.join(", "));
+        Some(match function.returns {
+            Type::Number => Ex::number(code).simple(),
+            Type::Boolean => Ex::boolean(code).simple(),
+            _ => Ex::value(code),
+        })
     }
 
     fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {

@@ -126,6 +126,7 @@ where
         .spawn(move || {
             EXIT.with(|exit| exit.set(sender)).expect("a new thread");
             START.with(|_| ());
+            crate::heap::set_stack_start();
             let finished = crate::async_function_start(program);
             run_event_loop();
             if let Ok(Value::Object(promise)) = finished

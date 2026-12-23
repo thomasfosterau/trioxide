@@ -81,11 +81,11 @@ fn move_<const ASYNC: bool>(call: &Call<'_>) -> Completion {
     } else {
         &intrinsics().disposable_stack_prototype
     };
-    let slots = Slots::DisposableStack(DisposableStack {
+    let slots = Slots::DisposableStack(Box::new(DisposableStack {
         resources: stack.resources.take(),
         disposed: Cell::new(false),
         is_async: ASYNC,
-    });
+    }));
     Ok(Object::with_slots(Some(prototype.clone()), slots).into())
 }
 
@@ -97,7 +97,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.disposable_stack_prototype;
     realm.constructor("DisposableStack", 0, prototype, |call| {
         let default = &intrinsics().disposable_stack_prototype;
-        let slots = Slots::DisposableStack(DisposableStack::default());
+        let slots = Slots::DisposableStack(Box::default());
         Ok(create_from_constructor(call, "DisposableStack", default, slots)?.into())
     });
     prototype.methods(&[
@@ -123,10 +123,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.async_disposable_stack_prototype;
     realm.constructor("AsyncDisposableStack", 0, prototype, |call| {
         let default = &intrinsics().async_disposable_stack_prototype;
-        let slots = Slots::DisposableStack(DisposableStack {
+        let slots = Slots::DisposableStack(Box::new(DisposableStack {
             is_async: true,
             ..DisposableStack::default()
-        });
+        }));
         Ok(create_from_constructor(call, "AsyncDisposableStack", default, slots)?.into())
     });
     prototype.methods(&[

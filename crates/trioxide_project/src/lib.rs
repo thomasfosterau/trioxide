@@ -16,6 +16,7 @@ mod tsconfig;
 pub use cache::{ContentCache, ContentHash};
 pub use graph::{
     GraphOptions, Import, ImportKind, ImportTarget, Module, ModuleGraph, is_module_path,
+    source_type_of,
 };
 pub use tsconfig::{CompilerSettings, JsxMode, find_tsconfig};
 

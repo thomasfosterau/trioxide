@@ -14,21 +14,32 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the design.
 
 ## Status
 
-Early. Milestone M0 and the core of M1 are in place:
+Early, with no stable API yet. What works:
 
-- the Cargo and pnpm workspaces, with oxc and tsrs building together;
-- the interfaces every later stage plugs into (type oracle, fact tables, pass manager,
-  partitioner, WASM island contract);
-- a **passthrough pipeline**: module graph from entries (with tsconfig `paths`), parse,
-  TypeScript strip honouring tsconfig `target`/`jsx`/class-field/decorator settings, and
-  codegen with sourcemaps;
-- the `trioxide` CLI (`transform`, `build [--watch]`, `check-toolchain`), a napi binding and
-  the `trioxide` npm package with its Vite plugin (`trioxide/vite`);
-- release builds of the binary and per-platform npm bindings;
-- snapshot fixtures, a differential test suite and an example app compared with and without
-  the plugin.
+- **JavaScript:** whole-program analysis on TypeScript's types, and optimisation passes from
+  constant folding and dead-code removal to loop-invariant code motion, printed
+  with sourcemaps. It honours tsconfig `target`, `jsx`, `paths`, class-field and decorator
+  settings.
+- **WASM islands:** numeric functions a cost model expects to run faster in WebAssembly are
+  compiled through Rust, and stay JavaScript when no Rust toolchain is installed.
+  `"use wasm"` forces one. [`docs/ABI.md`](docs/ABI.md) describes how they are called.
+- **`trioxide explain`:** why each function became JavaScript or WASM, and which passes fired
+  or were skipped.
+- **The CLI, Vite plugin and npm package**, with dev-server hot reload, and prebuilt binaries
+  for Linux, macOS and Windows.
 
-Not yet: type analysis, optimisation passes, WASM islands, `explain`.
+Two experiments compile without a JavaScript fallback, so code they can't compile is an error:
+
+- **`trioxide native`** compiles a program to a native binary, following ECMA-262's abstract
+  operations. Most of the language works. Decorators, `eval`, `Intl`, `Atomics`,
+  `SharedArrayBuffer` and Node's modules don't yet, and reference cycles aren't freed. The
+  binaries can be much slower than Node. Programs that import `node:http` take a separate
+  path, which runs on Tokio and supports a small subset of server code.
+- **`trioxide svelte`** compiles a small SvelteKit app to WASM. Its
+  [README](examples/sveltekit/README.md) lists what it supports.
+
+[`benchmarks/README.md`](benchmarks/README.md) has measurements of the JavaScript and WASM
+output.
 
 ## Installing
 
@@ -57,6 +68,8 @@ Not yet: type analysis, optimisation passes, WASM islands, `explain`.
 trioxide transform src/main.ts                    # print one file as JavaScript
 trioxide build src/main.ts --out-dir dist         # everything reachable, with sourcemaps
 trioxide build src/main.ts --out-dir dist --watch # and again on every change
+trioxide explain src/main.ts                      # what became JS or WASM, and why
+trioxide native src/main.ts -o main               # a native binary (experimental)
 trioxide check-toolchain                          # can WASM islands be built here?
 ```
 

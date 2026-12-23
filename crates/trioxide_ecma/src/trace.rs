@@ -25,14 +25,12 @@ pub(crate) trait Trace {
 
 /// A counted reference.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
 pub(crate) enum Reference<'a> {
     Object(&'a Object),
     Binding(&'a Binding),
 }
 
 /// What [`Trace::trace`] is called for.
-#[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
 pub(crate) enum Tracer<'a> {
     /// Reporting references.
     Visit(&'a mut dyn FnMut(Reference<'_>)),
