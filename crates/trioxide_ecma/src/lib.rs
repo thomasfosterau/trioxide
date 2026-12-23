@@ -12,12 +12,7 @@
 //!
 //! A program has one realm and one agent per thread.
 
-#![allow(
-    dead_code,
-    clippy::collapsible_match,
-    clippy::single_match,
-    reason = "the built-ins that use the rest follow, with their match arms"
-)]
+#![allow(dead_code, reason = "the built-ins that use the rest follow")]
 #![expect(
     clippy::format_push_string,
     reason = "texts built this way are short, and `write!` would need its result handled"
@@ -29,6 +24,7 @@ mod class;
 mod completion;
 mod console;
 mod coroutine;
+mod disposable;
 mod environment;
 mod error;
 mod function;
@@ -72,6 +68,7 @@ pub use self::{
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
+    disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{

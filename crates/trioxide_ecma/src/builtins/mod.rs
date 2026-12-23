@@ -4,10 +4,13 @@ pub(crate) mod array;
 pub(crate) mod async_iterator;
 mod bigint;
 mod boolean;
+pub(crate) mod collections;
+mod disposable;
 mod errors;
 mod function;
 mod global;
 pub(crate) mod iterator;
+mod json;
 mod math;
 mod number;
 mod object;
@@ -15,6 +18,7 @@ mod promise;
 mod reflect;
 pub(crate) mod string;
 mod symbol;
+pub(crate) mod typed_array;
 
 pub(crate) use self::symbol::symbol_for;
 
@@ -39,21 +43,37 @@ pub(crate) enum Slots {
     Ordinary,
     Arguments,
     Array(Array),
+    ArrayBuffer(typed_array::Buffer),
     AsyncGenerator(AsyncGenerator),
     BigInt(Rc<BigInt>),
     Boolean(bool),
     BoundFunction(BoundFunction),
+    DataView(typed_array::View),
+    DisposableStack(disposable::DisposableStack),
     Error,
+    FinalizationRegistry,
     Function(Function),
     Generator(Suspended),
     Iterator(iterator::BuiltinIterator),
+    Map(collections::Table),
     /// A module namespace's exports.
     Namespace(FxHashMap<PropertyKey, Binding>),
     Number(f64),
     Promise(Promise),
     Proxy(Proxy),
+    RawJson,
+    Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
+    TypedArray(typed_array::TypedArray),
+    WeakMap(collections::WeakTable),
+    WeakRef(collections::WeakTarget),
+    WeakSet(collections::WeakTable),
+}
+
+/// `JSON.stringify(value)`.
+pub(crate) fn json_stringify(value: &Value) -> Completion {
+    json::stringify(value, &Value::Undefined, &Value::Undefined)
 }
 
 /// Sets up every built-in object of a realm.
@@ -70,8 +90,12 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     iterator::set_up(realm);
     async_iterator::set_up(realm);
     array::set_up(realm);
+    collections::set_up(realm);
     promise::set_up(realm);
+    json::set_up(realm);
     reflect::set_up(realm);
+    typed_array::set_up(realm);
+    disposable::set_up(realm);
     global::set_up(realm);
     crate::host::set_up(realm);
 }

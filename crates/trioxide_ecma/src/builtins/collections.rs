@@ -1,0 +1,828 @@
+//! `Map`, `Set`, `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry`
+//! (ECMA-262 §24, §26).
+
+use std::{
+    cell::{Cell, RefCell},
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
+
+use rustc_hash::FxHashMap;
+
+use crate::{
+    Attributes, Call, Completion, Object, Symbol, Value,
+    builtins::{Slots, callback, create_from_constructor, iterator, object::group_by},
+    call, create_array_from_list, error, get_iterator, get_v, key,
+    object::WeakObject,
+    realm::{Intrinsics, intrinsics},
+    same_value_zero, to_integer_or_infinity, to_number,
+};
+
+/// A map's key: values equal by `SameValueZero`.
+#[derive(Debug, Clone)]
+struct Key(Value);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        same_value_zero(&self.0, &other.0)
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match &self.0 {
+            Value::Undefined => state.write_u8(0),
+            Value::Null => state.write_u8(1),
+            Value::Boolean(value) => state.write_u8(2 + u8::from(*value)),
+            Value::Number(value) if value.is_nan() => state.write_u8(4),
+            // -0 and +0 are the same key.
+            Value::Number(value) => state.write_u64((value + 0.0).to_bits()),
+            Value::String(value) => value.hash(state),
+            Value::Symbol(value) => value.hash(state),
+            Value::BigInt(value) => value.hash(state),
+            Value::Object(value) => state.write_usize(value.address()),
+        }
+    }
+}
+
+/// `[[MapData]]` or `[[SetData]]`. Iterators can outlive the borrow, so it is shared.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Table(Rc<RefCell<Entries>>);
+
+#[derive(Debug, Default)]
+struct Entries {
+    /// In insertion order. Deleted entries stay as `None` until there are many.
+    list: Vec<Option<(Value, Value)>>,
+    index: FxHashMap<Key, usize>,
+    /// How many times deleted entries were dropped, so that iterators can find their place.
+    compactions: Vec<Vec<usize>>,
+    /// Iterators in progress.
+    iterators: Rc<Cell<usize>>,
+}
+
+impl Table {
+    pub(crate) fn len(&self) -> usize {
+        self.0.borrow().index.len()
+    }
+
+    fn get(&self, key: &Value) -> Option<Value> {
+        let entries = self.0.borrow();
+        let index = *entries.index.get(&Key(key.clone()))?;
+        entries.list[index].as_ref().map(|(_, value)| value.clone())
+    }
+
+    fn has(&self, key: &Value) -> bool {
+        self.0.borrow().index.contains_key(&Key(key.clone()))
+    }
+
+    pub(crate) fn set(&self, key: Value, value: Value) {
+        let key = match key {
+            Value::Number(number) => Value::Number(number + 0.0),
+            key => key,
+        };
+        let mut entries = self.0.borrow_mut();
+        let next = entries.list.len();
+        let index = *entries.index.entry(Key(key.clone())).or_insert(next);
+        if index == next {
+            entries.list.push(Some((key, value)));
+        } else {
+            entries.list[index] = Some((key, value));
+        }
+    }
+
+    fn delete(&self, key: &Value) -> bool {
+        let mut entries = self.0.borrow_mut();
+        let Some(index) = entries.index.remove(&Key(key.clone())) else {
+            return false;
+        };
+        entries.list[index] = None;
+        if entries.list.len() > 32 && entries.index.len() * 2 < entries.list.len() {
+            entries.compact();
+        }
+        true
+    }
+
+    fn clear(&self) {
+        let mut entries = self.0.borrow_mut();
+        entries.index.clear();
+        entries.list.iter_mut().for_each(|entry| *entry = None);
+        entries.compact();
+    }
+
+    /// The entries in insertion order, including ones added meanwhile.
+    fn cursor(&self) -> Cursor {
+        let entries = self.0.borrow();
+        entries.iterators.set(entries.iterators.get() + 1);
+        Cursor {
+            table: self.clone(),
+            position: 0,
+            compaction: entries.compactions.len(),
+            iterators: Rc::clone(&entries.iterators),
+        }
+    }
+
+    /// The entries as they are now.
+    pub(crate) fn entries(&self) -> Vec<(Value, Value)> {
+        self.0.borrow().list.iter().flatten().cloned().collect()
+    }
+}
+
+impl Entries {
+    fn compact(&mut self) {
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.index.len());
+        for (index, entry) in std::mem::take(&mut self.list).into_iter().enumerate() {
+            match entry {
+                Some(entry) => {
+                    self.index.insert(Key(entry.0.clone()), kept.len());
+                    kept.push(Some(entry));
+                }
+                None => removed.push(index),
+            }
+        }
+        self.list = kept;
+        if self.iterators.get() > 0 {
+            self.compactions.push(removed);
+        } else {
+            self.compactions.clear();
+        }
+    }
+}
+
+struct Cursor {
+    table: Table,
+    position: usize,
+    compaction: usize,
+    iterators: Rc<Cell<usize>>,
+}
+
+impl Cursor {
+    /// Another cursor at the same place.
+    fn fork(&self) -> Self {
+        self.iterators.set(self.iterators.get() + 1);
+        Self {
+            table: self.table.clone(),
+            position: self.position,
+            compaction: self.compaction,
+            iterators: Rc::clone(&self.iterators),
+        }
+    }
+
+    fn next(&mut self) -> Option<(Value, Value)> {
+        let entries = self.table.0.borrow();
+        for removed in entries.compactions.iter().skip(self.compaction) {
+            self.position -= removed.partition_point(|&index| index < self.position);
+        }
+        self.compaction = entries.compactions.len();
+        while let Some(entry) = entries.list.get(self.position) {
+            self.position += 1;
+            if let Some(entry) = entry {
+                return Some(entry.clone());
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        self.iterators.set(self.iterators.get() - 1);
+    }
+}
+
+fn this_map<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::Map(table)) => Ok(table),
+        _ => Err(super::incompatible_receiver(
+            &format!("Map.prototype.{method}"),
+            call.this,
+        )),
+    }
+}
+
+fn this_set<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::Set(table)) => Ok(table),
+        _ => Err(super::incompatible_receiver(
+            &format!("Set.prototype.{method}"),
+            call.this,
+        )),
+    }
+}
+
+/// Fills a new collection from the constructor's argument, through its `adder` method.
+fn fill(collection: &Object, items: &Value, adder: &str, entries: bool) -> Completion {
+    let this = Value::from(collection);
+    if items.is_nullish() {
+        return Ok(this);
+    }
+    let add = get_v(&this, &adder.into())?;
+    if add.as_callable().is_none() {
+        return Err(error::type_error(&format!(
+            "'{}' returned for property '{adder}' of object '{}' is not a function",
+            error::describe(&add),
+            error::describe(&this)
+        )));
+    }
+    if entries {
+        super::object::add_entries(items, |key, value| {
+            call(&add, &this, &[key, value]).map(|_| ())
+        })?;
+    } else {
+        let mut iterator = get_iterator(items, "")?;
+        while let Some(value) = iterator.step_value()? {
+            call(&add, &this, &[value]).map_err(|throw| iterator.close_after_throw(throw))?;
+        }
+    }
+    Ok(this)
+}
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    set_up_map(realm);
+    set_up_set(realm);
+    set_up_weak(realm);
+}
+
+fn set_up_map(realm: &Intrinsics) {
+    let prototype = &realm.map_prototype;
+    let constructor = realm.constructor("Map", 0, prototype, |call| {
+        let slots = Slots::Map(Table::default());
+        let map = create_from_constructor(call, "Map", &intrinsics().map_prototype, slots)?;
+        fill(&map, &call.argument(0), "set", true)
+    });
+    constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
+    constructor.methods(&[("groupBy", 2, |call| {
+        let table = Table::default();
+        for (Key(key), group) in group_by(call, |key| Ok(Key(key)))? {
+            table.set(key, create_array_from_list(group).into());
+        }
+        Ok(Object::with_slots(Some(intrinsics().map_prototype.clone()), Slots::Map(table)).into())
+    })]);
+    prototype.methods(&[
+        ("get", 1, |call| {
+            Ok(this_map(call, "get")?.get(&call.argument(0)).into())
+        }),
+        ("set", 2, |call| {
+            this_map(call, "set")?.set(call.argument(0), call.argument(1));
+            Ok(call.this.clone())
+        }),
+        ("has", 1, |call| {
+            Ok(this_map(call, "has")?.has(&call.argument(0)).into())
+        }),
+        ("delete", 1, |call| {
+            Ok(this_map(call, "delete")?.delete(&call.argument(0)).into())
+        }),
+        ("clear", 0, |call| {
+            this_map(call, "clear")?.clear();
+            Ok(Value::Undefined)
+        }),
+        ("entries", 0, |call| {
+            Ok(iterate(
+                this_map(call, "entries")?,
+                iterator::Brand::Map,
+                true,
+                |key, value| create_array_from_list([key, value]).into(),
+            ))
+        }),
+        ("forEach", 1, |call| {
+            let mut cursor = this_map(call, "forEach")?.cursor();
+            let function = callback(call, 0)?;
+            while let Some((key, value)) = cursor.next() {
+                let arguments = [value, key, call.this.clone()];
+                self::call(&function, &call.argument(1), &arguments)?;
+            }
+            Ok(Value::Undefined)
+        }),
+        ("getOrInsert", 2, |call| {
+            let map = this_map(call, "getOrInsert")?;
+            if let Some(value) = map.get(&call.argument(0)) {
+                return Ok(value);
+            }
+            map.set(call.argument(0), call.argument(1));
+            Ok(call.argument(1))
+        }),
+        ("getOrInsertComputed", 2, |call| {
+            let map = this_map(call, "getOrInsertComputed")?;
+            let compute = callback(call, 1)?;
+            if let Some(value) = map.get(&call.argument(0)) {
+                return Ok(value);
+            }
+            let value = self::call(&compute, &Value::Undefined, &[call.argument(0)])?;
+            map.set(call.argument(0), value.clone());
+            Ok(value)
+        }),
+        ("keys", 0, |call| {
+            Ok(iterate(
+                this_map(call, "keys")?,
+                iterator::Brand::Map,
+                false,
+                |key, _| key,
+            ))
+        }),
+        ("values", 0, |call| {
+            Ok(iterate(
+                this_map(call, "values")?,
+                iterator::Brand::Map,
+                false,
+                |_, value| value,
+            ))
+        }),
+    ]);
+    prototype.getter(key!("size"), |call| {
+        Ok(this_map(call, "size")?.len().into())
+    });
+    prototype.to_string_tag("Map");
+    let entries = prototype
+        .get(&key!("entries"), &prototype.into())
+        .expect("just defined");
+    prototype.define(Symbol::iterator(), entries, Attributes::HIDDEN);
+}
+
+fn iterate(
+    table: &Table,
+    brand: iterator::Brand,
+    is_entries: bool,
+    item: impl Fn(Value, Value) -> Value + 'static,
+) -> Value {
+    let cursor = Rc::new(RefCell::new(table.cursor()));
+    let item = Rc::new(item);
+    let preview = {
+        let (cursor, item) = (Rc::clone(&cursor), Rc::clone(&item));
+        move || {
+            let mut cursor = cursor.borrow().fork();
+            std::iter::from_fn(|| cursor.next().map(|(key, value)| item(key, value))).collect()
+        }
+    };
+    iterator::create_with_preview(brand, is_entries, preview, move || {
+        Ok(cursor
+            .borrow_mut()
+            .next()
+            .map(|(key, value)| item(key, value)))
+    })
+}
+
+/// A Set Record: another set-like object, for the set methods.
+struct SetRecord {
+    object: Value,
+    size: f64,
+    has: Value,
+    keys: Value,
+}
+
+/// `GetSetRecord`.
+fn get_set_record(value: &Value) -> Completion<SetRecord> {
+    if !matches!(value, Value::Object(_)) {
+        return Err(error::type_error(&format!(
+            "{} is not an object",
+            error::describe(value)
+        )));
+    }
+    let size = to_number(&get_v(value, &key!("size"))?)?;
+    if size.is_nan() {
+        return Err(error::type_error("The 'size' property must be a number"));
+    }
+    let size = to_integer_or_infinity(&size.into())?;
+    if size < 0.0 {
+        return Err(error::range_error(&format!("'{size}' is an invalid size")));
+    }
+    let method = |key: crate::PropertyKey| {
+        let method = get_v(value, &key)?;
+        if method.as_callable().is_none() {
+            return Err(error::type_error(&format!(
+                "The '{}' property must be a function",
+                key.to_js_string()
+            )));
+        }
+        Ok(method)
+    };
+    Ok(SetRecord {
+        object: value.clone(),
+        size,
+        has: method(key!("has"))?,
+        keys: method(key!("keys"))?,
+    })
+}
+
+impl SetRecord {
+    fn has(&self, value: &Value) -> Completion<bool> {
+        call(&self.has, &self.object, std::slice::from_ref(value))
+            .map(|has| crate::to_boolean(&has))
+    }
+
+    fn keys(&self) -> Completion<crate::Iterator> {
+        let iterator = call(&self.keys, &self.object, &[])?;
+        if !matches!(iterator, Value::Object(_)) {
+            return Err(crate::not_an_object(&iterator));
+        }
+        crate::get_iterator_direct(iterator)
+    }
+
+    fn is_larger_than(&self, table: &Table) -> bool {
+        crate::value::length_to_number(table.len()) <= self.size
+    }
+}
+
+fn new_set(table: Table) -> Value {
+    Object::with_slots(Some(intrinsics().set_prototype.clone()), Slots::Set(table)).into()
+}
+
+fn copy(table: &Table) -> Table {
+    let copy = Table::default();
+    for (key, value) in table.entries() {
+        copy.set(key, value);
+    }
+    copy
+}
+
+fn set_up_set(realm: &Intrinsics) {
+    let prototype = &realm.set_prototype;
+    let constructor = realm.constructor("Set", 0, prototype, |call| {
+        let slots = Slots::Set(Table::default());
+        let set = create_from_constructor(call, "Set", &intrinsics().set_prototype, slots)?;
+        fill(&set, &call.argument(0), "add", false)
+    });
+    constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
+    prototype.methods(&[
+        ("has", 1, |call| {
+            Ok(this_set(call, "has")?.has(&call.argument(0)).into())
+        }),
+        ("add", 1, |call| {
+            this_set(call, "add")?.set(call.argument(0), Value::Undefined);
+            Ok(call.this.clone())
+        }),
+        ("delete", 1, |call| {
+            Ok(this_set(call, "delete")?.delete(&call.argument(0)).into())
+        }),
+        ("clear", 0, |call| {
+            this_set(call, "clear")?.clear();
+            Ok(Value::Undefined)
+        }),
+        ("entries", 0, |call| {
+            Ok(iterate(
+                this_set(call, "entries")?,
+                iterator::Brand::Set,
+                true,
+                |key, _| create_array_from_list([key.clone(), key]).into(),
+            ))
+        }),
+        ("forEach", 1, |call| {
+            let mut cursor = this_set(call, "forEach")?.cursor();
+            let function = callback(call, 0)?;
+            while let Some((key, _)) = cursor.next() {
+                let arguments = [key.clone(), key, call.this.clone()];
+                self::call(&function, &call.argument(1), &arguments)?;
+            }
+            Ok(Value::Undefined)
+        }),
+        ("values", 0, |call| {
+            Ok(iterate(
+                this_set(call, "values")?,
+                iterator::Brand::Set,
+                false,
+                |key, _| key,
+            ))
+        }),
+        ("union", 1, |call| {
+            let own = this_set(call, "union")?;
+            let other = get_set_record(&call.argument(0))?;
+            let mut keys = other.keys()?;
+            let result = copy(own);
+            while let Some(key) = keys.step_value()? {
+                result.set(key, Value::Undefined);
+            }
+            Ok(new_set(result))
+        }),
+        ("intersection", 1, |call| {
+            let own = this_set(call, "intersection")?;
+            let other = get_set_record(&call.argument(0))?;
+            let result = Table::default();
+            if other.is_larger_than(own) {
+                let mut cursor = own.cursor();
+                while let Some((key, _)) = cursor.next() {
+                    if other.has(&key)? {
+                        result.set(key, Value::Undefined);
+                    }
+                }
+            } else {
+                let mut keys = other.keys()?;
+                while let Some(key) = keys.step_value()? {
+                    if own.has(&key) {
+                        result.set(key, Value::Undefined);
+                    }
+                }
+            }
+            Ok(new_set(result))
+        }),
+        ("difference", 1, |call| {
+            let own = this_set(call, "difference")?;
+            let other = get_set_record(&call.argument(0))?;
+            let result = copy(own);
+            if other.is_larger_than(own) {
+                let mut cursor = own.cursor();
+                while let Some((key, _)) = cursor.next() {
+                    if other.has(&key)? {
+                        result.delete(&key);
+                    }
+                }
+            } else {
+                let mut keys = other.keys()?;
+                while let Some(key) = keys.step_value()? {
+                    result.delete(&key);
+                }
+            }
+            Ok(new_set(result))
+        }),
+        ("symmetricDifference", 1, |call| {
+            let own = this_set(call, "symmetricDifference")?;
+            let other = get_set_record(&call.argument(0))?;
+            let mut keys = other.keys()?;
+            let result = copy(own);
+            while let Some(key) = keys.step_value()? {
+                if own.has(&key) {
+                    result.delete(&key);
+                } else {
+                    result.set(key, Value::Undefined);
+                }
+            }
+            Ok(new_set(result))
+        }),
+        ("isSubsetOf", 1, |call| {
+            let own = this_set(call, "isSubsetOf")?;
+            let other = get_set_record(&call.argument(0))?;
+            if !other.is_larger_than(own) {
+                return Ok(false.into());
+            }
+            let mut cursor = own.cursor();
+            while let Some((key, _)) = cursor.next() {
+                if !other.has(&key)? {
+                    return Ok(false.into());
+                }
+            }
+            Ok(true.into())
+        }),
+        ("isSupersetOf", 1, |call| {
+            let own = this_set(call, "isSupersetOf")?;
+            let other = get_set_record(&call.argument(0))?;
+            if crate::value::length_to_number(own.len()) < other.size {
+                return Ok(false.into());
+            }
+            let mut keys = other.keys()?;
+            while let Some(key) = keys.step_value()? {
+                if !own.has(&key) {
+                    keys.close()?;
+                    return Ok(false.into());
+                }
+            }
+            Ok(true.into())
+        }),
+        ("isDisjointFrom", 1, |call| {
+            let own = this_set(call, "isDisjointFrom")?;
+            let other = get_set_record(&call.argument(0))?;
+            if other.is_larger_than(own) {
+                let mut cursor = own.cursor();
+                while let Some((key, _)) = cursor.next() {
+                    if other.has(&key)? {
+                        return Ok(false.into());
+                    }
+                }
+            } else {
+                let mut keys = other.keys()?;
+                while let Some(key) = keys.step_value()? {
+                    if own.has(&key) {
+                        keys.close()?;
+                        return Ok(false.into());
+                    }
+                }
+            }
+            Ok(true.into())
+        }),
+    ]);
+    prototype.getter(key!("size"), |call| {
+        Ok(this_set(call, "size")?.len().into())
+    });
+    prototype.to_string_tag("Set");
+    let values = prototype
+        .get(&key!("values"), &prototype.into())
+        .expect("just defined");
+    prototype.define(key!("keys"), values.clone(), Attributes::HIDDEN);
+    prototype.define(Symbol::iterator(), values, Attributes::HIDDEN);
+}
+
+/// A weak collection. Objects keep the values stored for them, so entries go with their keys
+/// (see `Rare` in `object.rs`); symbols are kept here.
+#[derive(Debug)]
+pub(crate) struct WeakTable {
+    id: u64,
+    symbols: Table,
+}
+
+impl WeakTable {
+    fn new() -> Self {
+        thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
+        let id = NEXT.get();
+        NEXT.set(id + 1);
+        Self {
+            id,
+            symbols: Table::default(),
+        }
+    }
+
+    fn get(&self, key: &Value) -> Option<Value> {
+        match key {
+            Value::Object(object) => object.weak_entry(self.id),
+            _ => self.symbols.get(key),
+        }
+    }
+
+    fn set(&self, key: &Value, value: Value) {
+        match key {
+            Value::Object(object) => object.set_weak_entry(self.id, value),
+            _ => self.symbols.set(key.clone(), value),
+        }
+    }
+
+    fn delete(&self, key: &Value) -> bool {
+        match key {
+            Value::Object(object) => object.remove_weak_entry(self.id),
+            _ => self.symbols.delete(key),
+        }
+    }
+}
+
+/// `CanBeHeldWeakly`.
+fn can_be_held_weakly(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => true,
+        Value::Symbol(symbol) => super::symbol::key_for(symbol).is_none(),
+        _ => false,
+    }
+}
+
+/// `[[WeakRefTarget]]`.
+#[derive(Clone)]
+pub(crate) enum WeakTarget {
+    Object(WeakObject),
+    Symbol(Symbol),
+}
+
+impl std::fmt::Debug for WeakTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WeakTarget")
+    }
+}
+
+impl WeakTarget {
+    pub(crate) fn get(&self) -> Value {
+        match self {
+            Self::Object(object) => object.upgrade().into(),
+            Self::Symbol(symbol) => symbol.clone().into(),
+        }
+    }
+}
+
+fn set_up_weak(realm: &Intrinsics) {
+    fn weak_map<'v>(call: &Call<'v>, method: &str) -> Completion<&'v WeakTable> {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::WeakMap(table)) => Ok(table),
+            _ => Err(super::incompatible_receiver(
+                &format!("WeakMap.prototype.{method}"),
+                call.this,
+            )),
+        }
+    }
+    fn weak_set<'v>(call: &Call<'v>, method: &str) -> Completion<&'v WeakTable> {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::WeakSet(table)) => Ok(table),
+            _ => Err(super::incompatible_receiver(
+                &format!("WeakSet.prototype.{method}"),
+                call.this,
+            )),
+        }
+    }
+    fn key(call: &Call<'_>, what: &str) -> Completion {
+        let key = call.argument(0);
+        if can_be_held_weakly(&key) {
+            Ok(key)
+        } else {
+            Err(error::type_error(&format!("Invalid value used {what}")))
+        }
+    }
+
+    let prototype = &realm.weak_map_prototype;
+    realm.constructor("WeakMap", 0, prototype, |call| {
+        let slots = Slots::WeakMap(WeakTable::new());
+        let map =
+            create_from_constructor(call, "WeakMap", &intrinsics().weak_map_prototype, slots)?;
+        fill(&map, &call.argument(0), "set", true)
+    });
+    prototype.methods(&[
+        ("delete", 1, |call| {
+            Ok(weak_map(call, "delete")?.delete(&call.argument(0)).into())
+        }),
+        ("get", 1, |call| {
+            Ok(weak_map(call, "get")?.get(&call.argument(0)).into())
+        }),
+        ("set", 2, |call| {
+            let map = weak_map(call, "set")?;
+            map.set(&key(call, "as weak map key")?, call.argument(1));
+            Ok(call.this.clone())
+        }),
+        ("has", 1, |call| {
+            Ok(weak_map(call, "has")?
+                .get(&call.argument(0))
+                .is_some()
+                .into())
+        }),
+        ("getOrInsert", 2, |call| {
+            let map = weak_map(call, "getOrInsert")?;
+            let key = key(call, "as weak map key")?;
+            if let Some(value) = map.get(&key) {
+                return Ok(value);
+            }
+            map.set(&key, call.argument(1));
+            Ok(call.argument(1))
+        }),
+        ("getOrInsertComputed", 2, |call| {
+            let map = weak_map(call, "getOrInsertComputed")?;
+            let key = key(call, "as weak map key")?;
+            let compute = callback(call, 1)?;
+            if let Some(value) = map.get(&key) {
+                return Ok(value);
+            }
+            let value = self::call(&compute, &Value::Undefined, std::slice::from_ref(&key))?;
+            map.set(&key, value.clone());
+            Ok(value)
+        }),
+    ]);
+    prototype.to_string_tag("WeakMap");
+
+    let prototype = &realm.weak_set_prototype;
+    realm.constructor("WeakSet", 0, prototype, |call| {
+        let slots = Slots::WeakSet(WeakTable::new());
+        let set =
+            create_from_constructor(call, "WeakSet", &intrinsics().weak_set_prototype, slots)?;
+        fill(&set, &call.argument(0), "add", false)
+    });
+    prototype.methods(&[
+        ("delete", 1, |call| {
+            Ok(weak_set(call, "delete")?.delete(&call.argument(0)).into())
+        }),
+        ("has", 1, |call| {
+            Ok(weak_set(call, "has")?
+                .get(&call.argument(0))
+                .is_some()
+                .into())
+        }),
+        ("add", 1, |call| {
+            let set = weak_set(call, "add")?;
+            set.set(&key(call, "in weak set")?, Value::Undefined);
+            Ok(call.this.clone())
+        }),
+    ]);
+    prototype.to_string_tag("WeakSet");
+
+    let prototype = &realm.weak_ref_prototype;
+    realm.constructor("WeakRef", 1, prototype, |call| {
+        if call.new_target.is_none() {
+            return Err(error::type_error("Constructor WeakRef requires 'new'"));
+        }
+        let target = match key(call, "as WeakRef target") {
+            Ok(Value::Object(object)) => WeakTarget::Object(object.downgrade()),
+            Ok(Value::Symbol(symbol)) => WeakTarget::Symbol(symbol),
+            _ => {
+                return Err(error::type_error("WeakRef: target must be an object"));
+            }
+        };
+        let slots = Slots::WeakRef(target);
+        Ok(
+            create_from_constructor(call, "WeakRef", &intrinsics().weak_ref_prototype, slots)?
+                .into(),
+        )
+    });
+    prototype.methods(&[("deref", 0, |call| {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::WeakRef(target)) => Ok(target.get()),
+            _ => Err(super::incompatible_receiver(
+                "WeakRef.prototype.deref",
+                call.this,
+            )),
+        }
+    })]);
+    prototype.to_string_tag("WeakRef");
+
+    // Cleanup callbacks are optional (§9.13), and none are made yet.
+    let prototype = &realm.finalization_registry_prototype;
+    realm.constructor("FinalizationRegistry", 1, prototype, |call| {
+        callback(call, 0)?;
+        let default = &intrinsics().finalization_registry_prototype;
+        let slots = Slots::FinalizationRegistry;
+        Ok(create_from_constructor(call, "FinalizationRegistry", default, slots)?.into())
+    });
+    prototype.methods(&[
+        ("register", 2, |_| Ok(Value::Undefined)),
+        ("unregister", 1, |_| Ok(false.into())),
+    ]);
+    prototype.to_string_tag("FinalizationRegistry");
+}

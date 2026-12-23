@@ -457,7 +457,14 @@ pub(super) enum Items {
 pub(super) fn array_iterator(object: Object, items: Items) -> Value {
     let mut index = 0;
     iterator::create(iterator::Brand::Array, move || {
-        let length = length_of_array_like(&object)?;
+        let length = match object.slots() {
+            crate::builtins::Slots::TypedArray(array) => array.length().ok_or_else(|| {
+                error::type_error(
+                    "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer",
+                )
+            })?,
+            _ => length_of_array_like(&object)?,
+        };
         if index >= length {
             return Ok(None);
         }

@@ -66,7 +66,25 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(Value::Undefined)
         }),
         ("structuredClone", 1, |call| {
-            structured_clone(&call.argument(0), &mut Vec::new())
+            let mut copies = Vec::new();
+            let options = call.argument(1);
+            if !options.is_nullish() {
+                let transfer = crate::get_v(&options, &crate::key!("transfer"))?;
+                if !transfer.is_undefined() {
+                    for value in crate::iterable_to_list(&transfer, "")? {
+                        match (
+                            crate::builtins::typed_array::transfer_buffer(&value),
+                            &value,
+                        ) {
+                            (Some(moved), Value::Object(object)) => {
+                                copies.push((object.clone(), moved));
+                            }
+                            _ => return Err(cannot_clone("Value")),
+                        }
+                    }
+                }
+            }
+            structured_clone(&call.argument(0), &mut copies)
         }),
     ]);
 }
@@ -264,6 +282,14 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
             crate::value::length_to_number(crate::length_of_array_like(object)?),
             None,
         )?,
+        Slots::Map(_) => with(
+            &intrinsics.map_prototype,
+            Slots::Map(super::collections::Table::default()),
+        ),
+        Slots::Set(_) => with(
+            &intrinsics.set_prototype,
+            Slots::Set(super::collections::Table::default()),
+        ),
         Slots::Boolean(own) => with(&intrinsics.boolean_prototype, Slots::Boolean(*own)),
         Slots::Number(own) => with(&intrinsics.number_prototype, Slots::Number(*own)),
         Slots::String(own) => with(&intrinsics.string_prototype, Slots::String(own.clone())),
@@ -289,11 +315,26 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
             }
             return Ok(copy.into());
         }
+        Slots::ArrayBuffer(_) | Slots::TypedArray(_) => {
+            let copy = crate::invoke(value, &crate::key!("slice"), &[])?;
+            return Ok(copy);
+        }
         Slots::Ordinary | Slots::Arguments => Object::new(),
         _ => return Err(cannot_clone(&error::describe(value))),
     };
     copies.push((object.clone(), copy.clone()));
     match (object.slots(), copy.slots()) {
+        (Slots::Map(table), Slots::Map(target)) => {
+            for (key, value) in table.entries() {
+                let key = structured_clone(&key, copies)?;
+                target.set(key, structured_clone(&value, copies)?);
+            }
+        }
+        (Slots::Set(table), Slots::Set(target)) => {
+            for (key, _) in table.entries() {
+                target.set(structured_clone(&key, copies)?, Value::Undefined);
+            }
+        }
         (Slots::Ordinary | Slots::Arguments | Slots::Array(_), _) => {
             for key in object.own_property_keys()? {
                 let enumerable = matches!(

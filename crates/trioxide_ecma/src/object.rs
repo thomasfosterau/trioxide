@@ -496,6 +496,13 @@ impl Object {
                     )));
                 }
             }
+            Slots::TypedArray(array) => {
+                if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                    return Ok(array
+                        .get(index)
+                        .map(|value| Property::data(value, Attributes::ALL)));
+                }
+            }
             _ => {}
         }
         Ok(self.0.properties.borrow().get(key).cloned())
@@ -532,6 +539,22 @@ impl Object {
                     && descriptor
                         .value
                         .is_none_or(|new| crate::same_value(&new, value)));
+            }
+            Slots::TypedArray(array) => {
+                if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                    if array.get(index).is_none()
+                        || descriptor.configurable == Some(false)
+                        || descriptor.enumerable == Some(false)
+                        || descriptor.is_accessor()
+                        || descriptor.writable == Some(false)
+                    {
+                        return Ok(false);
+                    }
+                    if let Some(value) = descriptor.value {
+                        array.set(index, &value)?;
+                    }
+                    return Ok(true);
+                }
             }
             _ => {}
         }
@@ -615,6 +638,11 @@ impl Object {
                 Slots::Namespace(exports) if !key.is_symbol() => {
                     return Ok(exports.contains_key(key));
                 }
+                Slots::TypedArray(array) => {
+                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                        return Ok(array.get(index).is_some());
+                    }
+                }
                 _ => {}
             }
             if object.get_own_property(key)?.is_some() {
@@ -653,6 +681,11 @@ impl Object {
         loop {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::get(proxy, key, receiver),
+                Slots::TypedArray(array) => {
+                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                        return Ok(array.get(index).unwrap_or_default());
+                    }
+                }
                 _ => {}
             }
             match object.own(key)? {
@@ -698,6 +731,17 @@ impl Object {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::set(proxy, key, value, receiver),
                 Slots::Namespace(_) => return Ok(false),
+                Slots::TypedArray(array) => {
+                    if let Some(index) = crate::builtins::typed_array::numeric_index(key) {
+                        if matches!(receiver, Value::Object(r) if *r == object) {
+                            array.set(index, &value)?;
+                            return Ok(true);
+                        }
+                        if array.get(index).is_none() {
+                            return Ok(true);
+                        }
+                    }
+                }
                 _ => {}
             }
             if let Some(property) = object.get_own_property(key)? {
@@ -753,7 +797,9 @@ impl Object {
         let Some(property) = self.get_own_property(key)? else {
             return Ok(true);
         };
-        if !property.attributes.configurable {
+        let is_element = matches!(self.slots(), Slots::TypedArray(_))
+            && crate::builtins::typed_array::numeric_index(key).is_some();
+        if is_element || !property.attributes.configurable {
             return Ok(false);
         }
         self.0.properties.borrow_mut().remove(key);
@@ -794,6 +840,9 @@ impl Object {
                 keys.sort_by_key(PropertyKey::to_js_string);
                 keys
             }
+            Slots::TypedArray(array) => (0..array.length().unwrap_or(0))
+                .map(PropertyKey::from_index)
+                .collect(),
             _ => Vec::new(),
         };
         keys.extend(self.0.properties.borrow().keys());

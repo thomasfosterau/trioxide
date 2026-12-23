@@ -173,50 +173,77 @@ fn table(call: &Call<'_>) -> Completion {
             ));
         }
     };
-    let rows = enumerable_keys(&data, true);
-    let mut columns: Vec<(PropertyKey, Vec<String>)> = Vec::new();
-    let mut primitives = Vec::new();
-    for (row, index) in rows.iter().enumerate() {
-        let item = data.get(index, &(&data).into())?;
-        let Value::Object(object) = &item else {
-            primitives.resize(row, String::new());
-            primitives.push(cell(&item));
-            continue;
-        };
-        let keys = filter
-            .clone()
-            .unwrap_or_else(|| enumerable_keys(object, true));
-        for key in keys {
-            let position = columns.iter().position(|(own, _)| *own == key);
-            let position = position.unwrap_or_else(|| {
-                columns.push((key.clone(), Vec::new()));
-                columns.len() - 1
-            });
-            let column = &mut columns[position].1;
-            column.resize(row, String::new());
-            column.push(if object.get_own_property(&key)?.is_some() {
-                cell(&object.get(&key, &item)?)
-            } else {
-                String::new()
-            });
+    let cells = |values: &[Value]| values.iter().map(cell).collect::<Vec<_>>();
+    let numbered = |length: usize| (0..length).map(|index| index.to_string()).collect();
+    let by_iteration = "(iteration index)".to_owned();
+    let columns: Vec<(String, Vec<String>)> = match data.slots() {
+        Slots::Map(table) => {
+            let (keys, values): (Vec<_>, Vec<_>) = table.entries().into_iter().unzip();
+            vec![
+                (by_iteration, numbered(keys.len())),
+                ("Key".into(), cells(&keys)),
+                ("Values".into(), cells(&values)),
+            ]
         }
-    }
-    // The columns are the keys of an object, so integers go first.
-    columns.sort_by_key(|(key, _)| match key {
-        PropertyKey::Index(index) => (0, *index),
-        _ => (1, 0),
-    });
-    let name = |key: &PropertyKey| key.to_js_string().to_string();
-    let mut all = vec![("(index)".to_owned(), rows.iter().map(name).collect())];
-    all.extend(
-        columns
-            .iter()
-            .map(|(key, cells)| (name(key), cells.clone())),
-    );
-    if !primitives.is_empty() {
-        all.push(("Values".into(), primitives));
-    }
-    write_output(&grouped(&draw_table(&all)));
+        Slots::Set(table) => {
+            let values: Vec<_> = table
+                .entries()
+                .into_iter()
+                .map(|(value, _)| value)
+                .collect();
+            vec![
+                (by_iteration, numbered(values.len())),
+                ("Values".into(), cells(&values)),
+            ]
+        }
+        _ => {
+            let rows = enumerable_keys(&data, true);
+            let mut columns: Vec<(PropertyKey, Vec<String>)> = Vec::new();
+            let mut primitives = Vec::new();
+            for (row, index) in rows.iter().enumerate() {
+                let item = data.get(index, &(&data).into())?;
+                let Value::Object(object) = &item else {
+                    primitives.resize(row, String::new());
+                    primitives.push(cell(&item));
+                    continue;
+                };
+                let keys = filter
+                    .clone()
+                    .unwrap_or_else(|| enumerable_keys(object, true));
+                for key in keys {
+                    let position = columns.iter().position(|(own, _)| *own == key);
+                    let position = position.unwrap_or_else(|| {
+                        columns.push((key.clone(), Vec::new()));
+                        columns.len() - 1
+                    });
+                    let column = &mut columns[position].1;
+                    column.resize(row, String::new());
+                    column.push(if object.get_own_property(&key)?.is_some() {
+                        cell(&object.get(&key, &item)?)
+                    } else {
+                        String::new()
+                    });
+                }
+            }
+            // The columns are the keys of an object, so integers go first.
+            columns.sort_by_key(|(key, _)| match key {
+                PropertyKey::Index(index) => (0, *index),
+                _ => (1, 0),
+            });
+            let name = |key: &PropertyKey| key.to_js_string().to_string();
+            let mut all = vec![("(index)".to_owned(), rows.iter().map(name).collect())];
+            all.extend(
+                columns
+                    .iter()
+                    .map(|(key, cells)| (name(key), cells.clone())),
+            );
+            if !primitives.is_empty() {
+                all.push(("Values".into(), primitives));
+            }
+            all
+        }
+    };
+    write_output(&grouped(&draw_table(&columns)));
     Ok(Value::Undefined)
 }
 
