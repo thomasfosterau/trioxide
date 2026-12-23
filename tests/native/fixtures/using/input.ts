@@ -18,6 +18,12 @@ function* generator() {
   yield "never";
 }
 
+// Called directly, returning a number from inside the block that disposes.
+function returnsNumber(n: number): number {
+  using resource = { [Symbol.dispose]: () => console.log(`disposed ${n}`) };
+  return n + (resource ? 1 : 0);
+}
+
 export async function main() {
   {
     using first = new Resource("first");
@@ -54,4 +60,5 @@ export async function main() {
   asyncStack.defer(async () => console.log("async deferred"));
   await asyncStack.disposeAsync();
   console.log("end");
+  console.log('number', returnsNumber(1) + 1);
 }

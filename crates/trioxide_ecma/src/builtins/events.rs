@@ -218,7 +218,7 @@ fn construct_event(call: &Call<'_>, name: &str, default: &Object, is_custom: boo
     event.is_cancelable.set(is_cancelable);
     event.is_composed = is_composed;
     event.detail = detail;
-    Ok(create_from_constructor(call, name, default, Slots::Event(event))?.into())
+    Ok(create_from_constructor(call, name, default, Slots::Event(Box::new(event)))?.into())
 }
 
 fn not_options(options: &Value) -> Throw {
@@ -621,7 +621,7 @@ fn new_signal() -> Object {
         ..EventTarget::default()
     };
     let prototype = intrinsics().abort_signal_prototype.clone();
-    Object::with_slots(Some(prototype), Slots::EventTarget(target))
+    Object::with_slots(Some(prototype), Slots::EventTarget(Box::new(target)))
 }
 
 /// The reason for `abort(reason)`.
@@ -667,7 +667,7 @@ fn run_abort_steps(object: &Object) {
     }
     let event = Object::with_slots(
         Some(intrinsics().event_prototype.clone()),
-        Slots::Event(Event::new("abort".into(), true)),
+        Slots::Event(Box::new(Event::new("abort".into(), true))),
     );
     if let Some(slots) = event_of(&event) {
         dispatch(object, own, &event, slots);
@@ -880,7 +880,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         if call.new_target.is_none() {
             return Err(needs_new("EventTarget"));
         }
-        let slots = Slots::EventTarget(EventTarget::default());
+        let slots = Slots::EventTarget(Box::default());
         let default = &intrinsics().event_target_prototype;
         Ok(create_from_constructor(call, "EventTarget", default, slots)?.into())
     });

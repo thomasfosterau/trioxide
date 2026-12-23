@@ -1,7 +1,7 @@
 //! Translates TypeScript and JavaScript modules into Rust, one to one.
 //!
 //! The output calls [`trioxide_ecma`](https://docs.rs/trioxide_ecma), whose functions are the
-//! abstract operations of ECMA-262: `a.b` becomes `js::get_v(&a, &js::key!("b"))?`, `f(x)`
+//! abstract operations of ECMA-262: `a.b` becomes `js::get_v_at(&a, js::site!("b"))?`, `f(x)`
 //! becomes `js::evaluate_call(…)?`, and `?` passes throw completions on. Each module becomes a
 //! Rust module, each function a Rust function, each statement a Rust statement.
 //!

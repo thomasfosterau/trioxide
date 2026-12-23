@@ -1,0 +1,9 @@
+objects 0
+tree 0
+closure 0
+recursion 0
+map 0
+class 0
+promise 0
+weak map 0
+true
