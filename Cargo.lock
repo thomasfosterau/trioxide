@@ -2326,6 +2326,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "trioxide_host"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+ "jiff",
+ "socket2",
+ "tokio",
+ "trioxide_ecma",
+ "url",
+]
+
+[[package]]
 name = "trioxide_js"
 version = "0.0.0"
 dependencies = [

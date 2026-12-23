@@ -339,6 +339,8 @@ impl Project {
             runtime: Runtime::Ecma,
             main: program.main,
             modules: program.modules,
+            host: program.host,
+            untyped_because: Vec::new(),
             islands: Vec::new(),
         })
     }

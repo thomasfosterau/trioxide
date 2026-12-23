@@ -54,6 +54,8 @@ pub struct Module<'a> {
     pub analysis: Analysis,
     /// Its Rust module's name.
     pub name: String,
+    /// Whether it is one of Node's.
+    pub is_library: bool,
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
@@ -87,6 +89,8 @@ pub enum ImportName {
 /// A module after parsing and stripping, before analysis.
 pub struct Parsed<'a> {
     pub module: SourceModule<'a>,
+    /// Whether it is one of Node's.
+    pub is_library: bool,
     pub program: &'a Program<'a>,
     pub scoping: Scoping,
     pub nodes: AstNodes<'a>,
@@ -156,6 +160,7 @@ pub fn parse<'a>(
     let (scoping, nodes) = built.semantic.into_scoping_and_nodes();
     let mut parsed = Parsed {
         module,
+        is_library: false,
         program,
         scoping,
         nodes,
@@ -348,7 +353,7 @@ impl<'a> Graph<'a> {
     /// Where a module is, relative to the directory all of the program's modules share.
     pub fn relative_path(&self, id: ModuleId) -> String {
         let mut shared = self.module(id).path.parent().unwrap_or(Path::new(""));
-        for module in &self.0 {
+        for module in self.0.iter().filter(|module| !module.is_library) {
             while !module.path.starts_with(shared) {
                 shared = shared.parent().unwrap_or(Path::new(""));
             }

@@ -1,0 +1,40 @@
+//! What Node's modules are built on, for programs trioxide compiles.
+//!
+//! The modules themselves (`node:http`, say) are JavaScript in this crate's `lib` directory,
+//! which `trioxide_translate` translates with the program, much as Node's own are JavaScript
+//! over a layer of C++. This is that layer: functions with the signature of a built-in one,
+//! which a module imports from `native:<module>`.
+//!
+//! Sockets are on Tokio. The program, its event loop and Tokio share one thread: when the event
+//! loop has nothing to do it lets Tokio run until something happened ([`tcp`]).
+
+pub mod buffer;
+#[cfg(feature = "tcp")]
+pub mod tcp;
+#[cfg(feature = "url")]
+pub mod url;
+#[cfg(feature = "util")]
+pub mod util;
+
+use trioxide_ecma as js;
+
+/// An argument as text, or empty.
+fn text(call: &js::Call<'_>, index: usize) -> js::Completion<js::JsString> {
+    match call.argument(index) {
+        js::Value::Undefined => Ok(js::JsString::empty()),
+        value => js::to_string(&value),
+    }
+}
+
+/// An argument as an offset or a length, or what it is when it's left out.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "saturates"
+)]
+fn size(call: &js::Call<'_>, index: usize, otherwise: usize) -> js::Completion<usize> {
+    match call.argument(index) {
+        js::Value::Undefined => Ok(otherwise),
+        value => Ok(js::to_number(&value)? as usize),
+    }
+}
