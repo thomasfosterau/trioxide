@@ -501,8 +501,13 @@ impl Inspector {
                             return parts.base;
                         }
                     }
-                    Slots::ArrayBuffer(_) => {
-                        parts.open = format!("{}{{", prefixed("ArrayBuffer"));
+                    Slots::ArrayBuffer(buffer) => {
+                        let name = if buffer.is_shared {
+                            "SharedArrayBuffer"
+                        } else {
+                            "ArrayBuffer"
+                        };
+                        parts.open = format!("{}{{", prefixed(name));
                     }
                     Slots::DataView(_) => parts.open = format!("{}{{", prefixed("DataView")),
                     Slots::Promise(_) => parts.open = format!("{}{{", prefixed("Promise")),

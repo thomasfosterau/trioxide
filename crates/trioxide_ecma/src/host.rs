@@ -125,7 +125,7 @@ pub(crate) fn write_output(text: &str) {
     }
 }
 
-fn flush() {
+pub(crate) fn flush() {
     OUTPUT.with_borrow_mut(|output| {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(output);
@@ -407,6 +407,46 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     })]);
     performance.to_string_tag("Performance");
     realm.define_global("performance", performance.into());
+}
+
+/// Runs `task` in a later turn of the event loop.
+pub(crate) fn queue_task(task: impl FnOnce() + 'static) {
+    let task: Task = Box::new(move || {
+        task();
+        Ok(Value::Undefined)
+    });
+    LOOP.with(|own| {
+        let id = next_id(own);
+        own.immediates.borrow_mut().push_back((id, task));
+    });
+}
+
+/// Runs `task` after so many milliseconds, unless the program has ended by then.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "saturates"
+)]
+pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
+    let delay = delay.ceil() as u64;
+    let callback = crate::function::closure(0, move |_| {
+        task();
+        Ok(Value::Undefined)
+    });
+    LOOP.with(|own| {
+        let id = next_id(own);
+        let timer = Timer {
+            callback: callback.into(),
+            arguments: Vec::new(),
+            due: own.now.get().max(elapsed()).saturating_add(delay),
+            order: id,
+            delay,
+            repeats: false,
+            referenced: false,
+            object: Value::Undefined,
+        };
+        own.timers.borrow_mut().insert(id, timer);
+    });
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]

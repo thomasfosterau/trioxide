@@ -320,6 +320,12 @@ fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Comple
             }
             return Ok(copy.into());
         }
+        // Shared memory stays shared. Structured cloning gives a new object for it, which only a
+        // comparison of the two could tell.
+        Slots::ArrayBuffer(buffer) if buffer.is_shared => return Ok(value.clone()),
+        Slots::TypedArray(array) if array.is_shared() => {
+            return crate::invoke(value, &crate::key!("subarray"), &[]);
+        }
         Slots::ArrayBuffer(_) | Slots::TypedArray(_) => {
             let copy = crate::invoke(value, &crate::key!("slice"), &[])?;
             return Ok(copy);

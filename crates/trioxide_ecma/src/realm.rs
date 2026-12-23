@@ -116,6 +116,7 @@ intrinsics! {
         text_encoder_prototype: object_prototype,
         text_decoder_prototype: object_prototype,
         array_buffer_prototype: object_prototype,
+        shared_array_buffer_prototype: object_prototype,
         data_view_prototype: object_prototype,
         typed_array_prototype: object_prototype,
         disposable_stack_prototype: object_prototype,

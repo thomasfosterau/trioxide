@@ -21,6 +21,8 @@ pub(crate) struct Buffer {
     bytes: RefCell<Option<Vec<u8>>>,
     /// `[[ArrayBufferMaxByteLength]]`, of a resizable buffer.
     max_length: Option<usize>,
+    /// Whether it is a `SharedArrayBuffer`.
+    pub(crate) is_shared: bool,
 }
 
 impl Buffer {
@@ -28,6 +30,15 @@ impl Buffer {
         Slots::ArrayBuffer(Self {
             bytes: RefCell::new(Some(bytes)),
             max_length,
+            is_shared: false,
+        })
+    }
+
+    fn shared(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
+        Slots::ArrayBuffer(Self {
+            bytes: RefCell::new(Some(bytes)),
+            max_length,
+            is_shared: true,
         })
     }
 
@@ -123,7 +134,7 @@ impl Element {
         }
     }
 
-    fn size(self) -> usize {
+    pub(super) fn size(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
             Self::Int16 | Self::Uint16 | Self::Float16 => 2,
@@ -132,7 +143,7 @@ impl Element {
         }
     }
 
-    fn is_bigint(self) -> bool {
+    pub(super) fn is_bigint(self) -> bool {
         matches!(self, Self::BigInt64 | Self::BigUint64)
     }
 
@@ -162,7 +173,7 @@ impl Element {
         clippy::cast_sign_loss,
         reason = "the conversions of the element types truncate"
     )]
-    fn to_bytes(self, value: &Value) -> Completion<[u8; 8]> {
+    pub(super) fn to_bytes(self, value: &Value) -> Completion<[u8; 8]> {
         let mut bytes = [0; 8];
         let mut put = |source: &[u8]| bytes[..source.len()].copy_from_slice(source);
         if self.is_bigint() {
@@ -259,6 +270,12 @@ impl TypedArray {
     /// `TypedArraySetElement`.
     pub(crate) fn set(&self, index: usize, value: &Value) -> Completion<()> {
         let value = self.element.to_bytes(value)?;
+        self.set_bytes(index, value);
+        Ok(())
+    }
+
+    /// Stores an element that is already in its raw form, unless there is no such element.
+    pub(super) fn set_bytes(&self, index: usize, value: [u8; 8]) {
         if self.length().is_some_and(|length| index < length) {
             let size = self.element.size();
             let start = self.view.offset + index * size;
@@ -266,7 +283,17 @@ impl TypedArray {
                 bytes[start..start + size].copy_from_slice(&value[..size]);
             }
         }
-        Ok(())
+    }
+
+    /// Whether its buffer is a `SharedArrayBuffer`.
+    pub(crate) fn is_shared(&self) -> bool {
+        buffer(&self.view.buffer).is_shared
+    }
+
+    /// The buffer an element is in, and where it is there.
+    pub(super) fn address(&self, index: usize) -> (&Object, usize) {
+        let position = self.view.offset + index * self.element.size();
+        (&self.view.buffer, position)
     }
 
     fn values(&self) -> Vec<Value> {
@@ -355,6 +382,9 @@ pub(crate) fn transfer_buffer(value: &Value) -> Option<Object> {
     let Slots::ArrayBuffer(buffer) = value.as_object()?.slots() else {
         return None;
     };
+    if buffer.is_shared {
+        return None;
+    }
     let bytes = buffer.bytes.take()?;
     Some(Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
@@ -370,13 +400,14 @@ fn detached(method: &str) -> crate::Throw {
 
 pub(super) fn set_up(realm: &Intrinsics) {
     set_up_buffer(realm);
+    set_up_shared_buffer(realm);
     set_up_typed_arrays(realm);
     set_up_data_view(realm);
 }
 
 fn this_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffer> {
     match call.this.as_object().map(Object::slots) {
-        Some(Slots::ArrayBuffer(buffer)) => Ok(buffer),
+        Some(Slots::ArrayBuffer(buffer)) if !buffer.is_shared => Ok(buffer),
         _ => Err(incompatible_receiver(
             &format!("ArrayBuffer.prototype.{method}"),
             call.this,
@@ -392,16 +423,7 @@ fn set_up_buffer(realm: &Intrinsics) {
         }
         let length = to_index(&call.argument(0))
             .map_err(|_| error::range_error("Array buffer allocation failed"))?;
-        let max_length = match call.argument(1) {
-            options @ Value::Object(_) => match get_v(&options, &key!("maxByteLength"))? {
-                Value::Undefined => None,
-                max => Some(to_index(&max)?),
-            },
-            _ => None,
-        };
-        if max_length.is_some_and(|max| length > max) {
-            return Err(error::range_error("Invalid array buffer max length"));
-        }
+        let max_length = max_length_option(&call.argument(1), length)?;
         let slots = Buffer::slots(allocate(length)?, max_length);
         let default = &intrinsics().array_buffer_prototype;
         Ok(create_from_constructor(call, "ArrayBuffer", default, slots)?.into())
@@ -472,6 +494,122 @@ fn set_up_buffer(realm: &Intrinsics) {
         }),
     ]);
     prototype.to_string_tag("ArrayBuffer");
+}
+
+/// `GetArrayBufferMaxByteLengthOption`, checked against the length.
+fn max_length_option(options: &Value, length: usize) -> Completion<Option<usize>> {
+    let Value::Object(_) = options else {
+        return Ok(None);
+    };
+    let max_length = match get_v(options, &key!("maxByteLength"))? {
+        Value::Undefined => return Ok(None),
+        max => to_index(&max)?,
+    };
+    if length > max_length {
+        return Err(error::range_error("Invalid array buffer max length"));
+    }
+    Ok(Some(max_length))
+}
+
+fn this_shared_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffer> {
+    match call.this.as_object().map(Object::slots) {
+        Some(Slots::ArrayBuffer(buffer)) if buffer.is_shared => Ok(buffer),
+        _ => {
+            let (kind, name) = method.split_once(' ').unwrap_or(("", method));
+            let space = if kind.is_empty() { "" } else { " " };
+            Err(incompatible_receiver(
+                &format!("{kind}{space}SharedArrayBuffer.prototype.{name}"),
+                call.this,
+            ))
+        }
+    }
+}
+
+/// `SharedArrayBuffer` (§25.2). No other agent can have the memory, so it is a buffer that
+/// can't be detached or shrunk.
+fn set_up_shared_buffer(realm: &Intrinsics) {
+    let prototype = &realm.shared_array_buffer_prototype;
+    let constructor = realm.constructor("SharedArrayBuffer", 1, prototype, |call| {
+        if call.new_target.is_none() {
+            return Err(error::type_error(
+                "Constructor SharedArrayBuffer requires 'new'",
+            ));
+        }
+        let length = to_index(&call.argument(0))
+            .map_err(|_| error::range_error("Invalid array buffer length"))?;
+        let max_length = max_length_option(&call.argument(1), length)?;
+        let slots = Buffer::shared(allocate(length)?, max_length);
+        let default = &intrinsics().shared_array_buffer_prototype;
+        Ok(create_from_constructor(call, "SharedArrayBuffer", default, slots)?.into())
+    });
+    constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
+    prototype.getter(key!("byteLength"), |call| {
+        let buffer = this_shared_buffer(call, "get byteLength")?;
+        Ok(buffer.len().unwrap_or(0).into())
+    });
+    prototype.getter(key!("maxByteLength"), |call| {
+        let buffer = this_shared_buffer(call, "get maxByteLength")?;
+        let length = buffer.len().unwrap_or(0);
+        Ok(buffer.max_length.unwrap_or(length).into())
+    });
+    prototype.getter(key!("growable"), |call| {
+        let buffer = this_shared_buffer(call, "get growable")?;
+        Ok(buffer.max_length.is_some().into())
+    });
+    prototype.methods(&[
+        ("slice", 2, |call| {
+            let own = this_shared_buffer(call, "slice")?;
+            let length = own.len().unwrap_or(0);
+            let start = relative_index(&call.argument(0), length, 0)?;
+            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let default = get_v(
+                &(&intrinsics().shared_array_buffer_prototype).into(),
+                &key!("constructor"),
+            )?;
+            let default = default.as_object().expect("a built-in constructor");
+            let constructor = species_constructor(this_object(call), default)?;
+            let created = constructor.construct(&[(end - start).into()], &constructor)?;
+            let target = match created.slots() {
+                Slots::ArrayBuffer(buffer) if buffer.is_shared => buffer,
+                _ => {
+                    return Err(incompatible_receiver(
+                        "SharedArrayBuffer.prototype.slice",
+                        &created.into(),
+                    ));
+                }
+            };
+            if created == *this_object(call) || target.len().unwrap_or(0) < end - start {
+                return Err(error::type_error(
+                    "Species constructor returned an unusable SharedArrayBuffer",
+                ));
+            }
+            let part = own.to_vec();
+            if let Some(bytes) = &mut *target.bytes.borrow_mut() {
+                bytes[..end - start].copy_from_slice(&part[start..end]);
+            }
+            Ok(created.into())
+        }),
+        ("grow", 1, |call| {
+            let buffer = this_shared_buffer(call, "grow")?;
+            let Some(max) = buffer.max_length else {
+                return Err(incompatible_receiver(
+                    "SharedArrayBuffer.prototype.grow",
+                    call.this,
+                ));
+            };
+            let length = to_index(&call.argument(0))?;
+            if length > max || length < buffer.len().unwrap_or(0) {
+                return Err(error::range_error(
+                    "SharedArrayBuffer.prototype.grow: Invalid length parameter",
+                ));
+            }
+            if let Some(bytes) = &mut *buffer.bytes.borrow_mut() {
+                bytes.resize(length, 0);
+            }
+            Ok(Value::Undefined)
+        }),
+    ]);
+    prototype.to_string_tag("SharedArrayBuffer");
 }
 
 /// `ArrayBufferCopyAndDetach`.

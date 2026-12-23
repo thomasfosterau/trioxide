@@ -40,6 +40,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/async_iterator.rs"),
     ),
     (
+        "builtins/atomics.rs",
+        include_str!("../../trioxide_ecma/src/builtins/atomics.rs"),
+    ),
+    (
         "builtins/bigint.rs",
         include_str!("../../trioxide_ecma/src/builtins/bigint.rs"),
     ),

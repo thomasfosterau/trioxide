@@ -2,6 +2,7 @@
 
 pub(crate) mod array;
 pub(crate) mod async_iterator;
+mod atomics;
 mod bigint;
 mod boolean;
 pub(crate) mod collections;
@@ -147,6 +148,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     json::set_up(realm);
     reflect::set_up(realm);
     typed_array::set_up(realm);
+    atomics::set_up(realm);
     disposable::set_up(realm);
     global::set_up(realm);
     web::set_up(realm);

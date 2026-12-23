@@ -937,7 +937,7 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
   to. Not supported yet: `eval` and `new Function`, `with`, Node's
-  modules and npm packages without source, `Intl`, `Atomics`, `SharedArrayBuffer`.
+  modules and npm packages without source, and `Intl`.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: `toString` of a function doesn't return its source; stack traces
   have no locations.
