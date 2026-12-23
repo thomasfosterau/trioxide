@@ -7,6 +7,8 @@
 //! cargo bench -p trioxide_analysis
 //! ```
 
+#![expect(missing_docs, reason = "`criterion_group!` makes a public function")]
+
 use std::path::{Path, PathBuf};
 
 use criterion::{Criterion, criterion_group, criterion_main};

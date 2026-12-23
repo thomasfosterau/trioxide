@@ -148,13 +148,14 @@ fn diagnostics(dir: &Path, diagnostics: Vec<Diagnostic>) {
     snapshot(dir, "diagnostics", &text);
 }
 
-/// Trioxide and the programs it makes are built with the Rust toolchain alone: no crate may
-/// compile C or look for a library of the system.
+/// Trioxide and the programs it makes should be built with the Rust toolchain alone: no other
+/// crate may compile C or look for a library of the system.
 #[test]
 fn no_dependency_needs_a_c_compiler() {
     const BUILDERS: [&str; 6] = ["bindgen", "cc", "cmake", "nasm-rs", "pkg-config", "vcpkg"];
-    // The native programs' allocator, until one in Rust replaces it.
-    const KNOWN: [&str; 1] = ["libmimalloc-sys"];
+    // The native programs' allocator, until one in Rust replaces it, and the cryptography of
+    // HTTPS, until one in Rust is mature.
+    const KNOWN: [&str; 2] = ["libmimalloc-sys", "ring"];
     // The lock file isn't enough: it also names optional crates that no feature turns on.
     let output = Command::new(env!("CARGO"))
         .args(["tree", "--locked", "--workspace", "--all-features"])

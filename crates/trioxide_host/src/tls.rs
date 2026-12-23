@@ -12,31 +12,17 @@ use std::{
 use rustls::{
     AlertDescription, CertificateError, ClientConfig, ClientConnection, Error, OtherError,
     RootCertStore,
-    crypto::CryptoProvider,
     pki_types::{CertificateDer, ServerName, pem::PemObject},
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
 use crate::buffer;
 
-/// The cryptography, if there is any for this processor. graviola is made for 64-bit x86 with AVX2
-/// and for 64-bit Arm with the AES instructions, and panics without them.
-fn provider() -> Option<CryptoProvider> {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if graviola::util::is_cpu_supported() {
-        return Some(rustls_graviola::default_provider());
-    }
-    None
-}
-
-fn config() -> Result<Arc<ClientConfig>, Error> {
-    thread_local!(static CONFIG: OnceCell<Result<Arc<ClientConfig>, Error>> = const { OnceCell::new() });
+fn config() -> Arc<ClientConfig> {
+    thread_local!(static CONFIG: OnceCell<Arc<ClientConfig>> = const { OnceCell::new() });
     CONFIG.with(|config| {
         config
             .get_or_init(|| {
-                let provider = provider().ok_or_else(|| {
-                    Error::General("this processor lacks the instructions that TLS needs".into())
-                })?;
                 let mut roots =
                     RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
                 if let Some(path) = std::env::var_os("NODE_EXTRA_CA_CERTS")
@@ -44,12 +30,18 @@ fn config() -> Result<Arc<ClientConfig>, Error> {
                 {
                     roots.add_parsable_certificates(certificates.flatten());
                 }
-                let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
-                    .with_safe_default_protocol_versions()?
+                #[expect(
+                    deprecated,
+                    reason = "aws-lc's post-quantum key exchange isn't worth building a C library for in every program"
+                )]
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let mut config = ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .expect("ring supports TLS 1.2 and 1.3")
                     .with_root_certificates(roots)
                     .with_no_client_auth();
                 config.alpn_protocols = vec![b"http/1.1".to_vec()];
-                Ok(Arc::new(config))
+                Arc::new(config)
             })
             .clone()
     })
@@ -63,7 +55,7 @@ pub fn client(call: &Call<'_>) -> Completion {
     let host = crate::text(call, 0)?.to_string();
     let connection = ServerName::try_from(host.clone())
         .map_err(|_| Error::General(format!("Invalid server name: {host}")))
-        .and_then(|name| ClientConnection::new(config()?, name));
+        .and_then(|name| ClientConnection::new(config(), name));
     let connection = RefCell::new(connection);
     Ok(js::native_closure("exchange", move |call| {
         let mut sent = Vec::new();
