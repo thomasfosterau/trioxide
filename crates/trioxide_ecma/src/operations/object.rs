@@ -548,15 +548,6 @@ pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
     )))
 }
 
-/// An object literal whose properties are all plain values.
-pub fn object_literal(properties: impl IntoIterator<Item = (PropertyKey, Value)>) -> Object {
-    let object = Object::new();
-    for (key, value) in properties {
-        object.literal_property(key, value);
-    }
-    object
-}
-
 /// The property key of `value[property]` where it is both read and assigned: `ToPropertyKey`
 /// runs once.
 pub fn element_key(value: &Value, property: Value) -> Completion {

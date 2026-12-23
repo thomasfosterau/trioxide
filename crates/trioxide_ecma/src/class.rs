@@ -1,5 +1,7 @@
 //! Class definitions and private names (ECMA-262 §15.7, §7.3.27-7.3.34).
 
+use std::rc::Rc;
+
 use crate::{
     Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers,
     FunctionKind, JsString, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
@@ -74,6 +76,8 @@ pub enum PrivateElement {
 pub struct FieldDefinition {
     name: ElementName,
     initializer: Option<Object>,
+    /// Its value without an initialiser: a primitive, `undefined` unless the program says more.
+    constant: Value,
     /// What its decorators added.
     decorated: Option<ElementInitializers>,
 }
@@ -93,6 +97,7 @@ impl FieldDefinition {
         Self {
             name: ElementName::Property(name),
             initializer,
+            constant: Value::Undefined,
             decorated: None,
         }
     }
@@ -102,8 +107,17 @@ impl FieldDefinition {
         Self {
             name: ElementName::Private(name.clone()),
             initializer,
+            constant: Value::Undefined,
             decorated: None,
         }
+    }
+
+    /// The value of a field whose initialiser is a literal, so that nothing has to be called.
+    #[must_use]
+    pub fn constant(mut self, value: Value) -> Self {
+        debug_assert!(!matches!(value, Value::Object(_)), "nothing traces it");
+        self.constant = value;
+        self
     }
 
     /// Adds what the field's decorators return and pass to `addInitializer`.
@@ -117,7 +131,7 @@ impl FieldDefinition {
     pub fn define(&self, receiver: &Object) -> Completion<()> {
         let value = match &self.initializer {
             Some(initializer) => initializer.call(&receiver.into(), &[])?,
-            None => Value::Undefined,
+            None => self.constant.clone(),
         };
         let value = match &self.decorated {
             Some(decorated) => decorated.initial_value(receiver, value)?,
@@ -155,6 +169,13 @@ impl Trace for ClassFields {
             method.trace(tracer);
         }
         self.initializers.trace(tracer);
+    }
+}
+
+/// Only the class has it, apart from an instance that is being made.
+impl Trace for Rc<ClassFields> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        (**self).trace(tracer);
     }
 }
 
@@ -234,7 +255,7 @@ pub fn set_class_elements(
 ) {
     if let Slots::Function(function) = constructor.slots() {
         constructor.add_candidate();
-        *function.class.borrow_mut() = Some(Box::new(ClassFields {
+        *function.class.borrow_mut() = Some(Rc::new(ClassFields {
             fields,
             private_methods,
             initializers: None,
@@ -250,7 +271,8 @@ pub fn set_decorated_elements(
 ) {
     let (private_methods, initializers) = decoration.instance_methods();
     if let Slots::Function(function) = constructor.slots() {
-        *function.class.borrow_mut() = Some(Box::new(ClassFields {
+        constructor.add_candidate();
+        *function.class.borrow_mut() = Some(Rc::new(ClassFields {
             fields,
             private_methods,
             initializers: Some(initializers),
@@ -263,21 +285,16 @@ pub fn initialize_instance_elements(object: &Object, constructor: &Object) -> Co
     let Slots::Function(function) = constructor.slots() else {
         return Ok(());
     };
-    let (fields, methods, initializers) = match &*function.class.borrow() {
-        Some(class) => (
-            class.fields.clone(),
-            class.private_methods.clone(),
-            class.initializers.clone(),
-        ),
-        None => return Ok(()),
+    let Some(class) = function.class.borrow().clone() else {
+        return Ok(());
     };
-    for (name, method) in methods {
-        private_method_or_accessor_add(object, &name, method)?;
+    for (name, method) in &class.private_methods {
+        private_method_or_accessor_add(object, name, method.clone())?;
     }
-    if let Some(initializers) = initializers {
+    if let Some(initializers) = &class.initializers {
         initializers.run(object)?;
     }
-    for field in fields {
+    for field in &class.fields {
         field.define(object)?;
     }
     Ok(())
@@ -381,9 +398,10 @@ pub fn define_setter(
 /// `PrivateFieldAdd`.
 fn private_field_add(object: &Object, name: &PrivateName, value: Value) -> Completion<()> {
     if object.private_element(name).is_some() {
-        return Err(error::type_error(
-            "Cannot initialize private field twice on the same object",
-        ));
+        return Err(error::type_error(&format!(
+            "Cannot initialize {} twice on the same object",
+            name.text()
+        )));
     }
     object.set_private_element(name, PrivateElement::Field(value));
     Ok(())

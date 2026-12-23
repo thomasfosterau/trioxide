@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     Class, ClassElement, Decorator, Expression, MethodDefinition, MethodDefinitionKind,
-    ObjectMethodKind, PropertyKey as AstPropertyKey,
+    ObjectMethodKind, PropertyKey as AstPropertyKey, UnaryOperator,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::node::NodeId;
@@ -318,10 +318,15 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let decorated = Self::decorate(&element, &key, decorators, parts)
                     .map(|code| self.field_initializers(&code, out));
-                let initializer = it.value.as_ref().map(|value| (it.node_id.get(), value));
-                let initializer = self.initializer(initializer, &name, it.r#static, parts);
                 let create = if is_private { "private" } else { "new" };
-                let field = format!("js::FieldDefinition::{create}({key}, {initializer})");
+                let field = self.field(
+                    create,
+                    &key,
+                    &name,
+                    (it.node_id.get(), it.value.as_ref()),
+                    it.r#static,
+                    parts,
+                );
                 Self::add_field(&field, decorated.as_deref(), it.r#static, parts, out);
             }
             ClassElement::AccessorProperty(it) => {
@@ -355,9 +360,15 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let decorated = Self::decorate(&element, &key, decorators, parts)
                     .map(|code| self.field_initializers(&code, out));
-                let initializer = it.value.as_ref().map(|value| (it.node_id.get(), value));
-                let initializer = self.initializer(initializer, &name, it.r#static, parts);
-                let field = format!("js::FieldDefinition::private(&{storage}, {initializer})");
+                let storage = format!("&{storage}");
+                let field = self.field(
+                    "private",
+                    &storage,
+                    &name,
+                    (it.node_id.get(), it.value.as_ref()),
+                    it.r#static,
+                    parts,
+                );
                 Self::add_field(&field, decorated.as_deref(), it.r#static, parts, out);
             }
             ClassElement::TSIndexSignature(it) => {
@@ -395,6 +406,26 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.unique("initializers");
         let _ = writeln!(out, "let {name} = {code};");
         name
+    }
+
+    /// A `js::FieldDefinition`, made by its function `create`. `key` is code for its key or
+    /// private name, and `name` for the one an anonymous function gets.
+    fn field(
+        &mut self,
+        create: &str,
+        key: &str,
+        name: &str,
+        (node, value): (NodeId, Option<&Expression<'a>>),
+        is_static: bool,
+        parts: &Parts,
+    ) -> String {
+        if let Some(value) = value.filter(|value| is_constant(value)) {
+            let value = self.expression(value).owned();
+            return format!("js::FieldDefinition::{create}({key}, None).constant({value})");
+        }
+        let initializer =
+            self.initializer(value.map(|value| (node, value)), name, is_static, parts);
+        format!("js::FieldDefinition::{create}({key}, {initializer})")
     }
 
     /// A field's initialiser: an `Option<js::Object>`.
@@ -576,5 +607,20 @@ impl<'a> Lowerer<'_, 'a> {
             format!("js::PrivateElement::Accessor({getter}, {setter})")
         };
         Self::add_private_method(&private_name, &element, it.r#static, parts, out);
+    }
+}
+
+/// Whether an initialiser is a literal of a primitive, so its value can be made beforehand.
+fn is_constant(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_) => true,
+        Expression::UnaryExpression(it) => {
+            it.operator == UnaryOperator::UnaryNegation
+                && matches!(it.argument, Expression::NumericLiteral(_))
+        }
+        _ => false,
     }
 }

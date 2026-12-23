@@ -1,0 +1,81 @@
+//! Object literals in compiled code, which remember the shape of the objects they make.
+
+use std::cell::Cell;
+
+use crate::{Object, PropertyKey, Value, properties::Shape};
+
+/// One object literal in the program, whose keys are all fixed.
+#[derive(Debug)]
+pub struct Literal {
+    keys: Vec<PropertyKey>,
+    /// The shape its objects have, once it made one. Stays empty if they don't share their keys,
+    /// or if a key is there twice.
+    shape: Cell<Option<&'static Shape>>,
+}
+
+impl Literal {
+    /// The literal with these keys, which lives as long as the program. For
+    /// [`literal!`](crate::literal!).
+    pub fn new(keys: Vec<PropertyKey>) -> &'static Self {
+        Box::leak(Box::new(Self {
+            keys,
+            shape: Cell::new(None),
+        }))
+    }
+}
+
+/// The [`Literal`] with the given keys.
+#[macro_export]
+macro_rules! literal {
+    ($($key:expr),* $(,)?) => {{
+        ::std::thread_local!(
+            static LITERAL: &'static $crate::Literal = $crate::Literal::new(::std::vec![$($key),*])
+        );
+        LITERAL.with(|literal| *literal)
+    }};
+}
+
+/// An object literal whose properties are all plain values, given in the order of its keys.
+#[inline]
+pub fn object_literal<const N: usize>(literal: &'static Literal, values: [Value; N]) -> Object {
+    // The object is newer than its values, so it can't be what closes a cycle.
+    if let Some(shape) = literal.shape.get() {
+        return Object::with_shape(shape, values);
+    }
+    let object = Object::new();
+    for (key, value) in literal.keys.iter().zip(values) {
+        object.literal_property(key.clone(), value);
+    }
+    literal.shape.set(object.shape_with(N));
+    object
+}
+
+#[cfg(test)]
+mod tests {
+    use super::object_literal;
+    use crate::{Object, Value, inspect};
+
+    fn make(first: f64, second: f64) -> [Object; 3] {
+        let values = || [Value::Number(first), Value::Number(second)];
+        [
+            object_literal(literal!["b".into(), "a".into()], values()),
+            object_literal(literal!["b".into(), "b".into()], values()),
+            object_literal(literal!["b".into(), "1".into()], values()),
+        ]
+    }
+
+    #[test]
+    fn later_objects_are_like_the_first() {
+        let first = make(1.0, 2.0);
+        let second = make(3.0, 4.0);
+        let show = |objects: [Object; 3]| objects.map(|object| inspect(&object.into()));
+        assert_eq!(
+            show(first),
+            ["{ b: 1, a: 2 }", "{ b: 2 }", "{ '1': 2, b: 1 }"]
+        );
+        assert_eq!(
+            show(second),
+            ["{ b: 3, a: 4 }", "{ b: 4 }", "{ '1': 4, b: 3 }"]
+        );
+    }
+}

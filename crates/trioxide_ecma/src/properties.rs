@@ -58,6 +58,10 @@ impl Shape {
             .copied()
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len()
+    }
+
     /// Whether the property at a position can be assigned.
     pub(crate) fn is_writable(&self, position: usize) -> bool {
         self.keys[position].1.writable
@@ -234,6 +238,16 @@ impl Properties {
         Self {
             keys: Keys::Own(Box::default()),
             slots: Vec::new(),
+        }
+    }
+
+    /// The properties of `shape` with these values, as many as it has keys.
+    #[inline]
+    pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
+        debug_assert_eq!(shape.len(), N);
+        Self {
+            keys: Keys::Shared(shape),
+            slots: values.into_iter().map(Slot::Data).collect(),
         }
     }
 
