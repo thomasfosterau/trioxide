@@ -18,6 +18,7 @@
     reason = "texts built this way are short, and `write!` would need its result handled"
 )]
 
+mod allocator;
 mod array;
 mod builtins;
 mod class;
@@ -48,7 +49,7 @@ mod value;
 
 /// Programs create and free objects all the time, which this does faster than most systems.
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub use trioxide_rt::math;

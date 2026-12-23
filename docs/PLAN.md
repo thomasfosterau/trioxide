@@ -957,9 +957,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `js::get_number_at` and `js::put_number_at` do the same for fields proven to be Numbers,
   without making a `Value`.
 - An object literal with fixed keys remembers the shape of its objects too (`js::literal!`), so
-  each is made in one step from its values. Memory comes from mimalloc rather than the system,
-  because creating and freeing small objects is most of what many programs do. Building it takes
-  a C compiler.
+  each is made in one step from its values.
+- Blocks of up to 1024 bytes come from an allocator of the runtime's own
+  (`trioxide_ecma::allocator`), because creating and freeing small objects is most of what many
+  programs do, which it does faster than most systems. It works as mimalloc does: each thread
+  has pages of blocks of one size, and fills one page before it uses the next. Larger blocks come
+  from the system. It is Rust alone, so it needs no C compiler.
 - A class field whose initialiser is a literal is defined from its value. Others are methods, as in
   the specification, called for every instance. Fields of the first kind that come before
   any other are part of the shape instances are made with, in one step.
