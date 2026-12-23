@@ -39,6 +39,7 @@ mod promise;
 mod properties;
 mod proxy;
 mod realm;
+mod site;
 mod string;
 mod trace;
 mod value;
@@ -88,6 +89,7 @@ pub use self::{
     },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
+    site::{Site, get_v_at, put_value_at},
     string::{JsString, StringBuilder},
     value::{BigInt, Symbol, Value, bigint_literal},
 };

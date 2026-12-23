@@ -1,9 +1,9 @@
 //! Operations on objects (ECMA-262 §7.3).
 
 use crate::{
-    Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
-    Symbol, Value, array::Elements, builtins::Slots, error, key, realm::intrinsics, to_length,
-    to_object, to_property_key,
+    Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue, Site,
+    Symbol, Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics,
+    to_length, to_object, to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -302,9 +302,10 @@ pub struct Callee {
 
 impl Callee {
     /// `value.key` as a callee: `value` is its `this`.
-    pub fn member(value: Value, key: &PropertyKey) -> Completion<Self> {
+    #[inline]
+    pub fn member(value: Value, site: &'static Site) -> Completion<Self> {
         Ok(Self {
-            function: get_v(&value, key)?,
+            function: get_v_at(&value, site)?,
             this: value,
         })
     }

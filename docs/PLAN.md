@@ -938,6 +938,9 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
   limit to how many are made.
+- `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers the
+  last shape it saw and where that had the property, or where its prototype's shape did, so an
+  access that keeps seeing one shape looks nothing up.
 - Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
   reference from an object to a newer one, so only objects that get one after their creation are
   ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the

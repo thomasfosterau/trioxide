@@ -140,7 +140,7 @@ pub fn evaluate() -> js::Completion<()> {
         &self::early_direct()?,
     )?;
     js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[total.clone()],
         "console.log",
     )?;

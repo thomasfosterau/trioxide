@@ -34,8 +34,8 @@ pub fn evaluate() -> js::Completion<()> {
             |call| {
                 let x = call.argument(0);
                 let y = call.argument(1);
-                js::put_value(call.this, &js::key!("x"), x.clone())?;
-                js::put_value(call.this, &js::key!("y"), y.clone())?;
+                js::put_value_at(call.this, js::site!("x"), x.clone())?;
+                js::put_value_at(call.this, js::site!("y"), y.clone())?;
                 Ok(js::Value::Undefined)
             },
         )?;
@@ -64,7 +64,7 @@ pub fn evaluate() -> js::Completion<()> {
         }
     }
     js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[js::Value::Number(sum)],
         "console.log",
     )?;

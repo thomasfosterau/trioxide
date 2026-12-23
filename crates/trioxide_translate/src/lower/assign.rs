@@ -126,13 +126,13 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Place::Global(id.name.to_string()),
             },
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
-                let key = format!("&js::key!({})", quote(&it.property.name));
                 if matches!(it.object, Expression::Super(_)) {
+                    let key = format!("&js::key!({})", quote(&it.property.name));
                     let base = format!("&{}", self.super_base());
                     return Place::Super(base, key, self.this().by_ref());
                 }
                 let object = self.part("object", &it.object, later, out);
-                Place::Property(object, key)
+                Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -195,7 +195,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Global(name) => {
                 Ex::value(format!("js::get_global(&js::key!({}))?", quote(name)))
             }
-            Place::Property(object, key) => Ex::value(format!("js::get_v({object}, {key})?")),
+            Place::Property(object, key) => Ex::value(format!("js::get_v_at({object}, {key})?")),
             Place::Element(object, property) => {
                 Ex::value(format!("js::get_element({object}, {property})?"))
             }
@@ -215,7 +215,7 @@ impl<'a> Lowerer<'_, 'a> {
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
             Place::Global(name) => format!("js::put_global(&js::key!({}), {owned})?;", quote(name)),
-            Place::Property(object, key) => format!("js::put_value({object}, {key}, {owned})?;"),
+            Place::Property(object, key) => format!("js::put_value_at({object}, {key}, {owned})?;"),
             Place::Element(object, property) => {
                 format!("js::put_element({object}, {property}, {owned})?;")
             }

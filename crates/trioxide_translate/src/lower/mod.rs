@@ -878,6 +878,11 @@ fn js_key(text: JSStr<'_>) -> String {
     }
 }
 
+/// The property `object.name` accesses, for one access.
+fn site(name: &str) -> String {
+    format!("js::site!({})", quote(name))
+}
+
 /// An `f64` literal.
 fn number_literal(value: f64) -> String {
     if value.is_infinite() {

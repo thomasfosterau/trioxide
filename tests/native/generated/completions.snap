@@ -83,7 +83,7 @@ fn search_direct(rows: &js::Value, wanted: &js::Value) -> js::Completion {
                         js::evaluate_call(
                             &js::Callee::member(
                                 js::get_global(&js::key!("console"))?,
-                                &js::key!("log"),
+                                js::site!("log"),
                             )?,
                             &[cell.clone()],
                             "console.log",
@@ -123,7 +123,7 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     {
         let discriminant = 'chain2: {
-            js::get_v(
+            js::get_v_at(
                 &{
                     let base = self::search_direct(
                         &js::Value::Object(
@@ -152,7 +152,7 @@ pub fn evaluate() -> js::Completion<()> {
                     }
                     base
                 },
-                &js::key!("length"),
+                js::site!("length"),
             )?
         };
         's1: {
@@ -167,7 +167,7 @@ pub fn evaluate() -> js::Completion<()> {
                 js::evaluate_call(
                     &js::Callee::member(
                         js::get_global(&js::key!("console"))?,
-                        &js::key!("log"),
+                        js::site!("log"),
                     )?,
                     &[js::string!("one")],
                     "console.log",
@@ -177,7 +177,7 @@ pub fn evaluate() -> js::Completion<()> {
                 js::evaluate_call(
                     &js::Callee::member(
                         js::get_global(&js::key!("console"))?,
-                        &js::key!("log"),
+                        js::site!("log"),
                     )?,
                     &[js::string!("two")],
                     "console.log",
@@ -188,7 +188,7 @@ pub fn evaluate() -> js::Completion<()> {
                 js::evaluate_call(
                     &js::Callee::member(
                         js::get_global(&js::key!("console"))?,
-                        &js::key!("log"),
+                        js::site!("log"),
                     )?,
                     &[js::string!("none")],
                     "console.log",

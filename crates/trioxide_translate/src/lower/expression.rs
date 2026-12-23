@@ -96,12 +96,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
                     return export;
                 }
-                let key = format!("js::key!({})", quote(&it.property.name));
                 if matches!(it.object, Expression::Super(_)) {
-                    return self.super_property(&key);
+                    return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
-                Ex::value(format!("js::get_v({object}, &{key})?"))
+                let site = super::site(&it.property.name);
+                Ex::value(format!("js::get_v_at({object}, {site})?"))
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -343,8 +343,8 @@ impl<'a> Lowerer<'_, 'a> {
             MemberExpression::StaticMemberExpression(it) => {
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::value(format!(
-                    "js::get_v({object}, &js::key!({}))?",
-                    quote(&it.property.name)
+                    "js::get_v_at({object}, {})?",
+                    super::site(&it.property.name)
                 ))
             }
             MemberExpression::ComputedMemberExpression(it) => {
@@ -380,12 +380,12 @@ impl<'a> Lowerer<'_, 'a> {
     fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
-                let key = format!("js::key!({})", quote(&it.property.name));
                 if matches!(it.object, Expression::Super(_)) {
-                    return self.super_callee(&key);
+                    return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 let object = self.object_of(&it.object, it.optional).owned();
-                format!("js::Callee::member({object}, &{key})?")
+                let site = super::site(&it.property.name);
+                format!("js::Callee::member({object}, {site})?")
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -413,8 +413,8 @@ impl<'a> Lowerer<'_, 'a> {
                         let object = |this: &mut Self| {
                             let object = this.object_of(&member.object, member.optional).owned();
                             format!(
-                                "js::Callee::member({object}, &js::key!({}))?",
-                                quote(&member.property.name)
+                                "js::Callee::member({object}, {})?",
+                                super::site(&member.property.name)
                             )
                         };
                         Some(self.in_chain(nothing, object))

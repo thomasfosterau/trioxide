@@ -199,6 +199,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ),
     ("proxy.rs", include_str!("../../trioxide_ecma/src/proxy.rs")),
     ("realm.rs", include_str!("../../trioxide_ecma/src/realm.rs")),
+    ("site.rs", include_str!("../../trioxide_ecma/src/site.rs")),
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),

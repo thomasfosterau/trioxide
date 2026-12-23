@@ -29,7 +29,7 @@ fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::is_less_than(
-            &js::get_v(text, &js::key!("length"))?,
+            &js::get_v_at(text, js::site!("length"))?,
             &js::Value::Number(self::gcd_direct(12.0, 18.0)?),
         )?,
     );
@@ -56,7 +56,7 @@ pub fn evaluate() -> js::Completion<()> {
         ),
     );
     js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, &js::key!("log"))?,
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
             js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
             js::Value::Number(self::half_direct(&js::Value::Number(3.0))?),
@@ -68,7 +68,7 @@ pub fn evaluate() -> js::Completion<()> {
                             js::Value::Number(2.0),
                         ]),
                     ),
-                    &js::key!("map"),
+                    js::site!("map"),
                 )?,
                 &[half.clone()],
                 "(intermediate value).map",

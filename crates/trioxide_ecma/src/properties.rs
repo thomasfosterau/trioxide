@@ -48,7 +48,7 @@ thread_local! {
 
 impl Shape {
     #[inline]
-    fn position(&self, key: &PropertyKey) -> Option<usize> {
+    pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
         if self.keys.len() <= MAX_SEARCH {
             return self.keys.iter().position(|(own, _)| own == key);
         }
@@ -56,6 +56,11 @@ impl Shape {
             .get_or_init(|| index(self.keys.iter().map(|(key, _)| key)))
             .get(key)
             .copied()
+    }
+
+    /// Whether the property at a position can be assigned.
+    pub(crate) fn is_writable(&self, position: usize) -> bool {
+        self.keys[position].1.writable
     }
 
     /// The shape with one more property, unless it isn't worth sharing.
@@ -250,6 +255,33 @@ impl Properties {
     pub(crate) fn get(&self, key: &PropertyKey) -> Option<Property> {
         let position = self.position(key)?;
         Some(self.slots[position].to_property(self.entries()[position].1))
+    }
+
+    /// The shape, if the object shares its keys.
+    #[inline]
+    pub(crate) fn shape(&self) -> Option<&'static Shape> {
+        match self.keys {
+            Keys::Shared(shape) => Some(shape),
+            Keys::Own(_) => None,
+        }
+    }
+
+    /// The value of the property at a position of the shape, if it is a data property.
+    #[inline]
+    pub(crate) fn value_at(&self, position: usize) -> Option<&Value> {
+        match self.slots.get(position)? {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
+        }
+    }
+
+    /// Like [`value_at`](Self::value_at), to change it. Doesn't check that it is writable.
+    #[inline]
+    pub(crate) fn value_at_mut(&mut self, position: usize) -> Option<&mut Value> {
+        match self.slots.get_mut(position)? {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
+        }
     }
 
     #[inline]

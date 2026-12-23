@@ -20,8 +20,9 @@ use crate::{
     error,
     heap::{self, Header},
     key,
-    properties::{Properties, Slot},
+    properties::{Properties, Shape, Slot},
     proxy,
+    site::{Found, Site},
     trace::{Reference, Trace, Tracer},
     value::length_to_number,
 };
@@ -785,6 +786,101 @@ impl Object {
             Some(PropertyValue::Data(value)) => Own::Data(value),
             Some(PropertyValue::Accessor(get, _)) => Own::Getter(get),
         })
+    }
+
+    /// The value of a data property where `site` expects it, or finds it now. `None` leaves it
+    /// to `[[Get]]`.
+    #[inline]
+    pub(crate) fn get_at(&self, site: &Site) -> Option<Value> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let properties = self.0.properties.borrow();
+        let shape = properties.shape()?;
+        let Some(found) = site.found.get().filter(|it| std::ptr::eq(it.shape, shape)) else {
+            drop(properties);
+            return self.find_at(site, shape);
+        };
+        let Some(holder) = found.holder else {
+            return properties.value_at(found.position).cloned();
+        };
+        let prototype = self.0.prototype.borrow();
+        let prototype = prototype.as_ref()?;
+        let inherited = prototype.0.properties.borrow();
+        let is_same = matches!(prototype.slots(), Slots::Ordinary)
+            && inherited
+                .shape()
+                .is_some_and(|shape| std::ptr::eq(shape, holder));
+        if !is_same {
+            drop(inherited);
+            return self.find_at(site, shape);
+        }
+        inherited.value_at(found.position).cloned()
+    }
+
+    /// Looks for the property itself, and notes where it is.
+    fn find_at(&self, site: &Site, shape: &'static Shape) -> Option<Value> {
+        if let Some(position) = shape.position(&site.key) {
+            site.found.set(Some(Found {
+                shape,
+                holder: None,
+                position,
+                is_writable: shape.is_writable(position),
+            }));
+            return self.0.properties.borrow().value_at(position).cloned();
+        }
+        let prototype = self.0.prototype.borrow();
+        let prototype = prototype.as_ref()?;
+        if !matches!(prototype.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let inherited = prototype.0.properties.borrow();
+        let holder = inherited.shape()?;
+        let position = holder.position(&site.key)?;
+        site.found.set(Some(Found {
+            shape,
+            holder: Some(holder),
+            position,
+            is_writable: false,
+        }));
+        inherited.value_at(position).cloned()
+    }
+
+    /// Assigns an own data property where `site` expects it, or finds it now. An error gives the
+    /// value back, and leaves it to `[[Set]]`.
+    #[inline]
+    pub(crate) fn set_at(&self, site: &Site, value: Value) -> Result<(), Value> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return Err(value);
+        }
+        let Some(shape) = self.0.properties.borrow().shape() else {
+            return Err(value);
+        };
+        let position = match site.found.get() {
+            Some(found) if found.is_writable && std::ptr::eq(found.shape, shape) => found.position,
+            _ => match shape.position(&site.key) {
+                Some(position) if shape.is_writable(position) => {
+                    site.found.set(Some(Found {
+                        shape,
+                        holder: None,
+                        position,
+                        is_writable: true,
+                    }));
+                    position
+                }
+                _ => return Err(value),
+            },
+        };
+        self.will_hold(&value);
+        let mut properties = self.0.properties.borrow_mut();
+        let Some(own) = properties.value_at_mut(position) else {
+            return Err(value);
+        };
+        let old = std::mem::replace(own, value);
+        // Freeing the old value can run into this object again.
+        drop(properties);
+        drop(old);
+        Ok(())
     }
 
     /// `[[Get]]`.
