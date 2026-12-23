@@ -8,14 +8,14 @@ use std::{
 
 use crate::{
     Attributes, Call, Callee, Completion, Object, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Symbol, Value,
+    PropertyValue, Site, Symbol, Value,
     class::{
         ElementName, PrivateElement, PrivateName, private_get, private_in,
         private_method_or_accessor_add, private_set,
     },
     error,
     function::{closure, named_closure},
-    key,
+    key, site,
     trace::{Trace, Tracer},
 };
 
@@ -500,7 +500,7 @@ fn access_object(kind: ElementKind, name: &ElementName) -> Object {
 }
 
 /// The function `Reflect[name]`, which `reflect-metadata` adds.
-fn reflect(name: &PropertyKey) -> Completion<Option<Callee>> {
+fn reflect(name: &'static Site) -> Completion<Option<Callee>> {
     let reflect = crate::get_global(&key!("Reflect"))?;
     let callee = Callee::member(reflect, name)?;
     Ok(callee.function.as_callable().is_some().then_some(callee))
@@ -511,7 +511,7 @@ fn reflect(name: &PropertyKey) -> Completion<Option<Callee>> {
 pub fn legacy_decorate() -> Value {
     closure(4, |call| {
         let [decorators, target, key, descriptor] = [0, 1, 2, 3].map(|index| call.argument(index));
-        if let Some(callee) = reflect(&key!("decorate"))? {
+        if let Some(callee) = reflect(site!("decorate"))? {
             let result = crate::call(&callee.function, &callee.this, call.arguments)?;
             return define_decorated(call, result);
         }
@@ -520,7 +520,7 @@ pub fn legacy_decorate() -> Value {
             (_, Value::Null) => {
                 let descriptor = Callee::member(
                     crate::get_global(&key!("Object"))?,
-                    &key!("getOwnPropertyDescriptor"),
+                    site!("getOwnPropertyDescriptor"),
                 )?;
                 crate::call(
                     &descriptor.function,
@@ -556,7 +556,7 @@ pub fn legacy_decorate() -> Value {
 /// Redefines a member with the descriptor its decorators left.
 fn define_decorated(call: &Call<'_>, result: Value) -> Completion {
     if call.arguments.len() > 3 && crate::to_boolean(&result) {
-        let define = Callee::member(crate::get_global(&key!("Object"))?, &key!("defineProperty"))?;
+        let define = Callee::member(crate::get_global(&key!("Object"))?, site!("defineProperty"))?;
         let arguments = [call.argument(1), call.argument(2), result.clone()];
         crate::call(&define.function, &define.this, &arguments)?;
     }
@@ -580,7 +580,7 @@ pub fn legacy_decorate_param() -> Value {
 /// The function `emitDecoratorMetadata` compiles to: a decorator from `Reflect.metadata`, if
 /// the program has it.
 pub fn legacy_decorate_metadata() -> Value {
-    closure(2, |call| match reflect(&key!("metadata"))? {
+    closure(2, |call| match reflect(site!("metadata"))? {
         Some(callee) => crate::call(&callee.function, &callee.this, call.arguments),
         None => Ok(Value::Undefined),
     })

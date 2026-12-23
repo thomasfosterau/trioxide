@@ -342,6 +342,7 @@ pub fn program(
             modules: files,
             features: Vec::new(),
             host: crate::library::natives(graph),
+            has_commonjs: false,
         })
     } else {
         Err(errors)

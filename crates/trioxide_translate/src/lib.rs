@@ -74,6 +74,8 @@ pub struct Program {
     pub features: Vec<&'static str>,
     /// The modules of `trioxide_host` it calls, which are also that crate's features.
     pub host: Vec<String>,
+    /// Whether it has TypeScript's syntax for `CommonJS` modules, which JS has no equal of.
+    pub has_commonjs: bool,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -97,6 +99,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Vec::new();
     let mut features = Features::default();
+    let mut has_commonjs = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
         let Some(parsed) = parsed.remove(id) else {
             continue;
@@ -110,6 +113,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         );
         let requests = requests(&parsed, &library);
         features = features.union(Features::of(&parsed.nodes));
+        has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
         graph.push(Module {
             id: *id,
             path: parsed.module.path,
@@ -143,6 +147,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let program = lower::program(&mut graph, input.entry, &cyclic)?;
     Ok(Program {
         features: features.list(),
+        has_commonjs,
         ..program
     })
 }
