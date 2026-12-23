@@ -6,14 +6,16 @@
 use std::cell::Cell;
 
 use crate::{
-    Completion, PropertyKey, Value, get_v, key, known_number, properties::Shape, put_value,
+    Completion, PropertyKey, Value, get_v, key, known_number,
+    properties::{Layout, Shape},
+    put_value,
 };
 
 /// One place in the program that reads or writes the property under a fixed key.
 #[derive(Debug)]
 pub struct Site {
     pub(crate) key: PropertyKey,
-    is_length: bool,
+    pub(crate) is_length: bool,
     pub(crate) found: Cell<Option<Found>>,
 }
 
@@ -22,8 +24,8 @@ pub struct Site {
 pub(crate) struct Found {
     /// The object's shape.
     pub(crate) shape: &'static Shape,
-    /// The shape of its prototype, if that is what has the property.
-    pub(crate) holder: Option<&'static Shape>,
+    /// The layout of its prototype, if that is what has the property.
+    pub(crate) holder: Option<Layout>,
     pub(crate) position: usize,
     /// Whether an assignment can go there: the object has it itself, and it isn't read-only.
     pub(crate) is_writable: bool,
@@ -164,6 +166,34 @@ mod tests {
         assert_eq!(read(site, &child), "undefined");
         put_value(&child, &"m".into(), 2.0.into()).unwrap();
         assert_eq!(read(site, &child), "2");
+    }
+
+    #[test]
+    fn follows_changes_of_a_prototype_with_its_own_keys() {
+        crate::heap::start();
+        let site = Site::new("push");
+        let array: Value = crate::create_array_from_list([]).into();
+        let prototype = &intrinsics().array_prototype;
+        let push = prototype.get_own_property(&"push".into()).unwrap().unwrap();
+        let is_push = |value: &Value| {
+            let found = get_v_at(value, site).unwrap();
+            matches!(found, Value::Object(function) if function.is_callable())
+        };
+        assert!(is_push(&array));
+        assert!(is_push(&array));
+        // A new value in the same place.
+        let property = |text: &str| Property::data(Value::String(text.into()), Attributes::ALL);
+        prototype.store(&"push".into(), property("new"));
+        assert_eq!(read(site, &array), "new");
+        // Another place.
+        prototype.delete(&"concat".into()).unwrap();
+        assert_eq!(read(site, &array), "new");
+        prototype.delete(&"push".into()).unwrap();
+        assert_eq!(read(site, &array), "undefined");
+        prototype.store(&"push".into(), push);
+        assert!(is_push(&array));
+        put_value(&array, &"push".into(), Value::String("own".into())).unwrap();
+        assert_eq!(read(site, &array), "own");
     }
 
     #[test]

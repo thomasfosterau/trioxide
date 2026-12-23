@@ -311,6 +311,18 @@ impl Object {
         }))
     }
 
+    /// `OrdinaryObjectCreate` of an object that starts with the properties of `shape`.
+    pub(crate) fn with_values(prototype: Self, shape: &'static Shape, values: &[Value]) -> Self {
+        Self(Rc::new(Data {
+            header: Header::new(),
+            prototype: RefCell::new(Some(prototype)),
+            extensible: Cell::new(true),
+            properties: RefCell::new(Properties::with_values(shape, values)),
+            rare: RefCell::new(None),
+            slots: Slots::Ordinary,
+        }))
+    }
+
     /// The shape, if the object shares its keys and has `count`.
     pub(crate) fn shape_with(&self, count: usize) -> Option<&'static Shape> {
         let shape = self.0.properties.borrow().shape()?;
@@ -817,7 +829,17 @@ impl Object {
     /// to `[[Get]]`.
     #[inline]
     pub(crate) fn get_at(&self, site: &Site) -> Option<Value> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        let is_plain = match self.slots() {
+            Slots::Ordinary
+            | Slots::Map(_)
+            | Slots::Set(_)
+            | Slots::Promise(_)
+            | Slots::Date(_) => true,
+            // Only its indices and `length` are special, and a site's key is no index.
+            Slots::Array(_) => !site.is_length,
+            _ => false,
+        };
+        if !is_plain {
             return None;
         }
         let properties = self.0.properties.borrow();
@@ -832,11 +854,7 @@ impl Object {
         let prototype = self.0.prototype.borrow();
         let prototype = prototype.as_ref()?;
         let inherited = prototype.0.properties.borrow();
-        let is_same = matches!(prototype.slots(), Slots::Ordinary)
-            && inherited
-                .shape()
-                .is_some_and(|shape| std::ptr::eq(shape, holder));
-        if !is_same {
+        if inherited.layout() != holder {
             drop(inherited);
             return self.find_at(site, shape);
         }
@@ -899,15 +917,16 @@ impl Object {
         }
         let prototype = self.0.prototype.borrow();
         let prototype = prototype.as_ref()?;
-        if !matches!(prototype.slots(), Slots::Ordinary) {
+        // `Array.prototype` is an array.
+        let is_plain = matches!(prototype.slots(), Slots::Ordinary | Slots::Array(_));
+        if !is_plain || site.is_length {
             return None;
         }
         let inherited = prototype.0.properties.borrow();
-        let holder = inherited.shape()?;
-        let position = holder.position(&site.key)?;
+        let position = inherited.position(&site.key)?;
         site.found.set(Some(Found {
             shape,
-            holder: Some(holder),
+            holder: Some(inherited.layout()),
             position,
             is_writable: false,
         }));

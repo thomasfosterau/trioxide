@@ -48,9 +48,9 @@ after(() => servers.forEach(({ child }) => child.kill()));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Sends `parts` over one connection, waiting where a part is a number of milliseconds, and
- * returns all that comes back until the server closes the connection. A part `null` ends the
- * client's side, and `false` cuts the connection.
+ * Sends `parts` over one connection, waiting where a part is a number of milliseconds or what the
+ * server has to have sent, and returns all that comes back until the server closes the
+ * connection. A part `null` ends the client's side, and `false` cuts the connection.
  */
 async function exchange({ port }, parts) {
   const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true });
@@ -58,8 +58,13 @@ async function exchange({ port }, parts) {
   socket.on('data', (chunk) => received.push(chunk));
   socket.on('error', () => {});
   const closed = Promise.race([once(socket, 'close'), once(socket, 'end')]).then(() => 'closed');
+  const receive = async (text) => {
+    const deadline = AbortSignal.timeout(2000);
+    while (!text.test(Buffer.concat(received).toString())) await once(socket, 'data', { signal: deadline });
+  };
   for (const part of parts) {
     if (typeof part === 'number') await sleep(part);
+    else if (part instanceof RegExp) await receive(part);
     else if (part === null) socket.end();
     else if (part === false) socket.destroy();
     else socket.write(part);
@@ -114,7 +119,7 @@ const traffic = {
   'expect continue': [chunked('/inspect', '', 'Expect: 100-continue\r\n' + last), 20, '2\r\nhi\r\n0\r\n\r\n'],
   'a refused expectation': [chunked('/', '', 'Expect: 100-continue\r\nX-Refuse: 1\r\n' + last), 20, '0\r\n\r\n'],
   'an unknown expectation': [get('/', 'Expect: more\r\n' + last)],
-  'an upgrade': [get('/', 'Connection: Upgrade\r\nUpgrade: echo\r\n') + 'first', 20, 'second', 20, null],
+  'an upgrade': [get('/', 'Connection: Upgrade\r\nUpgrade: echo\r\n') + 'first', /first;/, 'second', /second;/, null],
   'CONNECT': ['CONNECT a.example:443 HTTP/1.1\r\nHost: a.example:443\r\n\r\n'],
   'an end after the request': [get('/'), 20, null],
   'an absolute target': [get('http://b.example/inspect?x', last)],

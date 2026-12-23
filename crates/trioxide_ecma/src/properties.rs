@@ -44,6 +44,8 @@ thread_local! {
     /// The shape without properties.
     static EMPTY: &'static Shape = Box::leak(Box::default());
     static SHAPES: Cell<usize> = const { Cell::new(0) };
+    /// How many [`Layout::Own`]s there were.
+    static LAYOUTS: Cell<u64> = const { Cell::new(0) };
 }
 
 impl Shape {
@@ -162,6 +164,15 @@ pub(crate) struct Properties {
     slots: Vec<Slot>,
 }
 
+/// Which keys an object has, where, and with which attributes. While this stays the same, so do
+/// they.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Shape(*const Shape),
+    /// The keys are the object's own: the number they got when they last changed.
+    Own(u64),
+}
+
 #[derive(Debug)]
 enum Keys {
     Shared(&'static Shape),
@@ -174,6 +185,8 @@ struct OwnKeys {
     keys: Vec<(PropertyKey, Attributes)>,
     /// Positions in `keys`, once there are too many to search.
     index: Option<Index>,
+    /// Where they are, once an access asked. Changing them clears it.
+    layout: Cell<Option<Layout>>,
 }
 
 impl OwnKeys {
@@ -181,7 +194,16 @@ impl OwnKeys {
         Self {
             index: (keys.len() > MAX_SEARCH).then(|| index(keys.iter().map(|(key, _)| key))),
             keys,
+            layout: Cell::new(None),
         }
+    }
+
+    fn layout(&self) -> Layout {
+        self.layout.get().unwrap_or_else(|| {
+            let number = LAYOUTS.replace(LAYOUTS.get() + 1);
+            self.layout.set(Some(Layout::Own(number)));
+            Layout::Own(number)
+        })
     }
 
     fn position(&self, key: &PropertyKey) -> Option<usize> {
@@ -241,6 +263,17 @@ impl Properties {
         }
     }
 
+    /// The properties of `shape` with these values, as many as it has keys. More are likely.
+    pub(crate) fn with_values(shape: &'static Shape, values: &[Value]) -> Self {
+        debug_assert_eq!(shape.len(), values.len());
+        let mut slots = Vec::with_capacity(values.len() + shape.likely_more());
+        slots.extend(values.iter().cloned().map(Slot::Data));
+        Self {
+            keys: Keys::Shared(shape),
+            slots,
+        }
+    }
+
     /// The properties of `shape` with these values, as many as it has keys.
     #[inline]
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
@@ -252,7 +285,7 @@ impl Properties {
     }
 
     #[inline]
-    fn position(&self, key: &PropertyKey) -> Option<usize> {
+    pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
         match &self.keys {
             Keys::Shared(shape) => shape.position(key),
             Keys::Own(own) => own.position(key),
@@ -316,13 +349,25 @@ impl Properties {
         }
     }
 
-    /// The keys, which from now on the object has for itself.
+    /// Which keys there are, and where.
+    #[inline]
+    pub(crate) fn layout(&self) -> Layout {
+        match &self.keys {
+            Keys::Shared(shape) => Layout::Shape(std::ptr::from_ref(*shape)),
+            Keys::Own(own) => own.layout(),
+        }
+    }
+
+    /// The keys to change, which from now on the object has for itself.
     fn own_keys(&mut self) -> &mut OwnKeys {
         if let Keys::Shared(shape) = self.keys {
             self.keys = Keys::Own(Box::new(OwnKeys::new(shape.keys.clone())));
         }
         match &mut self.keys {
-            Keys::Own(own) => own,
+            Keys::Own(own) => {
+                own.layout.set(None);
+                own
+            }
             Keys::Shared(_) => unreachable!("replaced above"),
         }
     }
