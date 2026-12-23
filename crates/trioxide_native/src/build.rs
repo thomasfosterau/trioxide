@@ -96,6 +96,30 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/intl/data.rs"),
     ),
     (
+        "builtins/intl/dates/calendar.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/calendar.rs"),
+    ),
+    (
+        "builtins/intl/dates/format.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/format.rs"),
+    ),
+    (
+        "builtins/intl/dates/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/mod.rs"),
+    ),
+    (
+        "builtins/intl/dates/moon.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/moon.rs"),
+    ),
+    (
+        "builtins/intl/dates/pattern.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/pattern.rs"),
+    ),
+    (
+        "builtins/intl/dates/zone.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/zone.rs"),
+    ),
+    (
         "builtins/intl/decimal.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/decimal.rs"),
     ),
@@ -280,6 +304,11 @@ const ECMA_DATA: &[(&str, &str, &[u8])] = &[
         "intl",
         "numbers.bin",
         include_bytes!("../../trioxide_ecma/data/numbers.bin"),
+    ),
+    (
+        "intl-dates",
+        "dates.bin",
+        include_bytes!("../../trioxide_ecma/data/dates.bin"),
     ),
     (
         "intl-names",

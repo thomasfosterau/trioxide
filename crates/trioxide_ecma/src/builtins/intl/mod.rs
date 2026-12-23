@@ -5,6 +5,8 @@
 mod case;
 mod collator;
 mod data;
+#[cfg(feature = "intl-dates")]
+mod dates;
 mod decimal;
 #[cfg(feature = "intl-names")]
 mod display_names;
@@ -33,6 +35,8 @@ use crate::{
     trace::{Trace, Tracer},
 };
 
+#[cfg(feature = "intl-dates")]
+pub(super) use self::dates::{Fields as DateFields, date_to_locale_string};
 pub(super) use self::{
     case::special_case, collator::locale_compare, number_format::to_locale_string,
 };
@@ -41,6 +45,8 @@ pub(super) use self::{
 #[derive(Debug)]
 pub(crate) enum IntlSlots {
     Collator(collator::Collator),
+    #[cfg(feature = "intl-dates")]
+    DateTime(Box<dates::DateTimeFormat>),
     #[cfg(feature = "intl-names")]
     DisplayNames(display_names::DisplayNames),
     List(list::ListFormat),
@@ -58,6 +64,8 @@ impl Trace for IntlSlots {
         match self {
             Self::Collator(collator) => collator.trace(tracer),
             Self::Number(format) => format.trace(tracer),
+            #[cfg(feature = "intl-dates")]
+            Self::DateTime(format) => format.trace(tracer),
             _ => {}
         }
     }
@@ -66,6 +74,8 @@ impl Trace for IntlSlots {
 /// The prototypes of `Intl`'s classes.
 struct Prototypes {
     collator: Object,
+    #[cfg(feature = "intl-dates")]
+    date_time: Object,
     #[cfg(feature = "intl-names")]
     display_names: Object,
     list: Object,
@@ -87,6 +97,8 @@ fn prototypes() -> &'static Prototypes {
             let new = || Object::create(Some(intrinsics().object_prototype.clone()));
             Box::leak(Box::new(Prototypes {
                 collator: new(),
+                #[cfg(feature = "intl-dates")]
+                date_time: new(),
                 #[cfg(feature = "intl-names")]
                 display_names: new(),
                 list: new(),
@@ -465,6 +477,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
     ]);
     // In V8's order.
+    #[cfg(feature = "intl-dates")]
+    dates::set_up(&intl);
     number_format::set_up(&intl);
     collator::set_up(&intl);
     plural::set_up(&intl);

@@ -940,13 +940,16 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   modules and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
-  the plural rules of 71 languages; dates are next. The data takes megabytes, so the runtime has
-  it behind features: `intl` for programs that use `Intl` or a method that takes a locale, and
-  `intl-names` for those that may use `Intl.DisplayNames` (`trioxide_translate`'s
-  `features.rs`).
+  the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
+  `DateTimePatternGenerator` and time zone names, with ICU4X for all calendars but the lunar
+  Islamic one; it has no `formatRange` yet. `data/cldr.mjs` packs the data, and asks Node what
+  CLDR's JSON leaves out. It takes megabytes, so the runtime has it behind features: `intl` for
+  programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
+  dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
+  (`trioxide_translate`'s `features.rs`).
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
-- Known differences from Node: `toString` of a function doesn't return its source; stack traces
-  have no locations.
+- Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
+  a day off; `toString` of a function doesn't return its source; stack traces have no locations.
 
 **Native servers (experimental):** A program that imports `node:http` is compiled to a binary on
 Tokio. It is a separate path

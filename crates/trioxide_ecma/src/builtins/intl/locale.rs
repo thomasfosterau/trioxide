@@ -133,7 +133,7 @@ fn maximize(id: &mut LanguageIdentifier) {
 }
 
 /// The region whose customs a locale follows: that of `-u-rg-`, its own, or the likely one.
-fn region(locale: &Locale) -> String {
+pub(super) fn region(locale: &Locale) -> String {
     let override_ = own_keyword(locale, key!("rg"))
         .and_then(|value| value.strip_suffix("zzzz").map(str::to_ascii_uppercase));
     override_
