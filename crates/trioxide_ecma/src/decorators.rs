@@ -265,10 +265,10 @@ impl ClassDecoration {
             };
             let argument = match (&current, element.kind) {
                 (PrivateElement::Accessor(getter, setter), ElementKind::Accessor) => {
-                    crate::object_literal([
-                        (key!("get"), getter.clone()),
-                        (key!("set"), setter.clone()),
-                    ])
+                    crate::object_literal(
+                        crate::literal![key!("get"), key!("set")],
+                        [getter.clone(), setter.clone()],
+                    )
                     .into()
                 }
                 (PrivateElement::Accessor(getter, _), ElementKind::Getter) => getter.clone(),
