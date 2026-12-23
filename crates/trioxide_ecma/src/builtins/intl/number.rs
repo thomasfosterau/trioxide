@@ -158,9 +158,9 @@ fn tokens(text: &str) -> Vec<Token> {
 }
 
 /// Texts by plural category, `other` last.
-type Plural = Vec<(&'static str, String)>;
+pub(super) type Plural = Vec<(&'static str, String)>;
 
-fn plural<'p>(texts: &'p Plural, category: &str) -> &'p str {
+pub(super) fn plural<'p>(texts: &'p Plural, category: &str) -> &'p str {
     texts
         .iter()
         .find(|(own, _)| *own == category)
@@ -169,7 +169,7 @@ fn plural<'p>(texts: &'p Plural, category: &str) -> &'p str {
 }
 
 /// The patterns of a value of `cldr.mjs`'s `plurals`.
-fn plural_fields(fields: impl Iterator<Item = &'static str>) -> Plural {
+pub(super) fn plural_fields(fields: impl Iterator<Item = &'static str>) -> Plural {
     fields
         .filter_map(|field| field.split_once(':'))
         .map(|(category, text)| (category, text.to_string()))
@@ -677,6 +677,13 @@ impl Formatter {
 
     pub fn format(&self, amount: &Amount) -> Parts {
         tidy(self.whole_number(self.pieces(amount, false)))
+    }
+
+    /// A number's parts and its plural category.
+    pub fn format_with_category(&self, amount: &Amount) -> (Parts, &'static str) {
+        let pieces = self.pieces(amount, false);
+        let category = pieces.category;
+        (tidy(self.whole_number(pieces)), category)
     }
 
     fn whole_number(&self, mut pieces: Pieces) -> Parts {
