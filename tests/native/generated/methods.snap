@@ -1,0 +1,239 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod methods;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        methods::instantiate();
+        methods::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- methods.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn vector_dot_direct(this: &js::Value, other: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        (js::get_number_at(this, js::site!("x"))?
+            * js::get_number_at(other, js::site!("x"))?)
+            + (js::get_number_at(this, js::site!("y"))?
+                * js::get_number_at(other, js::site!("y"))?),
+    );
+}
+fn vector_length_direct(this: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::math::sqrt(
+            self::vector_dot_direct(js::receiver(this, js::site!("dot"))?, this)?,
+        ),
+    );
+}
+fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let this = js::Binding::new(this.clone());
+    return Ok(
+        js::evaluate_call(
+            &js::Callee::member(factors.clone(), js::site!("map"))?,
+            &[
+                js::Value::Object(
+                    js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        1,
+                        [&this],
+                        |call| {
+                            let [this] = call.captures();
+                            let factor = js::to_number(&call.argument(0))?;
+                            Ok(
+                                js::Value::Number(
+                                    factor * js::get_number_at(&this.value(), js::site!("x"))?,
+                                ),
+                            )
+                        },
+                    ),
+                ),
+            ],
+            "factors.map",
+        )?,
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let vector = {
+        let (constructor, prototype) = js::class_create(
+            &js::key!("Vector"),
+            None,
+            2,
+            [],
+            |call| {
+                let x = js::to_number(&call.argument(0))?;
+                let y = js::to_number(&call.argument(1))?;
+                js::put_number_at(call.this, js::site!("x"), x)?;
+                js::put_number_at(call.this, js::site!("y"), y)?;
+                Ok(js::Value::Undefined)
+            },
+        )?;
+        let mut fields = ::std::vec::Vec::new();
+        fields.push(js::FieldDefinition::new(js::key!("x"), None));
+        fields.push(js::FieldDefinition::new(js::key!("y"), None));
+        {
+            let key = js::key!("dot");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    1,
+                    [],
+                    |call| Ok(
+                        js::Value::Number(
+                            js::Depth::replace(|| self::vector_dot_direct(
+                                call.this,
+                                &call.argument(0),
+                            ))?,
+                        ),
+                    ),
+                ),
+                false,
+            )?;
+        }
+        {
+            let key = js::key!("length");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    0,
+                    [],
+                    |call| Ok(
+                        js::Value::Number(
+                            js::Depth::replace(|| self::vector_length_direct(call.this))?,
+                        ),
+                    ),
+                ),
+                false,
+            )?;
+        }
+        {
+            let key = js::key!("scaled");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    1,
+                    [],
+                    |call| js::Depth::replace(|| self::vector_scaled_direct(
+                        call.this,
+                        &call.argument(0),
+                    )),
+                ),
+                false,
+            )?;
+        }
+        {
+            let key = js::key!("all");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    0,
+                    [],
+                    |call| {
+                        let arguments = js::Value::Object(
+                            js::create_arguments_object(call.arguments),
+                        );
+                        let rest = call.rest(0);
+                        return Ok(
+                            js::add(
+                                &js::get_v_at(&rest, js::site!("length"))?,
+                                &js::get_v_at(&arguments, js::site!("length"))?,
+                            )?,
+                        );
+                    },
+                ),
+                false,
+            )?;
+        }
+        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
+        js::FieldDefinition::new(js::key!("origin"), None)
+            .constant(js::Value::Number(0.0))
+            .define(&constructor)?;
+        js::Value::Object(constructor)
+    };
+    let vectors = js::Value::Object(
+        js::create_array_from_list([
+            js::evaluate_new(
+                &vector.clone(),
+                &[js::Value::Number(3.0), js::Value::Number(4.0)],
+                "Vector",
+            )?,
+            js::Value::Null,
+        ]),
+    );
+    {
+        let mut iterator = js::iterate(&vectors, "vectors")?;
+        while let Some(vector_2) = iterator.step_value()? {
+            if let Err(js::Throw(error_2)) = (|| -> js::Completion<()> {
+                js::evaluate_call(
+                    &js::Callee::member(
+                        js::get_global(&js::key!("console"))?,
+                        js::site!("log"),
+                    )?,
+                    &[
+                        js::Value::Number(
+                            self::vector_length_direct(
+                                js::receiver(&vector_2, js::site!("length"))?,
+                            )?,
+                        ),
+                        self::vector_scaled_direct(
+                            js::receiver(&vector_2, js::site!("scaled"))?,
+                            &js::Value::Object(
+                                js::create_array_from_list([
+                                    js::Value::Number(1.0),
+                                    js::Value::Number(2.0),
+                                ]),
+                            ),
+                        )?,
+                        js::evaluate_call(
+                            &js::Callee::member(vector_2.clone(), js::site!("all"))?,
+                            &[js::Value::Number(1.0)],
+                            "vector.all",
+                        )?,
+                    ],
+                    "console.log",
+                )?;
+                Ok(())
+            })() {
+                let error = error_2;
+                js::evaluate_call(
+                    &js::Callee::member(
+                        js::get_global(&js::key!("console"))?,
+                        js::site!("log"),
+                    )?,
+                    &[js::get_v_at(&error, js::site!("message"))?],
+                    "console.log",
+                )?;
+            }
+        }
+    }
+    Ok(())
+}

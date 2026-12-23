@@ -14,7 +14,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan as _, Span};
 use oxc_str::JSStr;
-use oxc_syntax::{number::ToJsString as _, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, number::ToJsString as _, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
@@ -118,6 +118,17 @@ impl Ex {
             ..Self::value(format!("js::{function}({})", self.by_ref()))
         }
         .boxed(self)
+    }
+
+    /// The property of `object` that `site` names, which is proven to be of type `ty`.
+    fn property(object: &str, site: &str, ty: Type) -> Self {
+        let value = Self::value(format!("js::get_v_at({object}, {site})?"));
+        if ty != Type::Number {
+            return value.known(ty);
+        }
+        Self::number(format!("js::get_number_at({object}, {site})?"))
+            .simple()
+            .boxed(value)
     }
 
     fn boxed(self, value: Self) -> Self {
@@ -241,6 +252,8 @@ struct Body {
     is_derived_constructor: bool,
     /// How it represents what it returns. `Any` unless it is called directly.
     returns: Type,
+    /// Whether it is a method that is called directly, with `this` as a parameter.
+    has_receiver: bool,
 }
 
 impl Body {
@@ -249,6 +262,7 @@ impl Body {
         is_generator: false,
         is_derived_constructor: false,
         returns: Type::Any,
+        has_receiver: false,
     };
 
     fn suspends(self) -> bool {
@@ -283,7 +297,7 @@ struct Lowerer<'g, 'a> {
     /// The names of items.
     item_names: crate::names::Names,
     /// The Rust functions that direct calls call.
-    direct_names: FxHashMap<SymbolId, String>,
+    direct_names: FxHashMap<NodeId, String>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -705,7 +719,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
-    fn private_name(&self, node: oxc_syntax::node::NodeId) -> String {
+    fn private_name(&self, node: NodeId) -> String {
         match self.module.analysis.private_references.get(&node) {
             Some(&id) => format!("{}.private_name()", self.name(Capture::Private(id))),
             None => "unresolved".to_owned(),
@@ -730,12 +744,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 Capture::Symbol(symbol) => {
                     self.variable(*symbol)
                         .is_some_and(|variable| variable.storage == Storage::Static)
-                        && self
-                            .module
-                            .analysis
-                            .direct
-                            .get(symbol)
-                            .is_none_or(|function| function.needs_object)
+                        && self.module.analysis.needs_object(*symbol)
                 }
                 _ => true,
             })

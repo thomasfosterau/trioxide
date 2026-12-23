@@ -843,6 +843,49 @@ impl Object {
         inherited.value_at(found.position).cloned()
     }
 
+    /// The object's own property at a site that has seen its shape, if that is a Number.
+    #[inline]
+    pub(crate) fn number_at(&self, site: &Site) -> Option<f64> {
+        let found = site.found.get()?;
+        if !matches!(self.slots(), Slots::Ordinary) || found.holder.is_some() {
+            return None;
+        }
+        let properties = self.0.properties.borrow();
+        if !std::ptr::eq(properties.shape()?, found.shape) {
+            return None;
+        }
+        match properties.value_at(found.position)? {
+            Value::Number(number) => Some(*number),
+            _ => None,
+        }
+    }
+
+    /// Overwrites a Number that [`number_at`](Self::number_at) would find with another, or
+    /// returns false. Neither is something the collector has to know of.
+    #[inline]
+    pub(crate) fn set_number_at(&self, site: &Site, new: f64) -> bool {
+        let Some(found) = site.found.get().filter(|found| found.is_writable) else {
+            return false;
+        };
+        if !matches!(self.slots(), Slots::Ordinary) || found.holder.is_some() {
+            return false;
+        }
+        let mut properties = self.0.properties.borrow_mut();
+        if !properties
+            .shape()
+            .is_some_and(|shape| std::ptr::eq(shape, found.shape))
+        {
+            return false;
+        }
+        match properties.value_at_mut(found.position) {
+            Some(Value::Number(number)) => {
+                *number = new;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Looks for the property itself, and notes where it is.
     fn find_at(&self, site: &Site, shape: &'static Shape) -> Option<Value> {
         if let Some(position) = shape.position(&site.key) {

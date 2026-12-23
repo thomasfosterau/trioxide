@@ -21,6 +21,37 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+fn account_deposit_direct(this: &js::Value, amount: f64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    js::put_number_at(
+        this,
+        js::site!("balance"),
+        js::get_number_at(this, js::site!("balance"))? + (amount * 2.0),
+    )?;
+    if js::known_boolean(&js::get_v_at(this, js::site!("open"))?)
+        && (js::get_number_at(this, js::site!("balance"))? > 100.0)
+    {
+        js::put_number_at(
+            this,
+            js::site!("balance"),
+            js::get_number_at(this, js::site!("balance"))? - 1.0,
+        )?;
+    }
+    return Ok({
+        let old = js::get_number_at(this, js::site!("balance"))?;
+        js::put_number_at(this, js::site!("balance"), old + 1.0)?;
+        old
+    });
+}
+fn account_visit_direct(this: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::put_value_at(
+        this,
+        js::site!("count"),
+        js::increment(&js::get_v_at(this, js::site!("count"))?)?,
+    )?;
+    Ok(js::Value::Undefined)
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -60,48 +91,14 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     1,
                     [],
-                    |call| {
-                        let amount = js::to_number(&call.argument(0))?;
-                        js::put_value_at(
-                            call.this,
-                            js::site!("balance"),
-                            js::Value::Number(
-                                js::known_number(
-                                    &js::get_v_at(call.this, js::site!("balance"))?,
-                                ) + (amount * 2.0),
-                            ),
-                        )?;
-                        if js::known_boolean(
-                            &js::get_v_at(call.this, js::site!("open"))?,
-                        )
-                            && (js::known_number(
-                                &js::get_v_at(call.this, js::site!("balance"))?,
-                            ) > 100.0)
-                        {
-                            js::put_value_at(
+                    |call| Ok(
+                        js::Value::Number(
+                            js::Depth::replace(|| self::account_deposit_direct(
                                 call.this,
-                                js::site!("balance"),
-                                js::Value::Number(
-                                    js::known_number(
-                                        &js::get_v_at(call.this, js::site!("balance"))?,
-                                    ) - 1.0,
-                                ),
-                            )?;
-                        }
-                        return Ok(
-                            js::Value::Number({
-                                let old = js::known_number(
-                                    &js::get_v_at(call.this, js::site!("balance"))?,
-                                );
-                                js::put_value_at(
-                                    call.this,
-                                    js::site!("balance"),
-                                    js::Value::Number(old + 1.0),
-                                )?;
-                                old
-                            }),
-                        );
-                    },
+                                js::to_number(&call.argument(0))?,
+                            ))?,
+                        ),
+                    ),
                 ),
                 false,
             )?;
@@ -116,14 +113,7 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     0,
                     [],
-                    |call| {
-                        js::put_value_at(
-                            call.this,
-                            js::site!("count"),
-                            js::increment(&js::get_v_at(call.this, js::site!("count"))?)?,
-                        )?;
-                        Ok(js::Value::Undefined)
-                    },
+                    |call| js::Depth::replace(|| self::account_visit_direct(call.this)),
                 ),
                 false,
             )?;
@@ -142,27 +132,14 @@ pub fn evaluate() -> js::Completion<()> {
         while let Some(account_2) = iterator.step_value()? {
             {
                 let mut turn = 0.0;
-                while turn
-                    < js::known_number(&js::get_v_at(&accounts, js::site!("length"))?)
-                {
+                while turn < js::get_number_at(&accounts, js::site!("length"))? {
                     {
-                        js::evaluate_call(
-                            &js::Callee::member(
-                                account_2.clone(),
-                                js::site!("deposit"),
-                            )?,
-                            &[js::Value::Number(turn)],
-                            "account.deposit",
-                        )?;
+                        self::account_deposit_direct(&account_2, turn)?;
                     }
                     turn += 1.0;
                 }
             }
-            js::evaluate_call(
-                &js::Callee::member(account_2.clone(), js::site!("visit"))?,
-                &[],
-                "account.visit",
-            )?;
+            self::account_visit_direct(&account_2)?;
         }
     }
     let lied = js::evaluate_call(
@@ -174,12 +151,10 @@ pub fn evaluate() -> js::Completion<()> {
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
             js::Value::Number(
-                js::known_number(
-                    &js::get_v_at(
-                        &js::get_element(&accounts, &js::Value::Number(0.0))?,
-                        js::site!("balance"),
-                    )?,
-                ) + 1.0,
+                js::get_number_at(
+                    &js::get_element(&accounts, &js::Value::Number(0.0))?,
+                    js::site!("balance"),
+                )? + 1.0,
             ),
             js::add(&lied, &js::Value::Number(1.0))?,
             js::get_v_at(

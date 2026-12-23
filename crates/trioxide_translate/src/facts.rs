@@ -12,7 +12,7 @@ use oxc_parser::Parser;
 use oxc_semantic::{AstNodes, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::{Fact, Facts, Trust};
 use trioxide_common::{NodeRef, SymbolRef};
 use trioxide_types::Type as ValueType;
@@ -24,6 +24,8 @@ use crate::{SourceModule, analysis::Type};
 pub struct Known {
     nodes: FxHashMap<NodeId, Type>,
     symbols: FxHashMap<SymbolId, Type>,
+    functions: FxHashMap<NodeId, NodeId>,
+    objects: FxHashSet<NodeId>,
 }
 
 impl Known {
@@ -42,8 +44,16 @@ impl Known {
             .with_build_nodes(true)
             .build(&parsed.program)
             .semantic;
+        let own = by_place(nodes);
         let analysed = by_place(semantic.nodes());
-        for (place, id) in by_place(nodes) {
+        let function = |function: NodeRef| {
+            if function.module != module.id {
+                return None;
+            }
+            let kind = semantic.nodes().kind(function.node);
+            *own.get(&(kind.ty(), kind.span()))?
+        };
+        for (&place, &id) in &own {
             let (Some(id), Some(Some(other))) = (id, analysed.get(&place)) else {
                 continue;
             };
@@ -51,8 +61,22 @@ impl Known {
                 module: module.id,
                 node: *other,
             };
-            if let Some(ty) = proven(&facts.ty(node)) {
+            let fact = facts.ty(node);
+            if let Some(ty) = proven(&fact) {
                 known.nodes.insert(id, ty);
+            }
+            if fact.trust == Trust::Proven {
+                match fact.value {
+                    ValueType::Function(_, Some(callee)) => {
+                        if let Some(function) = function(*callee) {
+                            known.functions.insert(id, function);
+                        }
+                    }
+                    ValueType::Instance(_) | ValueType::Object(_) | ValueType::Array(_) => {
+                        known.objects.insert(id);
+                    }
+                    _ => {}
+                }
             }
             if let AstKind::BindingIdentifier(own) = nodes.kind(id)
                 && let AstKind::BindingIdentifier(other) = semantic.nodes().kind(*other)
@@ -72,6 +96,16 @@ impl Known {
     /// update, that is the value it has before.
     pub fn node(&self, node: NodeId) -> Type {
         self.nodes.get(&node).copied().unwrap_or(Type::Any)
+    }
+
+    /// The function of the module that a node evaluates to.
+    pub fn function(&self, node: NodeId) -> Option<NodeId> {
+        self.functions.get(&node).copied()
+    }
+
+    /// Whether a node always evaluates to an object.
+    pub fn is_object(&self, node: NodeId) -> bool {
+        self.objects.contains(&node)
     }
 
     /// The type of everything a variable is ever given.
