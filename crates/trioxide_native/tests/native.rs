@@ -3,8 +3,10 @@
 //! own test and `tests/native/native.test.js` run binaries against Node.
 
 use std::{
+    collections::BTreeSet,
     fmt::Write as _,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use trioxide::{Diagnostic, NativeProgram, Options, Project};
@@ -144,4 +146,42 @@ fn diagnostics(dir: &Path, diagnostics: Vec<Diagnostic>) {
         .unwrap();
     }
     snapshot(dir, "diagnostics", &text);
+}
+
+/// Trioxide and the programs it makes are built with the Rust toolchain alone: no crate may
+/// compile C or look for a library of the system.
+#[test]
+fn no_dependency_needs_a_c_compiler() {
+    const BUILDERS: [&str; 6] = ["bindgen", "cc", "cmake", "nasm-rs", "pkg-config", "vcpkg"];
+    // The native programs' allocator, until one in Rust replaces it.
+    const KNOWN: [&str; 1] = ["libmimalloc-sys"];
+    // The lock file isn't enough: it also names optional crates that no feature turns on.
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--workspace", "--all-features"])
+        .args([
+            "--target=all",
+            "--edges=normal,build,dev",
+            "--prefix=depth",
+            "--format= {p}",
+        ])
+        .current_dir(repo())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let tree = String::from_utf8(output.stdout).unwrap();
+    let mut path: Vec<&str> = Vec::new();
+    let mut users = BTreeSet::new();
+    for line in tree.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(depth), Some(name)) = (words.next(), words.next()) else {
+            continue;
+        };
+        path.truncate(depth.parse().unwrap());
+        if BUILDERS.contains(&name) {
+            users.extend(path.last());
+        }
+        path.push(name);
+    }
+    users.retain(|name| !KNOWN.contains(name));
+    assert!(users.is_empty(), "these crates build C: {users:?}");
 }

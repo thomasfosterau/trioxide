@@ -96,6 +96,9 @@ Also useful:
   `crates/trioxide_types` may depend on it, behind its default-on `tsrs` feature. tsrs pins
   `unicode-id-start =1.1.2`, which oxc then shares.
 - Rust 1.99.1 (tsrs's MSRV) in `rust-toolchain.toml`, with `wasm32-unknown-unknown`.
+- The only dependencies are Rust crates and the Rust toolchain, and npm packages for the npm side.
+  No crate may compile C or need a system library; `no_dependency_needs_a_c_compiler` in
+  `trioxide_native` checks it.
 - Don't bump any pin unless your session prompt says so.
 
 ## Crate ownership
