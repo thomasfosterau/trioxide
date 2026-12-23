@@ -15,7 +15,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan as _, Span};
 use oxc_str::JSStr;
 use oxc_syntax::{number::ToJsString as _, symbol::SymbolId};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
@@ -208,6 +208,8 @@ struct Body {
     is_async: bool,
     is_generator: bool,
     is_derived_constructor: bool,
+    /// How it represents what it returns. `Any` unless it is called directly.
+    returns: Type,
 }
 
 impl Body {
@@ -215,6 +217,7 @@ impl Body {
         is_async: false,
         is_generator: false,
         is_derived_constructor: false,
+        returns: Type::Any,
     };
 
     fn suspends(self) -> bool {
@@ -248,6 +251,8 @@ struct Lowerer<'g, 'a> {
     items: String,
     /// The names of items.
     item_names: crate::names::Names,
+    /// The Rust functions that direct calls call.
+    direct_names: FxHashMap<SymbolId, String>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -319,6 +324,7 @@ pub fn program(
             next_id: 0,
             items: String::new(),
             item_names: crate::names::Names::default(),
+            direct_names: FxHashMap::default(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
             uses_import_meta: false,
@@ -442,6 +448,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.read_import(symbol);
         };
         let name = self.name(Capture::Symbol(symbol));
+        if variable.storage == Storage::Local && self.module.analysis.by_reference.contains(&symbol)
+        {
+            return Ex::reference(name);
+        }
         match variable.storage {
             Storage::Constant | Storage::Local => Ex {
                 code: name,
@@ -675,6 +685,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let program = module.program;
         let mut instantiate = String::new();
         let mut evaluate = String::new();
+        self.name_direct();
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
 
@@ -683,9 +694,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .statics
             .iter()
             .filter(|(capture, _)| match capture {
-                Capture::Symbol(symbol) => self
-                    .variable(*symbol)
-                    .is_some_and(|variable| variable.storage == Storage::Static),
+                Capture::Symbol(symbol) => {
+                    self.variable(*symbol)
+                        .is_some_and(|variable| variable.storage == Storage::Static)
+                        && self
+                            .module
+                            .analysis
+                            .direct
+                            .get(symbol)
+                            .is_none_or(|function| function.needs_object)
+                }
                 _ => true,
             })
             .map(|(_, name)| name)
@@ -884,6 +902,11 @@ fn js_key(text: JSStr<'_>) -> String {
         Some(text) => format!("js::key!({})", quote(text)),
         None => format!("js::PropertyKey::from(&{})", units(text)),
     }
+}
+
+/// The property `object.name` accesses, for one access.
+fn site(name: &str) -> String {
+    format!("js::site!({})", quote(name))
 }
 
 /// An `f64` literal.

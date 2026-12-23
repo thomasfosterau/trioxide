@@ -222,8 +222,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("pop", 0, |call| {
             let (object, length) = this_array_like(call)?;
-            if let Some(value) = with_dense(&object, |elements| elements.pop().flatten()) {
-                return Ok(value.into());
+            if let Some(value) = object.as_array().and_then(Array::pop) {
+                return Ok(value);
             }
             let Some(last) = length.checked_sub(1) else {
                 set_length(&object, 0)?;
@@ -545,6 +545,7 @@ fn with_dense<R>(object: &Object, change: impl FnOnce(&mut Vec<Option<Value>>) -
         elements,
         length_writable,
     } = object.as_array()?;
+    object.add_candidate();
     match &mut *elements.borrow_mut() {
         Elements::Dense(elements)
             if length_writable.get() && elements.iter().all(Option::is_some) =>

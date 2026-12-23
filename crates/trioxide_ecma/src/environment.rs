@@ -4,34 +4,89 @@
 //! A variable no closure captures is a plain Rust variable on the stack; the rest are
 //! [`Binding`]s, which every closure over the variable shares.
 
-use std::{cell::RefCell, rc::Rc, thread::LocalKey};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+    thread::LocalKey,
+};
 
-use crate::{Completion, PrivateName, Throw, Value, error, trace::Tracer};
+use crate::{
+    Completion, PrivateName, Throw, Value, error,
+    heap::{self, Header},
+    trace::{Reference, Tracer},
+};
 
 /// A binding several functions can share.
-#[derive(Debug, Clone, Default)]
-pub struct Binding(Rc<RefCell<Option<Value>>>);
+#[derive(Debug, Clone)]
+pub struct Binding(Rc<Data>);
+
+#[derive(Debug)]
+struct Data {
+    header: Header,
+    value: RefCell<Option<Value>>,
+}
+
+/// A reference that doesn't keep its binding alive.
+pub(crate) struct WeakBinding(Weak<Data>);
+
+impl WeakBinding {
+    pub(crate) fn upgrade(&self) -> Option<Binding> {
+        self.0.upgrade().map(Binding)
+    }
+}
 
 impl Binding {
+    fn with(value: Option<Value>) -> Self {
+        Self(Rc::new(Data {
+            header: Header::new(),
+            value: RefCell::new(value),
+        }))
+    }
+
+    pub(crate) fn header(&self) -> &Header {
+        &self.0.header
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakBinding {
+        WeakBinding(Rc::downgrade(&self.0))
+    }
+
+    /// Has to be called whenever the binding starts to refer to `value`.
+    fn will_hold(&self, value: &Value) {
+        if self.0.header.is_older_than(value) {
+            heap::add_candidate(Reference::Binding(self));
+        }
+    }
+
     /// `CreateMutableBinding` or `CreateImmutableBinding`: a binding without a value, which
     /// can't be used until it is initialised.
     pub fn uninitialized() -> Self {
-        Self::default()
+        Self::with(None)
     }
 
     /// A binding that starts with a value.
     pub fn new(value: Value) -> Self {
-        Self(Rc::new(RefCell::new(Some(value))))
+        Self::with(Some(value))
     }
 
-    /// `InitializeBinding`.
+    /// `InitializeBinding`, in the scope that declares the binding.
     pub fn initialize(&self, value: Value) {
-        *self.0.borrow_mut() = Some(value);
+        if self.strong_count() > 1 {
+            self.will_hold(&value);
+        } else if self.0.header.is_older_than(&value) {
+            // Nothing captured the binding yet.
+            self.0.header.renew();
+        }
+        *self.0.value.borrow_mut() = Some(value);
     }
 
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
     pub fn get(&self, name: &str) -> Completion {
-        match &*self.0.borrow() {
+        match &*self.0.value.borrow() {
             Some(value) => Ok(value.clone()),
             None => Err(uninitialized(name)),
         }
@@ -39,12 +94,13 @@ impl Binding {
 
     /// The value of a binding the compiler knows is initialised.
     pub fn value(&self) -> Value {
-        self.0.borrow().clone().unwrap_or_default()
+        self.0.value.borrow().clone().unwrap_or_default()
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
     pub fn set(&self, name: &str, value: Value) -> Completion<()> {
-        let mut slot = self.0.borrow_mut();
+        self.will_hold(&value);
+        let mut slot = self.0.value.borrow_mut();
         if slot.is_none() {
             return Err(uninitialized(name));
         }
@@ -53,9 +109,8 @@ impl Binding {
     }
 
     /// Traces what the binding refers to.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the cycle collector"))]
     pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
-        tracer.cell(&self.0);
+        tracer.cell(&self.0.value);
     }
 
     /// The private name this binding holds.
@@ -67,23 +122,25 @@ impl Binding {
     /// value.
     #[must_use]
     pub fn copy(&self) -> Self {
-        Self(Rc::new(RefCell::new(self.0.borrow().clone())))
+        Self::with(self.0.value.borrow().clone())
     }
 
     /// `BindThisValue`, for the `this` of a derived class's constructor.
     pub fn bind_this(&self, this: Value) -> Completion {
-        if self.0.borrow().is_some() {
+        if self.0.value.borrow().is_some() {
             return Err(error::reference_error(
                 "Super constructor may only be called once",
             ));
         }
-        self.initialize(this.clone());
+        // Not `initialize`: an arrow function that captured `this` can call `super`.
+        self.will_hold(&this);
+        *self.0.value.borrow_mut() = Some(this.clone());
         Ok(this)
     }
 
     /// `GetThisBinding` in a derived class's constructor.
     pub fn this(&self) -> Completion {
-        self.0.borrow().clone().ok_or_else(|| {
+        self.0.value.borrow().clone().ok_or_else(|| {
             error::reference_error(
                 "Must call super constructor in derived class before accessing 'this' or \
                  returning from derived constructor",

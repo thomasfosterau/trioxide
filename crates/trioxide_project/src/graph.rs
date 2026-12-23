@@ -42,6 +42,30 @@ pub fn is_module_path(path: &Path) -> bool {
         && !path.components().any(|c| c.as_os_str() == "node_modules")
 }
 
+/// The language and module kind to parse `path` as.
+///
+/// `.mts`, `.cts`, `.mjs` and `.cjs` say which they are. Other files are ES modules if the
+/// nearest `package.json` has `"type": "module"`, as in Node; otherwise the parser decides
+/// from their syntax. A file without imports or exports would otherwise pass for a script, and
+/// the helpers that lowering adds to it would be `require`d, which fails in an ES module.
+pub fn source_type_of(path: &Path) -> SourceType {
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+    if source_type.is_unambiguous() && in_module_package(path) {
+        source_type.with_module(true)
+    } else {
+        source_type
+    }
+}
+
+/// Whether the nearest `package.json` above `path` has `"type": "module"`.
+fn in_module_package(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .find_map(|dir| std::fs::read(dir.join("package.json")).ok())
+        .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+        .is_some_and(|package| package["type"] == "module")
+}
+
 /// How the module graph resolves imports.
 #[derive(Debug, Clone, Default)]
 pub struct GraphOptions {
@@ -100,7 +124,7 @@ pub struct Module {
     pub source: Arc<str>,
     /// Hash of `source`.
     pub hash: ContentHash,
-    /// Language and module kind, from the extension.
+    /// Language and module kind, from [`source_type_of`].
     pub source_type: SourceType,
     /// Value imports in source order. Type-only imports are erased and not followed.
     pub imports: Vec<Import>,
@@ -338,7 +362,7 @@ impl ModuleGraph {
                 }
             },
         };
-        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
+        let source_type = source_type_of(path);
         let imports = self.scan_imports(path, &source, source_type, &mut diagnostics);
         let hash = ContentHash::of(source.as_bytes());
 

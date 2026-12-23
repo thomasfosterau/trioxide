@@ -1,0 +1,72 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod scalars;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        scalars::instantiate();
+        scalars::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- scalars.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let vec = {
+        let (constructor, prototype) = js::class_create(
+            &js::key!("Vec"),
+            None,
+            2,
+            [],
+            |call| {
+                let x = call.argument(0);
+                let y = call.argument(1);
+                js::put_value_at(call.this, js::site!("x"), x.clone())?;
+                js::put_value_at(call.this, js::site!("y"), y.clone())?;
+                Ok(js::Value::Undefined)
+            },
+        )?;
+        let mut fields = ::std::vec::Vec::new();
+        fields.push(js::FieldDefinition::new(js::key!("x"), None));
+        fields.push(js::FieldDefinition::new(js::key!("y"), None));
+        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
+        js::Value::Object(constructor)
+    };
+    let mut sum = 0.0;
+    {
+        let mut i = 0.0;
+        while i < 100.0 {
+            {
+                let p_x = i;
+                let p_y = i + 1.0;
+                let b_x = p_x * 0.5;
+                let b_y = p_y * 0.5;
+                let q_x = p_x + b_x;
+                let q_y = p_y + b_y;
+                let o_a = q_x;
+                let o_b = q_y;
+                sum += ((q_x * q_x) + o_a) - o_b;
+            }
+            i += 1.0;
+        }
+    }
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[js::Value::Number(sum)],
+        "console.log",
+    )?;
+    Ok(())
+}

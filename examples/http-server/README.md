@@ -47,12 +47,12 @@ sends (`tests/native/http`), but its values have no static types, so it is much 
 
 | `GET /greet?name=Bob`, 64 connections | Requests a second | Memory after | Binary |
 |---|---|---|---|
-| Compiled with its types | 107,000 | 4 MB | 1.0 MB |
-| Translated | 4,100 | 317 MB, and growing: see below | 6.5 MB |
-| Node 22 | 38,000 | 70 MB | |
+| Compiled with its types | 129,000 | 4 MB | 1.0 MB |
+| Translated | 6,200 | 23 MB | 6.1 MB |
+| Node 22 | 45,000 | 70 MB | |
 
-One run on a shared 4-core machine that also ran the client, so only the rough proportions mean
-anything. Objects in reference cycles aren't freed yet, which is about 19 KB for each request.
+The median of three runs of 4 seconds, on a shared 4-core machine that also ran the client, so
+only the rough proportions mean anything.
 
 ## Differences from Node
 

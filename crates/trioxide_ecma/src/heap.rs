@@ -1,0 +1,531 @@
+//! Freeing reference cycles.
+//!
+//! Reference counts free everything except objects that refer to each other. This finds those,
+//! by trial deletion: among a set of nodes (objects and shared bindings), one that has more
+//! references than the others in the set account for is in use, as is all it leads to, and the
+//! rest is garbage. References from Rust's stack, from closures and from suspended functions
+//! aren't accounted for, so whatever they refer to counts as in use. This is why a collection
+//! can happen at any time.
+//!
+//! Most objects are never looked at. Nodes are numbered in the order they are created, and a
+//! cycle needs at least one reference from a node to a newer one. Only a node that gets such a
+//! reference after its creation becomes a *candidate*, and a collection looks at the candidates
+//! and what they lead to. An object that only holds what existed before it costs nothing.
+//!
+//! Collections are generational: what survived one is left out of the next ones, until there are
+//! twice as many candidates as the last full collection left.
+
+use std::cell::{Cell, RefCell};
+
+use crate::{
+    Binding, Object, Value,
+    environment::WeakBinding,
+    object::{Contents, WeakObject},
+    trace::{Reference, Tracer},
+};
+
+/// How many new candidates start a collection.
+const YOUNG_LIMIT: usize = 10_000;
+
+/// Sets [`YOUNG_LIMIT`], so that tests can collect far more often.
+const LIMIT_VARIABLE: &str = "TRIOXIDE_COLLECT_EVERY";
+
+/// How much stack can be in use before freeing an object no longer recurses into those it
+/// referred to.
+const DEEP: usize = 1 << 24;
+
+/// What the collector keeps in each node.
+#[derive(Debug)]
+pub(crate) struct Header {
+    /// When the node was created. 0 for those of the realm, which live as long as the program.
+    birth: Cell<u64>,
+    candidate: Cell<bool>,
+    /// Whether it survived a collection.
+    old: Cell<bool>,
+    /// Its place in the list of candidates, or during a collection among the nodes, from 1.
+    place: Cell<u32>,
+}
+
+impl Header {
+    pub(crate) fn new() -> Self {
+        Self {
+            birth: Cell::new(next_birth()),
+            candidate: Cell::new(false),
+            old: Cell::new(false),
+            place: Cell::new(0),
+        }
+    }
+
+    /// Makes the node the newest. Only for one that nothing but its creator refers to.
+    pub(crate) fn renew(&self) {
+        self.birth.set(next_birth());
+    }
+
+    /// Whether `value` is newer than the node, so that storing it makes the node a candidate.
+    #[inline]
+    pub(crate) fn is_older_than(&self, value: &Value) -> bool {
+        matches!(value, Value::Object(object) if self.birth.get() <= object.header().birth.get())
+    }
+
+    /// Whether [`add_candidate`] has nothing to do.
+    #[inline]
+    fn is_settled(&self) -> bool {
+        self.candidate.get() || self.birth.get() == 0
+    }
+
+    /// Whether a collection leaves the node out.
+    fn is_outside(&self, full: bool) -> bool {
+        self.birth.get() == 0 || !full && self.old.get()
+    }
+}
+
+/// What happens when a node is freed.
+impl Drop for Header {
+    #[inline]
+    fn drop(&mut self) {
+        if self.candidate.get() {
+            remove_candidate(self);
+        }
+    }
+}
+
+/// An object or a shared binding.
+#[derive(Clone)]
+enum Node {
+    Object(Object),
+    Binding(Binding),
+}
+
+enum WeakNode {
+    Object(WeakObject),
+    Binding(WeakBinding),
+}
+
+impl From<Reference<'_>> for Node {
+    fn from(reference: Reference<'_>) -> Self {
+        match reference {
+            Reference::Object(object) => Self::Object(object.clone()),
+            Reference::Binding(binding) => Self::Binding(binding.clone()),
+        }
+    }
+}
+
+impl Reference<'_> {
+    fn header(&self) -> &Header {
+        match self {
+            Self::Object(object) => object.header(),
+            Self::Binding(binding) => binding.header(),
+        }
+    }
+
+    fn strong_count(&self) -> usize {
+        match self {
+            Self::Object(object) => object.strong_count(),
+            Self::Binding(binding) => binding.strong_count(),
+        }
+    }
+
+    fn downgrade(&self) -> WeakNode {
+        match self {
+            Self::Object(object) => WeakNode::Object(object.downgrade()),
+            Self::Binding(binding) => WeakNode::Binding(binding.downgrade()),
+        }
+    }
+}
+
+impl Node {
+    fn reference(&self) -> Reference<'_> {
+        match self {
+            Self::Object(object) => Reference::Object(object),
+            Self::Binding(binding) => Reference::Binding(binding),
+        }
+    }
+
+    fn trace_contents(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Object(object) => object.trace_contents(tracer),
+            Self::Binding(binding) => binding.trace_contents(tracer),
+        }
+    }
+}
+
+impl WeakNode {
+    fn upgrade(&self) -> Option<Node> {
+        match self {
+            Self::Object(object) => object.upgrade().map(Node::Object),
+            Self::Binding(binding) => binding.upgrade().map(Node::Binding),
+        }
+    }
+}
+
+struct Heap {
+    /// The candidates that haven't been through a collection.
+    young: RefCell<Vec<WeakNode>>,
+    /// Those that have.
+    old: RefCell<Vec<WeakNode>>,
+    young_limit: Cell<usize>,
+    /// How many candidates make the next collection a full one.
+    full_limit: Cell<usize>,
+}
+
+thread_local! {
+    /// Stack addresses below this are deep. 0 where the stack's start isn't known.
+    static DEEP_BELOW: Cell<usize> = const { Cell::new(0) };
+    /// What is left to free, while something frees it.
+    static FREEING: RefCell<Option<Vec<Contents>>> = const { RefCell::new(None) };
+    static BIRTHS: Cell<u64> = const { Cell::new(0) };
+    static HEAP: Heap = const {
+        Heap {
+            young: RefCell::new(Vec::new()),
+            old: RefCell::new(Vec::new()),
+            young_limit: Cell::new(YOUNG_LIMIT),
+            full_limit: Cell::new(YOUNG_LIMIT * 2),
+        }
+    };
+}
+
+#[inline]
+fn next_birth() -> u64 {
+    let birth = BIRTHS.get();
+    if birth > 0 {
+        BIRTHS.set(birth + 1);
+    }
+    birth
+}
+
+/// Whether the realm is set up.
+#[inline]
+pub(crate) fn is_started() -> bool {
+    BIRTHS.get() > 0
+}
+
+/// Starts numbering nodes, once the realm is set up. What was created before is never freed.
+pub(crate) fn start() {
+    BIRTHS.set(1);
+    if let Some(limit) = std::env::var(LIMIT_VARIABLE)
+        .ok()
+        .and_then(|limit| limit.parse().ok())
+    {
+        set_limit(limit);
+    }
+}
+
+fn set_limit(limit: usize) {
+    HEAP.with(|heap| {
+        heap.young_limit.set(limit);
+        heap.full_limit.set(limit * 2);
+    });
+}
+
+/// Notes that a node may be part of a cycle, now that it refers to a newer one. This can
+/// collect, so nothing the runtime needs again may be borrowed mutably.
+#[inline]
+pub(crate) fn add_candidate(node: Reference<'_>) {
+    if !node.header().is_settled() {
+        add_new_candidate(node);
+    }
+}
+
+fn add_new_candidate(node: Reference<'_>) {
+    let is_due = HEAP.with(|heap| {
+        let header = node.header();
+        header.candidate.set(true);
+        let is_old = header.old.get();
+        let mut list = if is_old { &heap.old } else { &heap.young }.borrow_mut();
+        list.push(node.downgrade());
+        header.place.set(place(list.len()));
+        !is_old && list.len() >= heap.young_limit.get()
+    });
+    if is_due {
+        let full = HEAP.with(|heap| {
+            heap.young.borrow().len() + heap.old.borrow().len() >= heap.full_limit.get()
+        });
+        collect(full);
+    }
+}
+
+fn remove_candidate(header: &Header) {
+    // When the thread ends, the list may be gone already.
+    let _ = HEAP.try_with(|heap| {
+        let mut list = if header.old.get() {
+            &heap.old
+        } else {
+            &heap.young
+        }
+        .borrow_mut();
+        let place = header.place.get();
+        let removed = list.swap_remove(place as usize - 1);
+        if let Some(moved) = list.get(place as usize - 1).and_then(WeakNode::upgrade) {
+            moved.reference().header().place.set(place);
+        }
+        drop(list);
+        drop(removed);
+    });
+}
+
+fn place(count: usize) -> u32 {
+    u32::try_from(count).expect("memory runs out before there are as many nodes")
+}
+
+#[inline]
+fn stack_address() -> usize {
+    let here = 0u8;
+    (&raw const here).addr()
+}
+
+/// Notes where the stack starts. For the start of a program.
+pub(crate) fn set_stack_start() {
+    DEEP_BELOW.set(stack_address().saturating_sub(DEEP));
+}
+
+/// Whether objects have to be freed with [`free_later`].
+#[inline]
+pub(crate) fn is_stack_deep() -> bool {
+    stack_address() < DEEP_BELOW.get()
+}
+
+/// Frees what an object referred to: here, or where this is already happening further up the
+/// stack.
+#[cold]
+pub(crate) fn free_later(contents: Contents) {
+    let mut next = FREEING.with_borrow_mut(|freeing| {
+        if let Some(rest) = freeing {
+            rest.push(contents);
+            return None;
+        }
+        *freeing = Some(Vec::new());
+        Some(contents)
+    });
+    while let Some(contents) = next {
+        drop(contents);
+        next = FREEING.with_borrow_mut(|freeing| {
+            let next = freeing.as_mut().and_then(Vec::pop);
+            if next.is_none() {
+                *freeing = None;
+            }
+            next
+        });
+    }
+}
+
+struct Member {
+    node: Node,
+    /// References to it that no other member accounts for.
+    unexplained: usize,
+    is_live: bool,
+}
+
+/// Frees the cycles among the young candidates, or among all if `full`.
+pub(crate) fn collect(full: bool) {
+    fn add(members: &mut Vec<Member>, reference: Reference<'_>, full: bool) -> Option<usize> {
+        let header = reference.header();
+        if header.is_outside(full) {
+            return None;
+        }
+        if header.place.get() == 0 {
+            members.push(Member {
+                unexplained: reference.strong_count(),
+                node: reference.into(),
+                is_live: false,
+            });
+            header.place.set(place(members.len()));
+        }
+        Some(header.place.get() as usize - 1)
+    }
+
+    let candidates: Vec<Node> = HEAP.with(|heap| {
+        let mut candidates = heap.young.take();
+        if full {
+            candidates.append(&mut heap.old.borrow_mut());
+        }
+        // Freed nodes leave the lists, so none is missing.
+        candidates.iter().filter_map(WeakNode::upgrade).collect()
+    });
+    for candidate in &candidates {
+        candidate.reference().header().place.set(0);
+    }
+    let mut members = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let index = add(&mut members, candidate.reference(), full);
+        if let Some(index) = index {
+            // `candidate` itself.
+            members[index].unexplained -= 1;
+        }
+    }
+
+    let mut next = 0;
+    while next < members.len() {
+        let node = members[next].node.clone();
+        node.trace_contents(&mut Tracer::Visit(&mut |reference| {
+            if let Some(index) = add(&mut members, reference, full) {
+                let unexplained = &mut members[index].unexplained;
+                *unexplained = unexplained
+                    .checked_sub(1)
+                    .expect("each reference is reported once");
+            }
+        }));
+        next += 1;
+    }
+
+    let mut reached: Vec<Node> = Vec::new();
+    for member in &mut members {
+        if member.unexplained > 0 {
+            member.is_live = true;
+            reached.push(member.node.clone());
+        }
+    }
+    while let Some(node) = reached.pop() {
+        node.trace_contents(&mut Tracer::Visit(&mut |reference| {
+            if reference.header().is_outside(full) {
+                return;
+            }
+            let member = &mut members[reference.header().place.get() as usize - 1];
+            if !member.is_live {
+                member.is_live = true;
+                reached.push(member.node.clone());
+            }
+        }));
+    }
+
+    HEAP.with(|heap| {
+        let mut old = heap.old.borrow_mut();
+        for member in &members {
+            let reference = member.node.reference();
+            let header = reference.header();
+            header.place.set(0);
+            if !member.is_live {
+                header.candidate.set(false);
+                continue;
+            }
+            header.old.set(true);
+            if header.candidate.get() {
+                old.push(reference.downgrade());
+                header.place.set(place(old.len()));
+            }
+        }
+        if full {
+            heap.full_limit
+                .set((old.len() * 2).max(heap.young_limit.get() * 2));
+        }
+    });
+    members.retain(|member| !member.is_live);
+    for member in &members {
+        member.node.trace_contents(&mut Tracer::Clear);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEEP, HEAP, collect, set_stack_start};
+    use crate::{
+        Binding, FunctionKind, Object, Value, create_array_from_list, function_create,
+        realm::intrinsics,
+    };
+
+    fn candidates() -> usize {
+        HEAP.with(|heap| heap.young.borrow().len() + heap.old.borrow().len())
+    }
+
+    fn set(object: &Object, key: &str, value: &Object) {
+        object
+            .set(&key.into(), value.into(), &object.into())
+            .unwrap();
+    }
+
+    #[test]
+    fn frees_a_long_chain() {
+        std::thread::Builder::new()
+            .stack_size(DEEP * 2)
+            .spawn(|| {
+                set_stack_start();
+                let first = Object::new();
+                let weak = first.downgrade();
+                let mut last = first;
+                for _ in 0..1_000_000 {
+                    let next = Object::new();
+                    set(&next, "next", &last);
+                    last = next;
+                }
+                drop(last);
+                assert!(weak.upgrade().is_none());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn frees_a_cycle_once_nothing_else_refers_to_it() {
+        let parent = Object::new();
+        let child = Object::new();
+        set(&parent, "child", &child);
+        set(&child, "parent", &parent);
+        let weak = child.downgrade();
+        drop(child);
+        collect(true);
+        assert!(weak.upgrade().is_some(), "still in use");
+        assert!(
+            parent
+                .get(&"child".into(), &Value::Undefined)
+                .unwrap()
+                .as_object()
+                .is_some()
+        );
+        drop(parent);
+        collect(false);
+        assert!(weak.upgrade().is_some(), "old");
+        collect(true);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(candidates(), 0);
+    }
+
+    #[test]
+    fn frees_a_function_that_captured_itself() {
+        intrinsics();
+        let binding = Binding::uninitialized();
+        let function = function_create(FunctionKind::Method, &"f".into(), 0, [&binding], |_| {
+            Ok(Value::Undefined)
+        });
+        binding.initialize((&function).into());
+        let weak = function.downgrade();
+        drop(function);
+        collect(false);
+        assert!(weak.upgrade().is_some(), "the binding is in use");
+        drop(binding);
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    /// What a cycle leads to goes with it, and what leads to the cycle doesn't keep it.
+    #[test]
+    fn frees_what_only_a_cycle_refers_to() {
+        let kept = Object::new();
+        let (first, second, leaf) = (Object::new(), Object::new(), Object::new());
+        set(&first, "next", &second);
+        set(&second, "next", &first);
+        set(&second, "leaf", &leaf);
+        set(&second, "kept", &kept);
+        let weak = [first.downgrade(), second.downgrade(), leaf.downgrade()];
+        drop((first, second, leaf));
+        collect(false);
+        assert!(weak.iter().all(|weak| weak.upgrade().is_none()));
+        assert_eq!(kept.strong_count(), 1);
+    }
+
+    /// Building objects from what is there already must not make work for the collector.
+    #[test]
+    fn objects_that_refer_to_older_ones_are_not_candidates() {
+        let leaf = Object::new();
+        let node = Object::new();
+        set(&node, "leaf", &leaf);
+        assert_eq!(candidates(), 0);
+        let literal = Object::new();
+        literal.literal_property("inner".into(), Object::new().into());
+        let list = create_array_from_list([(&literal).into(), (&node).into()]);
+        let wrapper = Object::new();
+        set(&wrapper, "list", &list);
+        assert_eq!(candidates(), 0);
+        set(&leaf, "node", &node);
+        assert_eq!(candidates(), 1);
+    }
+}

@@ -6,12 +6,9 @@ use std::{
     rc::Rc,
 };
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
-use crate::{
-    JsString, Symbol, Value,
-    trace::{Trace, Tracer},
-};
+use crate::{JsString, Symbol, Value};
 
 /// A property key: a String or a Symbol. Array indices are kept as integers, and other strings
 /// are interned, so comparing keys never compares text.
@@ -230,7 +227,7 @@ macro_rules! template_object {
 }
 
 /// The attributes `{ [[Writable]], [[Enumerable]], [[Configurable]] }` of a property.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Attributes {
     /// `[[Writable]]`; false for accessor properties.
     pub writable: bool,
@@ -290,96 +287,5 @@ impl Property {
             value: PropertyValue::Data(value),
             attributes,
         }
-    }
-}
-
-/// An object's own properties in creation order.
-#[derive(Debug, Default)]
-pub(crate) struct PropertyMap {
-    entries: Vec<(PropertyKey, Property)>,
-    /// Positions in `entries`, once there are too many to search.
-    index: Option<FxHashMap<PropertyKey, usize>>,
-}
-
-const MAX_SEARCH: usize = 8;
-
-impl Trace for PropertyMap {
-    fn trace(&self, tracer: &mut Tracer<'_>) {
-        for (_, property) in &self.entries {
-            property.trace(tracer);
-        }
-    }
-}
-
-impl PropertyMap {
-    fn position(&self, key: &PropertyKey) -> Option<usize> {
-        match &self.index {
-            Some(index) => index.get(key).copied(),
-            None => self.entries.iter().position(|(own, _)| own == key),
-        }
-    }
-
-    pub(crate) fn contains(&self, key: &PropertyKey) -> bool {
-        self.position(key).is_some()
-    }
-
-    pub(crate) fn get(&self, key: &PropertyKey) -> Option<&Property> {
-        self.position(key).map(|i| &self.entries[i].1)
-    }
-
-    pub(crate) fn get_mut(&mut self, key: &PropertyKey) -> Option<&mut Property> {
-        self.position(key).map(|i| &mut self.entries[i].1)
-    }
-
-    pub(crate) fn insert(&mut self, key: PropertyKey, property: Property) {
-        if let Some(own) = self.get_mut(&key) {
-            *own = property;
-            return;
-        }
-        if let Some(index) = &mut self.index {
-            index.insert(key.clone(), self.entries.len());
-        }
-        self.entries.push((key, property));
-        if self.index.is_none() && self.entries.len() > MAX_SEARCH {
-            self.reindex();
-        }
-    }
-
-    fn reindex(&mut self) {
-        self.index = Some(
-            self.entries
-                .iter()
-                .enumerate()
-                .map(|(i, (key, _))| (key.clone(), i))
-                .collect(),
-        );
-    }
-
-    pub(crate) fn remove(&mut self, key: &PropertyKey) {
-        let Some(position) = self.position(key) else {
-            return;
-        };
-        self.entries.remove(position);
-        if let Some(index) = &mut self.index {
-            index.remove(key);
-            if position < self.entries.len() {
-                for at in index.values_mut().filter(|at| **at > position) {
-                    *at -= 1;
-                }
-            }
-        }
-    }
-
-    /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in
-    /// creation order.
-    pub(crate) fn keys(&self) -> Vec<PropertyKey> {
-        let mut keys: Vec<PropertyKey> = self.entries.iter().map(|(key, _)| key.clone()).collect();
-        // Stable, so creation order stays where the ranks are equal.
-        keys.sort_by_key(|key| match key {
-            PropertyKey::Index(index) => (0, *index),
-            PropertyKey::String(_) => (1, 0),
-            PropertyKey::Symbol(_) => (2, 0),
-        });
-        keys
     }
 }
