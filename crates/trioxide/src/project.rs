@@ -337,7 +337,7 @@ impl Project {
         })?;
         Ok(NativeProgram {
             runtime: Runtime::Ecma,
-            features: program.uses_intl.then_some("intl").into_iter().collect(),
+            features: program.features,
             main: program.main,
             modules: program.modules,
             islands: Vec::new(),

@@ -1,7 +1,7 @@
 //! `Number` (ECMA-262 §21.1).
 
 use crate::{
-    Attributes, Completion, JsString, Value,
+    Attributes, Completion, Value,
     builtins::{Slots, create_from_constructor},
     error, is_integral_number, number_to_string,
     realm::{Intrinsics, intrinsics},
@@ -99,7 +99,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(if x < 0.0 { format!("-{text}") } else { text }.into())
         }),
         ("toLocaleString", 0, |call| {
-            Ok(to_locale_string(this_number(call.this)?, &call.argument(1))?.into())
+            let number = this_number(call.this)?;
+            #[cfg(feature = "intl")]
+            return super::intl::to_locale_string(
+                &number.into(),
+                &call.argument(0),
+                &call.argument(1),
+            );
+            #[cfg(not(feature = "intl"))]
+            Ok(to_locale_string(number).into())
         }),
         ("toPrecision", 1, |call| {
             let x = this_number(call.this)?;
@@ -313,40 +321,26 @@ fn to_radix(x: f64, radix: u32) -> String {
     text
 }
 
-/// `Number.prototype.toLocaleString` in the `en-US` locale.
-pub(super) fn to_locale_string(x: f64, options: &Value) -> Completion<JsString> {
-    let digits = |key: crate::PropertyKey| -> Completion<Option<usize>> {
-        if options.is_undefined() {
-            return Ok(None);
-        }
-        match crate::get_v(options, &key)? {
-            Value::Undefined => Ok(None),
-            value => Ok(Some(crate::to_index(&value)?.min(100))),
-        }
-    };
-    let minimum = digits(crate::key!("minimumFractionDigits"))?;
-    let maximum = digits(crate::key!("maximumFractionDigits"))?;
+/// `Number.prototype.toLocaleString` in the `en-US` locale, for programs without the `intl`
+/// feature.
+#[cfg(not(feature = "intl"))]
+fn to_locale_string(x: f64) -> crate::JsString {
     if x.is_nan() {
-        return Ok("NaN".into());
+        return "NaN".into();
     }
     let sign = if x.is_sign_negative() { "-" } else { "" };
     if x.is_infinite() {
-        return Ok(format!("{sign}∞").into());
+        return format!("{sign}∞").into();
     }
-    let minimum_digits = minimum.unwrap_or(0).min(maximum.unwrap_or(100));
-    let maximum_digits = maximum.unwrap_or(minimum_digits.max(3));
     // Locale formatting rounds the shortest decimal form, half away from zero.
-    let text = fixed_decimal(&format!("{}", x.abs()), maximum_digits);
+    let text = fixed_decimal(&format!("{}", x.abs()), 3);
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let kept = fraction.trim_end_matches('0').len().max(minimum_digits);
-    let mut out = format!("{sign}{}", group_digits(whole));
-    if kept > 0 {
-        out.push('.');
-        out.push_str(&format!("{fraction:0<kept$}")[..kept]);
-    }
-    Ok(out.into())
+    let fraction = fraction.trim_end_matches('0');
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{sign}{}{point}{fraction}", group_digits(whole)).into()
 }
 
+#[cfg(not(feature = "intl"))]
 fn fixed_decimal(text: &str, digits: usize) -> String {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     if fraction.len() <= digits {
@@ -361,6 +355,7 @@ fn fixed_decimal(text: &str, digits: usize) -> String {
 }
 
 /// Separates thousands.
+#[cfg(not(feature = "intl"))]
 pub(super) fn group_digits(digits: &str) -> String {
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {

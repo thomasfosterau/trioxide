@@ -38,7 +38,16 @@ pub(super) fn set_up(realm: &Intrinsics) {
     ]);
     prototype.methods(&[
         ("toLocaleString", 0, |call| {
-            let value = this_bigint(call.this)?.to_string();
+            let value = this_bigint(call.this)?;
+            #[cfg(feature = "intl")]
+            return super::intl::to_locale_string(
+                &BigInt::clone(&value).into(),
+                &call.argument(0),
+                &call.argument(1),
+            );
+            #[cfg(not(feature = "intl"))]
+            let value = value.to_string();
+            #[cfg(not(feature = "intl"))]
             Ok(match value.strip_prefix('-') {
                 Some(digits) => format!("-{}", super::number::group_digits(digits)),
                 None => super::number::group_digits(&value),

@@ -334,7 +334,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("toLocaleString", 0, |call| {
             let (object, length) = this_array_like(call)?;
             Ok(join(&object, length, &",".into(), |value| {
-                to_string(&invoke(value, &key!("toLocaleString"), &[])?)
+                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
             })?
             .into())
         }),
