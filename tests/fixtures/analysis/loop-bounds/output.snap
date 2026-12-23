@@ -8,7 +8,7 @@ input_file: tests/fixtures/analysis/loop-bounds/input.ts
 function sum(values) {
 	let total = 0;
 	for (let i = 0, valuesLength = values.length; i < valuesLength; i++) {
-		total += values[i];
+		total += (values[i] /*@proven number in-bounds*/);
 	}
 	return total;
 }
@@ -16,7 +16,7 @@ function cached(values) {
 	let total = 0;
 	const n = values.length;
 	for (let i = 0; i < n; i++) {
-		total += values[i];
+		total += (values[i] /*@proven number in-bounds*/);
 	}
 	return total;
 }
@@ -25,7 +25,7 @@ function shrinking(values) {
 	for (let i = 0; i < values.length; i++) {
 		values.pop();
 		// After a pop, `i` may be past the end.
-		const value = values[i];
+		const value = values[i] /*@proven union*/;
 		total += value ?? 0;
 	}
 	return total;
@@ -35,7 +35,7 @@ function backwards(values) {
 	for (let i = values.length - 1; i >= 0; i--) {
 		// Counting down from length - 1 is in range too, but only `i < length` conditions are
 		// recognised: the read may be undefined as far as the analysis knows.
-		total += values[i] ?? 0;
+		total += (values[i] /*@proven union*/) ?? 0;
 	}
 	return total;
 }

@@ -25,7 +25,7 @@ function count(tree) {
 export function main() {
 	const tree = make(3);
 	console.log(
-		count(tree),
+		count(tree) /*@proven number*/,
 		tree.value
 		/*@proven number int*/
 	);

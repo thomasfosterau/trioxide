@@ -46,7 +46,9 @@ fn nodes(loaded: &common::Loaded) -> (Vec<NodeRef>, Vec<(String, NodeRef)>) {
     let program = Parser::new(&allocator, &module.source, module.source_type)
         .parse()
         .program;
-    let _ = SemanticBuilder::new().build(&program);
+    let _ = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&program);
     let mut find = Find::default();
     find.visit_program(&program);
     let node = |node| NodeRef {

@@ -28,5 +28,8 @@ export function main() {
 		}
 	};
 	// An object literal with a getter: reads run code trioxide treats as unknown.
-	console.log(counter.next, counter.next);
+	console.log(
+		counter.next /*@declared number*/,
+		counter.next
+	);
 }

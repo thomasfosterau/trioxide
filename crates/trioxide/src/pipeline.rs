@@ -70,8 +70,10 @@ impl ModuleCompiler {
         }
         let mut program = parsed.program;
 
+        // Building the nodes numbers them as the analysis did, which is how facts find them.
         let semantic = SemanticBuilder::new()
             .with_enum_eval(true)
+            .with_build_nodes(true)
             .with_check_syntax_error(true)
             .build(&program);
         diagnostics.extend(to_diagnostics(&semantic.diagnostics));

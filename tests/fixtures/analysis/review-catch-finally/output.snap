@@ -17,7 +17,9 @@ export function catchThenFinally() {
 			const seen = x;
 			out = String(seen);
 		}
-	} catch {}
+	} catch {
+		// swallowed
+	}
 	return out;
 }
 export function main() {

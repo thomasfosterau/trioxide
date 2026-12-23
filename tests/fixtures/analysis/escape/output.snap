@@ -10,12 +10,12 @@ function keep(o) {
 	global = o;
 }
 export function main() {
-	const stored = { v: 3 };
-	const leaked = { v: 4 };
+	const stored = { v: 3 } /*@proven object escape=known*/;
+	const leaked = { v: 4 } /*@proven object escape=unknown*/;
 	console.log(3);
 	keep(stored);
 	console.log(leaked);
-	const pair = [1, 2];
+	const pair = [1, 2] /*@proven array escape=none*/;
 	const [a, b] = pair;
 	console.log(a + b, global?.v);
 }

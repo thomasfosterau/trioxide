@@ -13,7 +13,10 @@ export function main() {
 		next: { value: 2 }
 	};
 	const value = second(list);
-	console.log(value, second(undefined));
+	console.log(
+		value /*@proven union*/,
+		second(undefined)
+	);
 	const fallback = value ?? -1;
 	console.log(
 		fallback

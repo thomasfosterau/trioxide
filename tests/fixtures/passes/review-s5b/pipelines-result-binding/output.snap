@@ -40,7 +40,9 @@ function partialVar() {
 			result = result + x;
 		}
 		var t = result;
-	} catch {}
+	} catch {
+		// ignored
+	}
 	// eslint-disable-next-line no-var
 	try {
 		// eslint-disable-next-line no-var
@@ -53,7 +55,9 @@ function partialVar() {
 			result2[i] = v;
 		}
 		var r = result2;
-	} catch {}
+	} catch {
+		// ignored
+	}
 	return `${t} ${r}`;
 }
 function shadow() {

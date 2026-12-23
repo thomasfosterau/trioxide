@@ -11,7 +11,7 @@ use oxc_ast::{
         MethodDefinitionKind, Program, PropertyKey, StaticBlock,
     },
 };
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::{
@@ -345,7 +345,12 @@ impl<'a> Module<'a> {
 
 /// Parses and builds semantic data for one module.
 fn parse<'a>(allocator: &'a Allocator, input: &'a ModuleInput<'a>) -> Module<'a> {
-    let parsed = Parser::new(allocator, input.source, input.source_type).parse();
+    let parsed = Parser::new(allocator, input.source, input.source_type)
+        .with_options(ParseOptions {
+            build_module_record: true,
+            ..ParseOptions::default()
+        })
+        .parse();
     let broken = parsed.fatal_error || !parsed.diagnostics.is_empty();
     let program: &'a Program<'a> = allocator.alloc(parsed.program);
     let semantic = SemanticBuilder::new()
@@ -360,7 +365,9 @@ fn parse<'a>(allocator: &'a Allocator, input: &'a ModuleInput<'a>) -> Module<'a>
         source: input.source,
         program,
         semantic,
-        record: parsed.module_record,
+        record: parsed
+            .module_record
+            .expect("the parser was asked for the module record"),
         imports: input
             .imports
             .iter()

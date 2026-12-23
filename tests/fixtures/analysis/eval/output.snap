@@ -9,7 +9,7 @@ export function direct(code) {
 	let x = 1;
 	eval(code);
 	// eval may have assigned x.
-	return x;
+	return x /*@unknown*/;
 }
 export function indirect(code) {
 	let y = 1;

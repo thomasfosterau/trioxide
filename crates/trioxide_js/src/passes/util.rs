@@ -28,8 +28,9 @@ use trioxide_types::Type;
 /// Strings longer than this (in bytes) are not copied into each use, for readability.
 pub const MAX_STRING_BYTES: usize = 32;
 
-/// Fact queries for one module. Nodes a pass created have no facts ([`NodeId::DUMMY`], which
-/// is also the program's id), so they answer `Unknown`.
+/// Fact queries for one module. Nodes a pass created have no facts: their ids are past those
+/// the analysis saw, or still [`NodeId::DUMMY`] (which is also the program's id), so they
+/// answer `Unknown`.
 #[derive(Clone, Copy)]
 pub struct Query<'f> {
     pub facts: &'f Facts,

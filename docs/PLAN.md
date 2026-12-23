@@ -26,7 +26,7 @@ These shape everything else. All of them are agreed.
 | D7 | **Own JS↔WASM ABI, not wasm-bindgen** | The compilable subset is narrow (numbers, booleans, typed arrays, number arrays, plain-data structs). A small generated glue layer costs less and avoids pinning `wasm-bindgen-cli` versions. `wasm-opt` runs if it is on PATH. |
 | D8 | **Whole-program core, per-file facade** | The Rust core owns a `Project` (module graph via `oxc_resolver`, incremental cache keyed by content hash). Vite's per-file `transform` hook asks the project for already-computed results. In dev, analysis is incremental and WASM is off by default. |
 | D9 | **Targets Vite 8+ (Rolldown/oxc-based)** | The plugin runs `enforce: 'pre'` on `.ts/.tsx/.mts/.cts`, so it sees types before Vite's own oxc transform strips them, and returns JS. |
-| D10 | **Pin oxc and tsrs exactly** | All `oxc_*` crates pinned to one exact version (currently `=0.160.0`) and bumped together in dedicated PRs. `oxc_resolver` and `oxc_sourcemap` live in separate repositories with their own version lines; they are pinned exactly too (`oxc_sourcemap` to the version `oxc_codegen` uses). tsrs is not on crates.io, so it is a git dependency pinned to a commit and bumped the same way. Both make breaking changes often. The workspace pins Rust 1.99.1 in `rust-toolchain.toml` (tsrs's MSRV). tsrs pins `unicode-id-start =1.1.2` (Unicode 15.1, matching TypeScript), and oxc resolves to the same version. |
+| D10 | **Pin oxc and tsrs exactly** | All `oxc_*` crates pinned to one exact version (currently `=0.164.0`) and bumped together in dedicated PRs. `oxc_resolver` and `oxc_sourcemap` live in separate repositories with their own version lines; they are pinned exactly too (`oxc_sourcemap` to the version `oxc_codegen` uses). tsrs is not on crates.io, so it is a git dependency pinned to a commit and bumped the same way. Both make breaking changes often. The workspace pins Rust 1.99.1 in `rust-toolchain.toml` (tsrs's MSRV). tsrs pins `unicode-id-start =1.1.2` (Unicode 15.1, matching TypeScript), and oxc resolves to the same version. |
 | D11 | **Config** | `trioxide.json` / `trioxide.jsonc` with a JSON schema, merged with Vite plugin options. `tsconfig.json` is read for `paths`, `target` and `jsx`. Source directives override everything: `"use wasm"` / `"use js"` at the top of a file or function body, or a `/** @trioxide wasm|js */` JSDoc tag. |
 
 ---
@@ -278,8 +278,9 @@ facade's `FactRefresher` (the `trioxide_js::FactSource` the pipeline runs passes
 refreshes them for a module that a pass group changed, when the next group (or fixpoint
 iteration) reads them, so never after the last change: it prints the module back out (passes
 run before the TS strip, so it is still TypeScript), reloads the oracle and re-runs the whole
-analysis with that text, without TypeScript's diagnostics. A semantic build numbers nodes in
-traversal order, so the reparsed text and the rewritten AST line up node for node except where
+analysis with that text, without TypeScript's diagnostics. A semantic build that keeps its
+nodes (`with_build_nodes(true)`) numbers them in traversal order (any other leaves the parser's
+ids, in creation order, which facts must never be looked up by), so the reparsed text and the rewritten AST line up node for node except where
 printing changed the tree: parentheses added or dropped, and folded numbers (`-1`, `-0`, `NaN`,
 `Infinity`) printed as `-` and a literal or as a name. The refresher walks both trees in step
 across those differences and maps the new facts back to the rewritten AST's ids (a
@@ -599,7 +600,7 @@ Rules every pass follows: one helper (`Slot`) decides where a pass may rewrite, 
 parentheses and TypeScript-only wrappers: never a `delete` operand or a whole expression
 statement, never a value fold in a callee, never an identifier under `typeof`, and a member or
 `eval` replacing a callee becomes `(0, x)`; facts inside proven-unreachable code are not used;
-nodes a pass creates have no facts (`NodeId::DUMMY`); expressions that call `super(…)`, `await`, `yield` or `delete` (optional chain or not; `checks` drops a `delete p?.x`'s `?.` only when `p` is proven non-nullish)
+nodes a pass creates have no facts (their ids are past those the analysis saw); expressions that call `super(…)`, `await`, `yield` or `delete` (optional chain or not; `checks` drops a `delete p?.x`'s `?.` only when `p` is proven non-nullish)
 are never dropped, whatever their purity says (binding `this` and suspending are not effects
 in the facts); `var` and function declarations are never removed with the branch or dead code
 that contains them while referenced; literals are printed as unary minus over a literal, and as

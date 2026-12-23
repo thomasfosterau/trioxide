@@ -10,6 +10,7 @@
 //!
 //! S4 and S5 add passes here; the facade only depends on [`PassManager`] and [`emit`].
 
+mod comments;
 mod emit;
 mod namespaces;
 mod pass;
