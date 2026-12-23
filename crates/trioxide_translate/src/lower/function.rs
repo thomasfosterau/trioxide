@@ -10,7 +10,7 @@ use oxc_semantic::SymbolFlags;
 use oxc_syntax::symbol::SymbolId;
 
 use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
-use crate::analysis::{Capture, FrameId, PROGRAM, Storage, Type};
+use crate::analysis::{Capture, Direct, FrameId, PROGRAM, Storage, Type};
 
 /// What a function runs.
 #[derive(Clone, Copy)]
@@ -96,6 +96,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_async: it.r#async,
             is_generator: it.generator,
             is_derived_constructor,
+            ..Body::PLAIN
         };
         let own_name = it
             .id
@@ -179,7 +180,12 @@ impl<'a> Lowerer<'_, 'a> {
                     statements.last(),
                     Some(Statement::ReturnStatement(_) | Statement::ThrowStatement(_))
                 ) && !Self::has_using(statements);
-                if !is_left {
+                if self.body.returns != Type::Any {
+                    // Types say that this can't be reached, but Rust may not see that.
+                    if !is_left {
+                        run.push_str("unreachable!()");
+                    }
+                } else if !is_left {
                     run.push_str(if self.body.is_derived_constructor {
                         "js::derived_constructor_result(js::Value::Undefined, &this)"
                     } else {
@@ -421,7 +427,9 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
-            let object = self.function_declaration(function);
+            let Some(object) = self.function_declaration(function) else {
+                continue;
+            };
             let Some(symbol) = symbol else {
                 if let Some(statics) = &mut statics {
                     let _ = writeln!(statics, "DEFAULT.initialize({object}.into());");
@@ -441,10 +449,130 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Lowers a function declaration. A top-level one becomes a Rust function.
-    fn function_declaration(&mut self, it: &Function<'a>) -> String {
+    /// Chooses the names of the Rust functions that direct calls call.
+    pub(super) fn name_direct(&mut self) {
+        let mut symbols: Vec<SymbolId> = self.module.analysis.direct.keys().copied().collect();
+        symbols.sort_unstable();
+        for symbol in symbols {
+            let name = format!("{}_direct", self.js_name(symbol));
+            let name = self.item_names.variable(&name);
+            self.direct_names.insert(symbol, name);
+        }
+    }
+
+    /// Code for an argument of a direct call.
+    pub(super) fn passed(&self, function: &Direct, index: usize, argument: &Ex) -> String {
+        let analysis = &self.module.analysis;
+        let (symbol, ty) = analysis.parameter(function, index);
+        if analysis.by_reference.contains(&symbol) {
+            argument.by_ref()
+        } else {
+            argument.represented_as(ty)
+        }
+    }
+
+    /// Lowers a function that direct calls call. Returns code for its object, if something
+    /// needs that.
+    fn direct_function(
+        &mut self,
+        it: &Function<'a>,
+        symbol: SymbolId,
+        function: &Direct,
+    ) -> Option<String> {
+        let analysis = &self.module.analysis;
+        let frame = analysis.frame_of[&it.node_id.get()];
+        let body = Body {
+            returns: function.returns,
+            ..Body::PLAIN
+        };
+        let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
+        let mut signature = Vec::new();
+        let code = self.in_function(frame, body, |this| {
+            let mut out = String::new();
+            for index in 0..function.count() {
+                let (symbol, ty) = analysis.parameter(function, index);
+                let is_reference = analysis.by_reference.contains(&symbol);
+                let representation = match ty {
+                    Type::Number => "f64",
+                    Type::Boolean => "bool",
+                    _ if is_reference => "&js::Value",
+                    _ => "js::Value",
+                };
+                let is_local = this
+                    .variable(symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Local);
+                if is_local {
+                    let name = this.name(Capture::Symbol(symbol));
+                    let mutable = if this.module.scoping.symbol_is_mutated(symbol) {
+                        "mut "
+                    } else {
+                        ""
+                    };
+                    signature.push(format!("{mutable}{name}: {representation}"));
+                    continue;
+                }
+                let name = this.temporary(&format!("argument_{index}"));
+                let value = if is_reference {
+                    Ex::reference(name.clone())
+                } else {
+                    Ex::value(name.clone())
+                };
+                this.declare_early(symbol, &mut out);
+                this.declare(symbol, &value, &mut out);
+                signature.push(format!("{name}: {representation}"));
+            }
+            out.push_str(&this.code(None, None, Code::Statements(statements)));
+            out
+        });
+        let name = self.direct_names[&symbol].clone();
+        let returns = match function.returns {
+            Type::Number => "<f64>",
+            Type::Boolean => "<bool>",
+            _ => "",
+        };
+        let _ = write!(
+            self.items,
+            "\nfn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
+            signature.join(", ")
+        );
+        if !function.needs_object {
+            return None;
+        }
+        let arguments: Vec<String> = (0..function.count())
+            .map(|index| {
+                let argument = Ex::value(format!("call.argument({index})"));
+                self.passed(function, index, &argument)
+            })
+            .collect();
+        let call = format!(
+            "js::Depth::replace(|| self::{name}({}))",
+            arguments.join(", ")
+        );
+        let call = match function.returns {
+            Type::Number => format!("Ok(js::Value::Number({call}?))"),
+            Type::Boolean => format!("Ok(js::Value::Boolean({call}?))"),
+            _ => call,
+        };
+        let key = format!("js::key!({})", quote(self.js_name(symbol)));
+        Some(self.create(
+            frame,
+            function_kind(it, false),
+            &key,
+            &it.params,
+            &format!("|call| {call}"),
+        ))
+    }
+
+    /// Lowers a function declaration. A top-level one becomes a Rust function. Returns code for
+    /// its object, if something needs that.
+    fn function_declaration(&mut self, it: &Function<'a>) -> Option<String> {
         if self.frame != PROGRAM {
-            return self.function(it, "js::key!(\"default\")", false);
+            return Some(self.function(it, "js::key!(\"default\")", false));
+        }
+        if let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get())
+            && let Some(function) = self.module.analysis.direct.get(&symbol)
+        {
+            return self.direct_function(it, symbol, function);
         }
         let (js_name, key) = match &it.id {
             Some(id) => (id.name.as_str(), format!("js::key!({})", quote(&id.name))),
@@ -456,7 +584,7 @@ impl<'a> Lowerer<'_, 'a> {
             self.items,
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
         );
-        self.create(frame, function_kind(it, false), &key, &it.params, &name)
+        Some(self.create(frame, function_kind(it, false), &key, &it.params, &name))
     }
 }
 

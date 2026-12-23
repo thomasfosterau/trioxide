@@ -121,12 +121,12 @@ fn build(
     };
     Object::with_slots(
         Some(prototype.clone()),
-        Slots::Iterator(BuiltinIterator {
+        Slots::Iterator(Box::new(BuiltinIterator {
             brand,
             next: RefCell::new(Some(Box::new(next))),
             underlying,
             preview,
-        }),
+        })),
     )
     .into()
 }

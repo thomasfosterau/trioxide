@@ -17,8 +17,12 @@ fn repo() -> PathBuf {
 }
 
 fn compile(entry: &Path) -> Result<NativeProgram, Vec<Diagnostic>> {
+    compile_with(entry, Options::default())
+}
+
+fn compile_with(entry: &Path, options: Options) -> Result<NativeProgram, Vec<Diagnostic>> {
     let root = entry.parent().unwrap().to_path_buf();
-    Project::new(root, Options::default())
+    Project::new(root, options)
         .unwrap()
         .native_program(entry)
         .unwrap()
@@ -45,23 +49,59 @@ fn the_example() {
     snapshot(&example, "generated", &text);
 }
 
+fn program_text(program: &NativeProgram) -> String {
+    let mut text = format!("//- main.rs\n{}", program.main);
+    for (path, source) in &program.modules {
+        write!(text, "\n//- {path}\n{source}").unwrap();
+    }
+    text
+}
+
+const PASSES: [&str; 15] = [
+    "checks",
+    "closure-hoist",
+    "dce",
+    "fold",
+    "for-of",
+    "hidden-class",
+    "imports",
+    "inline",
+    "inline-fn",
+    "licm",
+    "params",
+    "partial-eval",
+    "pipelines",
+    "scalar",
+    "simplify",
+];
+
+/// The one to one translation, so without the passes that run before it.
 #[test]
 fn translated_programs() {
     let dir = repo().join("tests/native/generated");
+    let passes = PASSES.map(|pass| (pass.to_owned(), false)).into();
+    let options = Options {
+        passes,
+        ..Options::default()
+    };
     for name in [
         "variables",
         "completions",
         "classes",
         "coroutines",
         "decorators",
+        "direct",
     ] {
-        let program = compile(&dir.join(format!("{name}.ts"))).unwrap();
-        let mut text = format!("//- main.rs\n{}", program.main);
-        for (path, source) in &program.modules {
-            write!(text, "\n//- {path}\n{source}").unwrap();
-        }
-        snapshot(&dir, name, &text);
+        let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
+        snapshot(&dir, name, &program_text(&program));
     }
+}
+
+#[test]
+fn objects_that_do_not_escape() {
+    let dir = repo().join("tests/native/generated");
+    let program = compile(&dir.join("scalars.ts")).unwrap();
+    snapshot(&dir, "scalars", &program_text(&program));
 }
 
 #[test]

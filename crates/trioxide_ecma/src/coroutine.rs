@@ -345,11 +345,11 @@ where
     )?;
     Ok(Object::with_slots(
         Some(prototype),
-        Slots::AsyncGenerator(AsyncGenerator {
+        Slots::AsyncGenerator(Box::new(AsyncGenerator {
             body: Suspended::new(body),
             queue: RefCell::default(),
             executing: Cell::new(false),
-        }),
+        })),
     )
     .into())
 }
@@ -371,6 +371,7 @@ pub(crate) fn async_generator_enqueue(
     match generator.as_object() {
         Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {
             let slots = async_generator(object);
+            object.add_candidate();
             slots.queue.borrow_mut().push_back((with, capability));
             if !slots.executing.get() {
                 async_generator_drain(object);
