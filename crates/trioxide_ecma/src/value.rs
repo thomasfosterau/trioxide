@@ -1,0 +1,243 @@
+//! ECMAScript language values (ECMA-262 §6.1).
+
+use std::{fmt, rc::Rc};
+
+pub use num_bigint::BigInt;
+
+use crate::{JsString, Object};
+
+/// A language value: one variant per language type.
+#[derive(Clone, Default)]
+pub enum Value {
+    /// The Undefined type.
+    #[default]
+    Undefined,
+    /// The Null type.
+    Null,
+    /// The Boolean type.
+    Boolean(bool),
+    /// The Number type.
+    Number(f64),
+    /// The String type.
+    String(JsString),
+    /// The Symbol type.
+    Symbol(Symbol),
+    /// The BigInt type.
+    BigInt(Rc<BigInt>),
+    /// The Object type.
+    Object(Object),
+}
+
+impl Value {
+    /// Whether the value is `undefined` or `null`.
+    pub fn is_nullish(&self) -> bool {
+        matches!(self, Self::Undefined | Self::Null)
+    }
+
+    /// Whether the value is `undefined`.
+    pub fn is_undefined(&self) -> bool {
+        matches!(self, Self::Undefined)
+    }
+
+    /// The object, if the value is one.
+    pub fn as_object(&self) -> Option<&Object> {
+        match self {
+            Self::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    /// `IsCallable`: the value, as an object with a `[[Call]]` internal method.
+    pub fn as_callable(&self) -> Option<&Object> {
+        self.as_object().filter(|object| object.is_callable())
+    }
+
+    /// `IsConstructor`: the value, as an object with a `[[Construct]]` internal method.
+    pub fn as_constructor(&self) -> Option<&Object> {
+        self.as_object().filter(|object| object.is_constructor())
+    }
+}
+
+/// Debugging output for the runtime's own errors, not what JavaScript prints.
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Undefined => f.write_str("undefined"),
+            Self::Null => f.write_str("null"),
+            Self::Boolean(value) => fmt::Display::fmt(value, f),
+            Self::Number(value) => fmt::Display::fmt(value, f),
+            Self::String(value) => fmt::Debug::fmt(value, f),
+            Self::Symbol(value) => fmt::Debug::fmt(value, f),
+            Self::BigInt(value) => write!(f, "{value}n"),
+            Self::Object(_) => f.write_str("[object]"),
+        }
+    }
+}
+
+impl From<bool> for Value {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+
+impl From<u32> for Value {
+    fn from(value: u32) -> Self {
+        Self::Number(f64::from(value))
+    }
+}
+
+impl From<i32> for Value {
+    fn from(value: i32) -> Self {
+        Self::Number(f64::from(value))
+    }
+}
+
+/// A length or an index, all far below 2^53.
+impl From<usize> for Value {
+    fn from(value: usize) -> Self {
+        Self::Number(length_to_number(value))
+    }
+}
+
+/// A length or an index as a Number.
+#[expect(clippy::cast_precision_loss, reason = "lengths are at most 2^53 - 1")]
+pub(crate) fn length_to_number(length: usize) -> f64 {
+    length as f64
+}
+
+impl From<&str> for Value {
+    fn from(value: &str) -> Self {
+        Self::String(value.into())
+    }
+}
+
+impl From<String> for Value {
+    fn from(value: String) -> Self {
+        Self::String(value.into())
+    }
+}
+
+impl From<JsString> for Value {
+    fn from(value: JsString) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<Symbol> for Value {
+    fn from(value: Symbol) -> Self {
+        Self::Symbol(value)
+    }
+}
+
+impl From<BigInt> for Value {
+    fn from(value: BigInt) -> Self {
+        Self::BigInt(Rc::new(value))
+    }
+}
+
+impl From<Object> for Value {
+    fn from(value: Object) -> Self {
+        Self::Object(value)
+    }
+}
+
+impl From<&Object> for Value {
+    fn from(value: &Object) -> Self {
+        Self::Object(value.clone())
+    }
+}
+
+/// `undefined` for `None`.
+impl<T: Into<Self>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Undefined, Into::into)
+    }
+}
+
+/// A Symbol value: equal only to itself.
+#[derive(Clone)]
+pub struct Symbol(Rc<Option<JsString>>);
+
+impl Symbol {
+    /// A new symbol.
+    pub fn new(description: Option<JsString>) -> Self {
+        Self(Rc::new(description))
+    }
+
+    /// Its `[[Description]]`.
+    pub fn description(&self) -> Option<&JsString> {
+        self.0.as_ref().as_ref()
+    }
+
+    /// `SymbolDescriptiveString`.
+    pub fn descriptive_string(&self) -> String {
+        format!(
+            "Symbol({})",
+            self.description()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        )
+    }
+
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0).addr()
+    }
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Symbol {}
+
+impl fmt::Debug for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.descriptive_string())
+    }
+}
+
+/// Declares the well-known symbols, one per thread.
+macro_rules! well_known_symbols {
+    ($($name:ident = $text:literal,)*) => {
+        impl Symbol {
+            $(
+                #[doc = concat!("The well-known symbol `", $text, "`.")]
+                pub fn $name() -> Self {
+                    thread_local!(static SYMBOL: Symbol = Symbol::new(Some($text.into())));
+                    SYMBOL.with(Clone::clone)
+                }
+            )*
+
+            /// Every well-known symbol, with its name in `Symbol`.
+            pub(crate) fn well_known() -> Vec<(&'static str, Self)> {
+                vec![$(($text.trim_start_matches("Symbol."), Self::$name())),*]
+            }
+        }
+    };
+}
+
+well_known_symbols! {
+    async_dispose = "Symbol.asyncDispose",
+    async_iterator = "Symbol.asyncIterator",
+    dispose = "Symbol.dispose",
+    has_instance = "Symbol.hasInstance",
+    is_concat_spreadable = "Symbol.isConcatSpreadable",
+    iterator = "Symbol.iterator",
+    match_ = "Symbol.match",
+    match_all = "Symbol.matchAll",
+    replace = "Symbol.replace",
+    search = "Symbol.search",
+    species = "Symbol.species",
+    split = "Symbol.split",
+    to_primitive = "Symbol.toPrimitive",
+    to_string_tag = "Symbol.toStringTag",
+    unscopables = "Symbol.unscopables",
+}

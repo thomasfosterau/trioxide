@@ -1,0 +1,162 @@
+//! Array exotic objects (ECMA-262 §10.4.2).
+
+use std::cell::{Cell, RefCell};
+
+use crate::{Completion, Object, PropertyKey, Value, builtins::Slots, error, realm::intrinsics};
+
+/// An array's internal state.
+#[derive(Debug)]
+pub(crate) struct Array {
+    pub(crate) elements: RefCell<Elements>,
+    /// `length`'s `[[Writable]]`.
+    pub(crate) length_writable: Cell<bool>,
+}
+
+/// Where an array's elements are.
+#[derive(Debug)]
+pub(crate) enum Elements {
+    /// Here, all with the attributes assignment gives; `None` is a hole.
+    Dense(Vec<Option<Value>>),
+    /// Among the object's properties. The length.
+    Sparse(u32),
+}
+
+/// Arrays longer than this start sparse.
+const MAX_HOLES: usize = 1 << 25;
+/// How far past the end an element can be written before the array becomes sparse.
+const MAX_GAP: usize = 1024;
+
+impl Array {
+    pub(crate) fn length(&self) -> u32 {
+        match &*self.elements.borrow() {
+            Elements::Dense(elements) => u32::try_from(elements.len()).unwrap_or(u32::MAX),
+            Elements::Sparse(length) => *length,
+        }
+    }
+
+    /// The element at `index`, if it is here.
+    pub(crate) fn get(&self, index: u32) -> Option<Value> {
+        match &*self.elements.borrow() {
+            Elements::Dense(elements) => elements.get(index as usize).cloned().flatten(),
+            Elements::Sparse(_) => None,
+        }
+    }
+
+    /// Overwrites an existing element.
+    pub(crate) fn replace(&self, index: u32, value: &Value) -> bool {
+        if let Elements::Dense(elements) = &mut *self.elements.borrow_mut()
+            && let Some(Some(element)) = elements.get_mut(index as usize)
+        {
+            *element = value.clone();
+            return true;
+        }
+        false
+    }
+
+    /// Stores an element, if it can be kept here.
+    pub(crate) fn store(&self, index: u32, value: Value) -> bool {
+        let Elements::Dense(elements) = &mut *self.elements.borrow_mut() else {
+            return false;
+        };
+        let index = index as usize;
+        if index == elements.len() {
+            elements.push(Some(value));
+        } else if index < elements.len() {
+            elements[index] = Some(value);
+        } else if index - elements.len() <= MAX_GAP.max(elements.len()) {
+            elements.resize(index, None);
+            elements.push(Some(value));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Removes an element that is here.
+    pub(crate) fn remove(&self, index: u32) -> bool {
+        match &mut *self.elements.borrow_mut() {
+            Elements::Dense(elements) => {
+                if let Some(element) = elements.get_mut(index as usize) {
+                    *element = None;
+                }
+                true
+            }
+            Elements::Sparse(_) => false,
+        }
+    }
+
+    /// Makes a sparse array long enough for an element at `index`.
+    pub(crate) fn grow_to(&self, index: u32) {
+        if let Elements::Sparse(length) = &mut *self.elements.borrow_mut() {
+            *length = (*length).max(index + 1);
+        }
+    }
+
+    /// Sets the length, if the elements stay here.
+    pub(crate) fn set_dense_length(&self, length: u32) -> bool {
+        let Elements::Dense(elements) = &mut *self.elements.borrow_mut() else {
+            return false;
+        };
+        let length = length as usize;
+        if length > elements.len() && length > MAX_HOLES {
+            return false;
+        }
+        elements.resize(length, None);
+        true
+    }
+
+    /// The keys of the elements that are here.
+    pub(crate) fn indices(&self) -> Vec<PropertyKey> {
+        match &*self.elements.borrow() {
+            Elements::Dense(elements) => (0..)
+                .zip(elements)
+                .filter(|(_, element)| element.is_some())
+                .map(|(index, _)| PropertyKey::Index(index))
+                .collect(),
+            Elements::Sparse(_) => Vec::new(),
+        }
+    }
+}
+
+fn with_elements(elements: Vec<Option<Value>>, prototype: Object) -> Object {
+    Object::with_slots(
+        Some(prototype),
+        Slots::Array(Array {
+            elements: RefCell::new(Elements::Dense(elements)),
+            length_writable: Cell::new(true),
+        }),
+    )
+}
+
+/// `ArrayCreate`.
+pub(crate) fn array_create(length: f64, prototype: Option<Object>) -> Completion<Object> {
+    if length > f64::from(u32::MAX) {
+        return Err(error::range_error("Invalid array length"));
+    }
+    let array = with_elements(
+        Vec::new(),
+        prototype.unwrap_or_else(|| intrinsics().array_prototype.clone()),
+    );
+    if length > 0.0 {
+        crate::set(&array, &crate::key!("length"), length.into())?;
+    }
+    Ok(array)
+}
+
+/// `CreateArrayFromList`.
+pub fn create_array_from_list(elements: impl IntoIterator<Item = Value>) -> Object {
+    with_elements(
+        elements.into_iter().map(Some).collect(),
+        intrinsics().array_prototype.clone(),
+    )
+}
+
+/// An array literal's array; `None` for an elision.
+pub fn create_array_from_literal(elements: Vec<Option<Value>>) -> Object {
+    with_elements(elements, intrinsics().array_prototype.clone())
+}
+
+/// `%Array.prototype%`, an array itself.
+pub(crate) fn array_prototype(object_prototype: Object) -> Object {
+    with_elements(Vec::new(), object_prototype)
+}

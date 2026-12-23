@@ -1,0 +1,194 @@
+//! Operators (ECMA-262 §13.5-13.15): `ApplyStringOrNumericBinaryOperator` for each operator,
+//! with Numbers handled first.
+
+use num_traits::{Signed as _, Zero as _};
+
+use super::{
+    Hint, number_to_int32, number_to_uint32, shift_distance, to_numeric, to_primitive, to_string,
+};
+use crate::{BigInt, Completion, Value, error};
+
+/// `x + y`.
+#[inline]
+pub fn add(x: &Value, y: &Value) -> Completion {
+    match (x, y) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x + y)),
+        (Value::String(x), Value::String(y)) => {
+            check_length(x.len() + y.len())?;
+            Ok(Value::String(x.concat(y)))
+        }
+        _ => add_slow(x, y),
+    }
+}
+
+/// The longest string V8 makes.
+const MAX_LENGTH: usize = (1 << 29) - 24;
+
+pub(crate) fn check_length(length: usize) -> Completion<()> {
+    if length > MAX_LENGTH {
+        return Err(error::range_error("Invalid string length"));
+    }
+    Ok(())
+}
+
+fn add_slow(x: &Value, y: &Value) -> Completion {
+    let x = to_primitive(x, Hint::Default)?;
+    let y = to_primitive(y, Hint::Default)?;
+    if matches!(x, Value::String(_)) || matches!(y, Value::String(_)) {
+        let (x, y) = (to_string(&x)?, to_string(&y)?);
+        check_length(x.len() + y.len())?;
+        return Ok(Value::String(x.concat(&y)));
+    }
+    numeric(&x, &y, |x, y| x + y, |x, y| Ok(x + y))
+}
+
+/// Applies an operator to two operands of the same numeric type.
+fn numeric(
+    x: &Value,
+    y: &Value,
+    number: impl Fn(f64, f64) -> f64,
+    bigint: impl Fn(&BigInt, &BigInt) -> Completion<BigInt>,
+) -> Completion {
+    let x = to_numeric(x)?;
+    let y = to_numeric(y)?;
+    match (&x, &y) {
+        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(number(*x, *y))),
+        (Value::BigInt(x), Value::BigInt(y)) => Ok(bigint(x, y)?.into()),
+        _ => Err(mixed_types()),
+    }
+}
+
+fn mixed_types() -> crate::Throw {
+    error::type_error("Cannot mix BigInt and other types, use explicit conversions")
+}
+
+/// Declares a binary operator's function.
+macro_rules! numeric_operators {
+    ($($(#[$doc:meta])* $name:ident = $number:expr, $bigint:expr;)*) => {$(
+        $(#[$doc])*
+        #[inline]
+        pub fn $name(x: &Value, y: &Value) -> Completion {
+            let number: fn(f64, f64) -> f64 = $number;
+            if let (Value::Number(x), Value::Number(y)) = (x, y) {
+                return Ok(Value::Number(number(*x, *y)));
+            }
+            numeric(x, y, number, $bigint)
+        }
+    )*};
+}
+
+/// `x << y`, `x >> y` and so on work on the count modulo 32.
+fn count(y: f64) -> u32 {
+    number_to_uint32(y) & 31
+}
+
+numeric_operators! {
+    /// `x - y`.
+    subtract = |x, y| x - y, |x, y| Ok(x - y);
+    /// `x * y`.
+    multiply = |x, y| x * y, |x, y| Ok(x * y);
+    /// `x / y`.
+    divide = |x, y| x / y, |x, y| {
+        if y.is_zero() {
+            return Err(error::range_error("Division by zero"));
+        }
+        Ok(x / y)
+    };
+    /// `x % y`.
+    remainder = |x, y| x % y, |x, y| {
+        if y.is_zero() {
+            return Err(error::range_error("Division by zero"));
+        }
+        Ok(x % y)
+    };
+    /// `x ** y`.
+    exponentiate = number_exponentiate, |x, y| {
+        if y.is_negative() {
+            return Err(error::range_error("Exponent must be non-negative"));
+        }
+        let exponent = u32::try_from(y)
+            .map_err(|_| error::range_error("Maximum BigInt size exceeded"))?;
+        Ok(x.pow(exponent))
+    };
+    /// `x << y`.
+    left_shift = |x, y| f64::from(number_to_int32(x) << count(y)), |x, y| shift(x, shift_distance(y));
+    /// `x >> y`.
+    signed_right_shift = |x, y| f64::from(number_to_int32(x) >> count(y)), |x, y| {
+        shift(x, shift_distance(y).map(|distance| -distance))
+    };
+    /// `x >>> y`.
+    unsigned_right_shift = |x, y| f64::from(number_to_uint32(x) >> count(y)), |_, _| {
+        Err(error::type_error("BigInts have no unsigned right shift, use >> instead"))
+    };
+    /// `x & y`.
+    bitwise_and = |x, y| f64::from(number_to_int32(x) & number_to_int32(y)), |x, y| Ok(x & y);
+    /// `x | y`.
+    bitwise_or = |x, y| f64::from(number_to_int32(x) | number_to_int32(y)), |x, y| Ok(x | y);
+    /// `x ^ y`.
+    bitwise_xor = |x, y| f64::from(number_to_int32(x) ^ number_to_int32(y)), |x, y| Ok(x ^ y);
+}
+
+/// `Number::exponentiate`.
+#[expect(clippy::float_cmp, reason = "only exactly ±1 is special")]
+pub fn number_exponentiate(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() {
+        return f64::NAN;
+    }
+    base.powf(exponent)
+}
+
+fn shift(value: &BigInt, distance: Option<i64>) -> Completion<BigInt> {
+    match distance {
+        Some(distance @ 0..=1_073_741_824) => Ok(value << distance),
+        Some(distance) if distance < 0 => Ok(value >> distance.unsigned_abs()),
+        _ if value.is_zero() => Ok(BigInt::ZERO),
+        _ => Err(error::range_error("Maximum BigInt size exceeded")),
+    }
+}
+
+/// `-value`.
+pub fn unary_minus(value: &Value) -> Completion {
+    Ok(match to_numeric(value)? {
+        Value::BigInt(value) => (-&*value).into(),
+        value => Value::Number(-super::to_number(&value)?),
+    })
+}
+
+/// `~value`.
+pub fn bitwise_not(value: &Value) -> Completion {
+    Ok(match to_numeric(value)? {
+        Value::BigInt(value) => (!&*value).into(),
+        value => Value::from(!super::to_int32(&value)?),
+    })
+}
+
+/// `value + 1` for `++`, where `value` is already numeric.
+pub fn increment(value: &Value) -> Completion {
+    Ok(match value {
+        Value::BigInt(value) => Value::from(BigInt::clone(value) + 1),
+        _ => Value::Number(super::to_number(value)? + 1.0),
+    })
+}
+
+/// `value - 1` for `--`, where `value` is already numeric.
+pub fn decrement(value: &Value) -> Completion {
+    Ok(match value {
+        Value::BigInt(value) => Value::from(BigInt::clone(value) - 1),
+        _ => Value::Number(super::to_number(value)? - 1.0),
+    })
+}
+
+/// `typeof value`.
+pub fn typeof_operator(value: &Value) -> Value {
+    match value {
+        Value::Undefined => crate::string!("undefined"),
+        Value::Null => crate::string!("object"),
+        Value::Boolean(_) => crate::string!("boolean"),
+        Value::Number(_) => crate::string!("number"),
+        Value::String(_) => crate::string!("string"),
+        Value::Symbol(_) => crate::string!("symbol"),
+        Value::BigInt(_) => crate::string!("bigint"),
+        Value::Object(object) if object.is_callable() => crate::string!("function"),
+        Value::Object(_) => crate::string!("object"),
+    }
+}

@@ -1,0 +1,523 @@
+//! Operations on objects (ECMA-262 §7.3).
+
+use crate::{
+    Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
+    Symbol, Value, array::Elements, builtins::Slots, error, key, realm::intrinsics, to_length,
+    to_object, to_property_key,
+};
+
+/// The object a property of a primitive is looked up on.
+fn prototype_of_primitive(value: &Value) -> Option<Object> {
+    let intrinsics = intrinsics();
+    Some(
+        match value {
+            Value::Boolean(_) => &intrinsics.boolean_prototype,
+            Value::Number(_) => &intrinsics.number_prototype,
+            Value::String(_) => &intrinsics.string_prototype,
+            Value::Symbol(_) => &intrinsics.symbol_prototype,
+            Value::BigInt(_) => &intrinsics.bigint_prototype,
+            Value::Undefined | Value::Null | Value::Object(_) => return None,
+        }
+        .clone(),
+    )
+}
+
+/// `GetV`: `value.key`.
+#[inline]
+pub fn get_v(value: &Value, key: &PropertyKey) -> Completion {
+    match value {
+        Value::Object(object) => object.get(key, value),
+        _ => get_v_primitive(value, key),
+    }
+}
+
+fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
+    if let Value::String(text) = value {
+        match key {
+            PropertyKey::Index(index) => {
+                if let Some(unit) = text.code_unit_at(*index as usize) {
+                    return Ok(crate::JsString::from_unit(unit).into());
+                }
+            }
+            _ if *key == key!("length") => return Ok(text.len().into()),
+            _ => {}
+        }
+    }
+    let Some(prototype) = prototype_of_primitive(value) else {
+        return Err(error::type_error(&format!(
+            "Cannot read properties of {} (reading '{}')",
+            crate::to_string(value)?,
+            key.to_js_string()
+        )));
+    };
+    prototype.get(key, value)
+}
+
+/// `value[property]`.
+#[inline]
+pub fn get_element(value: &Value, property: &Value) -> Completion {
+    if let (Value::Object(object), Value::Number(index)) = (value, property)
+        && let Some(array) = object.as_array()
+        && let Some(index) = exact_index(*index)
+        && let Some(element) = array.get(index)
+    {
+        return Ok(element);
+    }
+    if value.is_nullish() {
+        let name = match property {
+            Value::Object(_) => return get_v(value, &to_property_key(property)?),
+            Value::Symbol(symbol) => symbol.descriptive_string(),
+            _ => crate::to_string(property)?.to_string(),
+        };
+        return get_v(value, &PropertyKey::from(name.as_str()));
+    }
+    get_v(value, &to_property_key(property)?)
+}
+
+/// A Number that is an array index.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    reason = "checks that the cast is exact"
+)]
+#[inline]
+fn exact_index(number: f64) -> Option<u32> {
+    let index = number as u32;
+    (f64::from(index) == number && index != u32::MAX).then_some(index)
+}
+
+/// `PutValue` with a property reference: `value.key = new` in strict code.
+#[inline]
+pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()> {
+    match value {
+        Value::Object(object) => set_with_receiver(object, key, new, value),
+        Value::Undefined | Value::Null => Err(error::type_error(&format!(
+            "Cannot set properties of {} (setting '{}')",
+            crate::to_string(value)?,
+            key.to_js_string()
+        ))),
+        _ => {
+            let prototype = prototype_of_primitive(value).expect("not nullish or an object");
+            if prototype.set(key, new, value)? {
+                return Ok(());
+            }
+            Err(error::type_error(&format!(
+                "Cannot create property '{}' on {} '{}'",
+                key.to_js_string(),
+                match super::typeof_operator(value) {
+                    Value::String(name) => name,
+                    _ => crate::JsString::empty(),
+                },
+                error::describe(value).trim_matches('"')
+            )))
+        }
+    }
+}
+
+/// `value[property] = new` in strict code.
+#[inline]
+pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
+    if let (Value::Object(object), Value::Number(index)) = (value, property)
+        && let Some(array) = object.as_array()
+        && let Some(index) = exact_index(*index)
+        && array.replace(index, &new)
+    {
+        return Ok(());
+    }
+    if value.is_nullish() && !matches!(property, Value::Symbol(_)) {
+        return put_value(value, &(&crate::to_string(property)?).into(), new);
+    }
+    put_value(value, &to_property_key(property)?, new)
+}
+
+fn set_with_receiver(
+    object: &Object,
+    key: &PropertyKey,
+    value: Value,
+    receiver: &Value,
+) -> Completion<()> {
+    if object.set(key, value, receiver)? {
+        return Ok(());
+    }
+    Err(cannot_set(object, key)?)
+}
+
+/// Why `object.key = value` failed, as V8 words it.
+fn cannot_set(object: &Object, key: &PropertyKey) -> Completion<crate::Throw> {
+    let name = key.to_js_string();
+    let on = error::describe_object(object);
+    if let Slots::Proxy(_) = object.slots() {
+        return Ok(error::type_error(&format!(
+            "'set' on proxy: trap returned falsish for property '{name}'"
+        )));
+    }
+    let mut holder = Some(object.clone());
+    while let Some(current) = holder {
+        if let Some(property) = current.get_own_property(key)? {
+            return Ok(error::type_error(&match property.value {
+                PropertyValue::Accessor(..) => {
+                    format!("Cannot set property {name} of {on} which has only a getter")
+                }
+                PropertyValue::Data(_) => {
+                    format!("Cannot assign to read only property '{name}' of object '{on}'")
+                }
+            }));
+        }
+        holder = current.get_prototype_of()?;
+    }
+    Ok(error::type_error(&format!(
+        "Cannot add property {name}, object is not extensible"
+    )))
+}
+
+/// `super.key`: a property of `base`, looked up for `this`.
+pub fn get_super(base: &Value, key: &PropertyKey, this: &Value) -> Completion {
+    match base {
+        Value::Object(object) => object.get(key, this),
+        _ => get_v(base, key),
+    }
+}
+
+/// `super.key = value`.
+pub fn put_super(base: &Value, key: &PropertyKey, value: Value, this: &Value) -> Completion<()> {
+    match base {
+        Value::Object(object) => set_with_receiver(object, key, value, this),
+        _ => put_value(base, key, value),
+    }
+}
+
+/// `Set` with `throw` true.
+pub(crate) fn set(object: &Object, key: &PropertyKey, value: Value) -> Completion<()> {
+    set_with_receiver(object, key, value, &object.into())
+}
+
+/// `delete value.key` in strict code.
+pub fn delete_property(value: &Value, key: &PropertyKey) -> Completion<bool> {
+    if value.is_nullish() {
+        return Err(error::type_error(
+            "Cannot convert undefined or null to object",
+        ));
+    }
+    delete_property_or_throw(&to_object(value)?, key)?;
+    Ok(true)
+}
+
+/// `DeletePropertyOrThrow`.
+pub(crate) fn delete_property_or_throw(object: &Object, key: &PropertyKey) -> Completion<()> {
+    if object.delete(key)? {
+        return Ok(());
+    }
+    Err(error::type_error(&format!(
+        "Cannot delete property '{}' of {}",
+        key.to_js_string(),
+        error::describe_object(object)
+    )))
+}
+
+/// `CreateDataPropertyOrThrow`.
+pub fn create_data_property_or_throw(
+    object: &Object,
+    key: &PropertyKey,
+    value: Value,
+) -> Completion<()> {
+    define_property_or_throw(
+        object,
+        key,
+        PropertyDescriptor::data(value, Attributes::ALL),
+    )
+}
+
+/// `DefinePropertyOrThrow`.
+pub fn define_property_or_throw(
+    object: &Object,
+    key: &PropertyKey,
+    descriptor: PropertyDescriptor,
+) -> Completion<()> {
+    if object.define_own_property(key, descriptor)? {
+        return Ok(());
+    }
+    let name = key.to_js_string();
+    Err(error::type_error(
+        &if object.is_extensible()? || object.get_own_property(key)?.is_some() {
+            format!("Cannot redefine property: {name}")
+        } else {
+            format!("Cannot define property {name}, object is not extensible")
+        },
+    ))
+}
+
+/// `GetMethod`.
+pub(crate) fn get_method(value: &Value, key: &PropertyKey) -> Completion {
+    let method = get_v(value, key)?;
+    if method.is_nullish() {
+        return Ok(Value::Undefined);
+    }
+    if method.as_callable().is_none() {
+        return Err(error::type_error(&format!(
+            "{} is not a function",
+            error::describe(&method)
+        )));
+    }
+    Ok(method)
+}
+
+/// `Call`.
+#[inline]
+pub fn call(function: &Value, this: &Value, arguments: &[Value]) -> Completion {
+    match function {
+        Value::Object(object) if object.is_callable() => object.call(this, arguments),
+        _ => Err(error::type_error(&format!(
+            "{} is not a function",
+            error::describe(function)
+        ))),
+    }
+}
+
+/// `Invoke`.
+pub(crate) fn invoke(value: &Value, key: &PropertyKey, arguments: &[Value]) -> Completion {
+    let method = get_v(value, key)?;
+    if method.as_callable().is_none() {
+        return Err(error::type_error(&format!(
+            "{}.{} is not a function",
+            error::describe(value),
+            key.to_js_string()
+        )));
+    }
+    call(&method, value, arguments)
+}
+
+/// A call's function and `this` value: what evaluating the callee gives.
+#[derive(Debug)]
+pub struct Callee {
+    /// The value to call.
+    pub function: Value,
+    /// Its `this` value.
+    pub this: Value,
+}
+
+impl Callee {
+    /// `value.key` as a callee: `value` is its `this`.
+    pub fn member(value: Value, key: &PropertyKey) -> Completion<Self> {
+        Ok(Self {
+            function: get_v(&value, key)?,
+            this: value,
+        })
+    }
+
+    /// `value[property]` as a callee.
+    pub fn element(value: Value, property: &Value) -> Completion<Self> {
+        Ok(Self {
+            function: get_element(&value, property)?,
+            this: value,
+        })
+    }
+}
+
+/// `EvaluateCall`. `source` is the callee's source text, for the error if it isn't callable.
+pub fn evaluate_call(callee: &Callee, arguments: &[Value], source: &str) -> Completion {
+    match &callee.function {
+        Value::Object(object) if object.is_callable() => object.call(&callee.this, arguments),
+        _ => Err(error::type_error(&format!("{source} is not a function"))),
+    }
+}
+
+/// `EvaluateNew`.
+pub fn evaluate_new(constructor: &Value, arguments: &[Value], source: &str) -> Completion {
+    match constructor.as_constructor() {
+        Some(constructor) => Ok(constructor.construct(arguments, constructor)?.into()),
+        None => Err(error::type_error(&format!("{source} is not a constructor"))),
+    }
+}
+
+/// `LengthOfArrayLike`.
+pub(crate) fn length_of_array_like(object: &Object) -> Completion<usize> {
+    if let Some(array) = object.as_array() {
+        return Ok(array.length() as usize);
+    }
+    to_length(&object.get(&key!("length"), &object.into())?)
+}
+
+/// `CreateListFromArrayLike`.
+pub(crate) fn create_list_from_array_like(value: &Value) -> Completion<Vec<Value>> {
+    let Value::Object(object) = value else {
+        return Err(error::type_error(
+            "CreateListFromArrayLike called on non-object",
+        ));
+    };
+    if let Some(elements) = object.dense_elements() {
+        return Ok(elements);
+    }
+    (0..length_of_array_like(object)?)
+        .map(|index| object.get(&PropertyKey::from_index(index), value))
+        .collect()
+}
+
+/// `SpeciesConstructor`. `default` is a constructor.
+pub(crate) fn species_constructor(object: &Object, default: &Object) -> Completion<Object> {
+    let constructor = object.get(&key!("constructor"), &object.into())?;
+    if constructor.is_undefined() {
+        return Ok(default.clone());
+    }
+    if !matches!(constructor, Value::Object(_)) {
+        return Err(error::type_error(
+            "The .constructor property is not an object",
+        ));
+    }
+    let species = get_v(&constructor, &Symbol::species().into())?;
+    if species.is_nullish() {
+        return Ok(default.clone());
+    }
+    species
+        .as_constructor()
+        .cloned()
+        .ok_or_else(|| error::type_error("object.constructor[Symbol.species] is not a constructor"))
+}
+
+/// `SetIntegrityLevel`: `frozen`, or else sealed.
+pub(crate) fn set_integrity_level(object: &Object, frozen: bool) -> Completion<bool> {
+    if !object.prevent_extensions()? {
+        return Ok(false);
+    }
+    for key in object.own_property_keys()? {
+        let Some(property) = object.get_own_property(&key)? else {
+            continue;
+        };
+        let is_data = matches!(property.value, PropertyValue::Data(_));
+        define_property_or_throw(
+            object,
+            &key,
+            PropertyDescriptor {
+                configurable: Some(false),
+                writable: (frozen && is_data).then_some(false),
+                ..PropertyDescriptor::default()
+            },
+        )?;
+    }
+    Ok(true)
+}
+
+/// `TestIntegrityLevel`: `frozen`, or else sealed.
+pub(crate) fn test_integrity_level(object: &Object, frozen: bool) -> Completion<bool> {
+    if object.is_extensible()? {
+        return Ok(false);
+    }
+    for key in object.own_property_keys()? {
+        if let Some(property) = object.get_own_property(&key)?
+            && (property.attributes.configurable || frozen && property.attributes.writable)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `CopyDataProperties`: spread and rest in object literals and patterns.
+pub fn copy_data_properties(
+    target: &Object,
+    source: &Value,
+    excluded: &[PropertyKey],
+) -> Completion<()> {
+    if source.is_nullish() {
+        return Ok(());
+    }
+    let from = to_object(source)?;
+    for key in from.own_property_keys()? {
+        if excluded.contains(&key) {
+            continue;
+        }
+        if let Some(Property { attributes, .. }) = from.get_own_property(&key)?
+            && attributes.enumerable
+        {
+            let value = from.get(&key, &(&from).into())?;
+            create_data_property_or_throw(target, &key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// The rest of an object pattern: an object with the properties of `source` not in `excluded`.
+pub fn rest_object(source: &Value, excluded: &[PropertyKey]) -> Completion {
+    let rest = Object::new();
+    copy_data_properties(&rest, source, excluded)?;
+    Ok(rest.into())
+}
+
+/// `RequireObjectCoercible`, before destructuring.
+pub fn require_object_coercible(value: &Value) -> Completion<()> {
+    if value.is_nullish() {
+        return Err(error::type_error(&format!(
+            "Cannot destructure '{0}' as it is {0}.",
+            crate::to_string(value)?
+        )));
+    }
+    Ok(())
+}
+
+/// `key in value`.
+pub fn has_property(value: &Value, key: &Value) -> Completion<bool> {
+    let Value::Object(object) = value else {
+        return Err(error::type_error(&format!(
+            "Cannot use 'in' operator to search for '{}' in {}",
+            match key {
+                Value::Symbol(symbol) => symbol.descriptive_string(),
+                _ => crate::to_string(key)?.to_string(),
+            },
+            error::describe(value).trim_matches('"')
+        )));
+    };
+    object.has_property(&to_property_key(key)?)
+}
+
+/// Appends to an array without holes or changed attributes, as `push` would.
+pub(crate) fn push_dense(object: &Object, value: &Value) -> bool {
+    let Some(array) = object.as_array() else {
+        return false;
+    };
+    if !array.length_writable.get() {
+        return false;
+    }
+    match &mut *array.elements.borrow_mut() {
+        Elements::Dense(elements) if elements.len() < u32::MAX as usize => {
+            elements.push(Some(value.clone()));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A global variable the program doesn't declare.
+pub fn get_global(key: &PropertyKey) -> Completion {
+    let global = &intrinsics().global;
+    if let Some(property) = global.get_own_property(key)? {
+        return match property.value {
+            PropertyValue::Data(value) => Ok(value),
+            PropertyValue::Accessor(..) => global.get(key, &global.into()),
+        };
+    }
+    if global.has_property(key)? {
+        return global.get(key, &global.into());
+    }
+    Err(error::reference_error(&format!(
+        "{} is not defined",
+        key.to_js_string()
+    )))
+}
+
+/// `typeof` of a global variable, which may not exist.
+pub fn typeof_global(key: &PropertyKey) -> Completion {
+    let global = &intrinsics().global;
+    Ok(super::typeof_operator(&global.get(key, &global.into())?))
+}
+
+/// Assigns a global variable the program doesn't declare.
+pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
+    let global = &intrinsics().global;
+    if global.has_property(key)? {
+        return set(global, key, value);
+    }
+    Err(error::reference_error(&format!(
+        "{} is not defined",
+        key.to_js_string()
+    )))
+}

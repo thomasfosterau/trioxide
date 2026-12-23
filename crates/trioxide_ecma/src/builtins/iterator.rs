@@ -1,0 +1,505 @@
+//! `Iterator`, its helpers and the built-in iterators (ECMA-262 §27.1).
+
+use std::{cell::RefCell, fmt};
+
+use crate::{
+    Attributes, Call, Completion, Iterator, Object, PropertyKey, Symbol, Throw, Value,
+    builtins::{Slots, callback},
+    call, create_array_from_list, create_iter_result_object, error,
+    function::get_prototype_from_constructor,
+    get_iterator_direct, get_method, key,
+    realm::{Intrinsics, intrinsics},
+    to_boolean, to_integer_or_infinity, to_number,
+};
+
+/// The kinds of built-in iterators: each has its own prototype.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Brand {
+    Array,
+    String,
+    Map,
+    Set,
+    Helper,
+    WrapForValid,
+}
+
+type Next = Box<dyn FnMut() -> Completion<Option<Value>>>;
+
+/// A built-in iterator's internal slots.
+pub(crate) struct BuiltinIterator {
+    brand: Brand,
+    /// `None` once it is done.
+    next: RefCell<Option<Next>>,
+    /// What `return` closes.
+    underlying: Vec<Value>,
+}
+
+impl fmt::Debug for BuiltinIterator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("BuiltinIterator").field(&self.brand).finish()
+    }
+}
+
+/// `CreateIteratorFromClosure`.
+pub(crate) fn create(
+    brand: Brand,
+    next: impl FnMut() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    create_over(brand, Vec::new(), next)
+}
+
+fn create_over(
+    brand: Brand,
+    underlying: Vec<Value>,
+    next: impl FnMut() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    let intrinsics = intrinsics();
+    let prototype = match brand {
+        Brand::Array => &intrinsics.array_iterator_prototype,
+        Brand::String => &intrinsics.string_iterator_prototype,
+        Brand::Map => &intrinsics.map_iterator_prototype,
+        Brand::Set => &intrinsics.set_iterator_prototype,
+        Brand::Helper => &intrinsics.iterator_helper_prototype,
+        Brand::WrapForValid => &intrinsics.wrap_for_valid_iterator_prototype,
+    };
+    Object::with_slots(
+        Some(prototype.clone()),
+        Slots::Iterator(BuiltinIterator {
+            brand,
+            next: RefCell::new(Some(Box::new(next))),
+            underlying,
+        }),
+    )
+    .into()
+}
+
+fn this_iterator<'v>(this: &'v Value, brand: Brand) -> Completion<&'v BuiltinIterator> {
+    match this.as_object().map(Object::slots) {
+        Some(Slots::Iterator(iterator)) if iterator.brand == brand => Ok(iterator),
+        _ => Err(super::incompatible_receiver("next", this)),
+    }
+}
+
+fn step(iterator: &BuiltinIterator) -> Completion {
+    let Ok(mut slot) = iterator.next.try_borrow_mut() else {
+        return Err(error::type_error("Generator is already running"));
+    };
+    let value = match &mut *slot {
+        Some(next) => next(),
+        None => Ok(None),
+    };
+    if !matches!(value, Ok(Some(_))) {
+        *slot = None;
+    }
+    let value = value?;
+    let done = value.is_none();
+    Ok(create_iter_result_object(value.into(), done))
+}
+
+fn array_next(call: &Call<'_>) -> Completion {
+    step(this_iterator(call.this, Brand::Array)?)
+}
+
+thread_local!(static ORIGINAL_NEXT: std::cell::OnceCell<Object> = const { std::cell::OnceCell::new() });
+
+/// Whether a function is the array iterator's original `next`.
+pub(crate) fn is_original_next(function: &Object) -> bool {
+    ORIGINAL_NEXT.with(|next| next.get() == Some(function))
+}
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    let next = crate::function::builtin("next", 0, array_next);
+    realm
+        .array_iterator_prototype
+        .define(key!("next"), (&next).into(), Attributes::HIDDEN);
+    ORIGINAL_NEXT.with(|original| original.set(next).expect("set up once"));
+    realm
+        .string_iterator_prototype
+        .methods(&[("next", 0, |call| {
+            step(this_iterator(call.this, Brand::String)?)
+        })]);
+    realm.map_iterator_prototype.methods(&[("next", 0, |call| {
+        step(this_iterator(call.this, Brand::Map)?)
+    })]);
+    realm.set_iterator_prototype.methods(&[("next", 0, |call| {
+        step(this_iterator(call.this, Brand::Set)?)
+    })]);
+    for (prototype, tag) in [
+        (&realm.array_iterator_prototype, "Array Iterator"),
+        (&realm.string_iterator_prototype, "String Iterator"),
+        (&realm.map_iterator_prototype, "Map Iterator"),
+        (&realm.set_iterator_prototype, "Set Iterator"),
+        (&realm.iterator_helper_prototype, "Iterator Helper"),
+    ] {
+        prototype.to_string_tag(tag);
+    }
+    realm.iterator_helper_prototype.methods(&[
+        ("next", 0, |call| {
+            step(this_iterator(call.this, Brand::Helper)?)
+        }),
+        ("return", 0, |call| {
+            let iterator = this_iterator(call.this, Brand::Helper)?;
+            let Ok(mut slot) = iterator.next.try_borrow_mut() else {
+                return Err(error::type_error("Generator is already running"));
+            };
+            if slot.take().is_some() {
+                drop(slot);
+                for underlying in &iterator.underlying {
+                    get_iterator_direct(underlying.clone())?.close()?;
+                }
+            }
+            Ok(create_iter_result_object(Value::Undefined, true))
+        }),
+    ]);
+    realm.wrap_for_valid_iterator_prototype.methods(&[
+        ("next", 0, |call| {
+            let iterator = this_iterator(call.this, Brand::WrapForValid)?;
+            crate::invoke(&iterator.underlying[0], &key!("next"), &[])
+        }),
+        ("return", 0, |call| {
+            let iterator = &this_iterator(call.this, Brand::WrapForValid)?.underlying[0];
+            let method = get_method(iterator, &key!("return"))?;
+            if method.is_undefined() {
+                return Ok(create_iter_result_object(Value::Undefined, true));
+            }
+            self::call(&method, iterator, &[])
+        }),
+    ]);
+    set_up_iterator(realm);
+}
+
+fn set_up_iterator(realm: &Intrinsics) {
+    let prototype = &realm.iterator_prototype;
+    let constructor = realm.constructor("Iterator", 0, prototype, |call| match call.new_target {
+        Some(new_target) if new_target != call.function => {
+            let prototype =
+                get_prototype_from_constructor(new_target, &intrinsics().iterator_prototype)?;
+            Ok(Object::create(Some(prototype)).into())
+        }
+        _ => Err(error::type_error(if call.new_target.is_some() {
+            "Abstract class Iterator not directly constructable"
+        } else {
+            "Constructor Iterator requires 'new'"
+        })),
+    });
+    constructor.methods(&[
+        ("concat", 0, |call| {
+            let mut parts = Vec::new();
+            for item in call.arguments {
+                if !matches!(item, Value::Object(_)) {
+                    return Err(not_an_object(item));
+                }
+                let method = get_method(item, &Symbol::iterator().into())?;
+                if method.is_undefined() {
+                    return Err(error::type_error(&format!(
+                        "{} is not iterable",
+                        error::describe(item)
+                    )));
+                }
+                parts.push((item.clone(), method));
+            }
+            let mut parts = parts.into_iter();
+            let mut current: Option<Iterator> = None;
+            Ok(create(Brand::Helper, move || {
+                loop {
+                    if let Some(iterator) = &mut current
+                        && let Some(value) = iterator.step_value()?
+                    {
+                        return Ok(Some(value));
+                    }
+                    let Some((item, method)) = parts.next() else {
+                        return Ok(None);
+                    };
+                    current = Some(crate::get_iterator_from_method(&item, &method)?);
+                }
+            }))
+        }),
+        ("from", 1, |call| {
+            let value = call.argument(0);
+            let iterator = get_iterator_flattenable(&value, true)?.iterator;
+            let Value::Object(object) = &iterator else {
+                unreachable!("iterators are objects");
+            };
+            let mut parent = object.get_prototype_of()?;
+            while let Some(ancestor) = parent {
+                if ancestor == intrinsics().iterator_prototype {
+                    return Ok(iterator);
+                }
+                parent = ancestor.get_prototype_of()?;
+            }
+            Ok(create_over(Brand::WrapForValid, vec![iterator], || {
+                Ok(None)
+            }))
+        }),
+    ]);
+    prototype.symbol_method(Symbol::iterator(), 0, |call| Ok(call.this.clone()));
+    prototype.symbol_method(Symbol::dispose(), 0, |call| {
+        let method = get_method(call.this, &key!("return"))?;
+        if !method.is_undefined() {
+            self::call(&method, call.this, &[])?;
+        }
+        Ok(Value::Undefined)
+    });
+    // Assigning to these on an iterator defines the property there (SetterThatIgnoresPrototypeProperties).
+    prototype.accessor(
+        Symbol::to_string_tag(),
+        |_| Ok("Iterator".into()),
+        Some(|call| set_own(call, &Symbol::to_string_tag().into())),
+    );
+    prototype.methods(&[
+        ("drop", 1, |call| {
+            let (mut iterator, mut remaining) = this_and_limit(call)?;
+            Ok(helper(&iterator.clone(), move || {
+                while remaining > 0.0 {
+                    remaining -= 1.0;
+                    if iterator.step_value()?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                iterator.step_value()
+            }))
+        }),
+        ("every", 1, |call| {
+            consume(
+                call,
+                |result, _| (!to_boolean(result)).then_some(false.into()),
+                true.into(),
+            )
+        }),
+        ("filter", 1, |call| {
+            let (mut iterator, predicate) = this_and_callback(call)?;
+            let mut index = 0_usize;
+            Ok(helper(&iterator.clone(), move || {
+                while let Some(value) = iterator.step_value()? {
+                    let kept = call_or_close(&iterator, &predicate, &value, &mut index)?;
+                    if to_boolean(&kept) {
+                        return Ok(Some(value));
+                    }
+                }
+                Ok(None)
+            }))
+        }),
+        ("find", 1, |call| {
+            consume(
+                call,
+                |result, value| to_boolean(result).then(|| value.clone()),
+                Value::Undefined,
+            )
+        }),
+        ("flatMap", 1, |call| {
+            let (mut iterator, mapper) = this_and_callback(call)?;
+            let mut index = 0_usize;
+            let mut inner: Option<Iterator> = None;
+            Ok(helper(&iterator.clone(), move || {
+                loop {
+                    if let Some(current) = &mut inner {
+                        match current.step_value() {
+                            Ok(Some(value)) => return Ok(Some(value)),
+                            Ok(None) => inner = None,
+                            Err(throw) => return Err(iterator.close_after_throw(throw)),
+                        }
+                        continue;
+                    }
+                    let Some(value) = iterator.step_value()? else {
+                        return Ok(None);
+                    };
+                    let mapped = call_or_close(&iterator, &mapper, &value, &mut index)?;
+                    inner = Some(
+                        get_iterator_flattenable(&mapped, false)
+                            .map_err(|throw| iterator.close_after_throw(throw))?,
+                    );
+                }
+            }))
+        }),
+        ("forEach", 1, |call| {
+            consume(call, |_, _| None, Value::Undefined)
+        }),
+        ("map", 1, |call| {
+            let (mut iterator, mapper) = this_and_callback(call)?;
+            let mut index = 0_usize;
+            Ok(helper(&iterator.clone(), move || {
+                let Some(value) = iterator.step_value()? else {
+                    return Ok(None);
+                };
+                call_or_close(&iterator, &mapper, &value, &mut index).map(Some)
+            }))
+        }),
+        ("reduce", 1, |call| {
+            let (mut iterator, reducer) = this_and_callback(call)?;
+            let mut index = 0_usize;
+            let mut accumulator = match call.arguments.get(1) {
+                Some(initial) => initial.clone(),
+                None => {
+                    index = 1;
+                    iterator.step_value()?.ok_or_else(|| {
+                        error::type_error("Reduce of a done iterator with no initial value")
+                    })?
+                }
+            };
+            while let Some(value) = iterator.step_value()? {
+                accumulator = self::call(
+                    &reducer,
+                    &Value::Undefined,
+                    &[accumulator, value, index.into()],
+                )
+                .map_err(|throw| iterator.close_after_throw(throw))?;
+                index += 1;
+            }
+            Ok(accumulator)
+        }),
+        ("some", 1, |call| {
+            consume(
+                call,
+                |result, _| to_boolean(result).then_some(true.into()),
+                false.into(),
+            )
+        }),
+        ("take", 1, |call| {
+            let (mut iterator, mut remaining) = this_and_limit(call)?;
+            Ok(helper(&iterator.clone(), move || {
+                if remaining <= 0.0 {
+                    iterator.close()?;
+                    return Ok(None);
+                }
+                remaining -= 1.0;
+                iterator.step_value()
+            }))
+        }),
+        ("toArray", 0, |call| {
+            let mut iterator = this_direct(call.this)?;
+            let mut values = Vec::new();
+            while let Some(value) = iterator.step_value()? {
+                values.push(value);
+            }
+            Ok(create_array_from_list(values).into())
+        }),
+    ]);
+}
+
+fn helper(
+    underlying: &Iterator,
+    next: impl FnMut() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    create_over(Brand::Helper, vec![underlying.iterator.clone()], next)
+}
+
+fn set_own(call: &Call<'_>, key: &PropertyKey) -> Completion {
+    let Value::Object(this) = call.this else {
+        return Err(not_an_object(call.this));
+    };
+    if *this == intrinsics().iterator_prototype {
+        return Err(error::type_error(
+            "Cannot assign to this property on this object",
+        ));
+    }
+    if this.get_own_property(key)?.is_none() {
+        crate::create_data_property_or_throw(this, key, call.argument(0))?;
+    } else {
+        crate::set(this, key, call.argument(0))?;
+    }
+    Ok(Value::Undefined)
+}
+
+fn not_an_object(value: &Value) -> Throw {
+    error::type_error(&format!("{} is not an object", error::describe(value)))
+}
+
+fn this_direct(this: &Value) -> Completion<Iterator> {
+    if !matches!(this, Value::Object(_)) {
+        return Err(super::incompatible_receiver("Iterator.prototype", this));
+    }
+    get_iterator_direct(this.clone())
+}
+
+fn this_and_callback(call: &Call<'_>) -> Completion<(Iterator, Value)> {
+    if !matches!(call.this, Value::Object(_)) {
+        return Err(super::incompatible_receiver(
+            "Iterator.prototype",
+            call.this,
+        ));
+    }
+    let callback = callback(call, 0).map_err(|throw| close_value(call.this, throw))?;
+    Ok((this_direct(call.this)?, callback))
+}
+
+/// Closes an iterator whose `next` hasn't been read.
+fn close_value(iterator: &Value, throw: Throw) -> Throw {
+    if let Ok(method) = get_method(iterator, &key!("return"))
+        && !method.is_undefined()
+    {
+        let _ = call(&method, iterator, &[]);
+    }
+    throw
+}
+
+fn this_and_limit(call: &Call<'_>) -> Completion<(Iterator, f64)> {
+    if !matches!(call.this, Value::Object(_)) {
+        return Err(super::incompatible_receiver(
+            "Iterator.prototype",
+            call.this,
+        ));
+    }
+    let limit = (|| {
+        let limit = to_number(&call.argument(0))?;
+        let integer = to_integer_or_infinity(&limit.into())?;
+        if limit.is_nan() || integer < 0.0 {
+            return Err(error::range_error(&format!(
+                "{} must be positive",
+                crate::to_string(&call.argument(0))?
+            )));
+        }
+        Ok(integer)
+    })()
+    .map_err(|throw| close_value(call.this, throw))?;
+    Ok((this_direct(call.this)?, limit))
+}
+
+fn call_or_close(
+    iterator: &Iterator,
+    function: &Value,
+    value: &Value,
+    index: &mut usize,
+) -> Completion {
+    let result = call(
+        function,
+        &Value::Undefined,
+        &[value.clone(), (*index).into()],
+    );
+    *index += 1;
+    result.map_err(|throw| iterator.close_after_throw(throw))
+}
+
+/// Calls the callback with each value until `stop` gives a result; `default` if it never does.
+fn consume(
+    call: &Call<'_>,
+    stop: impl Fn(&Value, &Value) -> Option<Value>,
+    default: Value,
+) -> Completion {
+    let (mut iterator, function) = this_and_callback(call)?;
+    let mut index = 0;
+    while let Some(value) = iterator.step_value()? {
+        let result = call_or_close(&iterator, &function, &value, &mut index)?;
+        if let Some(result) = stop(&result, &value) {
+            iterator.close()?;
+            return Ok(result);
+        }
+    }
+    Ok(default)
+}
+
+/// `GetIteratorFlattenable`.
+fn get_iterator_flattenable(value: &Value, strings: bool) -> Completion<Iterator> {
+    if !(matches!(value, Value::Object(_)) || strings && matches!(value, Value::String(_))) {
+        return Err(not_an_object(value));
+    }
+    let method = get_method(value, &Symbol::iterator().into())?;
+    let iterator = if method.is_undefined() {
+        value.clone()
+    } else {
+        call(&method, value, &[])?
+    };
+    if !matches!(iterator, Value::Object(_)) {
+        return Err(not_an_object(&iterator));
+    }
+    get_iterator_direct(iterator)
+}

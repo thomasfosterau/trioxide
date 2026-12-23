@@ -1,0 +1,163 @@
+//! `Function` (ECMA-262 §20.2) and the prototypes of the other kinds of functions
+//! (§27.3-27.7).
+
+use crate::{
+    Abrupt, Attributes, Object, Symbol, Value,
+    builtins::Slots,
+    coroutine::{async_generator_enqueue, generator_resume},
+    create_list_from_array_like, error,
+    function::{BoundFunction, builtin_constructor, function_to_string},
+    get_v, key, ordinary_has_instance,
+    realm::Intrinsics,
+};
+
+pub(super) fn set_up(realm: &Intrinsics) {
+    let prototype = &realm.function_prototype;
+    realm.constructor("Function", 1, prototype, no_dynamic_functions);
+    for (name, prototype) in [
+        ("AsyncFunction", &realm.async_function_prototype),
+        ("GeneratorFunction", &realm.generator_function_prototype),
+        (
+            "AsyncGeneratorFunction",
+            &realm.async_generator_function_prototype,
+        ),
+    ] {
+        let constructor = builtin_constructor(name, 1, no_dynamic_functions);
+        constructor.define(key!("prototype"), prototype.into(), Attributes::NONE);
+        prototype.define(
+            key!("constructor"),
+            constructor.into(),
+            Attributes::CONFIGURABLE,
+        );
+    }
+    prototype.methods(&[
+        ("apply", 2, |call| {
+            let function = this_function(call.this, "apply")?;
+            match call.argument(1) {
+                Value::Undefined | Value::Null => function.call(&call.argument(0), &[]),
+                list => function.call(&call.argument(0), &create_list_from_array_like(&list)?),
+            }
+        }),
+        ("bind", 1, |call| {
+            let target = this_function(call.this, "bind")?;
+            let bound_count = call.arguments.len().saturating_sub(1);
+            let mut length = 0.0;
+            if target.get_own_property(&key!("length"))?.is_some()
+                && let Value::Number(own) = get_v(call.this, &key!("length"))?
+            {
+                length = if own.is_infinite() {
+                    own.max(0.0)
+                } else {
+                    let own = if own.is_nan() { 0.0 } else { own.trunc() };
+                    (own - crate::value::length_to_number(bound_count)).max(0.0)
+                };
+            }
+            let name = match get_v(call.this, &key!("name"))? {
+                Value::String(name) => format!("bound {name}"),
+                _ => "bound ".into(),
+            };
+            let bound = Object::with_slots(
+                target.get_prototype_of()?,
+                Slots::BoundFunction(BoundFunction {
+                    target: target.clone(),
+                    this: call.argument(0),
+                    arguments: call.arguments.iter().skip(1).cloned().collect(),
+                }),
+            );
+            bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
+            bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
+            Ok(bound.into())
+        }),
+        ("call", 1, |call| {
+            let function = this_function(call.this, "call")?;
+            function.call(&call.argument(0), call.arguments.get(1..).unwrap_or(&[]))
+        }),
+        ("toString", 0, |call| {
+            let function = call.this.as_callable().ok_or_else(|| {
+                error::type_error("Function.prototype.toString requires that 'this' be a Function")
+            })?;
+            Ok(function_to_string(function).into())
+        }),
+    ]);
+    let has_instance = crate::function::builtin(Symbol::has_instance(), 1, |call| {
+        Ok(ordinary_has_instance(call.this, &call.argument(0))?.into())
+    });
+    prototype.define(
+        Symbol::has_instance(),
+        has_instance.into(),
+        Attributes::NONE,
+    );
+
+    realm
+        .async_function_prototype
+        .to_string_tag("AsyncFunction");
+    for (functions, generators, functions_tag, tag) in [
+        (
+            &realm.generator_function_prototype,
+            &realm.generator_prototype,
+            "GeneratorFunction",
+            "Generator",
+        ),
+        (
+            &realm.async_generator_function_prototype,
+            &realm.async_generator_prototype,
+            "AsyncGeneratorFunction",
+            "AsyncGenerator",
+        ),
+    ] {
+        functions.define(
+            key!("prototype"),
+            generators.into(),
+            Attributes::CONFIGURABLE,
+        );
+        generators.define(
+            key!("constructor"),
+            functions.into(),
+            Attributes::CONFIGURABLE,
+        );
+        functions.to_string_tag(functions_tag);
+        generators.to_string_tag(tag);
+    }
+    realm.generator_prototype.methods(&[
+        ("next", 1, |call| {
+            generator_resume(call.this, Ok(call.argument(0)), "next")
+        }),
+        ("return", 1, |call| {
+            generator_resume(call.this, Err(Abrupt::Return(call.argument(0))), "return")
+        }),
+        ("throw", 1, |call| {
+            generator_resume(call.this, Err(Abrupt::Throw(call.argument(0))), "throw")
+        }),
+    ]);
+    realm.async_generator_prototype.methods(&[
+        ("next", 1, |call| {
+            async_generator_enqueue(call.this, Ok(call.argument(0)))
+        }),
+        ("return", 1, |call| {
+            async_generator_enqueue(call.this, Err(Abrupt::Return(call.argument(0))))
+        }),
+        ("throw", 1, |call| {
+            async_generator_enqueue(call.this, Err(Abrupt::Throw(call.argument(0))))
+        }),
+    ]);
+}
+
+fn this_function<'v>(this: &'v Value, method: &str) -> crate::Completion<&'v Object> {
+    this.as_callable().ok_or_else(|| {
+        error::type_error(&format!(
+            "Function.prototype.{method} was called on {}, which is {} and not a function",
+            error::describe(this),
+            match this {
+                Value::Object(_) => "an object",
+                _ => "a primitive",
+            }
+        ))
+    })
+}
+
+/// `CreateDynamicFunction`, which `HostEnsureCanCompileStrings` forbids.
+fn no_dynamic_functions(_: &crate::Call<'_>) -> crate::Completion {
+    Err(error::syntax_error(
+        "compiled programs can't create functions from strings",
+    ))
+}

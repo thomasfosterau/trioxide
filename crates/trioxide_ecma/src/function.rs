@@ -1,0 +1,398 @@
+//! ECMAScript and built-in function objects (ECMA-262 §10.2-10.4).
+
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+};
+
+use crate::{
+    Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Value,
+    builtins::Slots, class::ClassFields, error, key, realm::intrinsics,
+};
+
+/// A call in progress: the arguments of `[[Call]]` or `[[Construct]]`.
+#[derive(Debug)]
+pub struct Call<'a> {
+    /// The active function.
+    pub function: &'a Object,
+    /// The `this` value.
+    pub this: &'a Value,
+    /// The arguments.
+    pub arguments: &'a [Value],
+    /// `new.target`, for `[[Construct]]`.
+    pub new_target: Option<&'a Object>,
+}
+
+impl Call<'_> {
+    /// The argument at `index`, or `undefined`.
+    pub fn argument(&self, index: usize) -> Value {
+        self.arguments.get(index).cloned().unwrap_or_default()
+    }
+
+    /// The arguments from `index` on, for a rest parameter.
+    pub fn rest(&self, index: usize) -> Value {
+        crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
+    }
+
+    /// The bindings the function captured, in the order it was created with.
+    pub fn captures<const N: usize>(&self) -> &[Binding; N] {
+        match self.function.slots() {
+            Slots::Function(function) => (&*function.captures).try_into().ok(),
+            _ => None,
+        }
+        .expect("compiled code knows what it captured")
+    }
+
+    /// The value of `new.target`.
+    pub fn new_target(&self) -> Value {
+        self.new_target.into()
+    }
+
+    /// The function's `[[HomeObject]]`, which `super` starts from.
+    pub fn home_object(&self) -> Value {
+        match self.function.slots() {
+            Slots::Function(function) => function.home_object.borrow().as_ref().into(),
+            _ => Value::Undefined,
+        }
+    }
+}
+
+/// A function's compiled code.
+pub type Code = fn(&Call<'_>) -> Completion;
+
+/// The kinds of ECMAScript function objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionKind {
+    /// A `function`, which is also a constructor.
+    Normal,
+    /// An arrow function, method or accessor.
+    Method,
+    /// An `async` function, arrow function or method.
+    Async,
+    /// A generator function or method.
+    Generator,
+    /// An async generator function or method.
+    AsyncGenerator,
+    /// A class without `extends`.
+    Class,
+    /// A class with `extends`.
+    DerivedClass,
+}
+
+enum Behaviour {
+    Compiled(FunctionKind, Code),
+    /// A built-in function; constructors handle `new_target` themselves.
+    Builtin {
+        code: Code,
+        constructor: bool,
+    },
+    /// A built-in function the runtime makes with state.
+    Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
+}
+
+/// A function's internal slots.
+pub(crate) struct Function {
+    behaviour: Behaviour,
+    captures: Box<[Binding]>,
+    pub(crate) home_object: RefCell<Option<Object>>,
+    /// `[[Fields]]` and `[[PrivateMethods]]`.
+    pub(crate) class: RefCell<Option<Box<ClassFields>>>,
+    /// The name and length, until they become properties.
+    initial: Cell<Option<(PropertyKey, u32)>>,
+}
+
+impl fmt::Debug for Function {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Function").finish_non_exhaustive()
+    }
+}
+
+/// How deep calls may nest: about as deep as Node's default stack allows.
+const MAX_DEPTH: u32 = 9000;
+
+thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
+
+struct Depth;
+
+impl Depth {
+    fn enter() -> Completion<Self> {
+        let depth = DEPTH.get();
+        if depth >= MAX_DEPTH {
+            return Err(error::range_error("Maximum call stack size exceeded"));
+        }
+        DEPTH.set(depth + 1);
+        Ok(Self)
+    }
+}
+
+impl Drop for Depth {
+    fn drop(&mut self) {
+        DEPTH.set(DEPTH.get() - 1);
+    }
+}
+
+impl Function {
+    fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
+        Self {
+            behaviour,
+            captures: Box::default(),
+            home_object: RefCell::new(None),
+            class: RefCell::new(None),
+            initial: Cell::new(Some((name, length))),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> Option<FunctionKind> {
+        match self.behaviour {
+            Behaviour::Compiled(kind, _) => Some(kind),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_constructor(&self) -> bool {
+        match self.behaviour {
+            Behaviour::Compiled(kind, _) => matches!(
+                kind,
+                FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
+            ),
+            Behaviour::Builtin { constructor, .. } => constructor,
+            Behaviour::Closure(_) => false,
+        }
+    }
+
+    /// `SetFunctionLength`, `SetFunctionName` and `MakeConstructor`.
+    pub(crate) fn materialize(&self, object: &Object) {
+        let Some((name, length)) = self.initial.take() else {
+            return;
+        };
+        let name = match &name {
+            PropertyKey::Symbol(symbol) => symbol
+                .description()
+                .map(|text| JsString::from(format!("[{text}]")))
+                .unwrap_or_else(JsString::empty),
+            name => name.to_js_string(),
+        };
+        let define = |key, value, attributes| {
+            object.define_on_map(key, Property::data(value, attributes));
+        };
+        define(key!("length"), length.into(), Attributes::CONFIGURABLE);
+        define(key!("name"), name.into(), Attributes::CONFIGURABLE);
+        let writable = Attributes {
+            writable: true,
+            ..Attributes::NONE
+        };
+        match self.kind() {
+            Some(FunctionKind::Normal) => {
+                let prototype = Object::new();
+                prototype.define(key!("constructor"), object.into(), Attributes::HIDDEN);
+                define(key!("prototype"), prototype.into(), writable);
+            }
+            Some(kind @ (FunctionKind::Generator | FunctionKind::AsyncGenerator)) => {
+                let parent = if kind == FunctionKind::Generator {
+                    &intrinsics().generator_prototype
+                } else {
+                    &intrinsics().async_generator_prototype
+                };
+                let prototype = Object::create(Some(parent.clone()));
+                define(key!("prototype"), prototype.into(), writable);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn call(&self, call: &Call<'_>) -> Completion {
+        let _depth = Depth::enter()?;
+        match &self.behaviour {
+            Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) => {
+                Err(error::type_error(&format!(
+                    "Class constructor {} cannot be invoked without 'new'",
+                    function_name(call.function)
+                )))
+            }
+            Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
+            Behaviour::Closure(code) => code(call),
+        }
+    }
+
+    pub(crate) fn construct(
+        &self,
+        function: &Object,
+        arguments: &[Value],
+        new_target: &Object,
+    ) -> Completion<Object> {
+        let _depth = Depth::enter()?;
+        let (this, code) = match &self.behaviour {
+            Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
+                let object = Object::create(Some(get_prototype_from_constructor(
+                    new_target,
+                    &intrinsics().object_prototype,
+                )?));
+                if *kind == FunctionKind::Class {
+                    crate::initialize_instance_elements(&object, function)?;
+                }
+                (Value::Object(object), code)
+            }
+            // The compiled constructor binds `this` when `super(…)` returns, and returns it.
+            Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => {
+                (Value::Undefined, code)
+            }
+            Behaviour::Closure(_) => return Err(error::type_error("not a constructor")),
+        };
+        let result = code(&Call {
+            function,
+            this: &this,
+            arguments,
+            new_target: Some(new_target),
+        })?;
+        match (result, this) {
+            (Value::Object(object), _) | (_, Value::Object(object)) => Ok(object),
+            _ => Err(error::type_error(
+                "Derived constructors may only return object or undefined",
+            )),
+        }
+    }
+}
+
+/// What a derived class's constructor returns: `result` if it is an object, else `this`.
+pub fn derived_constructor_result(result: Value, this: &Binding) -> Completion {
+    match result {
+        Value::Object(_) => Ok(result),
+        Value::Undefined => this.this(),
+        _ => Err(error::type_error(
+            "Derived constructors may only return object or undefined",
+        )),
+    }
+}
+
+/// `OrdinaryFunctionCreate`, with `SetFunctionName`: a function whose `code` can use the
+/// bindings in `captures`.
+pub fn function_create<const N: usize>(
+    kind: FunctionKind,
+    name: &PropertyKey,
+    length: u32,
+    captures: [&Binding; N],
+    code: Code,
+) -> Object {
+    let intrinsics = intrinsics();
+    let prototype = match kind {
+        FunctionKind::Async => &intrinsics.async_function_prototype,
+        FunctionKind::Generator => &intrinsics.generator_function_prototype,
+        FunctionKind::AsyncGenerator => &intrinsics.async_generator_function_prototype,
+        _ => &intrinsics.function_prototype,
+    };
+    let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
+    function.captures = captures.into_iter().cloned().collect();
+    Object::with_slots(Some(prototype.clone()), Slots::Function(function))
+}
+
+/// `CreateBuiltinFunction`.
+pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> Object {
+    let behaviour = Behaviour::Builtin {
+        code,
+        constructor: false,
+    };
+    Object::with_slots(
+        Some(intrinsics().function_prototype.clone()),
+        Slots::Function(Function::new(behaviour, name.into(), length)),
+    )
+}
+
+/// `CreateBuiltinFunction`, for a constructor.
+pub(crate) fn builtin_constructor(name: &str, length: u32, code: Code) -> Object {
+    let behaviour = Behaviour::Builtin {
+        code,
+        constructor: true,
+    };
+    Object::with_slots(
+        Some(intrinsics().function_prototype.clone()),
+        Slots::Function(Function::new(behaviour, name.into(), length)),
+    )
+}
+
+/// `CreateBuiltinFunction`, for an abstract closure.
+pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'static) -> Object {
+    named_closure(key!(""), length, code)
+}
+
+/// `CreateBuiltinFunction`, for an abstract closure with a name.
+pub(crate) fn named_closure(
+    name: impl Into<PropertyKey>,
+    length: u32,
+    code: impl Fn(&Call<'_>) -> Completion + 'static,
+) -> Object {
+    let behaviour = Behaviour::Closure(Box::new(code));
+    Object::with_slots(
+        Some(intrinsics().function_prototype.clone()),
+        Slots::Function(Function::new(behaviour, name.into(), length)),
+    )
+}
+
+/// `%Function.prototype%`, a function itself.
+pub(crate) fn function_prototype(object_prototype: Object) -> Object {
+    let behaviour = Behaviour::Builtin {
+        code: |_| Ok(Value::Undefined),
+        constructor: false,
+    };
+    Object::with_slots(
+        Some(object_prototype),
+        Slots::Function(Function::new(behaviour, "".into(), 0)),
+    )
+}
+
+/// `MakeMethod`: gives a function the object `super` starts from.
+pub fn make_method(function: &Object, home_object: &Object) {
+    if let Slots::Function(slots) = function.slots() {
+        *slots.home_object.borrow_mut() = Some(home_object.clone());
+    }
+}
+
+/// A bound function's internal slots.
+#[derive(Debug)]
+pub(crate) struct BoundFunction {
+    pub(crate) target: Object,
+    pub(crate) this: Value,
+    pub(crate) arguments: Box<[Value]>,
+}
+
+/// `GetPrototypeFromConstructor`.
+pub(crate) fn get_prototype_from_constructor(
+    constructor: &Object,
+    default: &Object,
+) -> Completion<Object> {
+    Ok(
+        match constructor.get(&key!("prototype"), &constructor.into())? {
+            Value::Object(prototype) => prototype,
+            _ => default.clone(),
+        },
+    )
+}
+
+/// The function's own `name`, for messages.
+pub(crate) fn function_name(function: &Object) -> String {
+    match function.get_own_property(&key!("name")) {
+        Ok(Some(Property {
+            value: crate::PropertyValue::Data(Value::String(name)),
+            ..
+        })) => name.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `Function.prototype.toString`. The source text isn't available
+/// (`HostHasSourceTextAvailable`).
+pub(crate) fn function_to_string(function: &Object) -> JsString {
+    format!("function {}() {{ [native code] }}", function_name(function)).into()
+}
+
+/// `%ThrowTypeError%`'s internal slots.
+pub(crate) fn throw_type_error() -> Slots {
+    let behaviour = Behaviour::Builtin {
+        code: |_| {
+            Err(error::type_error(
+                "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them",
+            ))
+        },
+        constructor: false,
+    };
+    Slots::Function(Function::new(behaviour, "".into(), 0))
+}

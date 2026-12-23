@@ -1,0 +1,344 @@
+//! Operations on iterators (ECMA-262 §7.4) and `for…in` (§14.7.5).
+
+use rustc_hash::FxHashSet;
+
+use super::{call, get_method, get_v, to_boolean};
+use crate::{
+    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value, error, key,
+    realm::intrinsics,
+};
+
+/// An Iterator Record.
+#[derive(Debug, Clone)]
+pub struct Iterator {
+    /// `[[Iterator]]`.
+    pub iterator: Value,
+    next: Value,
+    /// `[[Done]]`: it finished or threw, so it must not be closed.
+    pub done: bool,
+    /// An array being iterated by its own unpatched iterator, and the next index.
+    array: Option<(Object, u32)>,
+}
+
+/// `CreateIterResultObject`.
+pub fn create_iter_result_object(value: Value, done: bool) -> Value {
+    let result = Object::new();
+    result.define(key!("value"), value, crate::Attributes::ALL);
+    result.define(key!("done"), done.into(), crate::Attributes::ALL);
+    result.into()
+}
+
+/// `GetIterator` with kind sync.
+pub fn get_iterator(value: &Value) -> Completion<Iterator> {
+    let method = get_method_for(value, Symbol::iterator())?;
+    if let Value::Object(object) = value
+        && object.as_array().is_some()
+        && matches!(&method, Value::Object(method) if intrinsics().is_unpatched_array_iteration(method))
+    {
+        return Ok(Iterator {
+            iterator: Value::Undefined,
+            next: Value::Undefined,
+            done: false,
+            array: Some((object.clone(), 0)),
+        });
+    }
+    get_iterator_from_method(value, &method)
+}
+
+fn get_method_for(value: &Value, symbol: Symbol) -> Completion {
+    if value.is_nullish() {
+        return Err(not_iterable(value));
+    }
+    let method = get_v(value, &symbol.into())?;
+    if method.as_callable().is_none() {
+        return Err(not_iterable(value));
+    }
+    Ok(method)
+}
+
+fn not_iterable(value: &Value) -> Throw {
+    let shown = match value {
+        Value::Object(object) if !object.is_callable() => error::describe_object(object),
+        Value::Undefined | Value::Null => error::describe(value),
+        Value::Object(_) => error::describe(value),
+        _ => format!(
+            "{} {}",
+            match super::typeof_operator(value) {
+                Value::String(name) => name.to_string(),
+                _ => String::new(),
+            },
+            error::describe(value)
+        ),
+    };
+    error::type_error(&format!("{shown} is not iterable"))
+}
+
+/// `GetIteratorFromMethod`.
+pub(crate) fn get_iterator_from_method(value: &Value, method: &Value) -> Completion<Iterator> {
+    let iterator = call(method, value, &[])?;
+    if !matches!(iterator, Value::Object(_)) {
+        return Err(error::type_error(
+            "Result of the Symbol.iterator method is not an object",
+        ));
+    }
+    get_iterator_direct(iterator)
+}
+
+/// `GetIteratorDirect`.
+pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
+    let next = get_v(&iterator, &key!("next"))?;
+    Ok(Iterator {
+        iterator,
+        next,
+        done: false,
+        array: None,
+    })
+}
+
+/// `GetIterator` with kind async. A sync iterator is wrapped (`CreateAsyncFromSyncIterator`).
+pub fn get_async_iterator(value: &Value) -> Completion<Iterator> {
+    if value.is_nullish() {
+        return Err(error::type_error(&format!(
+            "{} is not async iterable",
+            error::describe(value)
+        )));
+    }
+    let method = get_method(value, &Symbol::async_iterator().into())?;
+    if !method.is_undefined() {
+        let iterator = call(&method, value, &[])?;
+        if !matches!(iterator, Value::Object(_)) {
+            return Err(error::type_error(
+                "Result of the Symbol.asyncIterator method is not an object",
+            ));
+        }
+        return get_iterator_direct(iterator);
+    }
+    let method = get_method(value, &Symbol::iterator().into())?;
+    if method.is_undefined() {
+        return Err(error::type_error(&format!(
+            "{} is not async iterable",
+            match value {
+                Value::Object(object) if !object.is_callable() => error::describe_object(object),
+                _ => error::describe(value),
+            }
+        )));
+    }
+    let sync = get_iterator_from_method(value, &method)?;
+    get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(sync))
+}
+
+impl Iterator {
+    /// `IteratorNext`, without checking the result.
+    pub(crate) fn call_next(&self, arguments: &[Value]) -> Completion {
+        call(&self.next, &self.iterator, arguments)
+    }
+
+    /// `IteratorStepValue`: the next value, or `None` when it is done.
+    pub fn step_value(&mut self) -> Completion<Option<Value>> {
+        if let Some((array, index)) = &mut self.array {
+            let elements = array.as_array().expect("checked when it was made");
+            if *index >= elements.length() {
+                self.done = true;
+                return Ok(None);
+            }
+            let key = PropertyKey::Index(*index);
+            *index += 1;
+            if let PropertyKey::Index(index) = key
+                && let Some(value) = elements.get(index)
+            {
+                return Ok(Some(value));
+            }
+            let array = Value::from(&*array);
+            let value = get_v(&array, &key);
+            self.done = value.is_err();
+            return value.map(Some);
+        }
+        let step = || -> Completion<Option<Value>> {
+            let result = self.call_next(&[])?;
+            if !matches!(result, Value::Object(_)) {
+                return Err(not_an_object(&result));
+            }
+            if to_boolean(&get_v(&result, &key!("done"))?) {
+                return Ok(None);
+            }
+            get_v(&result, &key!("value")).map(Some)
+        };
+        let value = step();
+        self.done = !matches!(value, Ok(Some(_)));
+        value
+    }
+
+    /// The next value while destructuring: `undefined` once it is done.
+    pub fn next_or_undefined(&mut self) -> Completion {
+        if self.done {
+            return Ok(Value::Undefined);
+        }
+        Ok(self.step_value()?.unwrap_or_default())
+    }
+
+    /// The remaining values as an array, for a rest element.
+    pub fn rest(&mut self) -> Completion {
+        let mut values = Vec::new();
+        while !self.done {
+            values.extend(self.step_value()?);
+        }
+        Ok(crate::create_array_from_list(values).into())
+    }
+
+    /// `IteratorClose` with a normal completion.
+    pub fn close(&self) -> Completion<()> {
+        if self.array.is_some() {
+            return Ok(());
+        }
+        let method = get_method(&self.iterator, &key!("return"))?;
+        if method.is_undefined() {
+            return Ok(());
+        }
+        let result = call(&method, &self.iterator, &[])?;
+        if !matches!(result, Value::Object(_)) {
+            return Err(not_an_object(&result));
+        }
+        Ok(())
+    }
+
+    /// `IteratorClose` with a throw completion, which wins over any error of closing.
+    pub fn close_after_throw(&self, throw: Throw) -> Throw {
+        if !self.done {
+            let _ = self.close();
+        }
+        throw
+    }
+
+    /// Ends destructuring: closes the iterator unless it is done, and passes `completion` on.
+    pub fn finish<T, E: From<Throw>>(&self, completion: Result<T, E>) -> Result<T, E>
+    where
+        T: Default,
+    {
+        if self.done {
+            return completion;
+        }
+        match completion {
+            Ok(value) => {
+                self.close()?;
+                Ok(value)
+            }
+            Err(abrupt) => {
+                let _ = self.close();
+                Err(abrupt)
+            }
+        }
+    }
+
+    /// Ends one iteration of `for…of` whose body completed with `completion`: closes the
+    /// iterator if the loop is left (`IteratorClose`).
+    pub fn close_after(&self, completion: StatementCompletion) -> StatementCompletion {
+        match completion {
+            Ok(()) => Ok(()),
+            Err(Abrupt::Throw(value)) => Err(self.close_after_throw(Throw(value)).into()),
+            Err(abrupt) => {
+                self.close()?;
+                Err(abrupt)
+            }
+        }
+    }
+
+    /// `return` of an async iterator, for `AsyncIteratorClose` to await: `None` if it has none.
+    pub fn call_return(&self) -> Completion<Option<Value>> {
+        let method = get_method(&self.iterator, &key!("return"))?;
+        if method.is_undefined() {
+            return Ok(None);
+        }
+        call(&method, &self.iterator, &[]).map(Some)
+    }
+
+    /// Starts `next` of an async iterator, for `for await` to await.
+    pub fn start_next(&self) -> Completion {
+        self.call_next(&[])
+    }
+
+    /// What an async iterator's awaited result says: the next value, or `None` when done.
+    pub fn complete_next(&mut self, result: &Value) -> Completion<Option<Value>> {
+        if !matches!(result, Value::Object(_)) {
+            return Err(not_an_object(result));
+        }
+        if to_boolean(&get_v(result, &key!("done"))?) {
+            self.done = true;
+            return Ok(None);
+        }
+        get_v(result, &key!("value")).map(Some)
+    }
+}
+
+pub(crate) fn not_an_object(result: &Value) -> Throw {
+    error::type_error(&format!(
+        "Iterator result {} is not an object",
+        error::describe(result)
+    ))
+}
+
+/// `IteratorToList`: every value of an iterable, for spread.
+pub fn iterable_to_list(value: &Value) -> Completion<Vec<Value>> {
+    let mut iterator = get_iterator(value)?;
+    if let Some((array, 0)) = &iterator.array
+        && let Some(elements) = array.dense_elements()
+    {
+        return Ok(elements);
+    }
+    let mut values = Vec::new();
+    while let Some(value) = iterator.step_value()? {
+        values.push(value);
+    }
+    Ok(values)
+}
+
+/// `EnumerateObjectProperties`: the keys `for…in` visits. A key deleted before its turn is
+/// skipped.
+#[derive(Debug)]
+pub struct PropertyEnumerator {
+    object: Option<Object>,
+    keys: std::vec::IntoIter<PropertyKey>,
+    visited: FxHashSet<PropertyKey>,
+}
+
+/// Starts `for (… in value)`: nothing for `undefined` and `null`.
+pub fn enumerate_object_properties(value: &Value) -> Completion<PropertyEnumerator> {
+    let object = if value.is_nullish() {
+        None
+    } else {
+        Some(super::to_object(value)?)
+    };
+    let keys = match &object {
+        Some(object) => object.own_property_keys()?,
+        None => Vec::new(),
+    };
+    Ok(PropertyEnumerator {
+        object,
+        keys: keys.into_iter(),
+        visited: FxHashSet::default(),
+    })
+}
+
+impl PropertyEnumerator {
+    /// The next key, as a String.
+    pub fn step_value(&mut self) -> Completion<Option<Value>> {
+        while let Some(object) = &self.object {
+            for key in self.keys.by_ref() {
+                if key.is_symbol() || self.visited.contains(&key) {
+                    continue;
+                }
+                let Some(property) = object.get_own_property(&key)? else {
+                    continue;
+                };
+                self.visited.insert(key.clone());
+                if property.attributes.enumerable {
+                    return Ok(Some(key.to_value()));
+                }
+            }
+            self.object = object.get_prototype_of()?;
+            if let Some(object) = &self.object {
+                self.keys = object.own_property_keys()?.into_iter();
+            }
+        }
+        Ok(None)
+    }
+}
