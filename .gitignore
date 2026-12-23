@@ -36,3 +36,6 @@ benchmarks/.out/
 
 # Conformance smoke output
 tests/conformance/.out/
+
+# Native server example output
+examples/http-server/test/.out/

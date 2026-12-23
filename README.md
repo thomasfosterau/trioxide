@@ -122,6 +122,9 @@ that touch the release path it runs as a dry run.
 | `crates/trioxide_cli` | The `trioxide` CLI (a library, so the npm bin runs the same code) |
 | `crates/trioxide_napi` | Node-API binding |
 | `packages/trioxide` | The npm package: JS API, `trioxide/vite`, bin, platform packages in `npm/` |
+| `crates/trioxide_native` | `trioxide native`: small `node:http` servers as native binaries (experimental) |
+| `crates/trioxide_node` | The runtime of those binaries, on Tokio and hyper |
+| `examples/http-server` | A `node:http` server compiled to a native binary and compared with Node |
 | `examples/dom-app` | A Vite + TS DOM app, built with and without trioxide and compared |
 | `tests/fixtures` | Snapshot fixtures |
 | `tests/differential` | Runs fixtures stripped-only vs through trioxide and compares output |

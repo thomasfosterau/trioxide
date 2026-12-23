@@ -91,6 +91,8 @@ crates/
   trioxide_types/             # the only crate that touches tsrs: program setup, span map, type conversion
   trioxide_analysis/          # linker, call graph, effects, soundness, ranges, escape, builtins
   trioxide_js/                # JS optimisation passes + pass manager
+  trioxide_native/            # `trioxide native`: node:http servers to Rust on Tokio (experimental)
+  trioxide_node/              # runtime crate those binaries depend on (node:http, JS strings)
   trioxide_partition/         # eligibility, islands, cost model, directives
   trioxide_rust/              # subset checker, RIR, Rust source emitter
   trioxide_wasm/              # cargo driver, build cache, wasm-opt, JS glue generator
@@ -901,6 +903,18 @@ binary and the napi binding's `runCli` call. Without `--config`, the config file
 `trioxide.json(c)` at or above the project root, stopping at the repository root (`.git`).
 `--watch` polls modification times of every module in the graph plus the config and tsconfig.
 `check-toolchain` uses `trioxide_wasm::toolchain`, the same probe the island builder uses.
+
+**Native servers (experimental):** `trioxide native <entry> [-o <binary>]` compiles a small
+`node:http` server to a binary on Tokio; `--emit=rust` prints the Rust. It is a separate path
+from everything above, a demo of how far the Rust backend reaches, not a target of the
+partitioner. Numeric functions go through `trioxide_rust` as islands do, and their crates are
+linked natively, called through their scalar ABI shims. `trioxide_native` lowers the rest of the
+entry module (handlers, helpers, module state) to calls of `trioxide_node`. As with islands,
+lowering is the subset checker, but an unsupported construct is always an error: the binary has
+no JS engine to fall back to. Declared types are trusted for the numeric functions only, because
+the lowering checks every argument passed to them. Handlers run on one thread, so they
+interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
+supported; its test compares the binaries with Node.
 
 **npm:** `import { transform, build, explain } from 'trioxide'` and
 `import trioxide from 'trioxide/vite'`. The `trioxide` npm bin calls into the napi binding,

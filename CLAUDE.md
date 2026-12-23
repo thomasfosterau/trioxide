@@ -26,6 +26,9 @@ Also useful:
   regenerates `packages/trioxide/src/options.d.ts` and `schema.json` (a test checks both).
 - Browser tests (plugin HMR, `examples/dom-app`) use Playwright's Chromium if installed, else
   `CHROMIUM_PATH` or a system Chrome. Never run `playwright install`.
+- `trioxide native examples/http-server/src/server.ts -o server` compiles a small `node:http`
+  server to a native binary on Tokio (experimental; `--emit=rust` prints the Rust).
+  `pnpm --filter trioxide-example-http-server test` compares such binaries with Node.
 - `cargo run -p trioxide_cli -- check-toolchain` reports what WASM islands need.
 - `trioxide explain [file[:fn]] [--entry <file>] [--json]` prints the partitioner's verdicts
   (with failed eligibility rules and cost-model numbers) and the passes' decisions.
