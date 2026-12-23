@@ -1,0 +1,476 @@
+//! Class definitions and private names (ECMA-262 §15.7, §7.3.27-7.3.34).
+
+use crate::{
+    Attributes, Binding, Call, Code, Completion, FunctionKind, JsString, Object, Property,
+    PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value, builtins::Slots, error,
+    function_create, key, make_method, realm::intrinsics,
+};
+
+/// A Private Name: equal only to itself.
+#[derive(Debug, Clone)]
+pub struct PrivateName(Symbol);
+
+impl PrivateName {
+    /// A new name, different from every other. `description` starts with `#`.
+    pub fn new(description: &str) -> Self {
+        Self(Symbol::new(Some(description.into())))
+    }
+
+    /// The name of a private method or accessor. Errors call an object that has it `receiver`.
+    pub fn method(description: &str, receiver: &str) -> Self {
+        Self::new(&format!("{description}\0{receiver}"))
+    }
+
+    /// What an object needs to be to have this method.
+    fn receiver(&self) -> Option<String> {
+        let text = self.0.description()?.to_string();
+        Some(text.split_once('\0')?.1.to_owned())
+    }
+
+    /// As a value a [`Binding`] can hold, which programs never see.
+    pub fn to_value(&self) -> Value {
+        Value::Symbol(self.0.clone())
+    }
+
+    /// The name in a binding made with [`to_value`](Self::to_value).
+    pub(crate) fn from_value(value: Value) -> Self {
+        match value {
+            Value::Symbol(name) => Self(name),
+            _ => unreachable!("compiled code resolves private names"),
+        }
+    }
+
+    fn text(&self) -> String {
+        let text = self.0.description().map(ToString::to_string);
+        let text = text.unwrap_or_default();
+        text.split('\0').next().unwrap_or_default().to_owned()
+    }
+}
+
+impl PartialEq for PrivateName {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// A `PrivateElement`.
+#[derive(Debug, Clone)]
+pub enum PrivateElement {
+    /// A private field's value.
+    Field(Value),
+    /// A private method.
+    Method(Value),
+    /// A private accessor: its getter and setter, each a function or `undefined`.
+    Accessor(Value, Value),
+}
+
+/// A class field to define on each instance.
+#[derive(Debug, Clone)]
+pub struct FieldDefinition {
+    name: ElementName,
+    initializer: Option<Object>,
+}
+
+#[derive(Debug, Clone)]
+enum ElementName {
+    Property(PropertyKey),
+    Private(PrivateName),
+}
+
+impl FieldDefinition {
+    /// A public field. The initialiser is a method that returns the value.
+    pub fn new(name: PropertyKey, initializer: Option<Object>) -> Self {
+        Self {
+            name: ElementName::Property(name),
+            initializer,
+        }
+    }
+
+    /// A private field.
+    pub fn private(name: &PrivateName, initializer: Option<Object>) -> Self {
+        Self {
+            name: ElementName::Private(name.clone()),
+            initializer,
+        }
+    }
+
+    /// `DefineField`.
+    pub fn define(&self, receiver: &Object) -> Completion<()> {
+        let value = match &self.initializer {
+            Some(initializer) => initializer.call(&receiver.into(), &[])?,
+            None => Value::Undefined,
+        };
+        match &self.name {
+            ElementName::Property(key) => {
+                crate::create_data_property_or_throw(receiver, key, value)
+            }
+            ElementName::Private(name) => private_field_add(receiver, name, value),
+        }
+    }
+}
+
+/// A class's `[[Fields]]` and `[[PrivateMethods]]`.
+#[derive(Debug, Default)]
+pub(crate) struct ClassFields {
+    fields: Vec<FieldDefinition>,
+    private_methods: Vec<(PrivateName, PrivateElement)>,
+}
+
+/// The start of `ClassDefinitionEvaluation`: a class's constructor and prototype objects.
+/// `superclass` is what `extends` evaluated to.
+pub fn class_create<const N: usize>(
+    name: &PropertyKey,
+    superclass: Option<Value>,
+    length: u32,
+    captures: [&Binding; N],
+    code: Code,
+) -> Completion<(Object, Object)> {
+    let intrinsics = intrinsics();
+    let (kind, prototype_parent, constructor_parent) = match superclass {
+        None => (
+            FunctionKind::Class,
+            Some(intrinsics.object_prototype.clone()),
+            None,
+        ),
+        Some(Value::Null) => (FunctionKind::DerivedClass, None, None),
+        Some(value) => {
+            let Some(superclass) = value.as_constructor() else {
+                return Err(error::type_error(&format!(
+                    "Class extends value {} is not a constructor or null",
+                    crate::inspect::inspect(&value)
+                )));
+            };
+            let prototype = match superclass.get(&key!("prototype"), &value)? {
+                Value::Object(prototype) => Some(prototype),
+                Value::Null => None,
+                other => {
+                    return Err(error::type_error(&format!(
+                        "Class extends value does not have valid prototype property {}",
+                        crate::inspect::inspect(&other)
+                    )));
+                }
+            };
+            (
+                FunctionKind::DerivedClass,
+                prototype,
+                Some(superclass.clone()),
+            )
+        }
+    };
+    let prototype = Object::create(prototype_parent);
+    let constructor = function_create(kind, name, length, captures, code);
+    if constructor_parent.is_some() {
+        constructor.set_prototype_of(constructor_parent)?;
+    }
+    make_method(&constructor, &prototype);
+    constructor.define(key!("prototype"), (&prototype).into(), Attributes::NONE);
+    prototype.define(
+        key!("constructor"),
+        (&constructor).into(),
+        Attributes::HIDDEN,
+    );
+    Ok((constructor, prototype))
+}
+
+/// Sets the fields and private methods `initialize_instance_elements` adds.
+pub fn set_class_elements(
+    constructor: &Object,
+    fields: Vec<FieldDefinition>,
+    private_methods: Vec<(PrivateName, PrivateElement)>,
+) {
+    if let Slots::Function(function) = constructor.slots() {
+        *function.class.borrow_mut() = Some(Box::new(ClassFields {
+            fields,
+            private_methods,
+        }));
+    }
+}
+
+/// `InitializeInstanceElements`.
+pub fn initialize_instance_elements(object: &Object, constructor: &Object) -> Completion<()> {
+    let Slots::Function(function) = constructor.slots() else {
+        return Ok(());
+    };
+    let (fields, methods) = match &*function.class.borrow() {
+        Some(class) => (class.fields.clone(), class.private_methods.clone()),
+        None => return Ok(()),
+    };
+    for (name, method) in methods {
+        private_method_or_accessor_add(object, &name, method)?;
+    }
+    for field in fields {
+        field.define(object)?;
+    }
+    Ok(())
+}
+
+/// `super(…)`: constructs the parent class and gives the result this class's fields.
+pub fn super_call(constructor: &Value, arguments: &[Value], new_target: &Value) -> Completion {
+    let (Value::Object(constructor), Value::Object(new_target)) = (constructor, new_target) else {
+        return Err(error::type_error("super is only valid in a constructor"));
+    };
+    let parent: Value = constructor.get_prototype_of()?.into();
+    let Some(parent) = parent.as_constructor() else {
+        let name = crate::function::function_name(constructor);
+        let class = if name.is_empty() {
+            "anonymous class".to_owned()
+        } else {
+            format!("class '{name}'")
+        };
+        return Err(error::type_error(&format!(
+            "Super constructor {} of {class} is not a constructor",
+            // The parent of `class extends null`.
+            if parent.as_object() == Some(&intrinsics().function_prototype) {
+                "null".into()
+            } else {
+                error::describe(&parent)
+            }
+        )));
+    };
+    Ok(parent.construct(arguments, new_target)?.into())
+}
+
+/// `SuperProperty`'s base: the prototype of the home object.
+pub fn super_base(home_object: &Value) -> Completion {
+    match home_object {
+        Value::Object(home) => Ok(home.get_prototype_of()?.map_or(Value::Null, Value::Object)),
+        _ => Ok(Value::Undefined),
+    }
+}
+
+/// Defines a method on a class or object literal, and makes it a method of that object.
+pub fn define_method(
+    object: &Object,
+    key: &PropertyKey,
+    method: &Object,
+    enumerable: bool,
+) -> Completion<()> {
+    make_method(method, object);
+    crate::define_property_or_throw(
+        object,
+        key,
+        PropertyDescriptor::data(
+            method.into(),
+            Attributes {
+                enumerable,
+                ..Attributes::HIDDEN
+            },
+        ),
+    )
+}
+
+/// Defines a getter, as [`define_method`] does a method.
+pub fn define_getter(
+    object: &Object,
+    key: &PropertyKey,
+    getter: &Object,
+    enumerable: bool,
+) -> Completion<()> {
+    make_method(getter, object);
+    crate::define_property_or_throw(
+        object,
+        key,
+        PropertyDescriptor {
+            get: Some(getter.into()),
+            enumerable: Some(enumerable),
+            configurable: Some(true),
+            ..PropertyDescriptor::default()
+        },
+    )
+}
+
+/// Defines a setter, as [`define_method`] does a method.
+pub fn define_setter(
+    object: &Object,
+    key: &PropertyKey,
+    setter: &Object,
+    enumerable: bool,
+) -> Completion<()> {
+    make_method(setter, object);
+    crate::define_property_or_throw(
+        object,
+        key,
+        PropertyDescriptor {
+            set: Some(setter.into()),
+            enumerable: Some(enumerable),
+            configurable: Some(true),
+            ..PropertyDescriptor::default()
+        },
+    )
+}
+
+/// `PrivateFieldAdd`.
+fn private_field_add(object: &Object, name: &PrivateName, value: Value) -> Completion<()> {
+    if object.private_element(name).is_some() {
+        return Err(error::type_error(
+            "Cannot initialize private field twice on the same object",
+        ));
+    }
+    object.set_private_element(name, PrivateElement::Field(value));
+    Ok(())
+}
+
+/// `PrivateMethodOrAccessorAdd`.
+pub fn private_method_or_accessor_add(
+    object: &Object,
+    name: &PrivateName,
+    method: PrivateElement,
+) -> Completion<()> {
+    if object.private_element(name).is_some() {
+        return Err(error::type_error(
+            "Cannot initialize private methods twice on the same object",
+        ));
+    }
+    object.set_private_element(name, method);
+    Ok(())
+}
+
+fn find_private(
+    value: &Value,
+    name: &PrivateName,
+    action: &str,
+) -> Completion<(Object, PrivateElement)> {
+    value
+        .as_object()
+        .and_then(|object| Some((object.clone(), object.private_element(name)?)))
+        .ok_or_else(|| {
+            if let Some(receiver) = name.receiver() {
+                return error::type_error(&format!("Receiver must be {receiver}"));
+            }
+            let preposition = if action == "write" { "to" } else { "from" };
+            error::type_error(&format!(
+                "Cannot {action} private member {} {preposition} an object whose class did not declare it",
+                name.text()
+            ))
+        })
+}
+
+/// `PrivateGet`.
+pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
+    match find_private(value, name, "read")?.1 {
+        PrivateElement::Field(value) | PrivateElement::Method(value) => Ok(value),
+        PrivateElement::Accessor(Value::Undefined, _) => Err(error::type_error(&format!(
+            "'{}' was defined without a getter",
+            name.text()
+        ))),
+        PrivateElement::Accessor(getter, _) => crate::call(&getter, value, &[]),
+    }
+}
+
+/// `PrivateSet`.
+pub fn private_set(target: &Value, name: &PrivateName, value: Value) -> Completion<()> {
+    let (object, element) = find_private(target, name, "write")?;
+    match element {
+        PrivateElement::Field(_) => {
+            object.set_private_element(name, PrivateElement::Field(value));
+            Ok(())
+        }
+        PrivateElement::Method(_) => Err(error::type_error(&format!(
+            "Private method '{}' is not writable",
+            name.text()
+        ))),
+        PrivateElement::Accessor(_, Value::Undefined) => Err(error::type_error(&format!(
+            "'{}' was defined without a setter",
+            name.text()
+        ))),
+        PrivateElement::Accessor(_, setter) => {
+            crate::call(&setter, target, &[value])?;
+            Ok(())
+        }
+    }
+}
+
+/// `#name in value`.
+pub fn private_in(name: &PrivateName, value: &Value) -> Completion<bool> {
+    match value {
+        Value::Object(object) => Ok(object.private_element(name).is_some()),
+        _ => Err(error::type_error(&format!(
+            "Cannot use 'in' operator to search for '{}' in {}",
+            name.text(),
+            error::describe(value)
+        ))),
+    }
+}
+
+/// `__proto__: value` in an object literal.
+pub fn set_literal_prototype(object: &Object, value: &Value) -> Completion<()> {
+    match value {
+        Value::Object(prototype) => object.set_prototype_of(Some(prototype.clone()))?,
+        Value::Null => object.set_prototype_of(None)?,
+        _ => true,
+    };
+    Ok(())
+}
+
+/// The template object of a tagged template (`GetTemplateObject`): `cooked` strings, `None`
+/// for invalid escapes, with a frozen `raw`.
+pub fn template_object(strings: &[(Option<JsString>, &str)]) -> Value {
+    let freeze = |array: &Object| {
+        crate::set_integrity_level(array, true).expect("arrays can be frozen");
+    };
+    let raw = crate::create_array_from_list(strings.iter().map(|(_, raw)| Value::from(*raw)));
+    freeze(&raw);
+    let template = crate::create_array_from_list(
+        strings
+            .iter()
+            .map(|(cooked, _)| Value::from(cooked.clone())),
+    );
+    template.store(
+        &key!("raw"),
+        Property {
+            value: PropertyValue::Data(raw.into()),
+            attributes: Attributes::NONE,
+        },
+    );
+    freeze(&template);
+    template.into()
+}
+
+/// `SuperCall`: constructs the superclass, binds `this` and initialises the class's fields.
+/// `constructor` is the running constructor.
+pub fn evaluate_super_call(
+    constructor: &Value,
+    arguments: &[Value],
+    new_target: &Value,
+    this: &Binding,
+) -> Completion {
+    let result = this.bind_this(super_call(constructor, arguments, new_target)?)?;
+    if let (Value::Object(object), Value::Object(constructor)) = (&result, constructor) {
+        initialize_instance_elements(object, constructor)?;
+    }
+    Ok(result)
+}
+
+/// The constructor of a class that doesn't declare one.
+pub fn default_constructor(_: &Call<'_>) -> Completion {
+    Ok(Value::Undefined)
+}
+
+/// The constructor of a derived class that doesn't declare one: passes everything on.
+pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
+    evaluate_super_call(
+        &call.function.into(),
+        call.arguments,
+        &call.new_target(),
+        &Binding::uninitialized(),
+    )
+}
+
+/// Defines the getter and setter of an `accessor` field, whose value is in a private field.
+pub fn define_field_accessor(
+    object: &Object,
+    key: &PropertyKey,
+    storage: &PrivateName,
+) -> Completion<()> {
+    let name = storage.clone();
+    let getter = crate::function::named_closure(key.prefixed("get"), 0, move |call| {
+        private_get(call.this, &name)
+    });
+    let name = storage.clone();
+    let setter = crate::function::named_closure(key.prefixed("set"), 1, move |call| {
+        private_set(call.this, &name, call.argument(0))?;
+        Ok(Value::Undefined)
+    });
+    define_getter(object, key, &getter, false)?;
+    define_setter(object, key, &setter, false)
+}
