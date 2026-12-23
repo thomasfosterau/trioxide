@@ -7,8 +7,9 @@
 //
 // A fixture that Node can't run has the right output in `expected.txt` instead.
 //
-// All fixtures are compiled into one program, so the runtime is linked once; its argument picks
-// the fixture to run. Fixtures come from `fixtures/` here, which covers the language and its
+// Fixtures are compiled into one program, so the runtime is linked once; its argument picks
+// the fixture to run. Those with their own tsconfig.json get a program for each different one.
+// Fixtures come from `fixtures/` here, which covers the language and its
 // library piece by piece, and from tests/fixtures, tests/islands and tests/wasm.
 //
 // Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
@@ -29,14 +30,11 @@ const run = promisify(execFile);
 
 /** Fixtures that `trioxide native` can't compile yet, and why. */
 const UNSUPPORTED = {
-  'tests/fixtures/decorators': 'decorators',
   'tests/fixtures/jsx': 'its JSX runtime is an npm package',
   'tests/fixtures/namespaces': 'oxc rejects namespaces that export `let`',
   'tests/fixtures/passes/review/callee': 'eval',
   'tests/islands/array-reduce': "the last bit of Math.sin differs from V8's",
   'tests/islands/array-reduce/wasm': "the last bit of Math.sin differs from V8's",
-  // Needs its own tsconfig.json, and all fixtures here share one.
-  'tests/fixtures/class-fields-legacy': 'useDefineForClassFields: false',
 };
 
 function discover(dir, found = []) {
@@ -67,7 +65,21 @@ await (await fixtures[process.argv[2]]()).main();
 }
 
 let trioxide = process.env.TRIOXIDE_BIN;
-const binary = path.join(outDir, 'fixtures');
+
+/** The fixtures that share a program, by the contents of their tsconfig.json. */
+const programs = new Map();
+for (const name of supported) {
+  const own = path.join(repo, name, 'tsconfig.json');
+  const config = readFileSync(existsSync(own) ? own : path.join(repo, 'tests/fixtures/tsconfig.json'), 'utf8');
+  if (!programs.has(config)) programs.set(config, { root: path.join(outDir, `program-${programs.size}`), names: [] });
+  programs.get(config).names.push(name);
+}
+
+/** The program a fixture is in. */
+function binary(name) {
+  const { root } = [...programs.values()].find(({ names }) => names.includes(name));
+  return path.join(root, 'fixtures');
+}
 
 /** Strips the types of every module of `name` into \`.out/node\`. */
 function strip(name) {
@@ -110,20 +122,25 @@ rmSync(path.join(outDir, 'node'), { recursive: true, force: true });
 mkdirSync(path.join(outDir, 'node'), { recursive: true });
 writeFileSync(path.join(outDir, 'node/package.json'), '{ "type": "module" }\n');
 for (const name of supported) strip(name);
-if (!existsSync(path.join(outDir, 'tsconfig.json'))) {
-  writeFileSync(path.join(outDir, 'tsconfig.json'), readFileSync(path.join(repo, 'tests/fixtures/tsconfig.json')));
+for (const [config, { root, names }] of programs) {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(path.join(root, 'tsconfig.json'), config);
+  // They share a cache, so the runtime is compiled once.
+  writeFileSync(path.join(root, 'trioxide.json'), '{ "cacheDir": "../.cache" }\n');
+  writeFileSync(path.join(root, 'entry.ts'), entry(names, '../../../..'));
+  const built = spawnSync(
+    trioxide,
+    ['native', path.join(root, 'entry.ts'), '--root', root, '-o', path.join(root, 'fixtures')],
+    { encoding: 'utf8' },
+  );
+  assert.equal(built.status, 0, `trioxide native failed:\n${built.stderr}`);
 }
-writeFileSync(path.join(outDir, 'entry.ts'), entry(supported, '../../..'));
-const built = spawnSync(trioxide, ['native', path.join(outDir, 'entry.ts'), '--root', outDir, '-o', binary], {
-  encoding: 'utf8',
-});
-assert.equal(built.status, 0, `trioxide native failed:\n${built.stderr}`);
 
 for (const name of fixtures) {
   test(name, { concurrency: true, skip: UNSUPPORTED[name] }, async () => {
     const expected = path.join(repo, name, 'expected.txt');
     if (existsSync(expected)) {
-      const native = await execute(binary, [name]);
+      const native = await execute(binary(name), [name]);
       assert.equal(native.stdout, readFileSync(expected, 'utf8'), native.stderr);
       return;
     }
@@ -131,8 +148,8 @@ for (const name of fixtures) {
     const script = `await (await import(${JSON.stringify(module)})).main();`;
     const [node, native, collecting] = await Promise.all([
       execute(process.execPath, ['--input-type=module', '--eval', script]),
-      execute(binary, [name]),
-      execute(binary, [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
+      execute(binary(name), [name]),
+      execute(binary(name), [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
     ]);
     assert.equal(node.code, 0, `the fixture failed in Node:\n${node.stderr}`);
     assert.equal(native.stdout, withoutPositions(node.stdout), native.stderr);

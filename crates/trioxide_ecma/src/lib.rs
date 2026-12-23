@@ -24,6 +24,7 @@ mod class;
 mod completion;
 mod console;
 mod coroutine;
+mod decorators;
 mod disposable;
 mod environment;
 mod error;
@@ -67,12 +68,16 @@ pub use self::{
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
         default_derived_constructor, define_field_accessor, define_getter, define_method,
-        define_setter, evaluate_super_call, initialize_instance_elements, private_get, private_in,
-        private_method_or_accessor_add, private_set, set_class_elements, set_literal_prototype,
-        super_base, super_call, template_object,
+        define_setter, evaluate_super_call, field_accessor, initialize_instance_elements,
+        private_get, private_in, private_method_or_accessor_add, private_set, set_class_elements,
+        set_decorated_elements, set_literal_prototype, super_base, super_call, template_object,
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
+    decorators::{
+        ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
+        legacy_decorate_metadata, legacy_decorate_param,
+    },
     disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant},
     error::{range_error, reference_error, syntax_error, type_error},
