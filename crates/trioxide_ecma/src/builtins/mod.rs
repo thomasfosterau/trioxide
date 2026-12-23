@@ -13,6 +13,8 @@ mod errors;
 mod events;
 mod function;
 mod global;
+#[cfg(feature = "intl")]
+pub(crate) mod intl;
 pub(crate) mod iterator;
 mod json;
 mod math;
@@ -69,6 +71,8 @@ pub(crate) enum Slots {
     FinalizationRegistry,
     Function(Function),
     Generator(Suspended),
+    #[cfg(feature = "intl")]
+    Intl(Box<intl::IntlSlots>),
     Iterator(iterator::BuiltinIterator),
     Map(collections::Table),
     /// A module namespace's exports.
@@ -102,6 +106,8 @@ impl Trace for Slots {
             Self::Event(event) => event.trace(tracer),
             Self::EventTarget(target) => target.trace(tracer),
             Self::Function(function) => function.trace(tracer),
+            #[cfg(feature = "intl")]
+            Self::Intl(slots) => slots.trace(tracer),
             Self::Iterator(iterator) => iterator.trace(tracer),
             Self::Map(table) | Self::Set(table) => table.trace(tracer),
             Self::Namespace(exports) => exports.values().for_each(|export| export.trace(tracer)),
@@ -163,6 +169,8 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     global::set_up(realm);
     events::set_up(realm);
     web::set_up(realm);
+    #[cfg(feature = "intl")]
+    intl::set_up(realm);
     crate::host::set_up(realm);
 }
 

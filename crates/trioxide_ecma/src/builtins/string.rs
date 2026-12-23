@@ -151,6 +151,14 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("localeCompare", 1, |call| {
             let text = this_string(call, "localeCompare")?;
             let other = to_string(&call.argument(0))?;
+            #[cfg(feature = "intl")]
+            return super::intl::locale_compare(
+                &text,
+                &other,
+                &call.argument(1),
+                &call.argument(2),
+            );
+            #[cfg(not(feature = "intl"))]
             Ok(locale_compare(&text, &other).into())
         }),
         ("match", 1, |call| {
@@ -248,9 +256,17 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(text.substring(start.min(end), start.max(end)).into())
         }),
         ("toLocaleLowerCase", 0, |call| {
+            #[cfg(feature = "intl")]
+            if let Some(change) = super::intl::special_case(&call.argument(0), false)? {
+                return map_well_formed(&this_string(call, "toLocaleLowerCase")?, change);
+            }
             to_lower_case(call, "toLocaleLowerCase")
         }),
         ("toLocaleUpperCase", 0, |call| {
+            #[cfg(feature = "intl")]
+            if let Some(change) = super::intl::special_case(&call.argument(0), true)? {
+                return map_well_formed(&this_string(call, "toLocaleUpperCase")?, change);
+            }
             to_upper_case(call, "toLocaleUpperCase")
         }),
         ("toLowerCase", 0, |call| to_lower_case(call, "toLowerCase")),
@@ -449,7 +465,9 @@ fn to_upper_case(call: &Call<'_>, method: &str) -> Completion {
 }
 
 /// Compares roughly as the root locale's collation does: letters by base letter, then by
-/// accents, then lower case first; punctuation before digits before letters.
+/// accents, then lower case first; punctuation before digits before letters. Only for programs
+/// without the `intl` feature.
+#[cfg(not(feature = "intl"))]
 pub(super) fn locale_compare(a: &JsString, b: &JsString) -> i32 {
     fn base(c: char) -> (u8, char) {
         let rank = if c.is_whitespace() {

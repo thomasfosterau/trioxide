@@ -56,6 +56,8 @@ pub enum Runtime {
 pub struct NativeProgram {
     /// What it calls.
     pub runtime: Runtime,
+    /// The features of the runtime it needs.
+    pub features: Vec<&'static str>,
     /// `src/main.rs`.
     pub main: String,
     /// The other files in `src`: path and contents.

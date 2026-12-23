@@ -936,8 +936,12 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, Node's
-  modules and npm packages without source, and `Intl`.
+  to. Not supported yet: `eval` and `new Function`, `with`, and Node's
+  modules and npm packages without source.
+- `Intl` has `Collator`, `ListFormat`, `Segmenter` and `getCanonicalLocales`, on ICU4X; numbers
+  and dates are next. Its data takes megabytes, so the runtime has it behind its `intl` feature,
+  which only programs that use `Intl` or a method that takes a locale turn on
+  (`trioxide_translate`'s `features.rs`).
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: `toString` of a function doesn't return its source; stack traces
   have no locations.
