@@ -209,7 +209,7 @@ nodes:
   75:14 member `box.v`: number[1, inf] int nonNaN nonNegZero@proven
   75:14 ref `box`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven
   76:5 unary `box.v++`: number[1, inf] int nonNaN nonNegZero@proven
-  76:5 member `box.v`: unknown
+  76:5 member `box.v`: number[1, inf] int nonNaN nonNegZero@proven
   76:5 ref `box`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven
   78:10 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
   81:10 bind `captured`: function@proven

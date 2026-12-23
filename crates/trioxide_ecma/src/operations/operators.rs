@@ -189,6 +189,30 @@ pub fn typeof_operator(value: &Value) -> Value {
     }
 }
 
+/// The Number in a value that the compiler proved to be one.
+#[inline]
+pub fn known_number(value: &Value) -> f64 {
+    match value {
+        Value::Number(number) => *number,
+        _ => disproved(),
+    }
+}
+
+/// The Boolean in a value that the compiler proved to be one.
+#[inline]
+pub fn known_boolean(value: &Value) -> bool {
+    match value {
+        Value::Boolean(boolean) => *boolean,
+        _ => disproved(),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn disproved() -> ! {
+    panic!("a value doesn't have the type that the compiler proved")
+}
+
 /// `ToNumeric` of an operand whose other operand is a Number: a `BigInt` can't be mixed with it.
 #[inline]
 pub fn number_operand(value: &Value) -> Completion<f64> {

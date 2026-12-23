@@ -29,7 +29,7 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::names::Names;
+use crate::{facts::Known, names::Names};
 
 /// A function, or something else whose code runs by itself: an index into
 /// [`Analysis::frames`].
@@ -182,6 +182,8 @@ pub struct Analysis {
     pub math_is_intrinsic: bool,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
+    /// What the whole-program analysis proved.
+    pub known: Known,
 }
 
 struct Reference {
@@ -831,6 +833,7 @@ pub fn analyse<'a>(
     program: &Program<'a>,
     scoping: &Scoping,
     nodes: &AstNodes<'a>,
+    known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
 ) -> Analysis {
@@ -875,11 +878,12 @@ pub fn analyse<'a>(
         direct: FxHashMap::default(),
     };
     collector.visit_program(program);
-    resolve(collector, exported, is_cyclic)
+    resolve(collector, known, exported, is_cyclic)
 }
 
 fn resolve(
     collector: Collector<'_, '_>,
+    known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
 ) -> Analysis {
@@ -1043,9 +1047,16 @@ fn resolve(
         items: Names::default(),
         math_is_intrinsic: collector.math_is_intrinsic,
         suspending: collector.suspending,
+        known,
     };
     analysis.find_constants(scoping, nodes, &assigned, exported);
-    analysis.infer_types(scoping, nodes, &assigned, &references);
+    analysis.infer_types(
+        scoping,
+        nodes,
+        &assigned,
+        &references,
+        &collector.parameters,
+    );
     for direct in analysis.direct.values() {
         for symbol in &direct.parameters {
             if analysis.variables[symbol].ty == Type::Any && !scoping.symbol_is_mutated(*symbol) {
@@ -1272,6 +1283,7 @@ impl Analysis {
         nodes: &AstNodes<'_>,
         assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
         references: &[Reference],
+        parameters: &FxHashSet<SymbolId>,
     ) {
         let mut candidates: Vec<SymbolId> = assigned
             .iter()
@@ -1279,10 +1291,12 @@ impl Analysis {
                 self.variables
                     .get(*symbol)
                     .is_some_and(|variable| variable.storage == Storage::Local)
-                    && !assignments
-                        .iter()
-                        .any(|how| matches!(how, Assigned::Anything))
-                    && is_always_initialised(**symbol, scoping, nodes, assignments)
+                    && (self.known.symbol(**symbol) != Type::Any
+                        || !assignments
+                            .iter()
+                            .any(|how| matches!(how, Assigned::Anything)))
+                    && (parameters.contains(*symbol)
+                        || is_always_initialised(**symbol, scoping, nodes, assignments))
             })
             .map(|(symbol, _)| *symbol)
             .collect();
@@ -1298,9 +1312,13 @@ impl Analysis {
         candidates.sort_unstable();
         for symbol in &candidates {
             if let Some(variable) = self.variables.get_mut(symbol) {
-                variable.ty = Type::Unknown;
+                variable.ty = match self.known.symbol(*symbol) {
+                    Type::Any => Type::Unknown,
+                    ty => ty,
+                };
             }
         }
+        candidates.retain(|symbol| self.known.symbol(*symbol) == Type::Any);
         loop {
             let mut changed = false;
             for symbol in &candidates {
@@ -1396,6 +1414,10 @@ impl Analysis {
             AssignmentTarget::AssignmentTargetIdentifier(id) => self.type_of_reference(scoping, id),
             _ => Type::Any,
         };
+        let left = match left {
+            Type::Any => self.known.node(it.left.node_id()),
+            ty => ty,
+        };
         match it.operator.to_binary_operator() {
             Some(operator) => binary_type(operator, left, right),
             None => left.join(right),
@@ -1419,6 +1441,13 @@ impl Analysis {
 
     /// The type of an expression's value.
     pub fn type_of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
+        match self.type_of_syntax(scoping, expression) {
+            Type::Any => self.known.node(expression.node_id()),
+            ty => ty,
+        }
+    }
+
+    fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
         let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
         match expression {
             Expression::NumericLiteral(_) => Type::Number,
@@ -1442,10 +1471,10 @@ impl Analysis {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     match self.type_of_reference(scoping, id) {
                         ty @ (Type::Number | Type::Unknown) => ty,
-                        _ => Type::Any,
+                        _ => self.known.node(id.node_id.get()),
                     }
                 }
-                _ => Type::Any,
+                target => self.known.node(target.node_id()),
             },
             Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
             Expression::CallExpression(it) => self

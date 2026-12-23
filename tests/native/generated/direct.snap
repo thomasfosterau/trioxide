@@ -28,15 +28,13 @@ fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
 fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::is_less_than(
-            &js::get_v_at(text, js::site!("length"))?,
-            &js::Value::Number(self::gcd_direct(12.0, 18.0)?),
-        )?,
+        js::known_number(&js::get_v_at(text, js::site!("length"))?)
+            < self::gcd_direct(12.0, 18.0)?,
     );
 }
-fn half_direct(n: &js::Value) -> js::Completion<f64> {
+fn half_direct(n: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    return Ok(js::number_operand(n)? / 2.0);
+    return Ok(n / 2.0);
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -50,7 +48,9 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| Ok(
                 js::Value::Number(
-                    js::Depth::replace(|| self::half_direct(&call.argument(0)))?,
+                    js::Depth::replace(|| self::half_direct(
+                        js::to_number(&call.argument(0))?,
+                    ))?,
                 ),
             ),
         ),
@@ -59,7 +59,7 @@ pub fn evaluate() -> js::Completion<()> {
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
             js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
-            js::Value::Number(self::half_direct(&js::Value::Number(3.0))?),
+            js::Value::Number(self::half_direct(3.0)?),
             js::evaluate_call(
                 &js::Callee::member(
                     js::Value::Object(

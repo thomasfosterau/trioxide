@@ -290,10 +290,15 @@ impl<'a> Lowerer<'_, 'a> {
                 _ => self.expression(&it.right),
             };
         };
-        let mut left = self.get(place);
+        let mut left = self.get(place).known(self.before(target));
         self.keep(&mut left, &[&it.right]);
         let right = self.expression(&it.right);
         self.binary_operator(operator, &left, &right)
+    }
+
+    /// The type of what a compound assignment or an update reads from its target.
+    fn before(&self, target: &SimpleAssignmentTarget<'a>) -> Type {
+        self.module.analysis.known.node(target.node_id())
     }
 
     pub(super) fn assignment(&mut self, it: &AssignmentExpression<'a>) -> Ex {
@@ -396,7 +401,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             });
         }
-        let current = self.get(&place).by_ref();
+        let current = self.get(&place).known(self.before(&it.argument));
+        if current.ty == Type::Number {
+            return self.update_number(&place, &current, it, is_used, code);
+        }
+        let current = current.by_ref();
         if !is_used {
             let put = self.put(&place, &Ex::value(format!("js::{function}({current})?")));
             return Ex::value(if code == "{ " && !put.starts_with("let ") {
@@ -425,6 +434,38 @@ impl<'a> Lowerer<'_, 'a> {
             );
         }
         Ex::value(code)
+    }
+
+    /// [`update`](Self::update) of a target that holds a Number. `code` is the start of a block.
+    fn update_number(
+        &mut self,
+        place: &Place,
+        current: &Ex,
+        it: &UpdateExpression<'a>,
+        is_used: bool,
+        mut code: String,
+    ) -> Ex {
+        let operator = match it.operator {
+            UpdateOperator::Increment => "+",
+            UpdateOperator::Decrement => "-",
+        };
+        if !is_used {
+            let updated = Ex::number(format!("{} {operator} 1.0", current.code));
+            let put = self.put(place, &updated);
+            return Ex::value(if code == "{ " && !put.starts_with("let ") {
+                put.trim_end_matches(';').to_owned()
+            } else {
+                format!("{code}{put} }}")
+            });
+        }
+        let old = self.temporary("old");
+        let put = self.put(place, &Ex::number(format!("{old} {operator} 1.0")));
+        let _ = write!(code, "let {old} = {}; {put} {old}", current.code);
+        if it.prefix {
+            let _ = write!(code, " {operator} 1.0");
+        }
+        code.push_str(" }");
+        Ex::number(code)
     }
 
     /// Declares the variables of a pattern: `BindingInitialization`.

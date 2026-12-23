@@ -44,7 +44,7 @@ nodes:
   18:9 bind `counter`: object@proven
   18:19 object `{ count: 0, get next(): number { retu...`: object@proven escape=none
   21:14 unary `++this.count`: number nonNegZero@declared
-  21:16 member `this.count`: unknown
+  21:16 member `this.count`: number@declared
   21:16 this `this`: unknown
   25:3 call `console.log(counter.next /*@declared ...`: unknown
   25:3 member `console.log`: unknown

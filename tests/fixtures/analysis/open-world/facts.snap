@@ -28,7 +28,7 @@ nodes:
   14:23 object `{ count: 0 }`: object@proven escape=unknown
   16:17 bind `bump`: function@proven
   17:3 unary `shared.count++`: number@declared
-  17:3 member `shared.count`: unknown
+  17:3 member `shared.count`: number@declared
   17:3 ref `shared`: object@proven
   19:10 member `shared.count`: number@declared
   19:10 ref `shared`: object@proven

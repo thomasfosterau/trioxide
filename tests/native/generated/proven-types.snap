@@ -1,0 +1,193 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod proven_types;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        proven_types::instantiate();
+        proven_types::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- proven_types.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let account = {
+        let (constructor, prototype) = js::class_create(
+            &js::key!("Account"),
+            None,
+            1,
+            [],
+            |call| {
+                let owner = call.argument(0);
+                js::put_value_at(call.this, js::site!("owner"), owner.clone())?;
+                Ok(js::Value::Undefined)
+            },
+        )?;
+        let mut fields = ::std::vec::Vec::new();
+        fields
+            .push(
+                js::FieldDefinition::new(js::key!("balance"), None)
+                    .constant(js::Value::Number(0.0)),
+            );
+        fields
+            .push(
+                js::FieldDefinition::new(js::key!("open"), None)
+                    .constant(js::Value::Boolean(true)),
+            );
+        fields.push(js::FieldDefinition::new(js::key!("owner"), None));
+        fields.push(js::FieldDefinition::new(js::key!("count"), None));
+        {
+            let key = js::key!("deposit");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    1,
+                    [],
+                    |call| {
+                        let amount = js::to_number(&call.argument(0))?;
+                        js::put_value_at(
+                            call.this,
+                            js::site!("balance"),
+                            js::Value::Number(
+                                js::known_number(
+                                    &js::get_v_at(call.this, js::site!("balance"))?,
+                                ) + (amount * 2.0),
+                            ),
+                        )?;
+                        if js::known_boolean(
+                            &js::get_v_at(call.this, js::site!("open"))?,
+                        )
+                            && (js::known_number(
+                                &js::get_v_at(call.this, js::site!("balance"))?,
+                            ) > 100.0)
+                        {
+                            js::put_value_at(
+                                call.this,
+                                js::site!("balance"),
+                                js::Value::Number(
+                                    js::known_number(
+                                        &js::get_v_at(call.this, js::site!("balance"))?,
+                                    ) - 1.0,
+                                ),
+                            )?;
+                        }
+                        return Ok(
+                            js::Value::Number({
+                                let old = js::known_number(
+                                    &js::get_v_at(call.this, js::site!("balance"))?,
+                                );
+                                js::put_value_at(
+                                    call.this,
+                                    js::site!("balance"),
+                                    js::Value::Number(old + 1.0),
+                                )?;
+                                old
+                            }),
+                        );
+                    },
+                ),
+                false,
+            )?;
+        }
+        {
+            let key = js::key!("visit");
+            js::define_method(
+                &prototype,
+                &key,
+                &js::function_create(
+                    js::FunctionKind::Method,
+                    &key,
+                    0,
+                    [],
+                    |call| {
+                        js::put_value_at(
+                            call.this,
+                            js::site!("count"),
+                            js::increment(&js::get_v_at(call.this, js::site!("count"))?)?,
+                        )?;
+                        Ok(js::Value::Undefined)
+                    },
+                ),
+                false,
+            )?;
+        }
+        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
+        js::Value::Object(constructor)
+    };
+    let accounts = js::Value::Object(
+        js::create_array_from_list([
+            js::evaluate_new(&account.clone(), &[js::string!("a")], "Account")?,
+            js::evaluate_new(&account.clone(), &[js::string!("b")], "Account")?,
+        ]),
+    );
+    {
+        let mut iterator = js::iterate(&accounts, "accounts")?;
+        while let Some(account_2) = iterator.step_value()? {
+            {
+                let mut turn = 0.0;
+                while turn
+                    < js::known_number(&js::get_v_at(&accounts, js::site!("length"))?)
+                {
+                    {
+                        js::evaluate_call(
+                            &js::Callee::member(
+                                account_2.clone(),
+                                js::site!("deposit"),
+                            )?,
+                            &[js::Value::Number(turn)],
+                            "account.deposit",
+                        )?;
+                    }
+                    turn += 1.0;
+                }
+            }
+            js::evaluate_call(
+                &js::Callee::member(account_2.clone(), js::site!("visit"))?,
+                &[],
+                "account.visit",
+            )?;
+        }
+    }
+    let lied = js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("JSON"))?, js::site!("parse"))?,
+        &[js::string!("\"1\"")],
+        "JSON.parse",
+    )?;
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[
+            js::Value::Number(
+                js::known_number(
+                    &js::get_v_at(
+                        &js::get_element(&accounts, &js::Value::Number(0.0))?,
+                        js::site!("balance"),
+                    )?,
+                ) + 1.0,
+            ),
+            js::add(&lied, &js::Value::Number(1.0))?,
+            js::get_v_at(
+                &js::get_element(&accounts, &js::Value::Number(0.0))?,
+                js::site!("count"),
+            )?,
+        ],
+        "console.log",
+    )?;
+    Ok(())
+}

@@ -15,6 +15,7 @@
 
 mod analysis;
 mod commonjs;
+mod facts;
 mod features;
 mod library;
 mod lower;
@@ -27,9 +28,11 @@ use oxc_allocator::Allocator;
 use oxc_span::SourceType;
 use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_analysis::Facts;
 use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
+    facts::Known,
     features::Features,
     library::Library,
     module::{Graph, Module, Parsed},
@@ -61,6 +64,8 @@ pub struct Input<'s> {
     pub entry: ModuleId,
     /// How to strip TypeScript.
     pub transform: &'s TransformOptions,
+    /// What the whole-program analysis found out about exactly these modules.
+    pub facts: Option<&'s Facts>,
 }
 
 /// A generated Rust program.
@@ -104,10 +109,15 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         let Some(parsed) = parsed.remove(id) else {
             continue;
         };
+        let known = match input.facts {
+            Some(facts) if !parsed.is_library => Known::new(facts, &parsed.module, &parsed.nodes),
+            _ => Known::default(),
+        };
         let analysis = analysis::analyse(
             parsed.program,
             &parsed.scoping,
             &parsed.nodes,
+            known,
             &parsed.exported_symbols(),
             cyclic.contains(id),
         );
