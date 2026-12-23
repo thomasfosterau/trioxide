@@ -25,8 +25,8 @@ function countdown() {
 	const labels = build(3).map(map_callback);
 	let i = labels.length;
 	let out = "";
-	// A `while` test: hoisted right before the loop.
 	const hoistedLabelsLength = labels.length - 3;
+	// A `while` test: hoisted right before the loop.
 	while (i > hoistedLabelsLength) {
 		i--;
 		out += labels[i] + " ";

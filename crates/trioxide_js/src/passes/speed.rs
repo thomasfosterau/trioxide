@@ -4,7 +4,7 @@
 //! The speed passes run at the end of the foundation group, on the facts the build computed.
 //! Each rewrites the AST directly and then rebuilds the scoping with [`rescope`], which keeps
 //! the node ids of the nodes it kept, so the next pass still gets facts about them (nodes a
-//! pass made stay [`NodeId::DUMMY`](trioxide_common::NodeId::DUMMY) and answer `Unknown`).
+//! pass made get ids the analysis never saw and answer `Unknown`).
 //!
 //! New bindings must not change what any reference means, and DCE counts a reference inside a
 //! declaration's span as the declaration's own (a self-reference), so nodes the passes make
@@ -17,42 +17,28 @@ use oxc_ast::{
     builder::AstBuilder,
 };
 use oxc_ast_visit::Visit;
-use oxc_semantic::Scoping;
+use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::GetSpan;
 use oxc_syntax::{scope::ScopeId, symbol::SymbolId};
 use rustc_hash::FxHashSet;
 use trioxide_common::{NodeId, NodeRef};
 
-use crate::{Keep, rebuild_scoping};
+use crate::Keep;
 
-/// Rebuilds `program`'s scoping, keeping every node's id. A semantic build numbers nodes
-/// afresh; this puts the old ids back, so facts keep answering for the nodes passes kept.
-/// The scoping's own records of nodes (a scope's or symbol's node) are in the new numbering,
-/// which the passes don't use.
+/// Rebuilds `program`'s scoping, keeping every node's id, so facts keep answering for the nodes
+/// passes kept. Nodes without an id (clones) get ones past every id in use, which no fact has.
+///
+/// Unlike [`rebuild_scoping`](crate::rebuild_scoping), this doesn't build the node store:
+/// that renumbers the program.
 pub fn rescope(program: &Program<'_>) -> Scoping {
-    #[derive(Default)]
-    struct Ids(Vec<NodeId>);
-    impl<'a> Visit<'a> for Ids {
-        fn enter_node(&mut self, kind: AstKind<'a>) {
-            self.0.push(kind.node_id());
-        }
-    }
-    struct Restore<'i>(std::slice::Iter<'i, NodeId>);
-    impl<'a> Visit<'a> for Restore<'_> {
-        fn enter_node(&mut self, kind: AstKind<'a>) {
-            if let Some(&id) = self.0.next() {
-                kind.set_node_id(id);
-            }
-        }
-    }
-    let mut ids = Ids::default();
-    ids.visit_program(program);
-    let scoping = rebuild_scoping(program);
-    Restore(ids.0.iter()).visit_program(program);
-    scoping
+    SemanticBuilder::new()
+        .with_enum_eval(true)
+        .build(program)
+        .semantic
+        .into_scoping()
 }
 
-/// Sets every node id under a node (a clone) to [`NodeId::DUMMY`], so it has no facts.
+/// Clears every node id under a node (a clone), so it gets ids of its own and has no facts.
 pub struct ForgetIds;
 
 impl<'a> Visit<'a> for ForgetIds {
@@ -173,7 +159,50 @@ pub fn is_island(keep: &Keep, unit: Option<NodeRef>, forced: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use oxc_allocator::CloneIn;
+
     use super::*;
+
+    #[test]
+    fn rescoping_keeps_ids_and_gives_clones_unseen_ones() {
+        #[derive(Default)]
+        struct Ids(Vec<NodeId>);
+        impl<'a> Visit<'a> for Ids {
+            fn enter_node(&mut self, kind: AstKind<'a>) {
+                self.0.push(kind.node_id());
+            }
+        }
+        let ids = |program: &Program<'_>| {
+            let mut ids = Ids::default();
+            ids.visit_program(program);
+            ids.0
+        };
+        let allocator = oxc_allocator::Allocator::default();
+        let mut program = oxc_parser::Parser::new(
+            &allocator,
+            "const x = f(1) + 2; g(x);",
+            oxc_span::SourceType::ts(),
+        )
+        .parse()
+        .program;
+        crate::rebuild_scoping(&program);
+        let before = ids(&program);
+        let numbered: Vec<_> = (0..before.len()).map(NodeId::new).collect();
+        assert_eq!(
+            before, numbered,
+            "numbered in traversal order, as facts are"
+        );
+
+        let clone = program.body[1].clone_in(&allocator);
+        program.body.push(clone);
+        rescope(&program);
+        let after = ids(&program);
+        let (kept, cloned) = after.split_at(before.len());
+        assert_eq!(kept, before);
+        assert!(cloned.iter().all(|id| id.index() >= before.len()));
+        let unique: FxHashSet<_> = cloned.iter().collect();
+        assert_eq!(unique.len(), cloned.len());
+    }
 
     #[test]
     fn sanitizes_names() {

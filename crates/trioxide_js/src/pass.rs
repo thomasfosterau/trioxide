@@ -8,6 +8,8 @@ use rustc_hash::FxHashSet;
 use trioxide_analysis::Facts;
 use trioxide_common::{ModuleId, NodeRef, log::ModuleLog};
 
+use crate::comments;
+
 /// Which passes run, from `Options::passes` and `Options::trust_types`.
 #[derive(Debug, Clone, Default)]
 pub struct PassOptions {
@@ -283,10 +285,16 @@ impl PassManager {
 }
 
 /// Builds fresh semantic data for `program`, with TS enum values evaluated (the transformer
-/// needs them to inline `const enum` members).
+/// needs them to inline `const enum` members), and numbers its nodes in traversal order.
+///
+/// The numbering is what facts are keyed by: only a build of the full node store assigns it.
+/// Any other build keeps the ids the parser gave, in the order it made the nodes, which name
+/// different nodes. So every AST that is looked up in facts must be numbered this way first.
 pub fn rebuild_scoping(program: &Program<'_>) -> Scoping {
+    comments::adopt(program);
     SemanticBuilder::new()
         .with_enum_eval(true)
+        .with_build_nodes(true)
         .build(program)
         .semantic
         .into_scoping()

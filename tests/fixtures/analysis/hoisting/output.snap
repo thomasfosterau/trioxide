@@ -10,14 +10,8 @@ export function main() {
 		early()
 		/*@proven string*/
 	);
-	console.log(
-		undefined
-		/*@proven undefined*/
-	);
-	console.log(
-		5
-		/*@proven number int*/
-	);
+	console.log(undefined);
+	console.log(5);
 	function early() {
 		return "early";
 	}

@@ -136,7 +136,7 @@ impl Pass for ClosureHoist {
             scoping: ctx.scoping(),
             plans: &plans,
             renames: &renames,
-            ast: AstBuilder::new(ctx.allocator),
+            ast: AstBuilder::from_program(ctx.allocator, program),
             top: Vec::new(),
             loops: FxHashMap::default(),
         };

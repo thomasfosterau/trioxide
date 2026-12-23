@@ -17,7 +17,7 @@ function classify(n) {
 			break;
 		default: kind = "never";
 	}
-	return kind;
+	return kind /*@proven string*/;
 }
 function search(grid, target) {
 	let found = -1;
@@ -30,7 +30,7 @@ function search(grid, target) {
 			if (grid[row][column] < 0) continue outer;
 		}
 	}
-	return found;
+	return found /*@proven number int*/;
 }
 export function main() {
 	console.log(classify(3), classify(13), search([[1, 2], [3, 4]], 3));

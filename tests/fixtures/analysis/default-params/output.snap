@@ -6,7 +6,7 @@ input_file: tests/fixtures/analysis/default-params/input.ts
 //- input.ts
 // Default parameters replace missing (undefined) arguments.
 function greet(name = "world", times = 1) {
-	return name.repeat(
+	return name /*@proven string*/.repeat(
 		times
 		/*@proven number int*/
 	);
@@ -16,5 +16,8 @@ function optional(value) {
 }
 export function main() {
 	console.log(greet(), greet("you"), greet("twice", 2));
-	console.log(optional(), optional(3));
+	console.log(
+		optional() /*@proven number int*/,
+		optional(3)
+	);
 }

@@ -15,10 +15,10 @@ function names() {
 	return `[${g.name}] [${i.name}] [${k.name}] [${typed.name}] ${g() + i() + typed()}`;
 }
 function temporaries() {
-	// Arguments evaluated first by the statement are declared with their values; others are
-	// assigned inside the expression, with their `let` just before the statement.
 	const a = ++n;
 	let b = ++n;
+	// Arguments evaluated first by the statement are declared with their values; others are
+	// assigned inside the expression, with their `let` just before the statement.
 	const r = a + (b = b + 1, b);
 	let a_1, b_1;
 	console.log((a_1 = ++n, b_1 = ++n, a_1 + (b_1 = b_1 + 1, b_1)), r);

@@ -7,22 +7,22 @@ input_file: tests/fixtures/analysis/narrowing-typeof/input.ts
 // `typeof` checks prove a value's primitive type, even when TypeScript can't.
 export function describe(value) {
 	if (typeof value === "number") {
-		return "number " + value;
+		return "number " + (value /*@proven number*/);
 	}
 	if (typeof value === "string") {
-		return "string " + value.length;
+		return "string " + value /*@proven string*/.length;
 	}
 	if (typeof value !== "boolean") {
 		return "other";
 	}
-	return value ? "yes" : "no";
+	return value /*@proven boolean*/ ? "yes" : "no";
 }
 function parse(input) {
 	// The declared union narrows to its number member; the check makes it proven.
 	if (typeof input === "number") {
-		return input;
+		return input /*@proven number*/;
 	}
-	return input.length;
+	return input /*@proven string*/.length;
 }
 export function main() {
 	console.log(describe(1), describe("a"), describe(true), describe(null));

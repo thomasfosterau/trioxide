@@ -11,8 +11,8 @@ export function main() {
 		/*@declared boolean*/
 	);
 	console.log(
-		typeof setTimeout,
-		undefined,
+		typeof setTimeout /*@proven string*/,
+		undefined /*@proven undefined*/,
 		NaN
 		/*@proven number*/
 	);

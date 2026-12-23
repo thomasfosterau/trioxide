@@ -25,9 +25,9 @@ let Units;
 })(Units || (Units = {}));
 export function main() {
 	console.log(2, Direction[1]);
+	console.log(2);
 	console.log(
-		2
-		/*@declared number*/
+		Units.km(2) /*@declared number*/,
+		Units.meter
 	);
-	console.log(Units.km(2), Units.meter);
 }

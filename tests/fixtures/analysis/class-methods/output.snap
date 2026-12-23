@@ -51,7 +51,10 @@ export function main() {
 		/*@proven number int*/
 	);
 	const shapes = [square, new Circle(1)];
-	console.log(total(shapes), shapes[1].describe());
+	console.log(
+		total(shapes) /*@proven number*/,
+		shapes[1].describe()
+	);
 	const area = square.area;
 	// A detached method: `this` is undefined, and that's a TypeError at run time.
 	try {

@@ -115,7 +115,7 @@ impl Pass for KeepImports {
             return false;
         }
         // The manager rebuilds the scoping between iterations, but not within this one.
-        let fresh = crate::rebuild_scoping(program);
+        let fresh = super::speed::rescope(program);
         let mut lost: Vec<(
             usize,
             Span,

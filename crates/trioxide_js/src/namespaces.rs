@@ -52,7 +52,7 @@ pub fn lower_namespace_variables<'a>(
     let mut exports = Exports::default();
     exports.visit_program(program);
     let mut rewrite = Rewrite {
-        ast: AstBuilder::new(allocator),
+        ast: AstBuilder::from_program(allocator, program),
         scoping,
         exports,
         open: Vec::new(),

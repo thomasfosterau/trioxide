@@ -147,7 +147,7 @@ impl Pass for Scalar {
             scoping: ctx.scoping(),
             accepted: &accepted,
             classes: &classes,
-            ast: AstBuilder::new(ctx.allocator),
+            ast: AstBuilder::from_program(ctx.allocator, program),
         };
         rewrite.visit_program(program);
         *ctx.scoping_mut() = rescope(program);

@@ -736,7 +736,7 @@ impl Project {
     ///
     /// The type oracle reloads the replaced sources too. Node ids in the facts are those a
     /// fresh parse of each source gets (`Parser::new(..)` with the module's source type, then
-    /// `SemanticBuilder`), so a pass manager continues on a reparse of the text it passed.
+    /// `SemanticBuilder` building the nodes), so a pass manager continues on a reparse of the text it passed.
     /// Modules not listed keep their graph sources; a path that isn't in the graph is ignored.
     ///
     /// The project keeps these facts (and the oracle the replaced text) until the next
