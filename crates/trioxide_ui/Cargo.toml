@@ -1,0 +1,17 @@
+[package]
+name = "trioxide_ui"
+description = "Runtime for SvelteKit apps compiled to WASM: Svelte's state, blocks and routing in Rust."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Pinned here rather than in the workspace: the builder copies this table into the manifest it
+# generates (trioxide_svelte `runtime_manifest`).
+[dependencies]
+ryu-js = "=1.0.4"

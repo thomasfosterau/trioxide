@@ -21,7 +21,7 @@ use std::{
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
-    ExplainQuery, IslandArtifact, IslandSource, ModuleOutput, Options, Project,
+    Diagnostic, ExplainQuery, IslandArtifact, IslandSource, ModuleOutput, Options, Project,
     WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
@@ -65,6 +65,30 @@ enum Command {
         #[arg(long, short)]
         watch: bool,
     },
+    /// Compile a small `node:http` server to a native binary on Tokio (experimental).
+    ///
+    /// Only a subset of server code is supported, and what isn't is an error: the binary has
+    /// no JS engine. `--emit=rust` prints the generated Rust instead.
+    Native {
+        /// The module that starts the server.
+        entry: PathBuf,
+        /// The binary to write. Default: the entry's name without its extension.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
+    /// Compile a small SvelteKit app to run in WASM (experimental).
+    ///
+    /// Components, `load` functions and routing are compiled to one WASM module through Rust.
+    /// Only a subset of Svelte is supported, and what isn't is an error. `--emit=rust` prints
+    /// the generated Rust instead.
+    Svelte {
+        /// The app's directory.
+        #[arg(default_value = ".")]
+        app: PathBuf,
+        /// Where to write the site. Default: `build-wasm` in the app.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
     /// Explain partitioning and optimisation decisions for a file or function (`file[:fn]`):
     /// per function, JS or WASM and why, the failed eligibility rules, the cost-model numbers
     /// and the JS passes that fired or skipped.
@@ -92,7 +116,7 @@ enum Command {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 struct GlobalArgs {
     /// A `trioxide.json` / `trioxide.jsonc` file. Default: the nearest one at or above the
     /// project root.
@@ -227,6 +251,7 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             return Ok(());
         }
         Emit::Rust | Emit::Wasm if is_build => {}
+        Emit::Rust if matches!(cli.command, Command::Native { .. } | Command::Svelte { .. }) => {}
         Emit::Rust if matches!(cli.command, Command::Transform { .. }) => {
             let Command::Transform { file } = &cli.command else {
                 unreachable!("matched above")
@@ -239,11 +264,7 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             for diagnostic in &report.diagnostics {
                 renderer.project_diagnostic(diagnostic);
             }
-            if report
-                .diagnostics
-                .iter()
-                .any(trioxide::Diagnostic::is_error)
-            {
+            if report.diagnostics.iter().any(Diagnostic::is_error) {
                 return Err(Failure::Error(String::new()));
             }
             let mut text = String::new();
@@ -321,6 +342,8 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             }
             build_once(&mut project, entries, out_dir, global.emit, renderer)
         }
+        Command::Native { entry, out } => native(global, entry, out.as_deref(), renderer),
+        Command::Svelte { app, out } => svelte(global, app, out.as_deref(), renderer),
         Command::Explain {
             target,
             entries,
@@ -328,6 +351,80 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
         } => explain(global, target.as_deref(), entries, *json, renderer),
         Command::CheckToolchain { json } => check_toolchain(*json, renderer),
     }
+}
+
+/// `trioxide native`: compiles a server to Rust, and unless `--emit=rust` to a binary.
+fn native(
+    global: &GlobalArgs,
+    entry: &Path,
+    out: Option<&Path>,
+    renderer: &Renderer,
+) -> Result<(), Failure> {
+    let entry = absolute(entry)?;
+    let mut project = open_project(global, Some(&entry))?;
+    let program = compiled(project.native_program(&entry)?, renderer)?;
+    if global.emit == Emit::Rust {
+        print_rust("src/main.rs", &program.main, &program.islands);
+        return Ok(());
+    }
+    let out = match out {
+        Some(out) => absolute(out)?,
+        None => absolute(Path::new(entry.file_stem().unwrap_or_default()))?
+            .with_extension(std::env::consts::EXE_EXTENSION),
+    };
+    project.build_native(&program, &out)?;
+    Ok(())
+}
+
+/// `trioxide svelte`: compiles an app to Rust, and unless `--emit=rust` to a site.
+fn svelte(
+    global: &GlobalArgs,
+    app: &Path,
+    out: Option<&Path>,
+    renderer: &Renderer,
+) -> Result<(), Failure> {
+    let app = absolute(app)?;
+    let global = &GlobalArgs {
+        root: Some(app.clone()),
+        ..global.clone()
+    };
+    let mut project = open_project(global, None)?;
+    let program = compiled(project.svelte_program()?, renderer)?;
+    if global.emit == Emit::Rust {
+        print_rust("src/lib.rs", &program.main, &program.islands);
+        return Ok(());
+    }
+    let out = match out {
+        Some(out) => absolute(out)?,
+        None => app.join("build-wasm"),
+    };
+    project.build_svelte(&program, &out)?;
+    Ok(())
+}
+
+fn absolute(path: &Path) -> Result<PathBuf, Failure> {
+    std::path::absolute(path)
+        .map_err(|error| Failure::Error(format!("{}: {error}", path.display())))
+}
+
+/// A generated program, or its errors, reported.
+fn compiled<T>(result: Result<T, Vec<Diagnostic>>, renderer: &Renderer) -> Result<T, Failure> {
+    result.map_err(|diagnostics| {
+        for diagnostic in &diagnostics {
+            renderer.project_diagnostic(diagnostic);
+        }
+        Failure::Error(String::new())
+    })
+}
+
+fn print_rust(name: &str, main: &str, islands: &[IslandSource]) {
+    let mut text = format!("// {name}\n{main}");
+    for island in islands {
+        for (path, source) in &island.files {
+            let _ = write!(text, "\n// {}/{path}\n{source}", island.spec.id);
+        }
+    }
+    print_stdout(&text);
 }
 
 /// `trioxide explain`: plans the program from the entries (or the target's file) and prints

@@ -17,10 +17,12 @@ trioxide_analysis = { path = "crates/trioxide_analysis" }
 trioxide_cli = { path = "crates/trioxide_cli", default-features = false }
 trioxide_common = { path = "crates/trioxide_common" }
 trioxide_js = { path = "crates/trioxide_js" }
+trioxide_native = { path = "crates/trioxide_native" }
 trioxide_partition = { path = "crates/trioxide_partition" }
 trioxide_project = { path = "crates/trioxide_project" }
 trioxide_rt = { path = "crates/trioxide_rt" }
 trioxide_rust = { path = "crates/trioxide_rust" }
+trioxide_svelte = { path = "crates/trioxide_svelte" }
 trioxide_types = { path = "crates/trioxide_types", default-features = false }
 trioxide_wasm = { path = "crates/trioxide_wasm" }
 

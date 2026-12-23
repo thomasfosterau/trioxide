@@ -1,0 +1,71 @@
+//! Snapshots of what `trioxide native` generates for `examples/http-server` and of its errors
+//! for `tests/native/unsupported`. The example's own test runs the binary against Node.
+
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
+
+use trioxide::{Diagnostic, NativeProgram, Options, Project};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn compile(entry: &Path) -> Result<NativeProgram, Vec<Diagnostic>> {
+    let root = entry.parent().unwrap().to_path_buf();
+    Project::new(root, Options::default())
+        .unwrap()
+        .native_program(entry)
+        .unwrap()
+}
+
+fn snapshot(dir: &Path, name: &str, text: &str) {
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path(dir);
+    settings.set_prepend_module_to_snapshot(false);
+    settings.set_omit_expression(true);
+    settings.bind(|| insta::assert_snapshot!(name.to_string(), text));
+}
+
+#[test]
+fn the_example() {
+    let example = repo().join("examples/http-server");
+    let program = compile(&example.join("src/server.ts")).unwrap();
+    let mut text = format!("//- main.rs\n{}", program.main);
+    for island in &program.islands {
+        for (path, source) in &island.files {
+            write!(text, "\n//- {}/{path}\n{source}", island.spec.id).unwrap();
+        }
+    }
+    snapshot(&example, "generated", &text);
+}
+
+#[test]
+fn unsupported_code() {
+    let dir = repo().join("tests/native/unsupported");
+    let mut text = String::new();
+    for diagnostic in compile(&dir.join("server.ts")).unwrap_err() {
+        let file = diagnostic.file.as_deref().unwrap();
+        let source = std::fs::read_to_string(file).unwrap();
+        let span = diagnostic.labels[0].span;
+        let line = source[..span.start as usize].matches('\n').count() + 1;
+        let excerpt = source[span.start as usize..span.end as usize]
+            .lines()
+            .next()
+            .unwrap_or("");
+        let message = diagnostic
+            .message
+            .replace(&format!("{}/", dir.display()), "");
+        writeln!(
+            text,
+            "{}:{line} `{excerpt}`\n    {message}",
+            file.file_name().unwrap().to_string_lossy()
+        )
+        .unwrap();
+    }
+    snapshot(&dir, "diagnostics", &text);
+}
