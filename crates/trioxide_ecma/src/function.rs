@@ -216,7 +216,7 @@ impl Function {
             name => name.to_js_string(),
         };
         let define = |key, value, attributes| {
-            object.define_on_map(key, Property::data(value, attributes));
+            object.define_on_map(&key, Property::data(value, attributes));
         };
         define(key!("length"), length.into(), Attributes::CONFIGURABLE);
         define(key!("name"), name.into(), Attributes::CONFIGURABLE);
@@ -325,7 +325,7 @@ pub fn function_create<const N: usize>(
     };
     let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
     function.captures = captures.into_iter().cloned().collect();
-    Object::with_slots(Some(prototype.clone()), Slots::Function(function))
+    Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
 }
 
 /// `CreateBuiltinFunction`.
@@ -336,7 +336,7 @@ pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> 
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -348,7 +348,7 @@ pub(crate) fn builtin_constructor(name: &str, length: u32, code: Code) -> Object
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -366,7 +366,7 @@ pub(crate) fn named_closure(
     let behaviour = Behaviour::Closure(Box::new(code));
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Function::new(behaviour, name.into(), length)),
+        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
     )
 }
 
@@ -378,7 +378,7 @@ pub(crate) fn function_prototype(object_prototype: Object) -> Object {
     };
     Object::with_slots(
         Some(object_prototype),
-        Slots::Function(Function::new(behaviour, "".into(), 0)),
+        Slots::Function(Box::new(Function::new(behaviour, "".into(), 0))),
     )
 }
 
@@ -446,5 +446,5 @@ pub(crate) fn throw_type_error() -> Slots {
         },
         constructor: false,
     };
-    Slots::Function(Function::new(behaviour, "".into(), 0))
+    Slots::Function(Box::new(Function::new(behaviour, "".into(), 0)))
 }

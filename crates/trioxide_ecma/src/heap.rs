@@ -193,6 +193,12 @@ fn next_birth() -> u64 {
     birth
 }
 
+/// Whether the realm is set up.
+#[inline]
+pub(crate) fn is_started() -> bool {
+    BIRTHS.get() > 0
+}
+
 /// Starts numbering nodes, once the realm is set up. What was created before is never freed.
 pub(crate) fn start() {
     BIRTHS.set(1);

@@ -930,6 +930,10 @@ to one, to calls of `trioxide_ecma`, which implements ECMA-262:
   object stays in one function, and scalar replacement turns its properties into variables, which
   are then Rust locals. Setting a pass in `passes` applies here too. Errors come from the program
   as it was written. Objects that do escape are always on the heap.
+- Objects on the heap made by the same code share their keys and attributes as a shape
+  (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
+  those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
+  limit to how many are made.
 - Cycles are freed by trial deletion (`trioxide_ecma::heap`), generationally. A cycle needs a
   reference from an object to a newer one, so only objects that get one after their creation are
   ever looked at, with what they lead to. References the runtime can't see (Rust's stack, the

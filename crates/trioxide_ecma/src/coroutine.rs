@@ -345,11 +345,11 @@ where
     )?;
     Ok(Object::with_slots(
         Some(prototype),
-        Slots::AsyncGenerator(AsyncGenerator {
+        Slots::AsyncGenerator(Box::new(AsyncGenerator {
             body: Suspended::new(body),
             queue: RefCell::default(),
             executing: Cell::new(false),
-        }),
+        })),
     )
     .into())
 }

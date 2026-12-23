@@ -1,0 +1,426 @@
+//! The properties of objects.
+//!
+//! Objects made by the same code have the same keys, in the same order and with the same
+//! attributes. They share those as a [`Shape`], and hold only their values. A shape leads to
+//! those with one more property, so adding the same properties in the same order leads to the
+//! same shape. An object used as a dictionary, or one that is changed in a way few are, has a
+//! map of its own instead.
+
+use std::cell::{Cell, OnceCell, RefCell};
+
+use rustc_hash::FxHashMap;
+
+use crate::{
+    Attributes, Property, PropertyKey, PropertyValue, Value, heap,
+    trace::{Trace, Tracer},
+};
+
+/// An object with more properties has a map.
+const MAX_SHAPED: usize = 64;
+
+/// How many shapes one can lead to. More means that the keys are data.
+const MAX_NEXT: usize = 256;
+
+/// How many shapes there can be. They are never freed.
+const MAX_SHAPES: usize = 1 << 14;
+
+/// With more keys than this, finding one takes a hash table.
+const MAX_SEARCH: usize = 8;
+
+type Index = FxHashMap<PropertyKey, usize>;
+
+/// The keys and attributes that objects share.
+#[derive(Debug, Default)]
+pub(crate) struct Shape {
+    keys: Vec<(PropertyKey, Attributes)>,
+    /// Positions in `keys`, once there are too many to search.
+    index: OnceCell<Index>,
+    next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
+    /// The one of `next` that was used last, which is often the one needed.
+    latest: Cell<Option<&'static Self>>,
+}
+
+thread_local! {
+    /// The shape without properties.
+    static EMPTY: &'static Shape = Box::leak(Box::default());
+    static SHAPES: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Shape {
+    #[inline]
+    fn position(&self, key: &PropertyKey) -> Option<usize> {
+        if self.keys.len() <= MAX_SEARCH {
+            return self.keys.iter().position(|(own, _)| own == key);
+        }
+        self.index
+            .get_or_init(|| index(self.keys.iter().map(|(key, _)| key)))
+            .get(key)
+            .copied()
+    }
+
+    /// The shape with one more property, unless it isn't worth sharing.
+    fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
+        if matches!(key, PropertyKey::Index(_)) {
+            return None;
+        }
+        if let Some(shape) = self.latest.get()
+            && matches!(shape.keys.last(), Some((own, with)) if own == key && *with == attributes)
+        {
+            return Some(shape);
+        }
+        let mut next = self.next.borrow_mut();
+        let entry = (key.clone(), attributes);
+        if let Some(shape) = next.get(&entry) {
+            self.latest.set(Some(shape));
+            return Some(shape);
+        }
+        if self.keys.len() >= MAX_SHAPED || next.len() >= MAX_NEXT || SHAPES.get() >= MAX_SHAPES {
+            return None;
+        }
+        SHAPES.set(SHAPES.get() + 1);
+        let mut keys = Vec::with_capacity(self.keys.len() + 1);
+        keys.extend_from_slice(&self.keys);
+        keys.push(entry.clone());
+        let shape: &'static Self = Box::leak(Box::new(Self {
+            keys,
+            ..Self::default()
+        }));
+        next.insert(entry, shape);
+        self.latest.set(Some(shape));
+        Some(shape)
+    }
+
+    /// How many more properties objects of this shape are likely to get.
+    fn likely_more(&self) -> usize {
+        std::iter::successors(self.latest.get(), |shape| shape.latest.get())
+            .take(MAX_SEARCH)
+            .count()
+    }
+}
+
+#[expect(
+    clippy::mutable_key_type,
+    reason = "keys are compared by identity, which nothing changes"
+)]
+fn index<'a>(keys: impl Iterator<Item = &'a PropertyKey>) -> Index {
+    keys.enumerate().map(|(i, key)| (key.clone(), i)).collect()
+}
+
+/// What a property holds, in half the space of a [`PropertyValue`].
+#[derive(Debug)]
+pub(crate) enum Slot {
+    Data(Value),
+    Accessor(Box<(Value, Value)>),
+}
+
+impl From<PropertyValue> for Slot {
+    fn from(value: PropertyValue) -> Self {
+        match value {
+            PropertyValue::Data(value) => Self::Data(value),
+            PropertyValue::Accessor(get, set) => Self::Accessor(Box::new((get, set))),
+        }
+    }
+}
+
+impl Slot {
+    fn to_property(&self, attributes: Attributes) -> Property {
+        Property {
+            value: match self {
+                Self::Data(value) => PropertyValue::Data(value.clone()),
+                Self::Accessor(accessor) => {
+                    PropertyValue::Accessor(accessor.0.clone(), accessor.1.clone())
+                }
+            },
+            attributes,
+        }
+    }
+}
+
+impl Trace for Slot {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Data(value) => value.trace(tracer),
+            Self::Accessor(accessor) => accessor.trace(tracer),
+        }
+    }
+}
+
+/// An object's own properties in creation order.
+#[derive(Debug)]
+pub(crate) struct Properties {
+    keys: Keys,
+    /// As many as there are keys, in the same order.
+    slots: Vec<Slot>,
+}
+
+#[derive(Debug)]
+enum Keys {
+    Shared(&'static Shape),
+    Own(Box<OwnKeys>),
+}
+
+/// The keys of an object that shares them with no other.
+#[derive(Debug, Default)]
+struct OwnKeys {
+    keys: Vec<(PropertyKey, Attributes)>,
+    /// Positions in `keys`, once there are too many to search.
+    index: Option<Index>,
+}
+
+impl OwnKeys {
+    fn new(keys: Vec<(PropertyKey, Attributes)>) -> Self {
+        Self {
+            index: (keys.len() > MAX_SEARCH).then(|| index(keys.iter().map(|(key, _)| key))),
+            keys,
+        }
+    }
+
+    fn position(&self, key: &PropertyKey) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(key).copied(),
+            None => self.keys.iter().position(|(own, _)| own == key),
+        }
+    }
+
+    fn push(&mut self, key: PropertyKey, attributes: Attributes) {
+        if let Some(index) = &mut self.index {
+            index.insert(key.clone(), self.keys.len());
+        }
+        self.keys.push((key, attributes));
+        if self.index.is_none() && self.keys.len() > MAX_SEARCH {
+            self.index = Some(index(self.keys.iter().map(|(key, _)| key)));
+        }
+    }
+
+    fn remove(&mut self, position: usize) {
+        let (key, _) = self.keys.remove(position);
+        if let Some(index) = &mut self.index {
+            index.remove(&key);
+            if position < self.keys.len() {
+                for at in index.values_mut().filter(|at| **at > position) {
+                    *at -= 1;
+                }
+            }
+        }
+    }
+}
+
+impl Default for Properties {
+    fn default() -> Self {
+        Self {
+            keys: Keys::Shared(EMPTY.with(|shape| *shape)),
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl Trace for Properties {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.slots.trace(tracer);
+    }
+}
+
+impl Properties {
+    /// No properties. The objects of the realm are one of a kind, so they don't share keys.
+    pub(crate) fn new() -> Self {
+        if heap::is_started() {
+            return Self::default();
+        }
+        Self {
+            keys: Keys::Own(Box::default()),
+            slots: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn position(&self, key: &PropertyKey) -> Option<usize> {
+        match &self.keys {
+            Keys::Shared(shape) => shape.position(key),
+            Keys::Own(own) => own.position(key),
+        }
+    }
+
+    fn entries(&self) -> &[(PropertyKey, Attributes)] {
+        match &self.keys {
+            Keys::Shared(shape) => &shape.keys,
+            Keys::Own(own) => &own.keys,
+        }
+    }
+
+    pub(crate) fn get(&self, key: &PropertyKey) -> Option<Property> {
+        let position = self.position(key)?;
+        Some(self.slots[position].to_property(self.entries()[position].1))
+    }
+
+    #[inline]
+    pub(crate) fn slot(&self, key: &PropertyKey) -> Option<&Slot> {
+        self.position(key).map(|position| &self.slots[position])
+    }
+
+    /// The value under `key`, if it is that of a writable data property.
+    #[inline]
+    pub(crate) fn writable(&mut self, key: &PropertyKey) -> Option<&mut Value> {
+        let position = self.position(key)?;
+        if !self.entries()[position].1.writable {
+            return None;
+        }
+        match &mut self.slots[position] {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
+        }
+    }
+
+    /// The keys, which from now on the object has for itself.
+    fn own_keys(&mut self) -> &mut OwnKeys {
+        if let Keys::Shared(shape) = self.keys {
+            self.keys = Keys::Own(Box::new(OwnKeys::new(shape.keys.clone())));
+        }
+        match &mut self.keys {
+            Keys::Own(own) => own,
+            Keys::Shared(_) => unreachable!("replaced above"),
+        }
+    }
+
+    /// Adds or replaces a property. Returns what it held.
+    pub(crate) fn insert(&mut self, key: &PropertyKey, property: Property) -> Option<Slot> {
+        let Property { value, attributes } = property;
+        if let Some(position) = self.position(key) {
+            if self.entries()[position].1 != attributes {
+                self.own_keys().keys[position].1 = attributes;
+            }
+            return Some(std::mem::replace(&mut self.slots[position], value.into()));
+        }
+        let next = match &self.keys {
+            Keys::Shared(shape) => shape.with(key, attributes),
+            Keys::Own(_) => None,
+        };
+        match next {
+            Some(shape) => self.keys = Keys::Shared(shape),
+            None => self.own_keys().push(key.clone(), attributes),
+        }
+        if self.slots.len() == self.slots.capacity()
+            && let Keys::Shared(shape) = self.keys
+        {
+            // At least doubling keeps adding properties linear.
+            let more = 1 + shape.likely_more();
+            self.slots.reserve_exact(more.max(self.slots.len()));
+        }
+        self.slots.push(value.into());
+        None
+    }
+
+    /// Removes a property. Returns what it held.
+    pub(crate) fn remove(&mut self, key: &PropertyKey) -> Option<Slot> {
+        let position = self.position(key)?;
+        self.own_keys().remove(position);
+        Some(self.slots.remove(position))
+    }
+
+    /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in
+    /// creation order.
+    pub(crate) fn keys(&self) -> Vec<PropertyKey> {
+        let mut keys: Vec<PropertyKey> =
+            self.entries().iter().map(|(key, _)| key.clone()).collect();
+        // Stable, so creation order stays where the ranks are equal.
+        keys.sort_by_key(|key| match key {
+            PropertyKey::Index(index) => (0, *index),
+            PropertyKey::String(_) => (1, 0),
+            PropertyKey::Symbol(_) => (2, 0),
+        });
+        keys
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Keys, Properties, Slot};
+    use crate::{Attributes, Property, PropertyKey, PropertyValue, Value};
+
+    fn with(names: &[&str]) -> Properties {
+        let mut properties = Properties::default();
+        for name in names {
+            insert(&mut properties, name, Attributes::ALL);
+        }
+        properties
+    }
+
+    fn insert(properties: &mut Properties, name: &str, attributes: Attributes) {
+        let value = Value::String(name.into());
+        properties.insert(&name.into(), Property::data(value, attributes));
+    }
+
+    /// What each property holds is its name, so this checks that none was mixed up.
+    fn names(properties: &Properties) -> Vec<String> {
+        let keys = properties.keys();
+        for key in &keys {
+            let held = properties.get(key).unwrap().value;
+            assert!(matches!(held, PropertyValue::Data(Value::String(text))
+                if text == key.to_js_string()));
+        }
+        keys.iter()
+            .map(|key| key.to_js_string().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn objects_take_no_more_space_than_those_before_them() {
+        with(&["x", "y", "z"]);
+        assert_eq!(with(&["x", "y", "z"]).slots.capacity(), 3);
+    }
+
+    fn shape(properties: &Properties) -> Option<*const super::Shape> {
+        match &properties.keys {
+            Keys::Shared(shape) => Some(std::ptr::from_ref(*shape)),
+            Keys::Own(_) => None,
+        }
+    }
+
+    #[test]
+    fn a_slot_is_as_small_as_a_value() {
+        assert_eq!(size_of::<Slot>(), size_of::<Value>());
+    }
+
+    #[test]
+    fn the_same_properties_share_a_shape() {
+        assert_eq!(shape(&with(&["a", "b"])), shape(&with(&["a", "b"])));
+        assert_ne!(shape(&with(&["a", "b"])), shape(&with(&["b", "a"])));
+        let mut hidden = with(&["a"]);
+        insert(&mut hidden, "b", Attributes::HIDDEN);
+        assert_ne!(shape(&with(&["a", "b"])), shape(&hidden));
+    }
+
+    #[test]
+    fn a_change_leaves_objects_of_the_same_shape_alone() {
+        let other = with(&["a", "b", "c"]);
+        let mut changed = with(&["a", "b", "c"]);
+        changed.remove(&"b".into());
+        insert(&mut changed, "a", Attributes::NONE);
+        insert(&mut changed, "b", Attributes::ALL);
+        assert_eq!(names(&changed), ["a", "c", "b"]);
+        assert!(changed.writable(&"a".into()).is_none());
+        assert!(changed.writable(&"b".into()).is_some());
+        assert_eq!(names(&other), ["a", "b", "c"]);
+        assert_eq!(other.get(&"a".into()).unwrap().attributes, Attributes::ALL);
+    }
+
+    #[test]
+    fn many_properties() {
+        let all: Vec<String> = (0..200).map(|i| format!("p{i}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        for count in [8, 9, 64, 65, 200] {
+            let mut properties = with(&all[..count]);
+            assert_eq!(names(&properties), all[..count]);
+            properties.remove(&PropertyKey::from("p3"));
+            assert_eq!(names(&properties), [&all[..3], &all[4..count]].concat());
+        }
+    }
+
+    #[test]
+    fn keys_that_are_data_do_not_make_shapes_without_end() {
+        for i in 0..2 * super::MAX_NEXT {
+            with(&[&format!("key {i}")]);
+        }
+        let next = super::EMPTY.with(|shape| shape.next.borrow().len());
+        assert_eq!(next, super::MAX_NEXT);
+    }
+}

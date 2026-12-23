@@ -19,7 +19,9 @@ use crate::{
     class::{PrivateElement, PrivateName},
     error,
     heap::{self, Header},
-    key, proxy,
+    key,
+    properties::{Properties, Slot},
+    proxy,
     trace::{Reference, Trace, Tracer},
     value::length_to_number,
 };
@@ -34,7 +36,7 @@ pub(crate) struct Data {
     prototype: RefCell<Option<Object>>,
     /// `[[Extensible]]`.
     extensible: Cell<bool>,
-    properties: RefCell<key::PropertyMap>,
+    properties: RefCell<Properties>,
     rare: RefCell<Option<Box<Rare>>>,
     slots: Slots,
 }
@@ -57,7 +59,7 @@ impl Drop for Data {
 /// What a freed object referred to.
 pub(crate) struct Contents {
     _prototype: Option<Object>,
-    _properties: key::PropertyMap,
+    _properties: Properties,
     _rare: Option<Box<Rare>>,
     _slots: Slots,
 }
@@ -275,7 +277,7 @@ impl Object {
             header: Header::new(),
             prototype: RefCell::new(prototype),
             extensible: Cell::new(true),
-            properties: RefCell::default(),
+            properties: RefCell::new(Properties::new()),
             rare: RefCell::new(None),
             slots,
         }));
@@ -374,6 +376,14 @@ impl Object {
         }
     }
 
+    /// Whether defining `key` comes down to storing it.
+    #[inline]
+    pub(crate) fn is_ordinary_without(&self, key: &PropertyKey) -> bool {
+        matches!(self.slots(), Slots::Ordinary)
+            && self.0.extensible.get()
+            && self.0.properties.borrow().slot(key).is_none()
+    }
+
     /// Stores a property without any checks.
     pub(crate) fn store(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
@@ -387,7 +397,7 @@ impl Object {
             self.make_sparse(array);
             array.grow_to(*index);
         }
-        self.0.properties.borrow_mut().insert(key.clone(), property);
+        let _old = self.0.properties.borrow_mut().insert(key, property);
     }
 
     /// Moves an array's elements to its properties, where they can have any attributes.
@@ -399,7 +409,7 @@ impl Object {
             for (index, value) in (0..).zip(std::mem::take(dense)) {
                 if let Some(value) = value {
                     properties.insert(
-                        PropertyKey::Index(index),
+                        &PropertyKey::Index(index),
                         Property::data(value, Attributes::ALL),
                     );
                 }
@@ -430,9 +440,9 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
-    pub(crate) fn define_on_map(&self, key: PropertyKey, property: Property) {
+    pub(crate) fn define_on_map(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
-        self.0.properties.borrow_mut().insert(key, property);
+        let _old = self.0.properties.borrow_mut().insert(key, property);
     }
 
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
@@ -612,7 +622,7 @@ impl Object {
             }
             _ => {}
         }
-        Ok(self.0.properties.borrow().get(key).cloned())
+        Ok(self.0.properties.borrow().get(key))
     }
 
     /// `[[DefineOwnProperty]]`.
@@ -763,22 +773,18 @@ impl Object {
     }
 
     fn own(&self, key: &PropertyKey) -> Completion<Own> {
-        let from = |property: &Property| match &property.value {
-            PropertyValue::Data(value) => Own::Data(value.clone()),
-            PropertyValue::Accessor(get, _) => Own::Getter(get.clone()),
-        };
         if matches!(self.slots(), Slots::Ordinary) {
-            return Ok(self
-                .0
-                .properties
-                .borrow()
-                .get(key)
-                .map_or(Own::Missing, from));
+            return Ok(match self.0.properties.borrow().slot(key) {
+                None => Own::Missing,
+                Some(Slot::Data(value)) => Own::Data(value.clone()),
+                Some(Slot::Accessor(accessor)) => Own::Getter(accessor.0.clone()),
+            });
         }
-        Ok(self
-            .get_own_property(key)?
-            .as_ref()
-            .map_or(Own::Missing, from))
+        Ok(match self.get_own_property(key)?.map(|own| own.value) {
+            None => Own::Missing,
+            Some(PropertyValue::Data(value)) => Own::Data(value),
+            Some(PropertyValue::Accessor(get, _)) => Own::Getter(get),
+        })
     }
 
     /// `[[Get]]`.
@@ -817,12 +823,12 @@ impl Object {
             self.will_hold(&value);
             match (self.slots(), key) {
                 (Slots::Ordinary, _) => {
-                    if let Some(Property {
-                        value: PropertyValue::Data(own),
-                        attributes: Attributes { writable: true, .. },
-                    }) = self.0.properties.borrow_mut().get_mut(key)
-                    {
-                        *own = value;
+                    let mut properties = self.0.properties.borrow_mut();
+                    if let Some(own) = properties.writable(key) {
+                        let old = std::mem::replace(own, value);
+                        // Freeing the old value can run into this object again.
+                        drop(properties);
+                        drop(old);
                         return Ok(true);
                     }
                 }
@@ -871,6 +877,10 @@ impl Object {
         let Value::Object(receiver) = receiver else {
             return Ok(false);
         };
+        if own_receiver && self.is_ordinary_without(key) {
+            self.store(key, Property::data(value, Attributes::ALL));
+            return Ok(true);
+        }
         match receiver.get_own_property(key)? {
             Some(existing) => {
                 if matches!(existing.value, PropertyValue::Accessor(..))
@@ -910,7 +920,7 @@ impl Object {
         if is_element || !property.attributes.configurable {
             return Ok(false);
         }
-        self.0.properties.borrow_mut().remove(key);
+        let _old = self.0.properties.borrow_mut().remove(key);
         Ok(true)
     }
 

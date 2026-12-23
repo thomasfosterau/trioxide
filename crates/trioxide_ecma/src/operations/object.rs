@@ -221,6 +221,10 @@ pub fn create_data_property_or_throw(
     key: &PropertyKey,
     value: Value,
 ) -> Completion<()> {
+    if object.is_ordinary_without(key) {
+        object.store(key, Property::data(value, Attributes::ALL));
+        return Ok(());
+    }
     define_property_or_throw(
         object,
         key,

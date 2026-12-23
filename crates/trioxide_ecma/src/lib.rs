@@ -36,6 +36,7 @@ mod module;
 mod object;
 mod operations;
 mod promise;
+mod properties;
 mod proxy;
 mod realm;
 mod string;
