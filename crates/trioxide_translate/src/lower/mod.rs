@@ -341,6 +341,7 @@ pub fn program(
             main: pretty(&main),
             modules: files,
             features: Vec::new(),
+            has_commonjs: false,
         })
     } else {
         Err(errors)
