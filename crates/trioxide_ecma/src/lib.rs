@@ -42,21 +42,7 @@ mod trace;
 mod value;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
-pub mod math {
-    pub use trioxide_rt::math::*;
-
-    // V8 takes these two from glibc, as Rust does where there is a glibc.
-
-    /// `Math.cos`.
-    pub fn cos(x: f64) -> f64 {
-        x.cos()
-    }
-
-    /// `Math.sin`.
-    pub fn sin(x: f64) -> f64 {
-        x.sin()
-    }
-}
+pub use trioxide_rt::math;
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},

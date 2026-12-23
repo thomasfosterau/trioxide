@@ -3,22 +3,22 @@
 //! Everything except the transcendental functions is exact: bit-for-bit what V8 returns,
 //! including NaN, ±0 and ±Infinity, which the golden tables check.
 //!
-//! The transcendental functions (`sin`, `exp`, `log`, `pow`, …) come from `libm`, a port of
-//! musl, while V8 uses its own port of fdlibm. ECMAScript only asks for
-//! implementation-approximated results, and the two libraries can differ in the last bit for
-//! some inputs. Their special cases (NaN, ±0, ±Infinity, domain errors) agree exactly, and
-//! [`pow`] applies JavaScript's rules where C's differ. The golden tables record which
-//! functions matched V8 exactly on every tested input and bound the rest to 1 ulp; see
-//! `tests/golden.rs`. The lowering only moves code using these functions to WASM when the
-//! last bit cannot change the program's output, or when the user accepts it.
+//! ECMAScript only asks for implementation-approximated results of the transcendental functions
+//! (`sin`, `exp`, `log`, `pow`, …), and V8 computes them with its own port of fdlibm. The ones
+//! that the `libm` crate computes the same way come from there, and the rest from
+//! `fdlibm.rs`, so they match V8's bit for bit as well. [`EXACT_TRANSCENDENTALS`] lists what
+//! the tests hold to that; see `tests/golden.rs`.
 
-use crate::{conv, fpu};
+use crate::{conv, fdlibm, fpu};
 
 /// The transcendental functions whose results match V8's bit for bit: on every input of the
 /// golden tables and on the ~2M generated inputs per function behind `tests/golden/wide.txt`
-/// (checked against V8 12.4.254.21, Node 22.22). The lowering moves only these, and the exact
-/// non-transcendental functions, to WASM without the user opting in.
-pub const EXACT_TRANSCENDENTALS: &[&str] = &["tan", "asin", "acos", "atan", "expm1", "log2"];
+/// (checked against V8 12.4, Node 22). `trioxide_rust` lowers a part of them, because an island
+/// can also run in a browser, whose V8 may differ.
+pub const EXACT_TRANSCENDENTALS: &[&str] = &[
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh",
+    "atanh", "exp", "expm1", "log", "log1p", "log2", "log10", "cbrt", "pow",
+];
 
 const TWO_POW_52: f64 = 4_503_599_627_370_496.0;
 
@@ -188,26 +188,21 @@ pub fn pow(x: f64, y: f64) -> f64 {
     if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
         f64::NAN
     } else {
-        libm::pow(x, y)
+        fdlibm::pow(x, y)
     }
 }
 
 macro_rules! transcendental {
-    ($($(#[$doc:meta])* $name:ident($($arg:ident),+);)*) => {$(
+    ($library:ident: $($(#[$doc:meta])* $name:ident($($arg:ident),+);)*) => {$(
         $(#[$doc])*
-        ///
-        /// Via `libm`; see the module documentation on last-bit differences.
         pub fn $name($($arg: f64),+) -> f64 {
-            libm::$name($($arg),+)
+            $library::$name($($arg),+)
         }
     )*};
 }
 
 transcendental! {
-    /// `Math.sin`.
-    sin(x);
-    /// `Math.cos`.
-    cos(x);
+    libm:
     /// `Math.tan`.
     tan(x);
     /// `Math.asin`.
@@ -216,8 +211,22 @@ transcendental! {
     acos(x);
     /// `Math.atan`.
     atan(x);
+    /// `Math.expm1`.
+    expm1(x);
+    /// `Math.log2`.
+    log2(x);
+}
+
+transcendental! {
+    fdlibm:
     /// `Math.atan2`.
     atan2(y, x);
+    /// `Math.exp`.
+    exp(x);
+    /// `Math.sin`.
+    sin(x);
+    /// `Math.cos`.
+    cos(x);
     /// `Math.sinh`.
     sinh(x);
     /// `Math.cosh`.
@@ -230,16 +239,10 @@ transcendental! {
     acosh(x);
     /// `Math.atanh`.
     atanh(x);
-    /// `Math.exp`.
-    exp(x);
-    /// `Math.expm1`.
-    expm1(x);
     /// `Math.log`.
     log(x);
     /// `Math.log1p`.
     log1p(x);
-    /// `Math.log2`.
-    log2(x);
     /// `Math.log10`.
     log10(x);
     /// `Math.cbrt`.

@@ -45,6 +45,10 @@ pub(crate) const RT_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_rt/src/array.rs"),
     ),
     ("src/conv.rs", include_str!("../../trioxide_rt/src/conv.rs")),
+    (
+        "src/fdlibm.rs",
+        include_str!("../../trioxide_rt/src/fdlibm.rs"),
+    ),
     ("src/fpu.rs", include_str!("../../trioxide_rt/src/fpu.rs")),
     ("src/lib.rs", include_str!("../../trioxide_rt/src/lib.rs")),
     ("src/math.rs", include_str!("../../trioxide_rt/src/math.rs")),

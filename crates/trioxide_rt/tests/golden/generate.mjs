@@ -214,6 +214,9 @@ function digest(f, arity, name) {
 const wide = [
   ...Object.entries(transcendentalUnary).map(([name, f]) => `${name} ${WIDE} ${digest(f, 1, name)}`),
   `atan2 ${WIDE} ${digest(Math.atan2, 2, 'atan2')}`,
+  `pow ${WIDE} ${digest((x, y) => Math.pow(Math.abs(x), y), 2, 'pow')}`,
+  // Bases so close to 1 that exponents beyond 2^31, which take another path, don't overflow.
+  `pow:near-one ${WIDE} ${digest((x, y) => Math.pow(1 + x * 2 ** -32, y * 2 ** 31), 2, 'pow:near-one')}`,
 ];
 writeFileSync(
   path.join(here, 'wide.txt'),

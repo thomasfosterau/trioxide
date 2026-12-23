@@ -30,8 +30,6 @@ const UNSUPPORTED = {
   'tests/fixtures/jsx': 'its JSX runtime is an npm package',
   'tests/fixtures/namespaces': 'oxc rejects namespaces that export `let`',
   'tests/fixtures/passes/review/callee': 'eval',
-  'tests/islands/array-reduce': "the last bit of Math.sin differs from V8's",
-  'tests/islands/array-reduce/wasm': "the last bit of Math.sin differs from V8's",
 };
 
 function discover(dir, found = []) {
