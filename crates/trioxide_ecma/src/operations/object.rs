@@ -524,7 +524,15 @@ pub(crate) fn push_dense(object: &Object, value: &Value) -> bool {
 
 /// A global variable the program doesn't declare.
 pub fn get_global(key: &PropertyKey) -> Completion {
-    let global = &intrinsics().global;
+    get_global_of(&intrinsics().global, key)
+}
+
+/// A global variable that a module of the library uses.
+pub fn get_host_global(key: &PropertyKey) -> Completion {
+    get_global_of(intrinsics().host_global(), key)
+}
+
+fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
     if let Some(property) = global.get_own_property(key)? {
         return match property.value {
             PropertyValue::Data(value) => Ok(value),

@@ -36,6 +36,9 @@ Also useful:
   `FIXTURE=generators` picks fixtures. The runtime's sources are embedded in the CLI, so rebuild
   it after changing `trioxide_ecma` or `trioxide_host` (Node's modules, in JavaScript), and list
   new files in `trioxide_native/src/build.rs`.
+- `trioxide native --environment web|ecmascript` leaves out Node's globals and modules
+  (`environment` in `trioxide.json` also takes changes by name). A new global that isn't the
+  language's goes in `HOST_GLOBALS` in `trioxide_translate/src/environment.rs`.
 - `trioxide svelte examples/sveltekit` compiles a small SvelteKit app to WASM through Rust, into
   `build-wasm` (experimental; `--emit=rust` prints the Rust).
   `pnpm --filter trioxide-example-sveltekit test` compares such apps with SvelteKit's own build in

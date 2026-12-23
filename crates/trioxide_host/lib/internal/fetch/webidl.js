@@ -148,7 +148,7 @@ export function defineIterable(Class, entriesOf) {
     entries() {
       return start(this, ([key, value]) => [key, value]);
     },
-    forEach(callback, thisArg = globalThis) {
+    forEach(callback, thisArg = globalThis.globalThis) {
       entriesOf(this);
       requireArguments(arguments, 1, `${name}.forEach`);
       if (typeof callback !== 'function') {

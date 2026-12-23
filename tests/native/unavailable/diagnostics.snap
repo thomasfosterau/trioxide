@@ -1,0 +1,11 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+input.ts:2 `Buffer`
+    `Buffer` isn't available in the "web" environment: using it throws a ReferenceError
+input.ts:3 `process`
+    `process` isn't available in the "web" environment: using it throws a ReferenceError
+modules.ts:1 `"node:events"`
+    "node:events" isn't available in the "web" environment, which has none of Node's modules
+modules.ts:2 `"util"`
+    "util" isn't available in the "web" environment, which has none of Node's modules

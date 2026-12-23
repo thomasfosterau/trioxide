@@ -21,8 +21,8 @@ use std::{
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
-    Diagnostic, ExplainQuery, IslandArtifact, IslandSource, ModuleOutput, Options, Project,
-    Severity, WASM_URL_PLACEHOLDER,
+    Diagnostic, Environment, EnvironmentPreset, ExplainQuery, IslandArtifact, IslandSource,
+    ModuleOutput, Options, Project, Severity, WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
 
@@ -73,6 +73,10 @@ enum Command {
     Native {
         /// The module to run.
         entry: PathBuf,
+        /// What the program can use besides the language: Node's globals and modules, only the
+        /// globals that web runtimes share, or nothing. Overrides `environment` in the config.
+        #[arg(long, value_enum)]
+        environment: Option<EnvironmentArg>,
         /// The binary to write. Default: the entry's name without its extension.
         #[arg(long, short)]
         out: Option<PathBuf>,
@@ -160,6 +164,23 @@ enum ModeArg {
     JsOnly,
     Auto,
     WasmPreferred,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum EnvironmentArg {
+    Node,
+    Web,
+    Ecmascript,
+}
+
+impl From<EnvironmentArg> for Environment {
+    fn from(environment: EnvironmentArg) -> Self {
+        Self::Preset(match environment {
+            EnvironmentArg::Node => EnvironmentPreset::Node,
+            EnvironmentArg::Web => EnvironmentPreset::Web,
+            EnvironmentArg::Ecmascript => EnvironmentPreset::Ecmascript,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -343,7 +364,11 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             }
             build_once(&mut project, entries, out_dir, global.emit, renderer)
         }
-        Command::Native { entry, out } => native(global, entry, out.as_deref(), renderer),
+        Command::Native {
+            entry,
+            environment,
+            out,
+        } => native(global, entry, *environment, out.as_deref(), renderer),
         Command::Svelte { app, out } => svelte(global, app, out.as_deref(), renderer),
         Command::Explain {
             target,
@@ -358,12 +383,21 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
 fn native(
     global: &GlobalArgs,
     entry: &Path,
+    environment: Option<EnvironmentArg>,
     out: Option<&Path>,
     renderer: &Renderer,
 ) -> Result<(), Failure> {
     let entry = absolute(entry)?;
-    let mut project = open_project(global, Some(&entry))?;
+    let (root, mut options, _) = resolve_config(global, Some(&entry))?;
+    if let Some(environment) = environment {
+        options.environment = environment.into();
+    }
+    let mut project = Project::new(root, options)?;
+    add_debug_islands(global, &mut project)?;
     let program = compiled(project.native_program(&entry)?, renderer)?;
+    for warning in &program.warnings {
+        renderer.project_diagnostic(warning);
+    }
     // The first is enough to look into: there can be one for every line.
     if let Some(reason) = program.untyped_because.first() {
         renderer.project_diagnostic(&Diagnostic {

@@ -10,6 +10,7 @@ import { REDIRECTS, createResponse, createState } from 'internal/fetch/response'
 import { ReadableStream, readableOf } from 'internal/streams/readable';
 import { decoder } from 'native:decode';
 import { digest } from 'native:digest';
+import { define_global } from 'native:global';
 
 const BLOCKED_PORTS = [
   1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102,
@@ -40,12 +41,7 @@ const { fetch } = {
     });
   },
 };
-Object.defineProperty(globalThis, 'fetch', {
-  value: fetch,
-  configurable: true,
-  enumerable: true,
-  writable: true,
-});
+define_global('fetch', fetch, true);
 
 function start(input, init) {
   const { promise, resolve, reject } = Promise.withResolvers();

@@ -26,6 +26,8 @@ macro_rules! intrinsics {
             pub(crate) string_prototype: Object,
             $(pub(crate) $name: Object,)*
             pub(crate) global: Object,
+            /// The library's global object, if it has globals that the program doesn't.
+            host_global: OnceCell<HostGlobal>,
             pub(crate) throw_type_error: Object,
             $($function: OnceCell<Object>,)*
         }
@@ -42,6 +44,7 @@ macro_rules! intrinsics {
                     number_prototype: primitive(Slots::Number(0.0)),
                     string_prototype: primitive(Slots::String(JsString::empty())),
                     global: Object::create(Some($object_prototype.clone())),
+                    host_global: OnceCell::new(),
                     throw_type_error: Object::with_slots(
                         Some($function_prototype.clone()),
                         function::throw_type_error(),
@@ -136,6 +139,12 @@ intrinsics! {
     }
 }
 
+/// The global object of the library, whose modules need what the environment may lack.
+struct HostGlobal {
+    object: Object,
+    hidden: &'static [&'static str],
+}
+
 thread_local!(static REALM: Cell<Option<&'static Intrinsics>> = const { Cell::new(None) });
 
 /// The current realm's intrinsics, set up at the first use.
@@ -154,7 +163,61 @@ fn initialize() -> &'static Intrinsics {
     intrinsics
 }
 
+/// Takes globals away from the program, before any of it runs. The library's modules, which use
+/// [`host_global`], keep them.
+pub fn hide_globals(names: &'static [&'static str]) {
+    let realm = intrinsics();
+    let object = Object::create(Some(realm.object_prototype.clone()));
+    let keys = realm.global.own_property_keys();
+    for key in keys.expect("the global object is ordinary") {
+        if let Ok(Some(property)) = realm.global.get_own_property(&key) {
+            object.store(&key, property);
+        }
+    }
+    for name in names {
+        realm
+            .global
+            .delete(&(*name).into())
+            .expect("the global object is ordinary");
+    }
+    let host = HostGlobal {
+        object,
+        hidden: names,
+    };
+    assert!(realm.host_global.set(host).is_ok(), "called once");
+}
+
+/// The global object for the library's modules. Its `globalThis` is the program's.
+pub fn host_global() -> Value {
+    intrinsics().host_global().into()
+}
+
+/// Defines a global that a module of the library provides, where it is available.
+pub fn define_library_global(name: &str, value: &Value, attributes: Attributes) {
+    let realm = intrinsics();
+    let define = |global: &Object| {
+        let property = Property {
+            value: PropertyValue::Data(value.clone()),
+            attributes,
+        };
+        global.store(&name.into(), property);
+    };
+    if let Some(host) = realm.host_global.get() {
+        define(&host.object);
+        if host.hidden.contains(&name) {
+            return;
+        }
+    }
+    define(&realm.global);
+}
+
 impl Intrinsics {
+    /// The global object with everything there is.
+    pub(crate) fn host_global(&self) -> &Object {
+        let host = self.host_global.get();
+        host.map_or(&self.global, |host| &host.object)
+    }
+
     /// Whether iterating an array with `method` visits its elements in order, because neither
     /// `Array.prototype[Symbol.iterator]` nor the array iterator's `next` was replaced.
     pub(crate) fn is_unpatched_array_iteration(&self, method: &Object) -> bool {

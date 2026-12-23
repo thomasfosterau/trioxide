@@ -14,6 +14,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
     SourceModule,
+    environment::Missing,
     module::{Graph, ImportName, Parsed, parse},
 };
 
@@ -63,7 +64,7 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 
 /// The globals that a module of Node's defines, once something imports it. `global:` stands for
 /// a module that programs can't import.
-const GLOBALS: &[(&str, &str)] = &[
+pub const GLOBALS: &[(&str, &str)] = &[
     ("Blob", BLOB),
     ("Buffer", "node:buffer"),
     ("ByteLengthQueuingStrategy", "node:stream/web"),
@@ -94,13 +95,78 @@ const GLOBALS: &[(&str, &str)] = &[
 ];
 
 /// Which of Node's modules are in the program.
-#[derive(Debug, Default)]
-pub struct Library(FxHashMap<&'static str, ModuleId>);
+#[derive(Debug)]
+pub struct Library<'m> {
+    ids: FxHashMap<&'static str, ModuleId>,
+    missing: &'m Missing,
+}
 
-impl Library {
+impl Library<'_> {
     /// The module a specifier stands for, in the library itself or in the program.
     pub fn get(&self, specifier: &str, is_library: bool) -> Option<ModuleId> {
-        self.0.get(find(specifier, is_library)?.0).copied()
+        let (name, ..) = self.find(specifier, is_library)?;
+        self.ids.get(name).copied()
+    }
+
+    /// What a specifier stands for where it is written: a module the environment lacks only
+    /// exists for the library.
+    fn find(&self, specifier: &str, is_library: bool) -> Option<&'static Source> {
+        find(specifier, is_library).filter(|(name, ..)| {
+            is_library || specifier.starts_with("global:") || !self.missing.has_module(name)
+        })
+    }
+
+    /// Whether the environment lacks the module of Node's that a program imports.
+    pub fn is_missing(&self, specifier: &str) -> bool {
+        public_name(specifier).is_some_and(|name| self.missing.has_module(name))
+    }
+
+    /// The error for an import of a module the environment lacks.
+    pub fn missing_message(&self, specifier: &str) -> String {
+        self.missing.import_message(specifier)
+    }
+
+    /// The specifiers programs can import, for messages.
+    pub fn list(&self) -> String {
+        list(self.missing)
+    }
+
+    /// Makes a module that uses a global of the library import what defines it, before the
+    /// rest.
+    fn request_globals(&self, module: &mut Parsed<'_>) {
+        let unresolved = module.scoping.root_unresolved_references();
+        for (global, specifier) in GLOBALS {
+            if !module.is_library && self.missing.has_global(global) {
+                continue;
+            }
+            let is_used = unresolved.keys().any(|name| *name == **global);
+            let is_itself = module.module.path == Path::new(specifier)
+                || specifier.strip_prefix("global:").is_some_and(|name| {
+                    module
+                        .module
+                        .path
+                        .to_str()
+                        .is_some_and(|path| path.ends_with(name))
+                });
+            // The environment may have the global but not the module.
+            let specifier = if !module.is_library && self.is_missing(specifier) {
+                specifier.replacen("node:", "global:", 1)
+            } else {
+                (*specifier).to_owned()
+            };
+            if is_used && !is_itself && !module.specifiers.contains(&specifier) {
+                module.specifiers.insert(0, specifier);
+            }
+        }
+    }
+
+    fn requested(&self, module: &Parsed<'_>) -> Vec<&'static Source> {
+        module
+            .specifiers
+            .iter()
+            .chain(&module.dynamic)
+            .filter_map(|specifier| self.find(specifier, module.is_library))
+            .collect()
     }
 }
 
@@ -123,11 +189,27 @@ pub fn native(specifier: &str) -> Option<&str> {
     specifier.strip_prefix("native:")
 }
 
+/// The names of the modules programs can import, without `node:`.
+pub fn public_names() -> impl Iterator<Item = &'static str> {
+    MODULES
+        .iter()
+        .map(|(name, ..)| *name)
+        .filter(|name| !is_internal(name))
+}
+
+/// The name of the module of Node's that a program means by `specifier`.
+pub fn public_name(specifier: &str) -> Option<&'static str> {
+    if specifier.starts_with("global:") {
+        return None;
+    }
+    find(specifier, false).map(|(name, ..)| *name)
+}
+
 /// The specifiers programs can import, for messages.
-pub fn list() -> String {
+pub fn list(missing: &Missing) -> String {
     let public: Vec<&str> = MODULES
         .iter()
-        .filter(|(name, ..)| !is_internal(name))
+        .filter(|(name, ..)| !is_internal(name) && !missing.has_module(name))
         .map(|(_, specifier, _)| *specifier)
         .collect();
     public.join(", ")
@@ -146,28 +228,32 @@ pub fn natives(graph: &Graph<'_>) -> Vec<String> {
 }
 
 /// Parses the modules of Node's that the program needs and adds them to `parsed`.
-pub fn add<'a>(
+pub fn add<'a, 'm>(
     allocator: &'a Allocator,
     options: &TransformOptions,
     parsed: &mut FxHashMap<ModuleId, Parsed<'a>>,
+    missing: &'m Missing,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Library {
-    let mut library = Library::default();
+) -> Library<'m> {
+    let mut library = Library {
+        ids: FxHashMap::default(),
+        missing,
+    };
     let mut wanted = Vec::new();
     let mut next = 0;
     let has_blobs = parsed.values().any(imports_blobs);
     for module in parsed.values_mut() {
         next = next.max(module.module.id.index() + 1);
-        request_globals(module);
-        wanted.extend(requested(module));
+        library.request_globals(module);
+        wanted.extend(library.requested(module));
     }
     while let Some((name, specifier, source)) = wanted.pop() {
-        if library.0.contains_key(name) {
+        if library.ids.contains_key(name) {
             continue;
         }
         let id = ModuleId::new(u32::try_from(next).expect("a program has fewer modules"));
         next += 1;
-        library.0.insert(name, id);
+        library.ids.insert(name, id);
         let module = SourceModule {
             id,
             path: Path::new(specifier),
@@ -177,24 +263,15 @@ pub fn add<'a>(
         };
         if let Some(mut module) = parse(allocator, module, options, diagnostics) {
             module.is_library = true;
-            request_globals(&mut module);
+            library.request_globals(&mut module);
             if name == "buffer" && has_blobs {
                 module.specifiers.insert(0, BLOB.to_owned());
             }
-            wanted.extend(requested(&module));
+            wanted.extend(library.requested(&module));
             parsed.insert(id, module);
         }
     }
     library
-}
-
-fn requested(module: &Parsed<'_>) -> Vec<&'static Source> {
-    module
-        .specifiers
-        .iter()
-        .chain(&module.dynamic)
-        .filter_map(|specifier| find(specifier, module.is_library))
-        .collect()
 }
 
 /// Whether a module takes `Blob` or `File`, or everything, from `node:buffer`.
@@ -208,23 +285,4 @@ fn imports_blobs(module: &Parsed<'_>) -> bool {
             };
             takes && is_buffer(specifier)
         })
-}
-
-/// Makes a module that uses a global of the library import what defines it, before the rest.
-fn request_globals(module: &mut Parsed<'_>) {
-    let unresolved = module.scoping.root_unresolved_references();
-    for (global, specifier) in GLOBALS {
-        let is_used = unresolved.keys().any(|name| *name == **global);
-        let is_itself = module.module.path == Path::new(specifier)
-            || specifier.strip_prefix("global:").is_some_and(|name| {
-                module
-                    .module
-                    .path
-                    .to_str()
-                    .is_some_and(|path| path.ends_with(name))
-            });
-        if is_used && !is_itself && !module.specifiers.iter().any(|own| own == specifier) {
-            module.specifiers.insert(0, (*specifier).to_owned());
-        }
-    }
 }

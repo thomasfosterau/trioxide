@@ -68,6 +68,16 @@ export interface TrioxideOptions {
    */
   wasm?: WasmOptions;
   /**
+   * What a native program can use besides the language: `"node"` (everything trioxide has,
+   * the default), `"web"` (the globals that web-interoperable runtimes share), `"ecmascript"`
+   * (nothing), or one of them with changes, e.g.
+   * `{ "extends": "web", "globals": { "process": true }, "modules": { "node:buffer": true } }`.
+   * Only `trioxide native` reads it.
+   *
+   * @default "node"
+   */
+  environment?: Environment;
+  /**
    * Settings that apply only to the Vite dev server.
    *
    * @default {"wasm":false}
@@ -167,6 +177,55 @@ export type GlueMode =
    * unchanged.
    */
   | "ready";
+
+/**
+ * The globals and modules that a program can use besides the language's own: a preset, or one
+ * with changes.
+ */
+export type Environment = EnvironmentPreset | CustomEnvironment;
+
+/**
+ * An environment by name.
+ */
+export type EnvironmentPreset =
+  /**
+   * Everything there is: Node's globals and modules.
+   */
+  | "node"
+  /**
+   * The globals that web-interoperable runtimes share (ECMA-429, the Minimum Common Web
+   * API), such as `fetch`, `URL`, `console` and timers. No modules.
+   */
+  | "web"
+  /**
+   * Only the language: ECMA-262 and `Intl`. Not even `console`.
+   */
+  | "ecmascript";
+
+/**
+ * A preset with changes.
+ */
+export interface CustomEnvironment {
+  /**
+   * The preset to start from.
+   *
+   * @default "node"
+   */
+  extends?: EnvironmentPreset;
+  /**
+   * Globals to add or take away by name, e.g. `{ "process": false }`. The language's own are
+   * always there.
+   *
+   * @default {}
+   */
+  globals?: Record<string, boolean>;
+  /**
+   * Node's modules to add or take away by name, e.g. `{ "node:buffer": true }`.
+   *
+   * @default {}
+   */
+  modules?: Record<string, boolean>;
+}
 
 /**
  * Vite dev-server settings.

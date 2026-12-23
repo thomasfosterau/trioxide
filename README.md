@@ -78,6 +78,20 @@ the repository root (or pass `--config`); the schema is
 [`schema/trioxide.schema.json`](schema/trioxide.schema.json). Diagnostics are coloured on a
 terminal; `--color=never` or `NO_COLOR` turns that off.
 
+For native programs, `environment` says which globals and Node modules there are, so a program
+meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`,
+`"ecmascript"`, or one of these with changes:
+
+```json
+{
+  "environment": {
+    "extends": "web",
+    "globals": { "process": true },
+    "modules": { "node:buffer": true }
+  }
+}
+```
+
 In a Vite 8 app:
 
 ```ts

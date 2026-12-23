@@ -90,6 +90,7 @@ pub use self::{
     },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,
+    realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
     string::{JsString, StringBuilder},
     value::{BigInt, Symbol, Value, bigint_literal},

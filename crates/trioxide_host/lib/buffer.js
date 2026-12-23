@@ -21,6 +21,7 @@ import {
   to_string,
   write as writeText,
 } from 'native:buffer';
+import { define_global } from 'native:global';
 
 const customInspect = Symbol.for('nodejs.util.inspect.custom');
 const MAX_LENGTH = 2 ** 53 - 1;
@@ -483,7 +484,7 @@ export function SlowBuffer(size) {
   return Buffer.allocUnsafeSlow(size);
 }
 
-Object.defineProperty(globalThis, 'Buffer', { value: Buffer, configurable: true, writable: true });
+define_global('Buffer', Buffer);
 
 // `internal/blob` runs before this module if the program takes these from it.
 const { Blob, File } = globalThis;

@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use trioxide_partition::CostModel;
+pub use trioxide_translate::{CustomEnvironment, Environment, EnvironmentPreset};
 
 use crate::{Error, Result};
 
@@ -62,6 +63,13 @@ pub struct Options {
     /// WebAssembly output.
     pub wasm: WasmOptions,
 
+    /// What a native program can use besides the language: `"node"` (everything trioxide has,
+    /// the default), `"web"` (the globals that web-interoperable runtimes share), `"ecmascript"`
+    /// (nothing), or one of them with changes, e.g.
+    /// `{ "extends": "web", "globals": { "process": true }, "modules": { "node:buffer": true } }`.
+    /// Only `trioxide native` reads it.
+    pub environment: Environment,
+
     /// Settings that apply only to the Vite dev server.
     pub dev: DevOptions,
 
@@ -92,6 +100,7 @@ impl Default for Options {
             sourcemap: true,
             passes: BTreeMap::new(),
             wasm: WasmOptions::default(),
+            environment: Environment::default(),
             dev: DevOptions::default(),
             cache_dir: None,
             overrides: Vec::new(),

@@ -871,7 +871,7 @@ warning, plus an `--require-wasm` flag that turns it into an error.
 
 **Rust facade (`trioxide`):**
 ```rust
-pub struct Options { /* mode, world, trust_types, check, tsconfig, target, sourcemap, passes, wasm, dev, cache_dir, overrides, cost_model */ }
+pub struct Options { /* mode, world, trust_types, check, tsconfig, target, sourcemap, passes, wasm, environment, dev, cache_dir, overrides, cost_model */ }
 pub struct Project { /* graph + caches */ }
 impl Project {
     pub fn new(root: PathBuf, options: Options) -> Result<Self>;
@@ -979,6 +979,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
   `Response` and the like, and the classes of `node:stream/web` are globals whose use imports
   their module.
+- What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
+  `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
+  has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
+  `{ "extends", "globals", "modules" }`, which adds to one of them or takes away by name
+  (`trioxide_translate`'s `environment.rs` has the list). An import of a module the environment
+  lacks is an error. A global it lacks isn't on `globalThis`, so `typeof` and `in` see what they
+  will there; any other use is a warning, since it throws a `ReferenceError`. Node's own modules
+  still need the rest (`fetch` uses `process.nextTick`), so when something is missing they use a
+  global object of their own. `trioxide build` and the Vite plugin don't read the option.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.

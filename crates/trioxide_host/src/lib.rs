@@ -13,6 +13,8 @@ pub mod buffer;
 pub mod decode;
 #[cfg(feature = "digest")]
 pub mod digest;
+#[cfg(feature = "global")]
+pub mod global;
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "tcp")]

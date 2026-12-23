@@ -17,8 +17,8 @@ use trioxide_types::{SourceText, TypeOracle, default_oracle};
 use trioxide_wasm::{IslandBuilder, IslandSource};
 
 use crate::{
-    BuildOutput, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput, Options,
-    OverrideTarget, Report, Result, World,
+    BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
+    Options, OverrideTarget, Report, Result, World,
     analysis::{self, FactRefresher, analysis_inputs},
     islands,
     pipeline::{ModuleCompiler, ModuleSource},
@@ -298,7 +298,15 @@ impl Project {
                 .iter()
                 .any(|import| matches!(&*import.specifier, "node:http" | "http"))
         });
-        let untyped_because = if is_server {
+        // The subset doesn't look at the environment, so only what keeps to that can use it.
+        let fits_environment = || {
+            self.options.environment == Environment::default()
+                || self
+                    .graph_errors()
+                    .and_then(|()| self.translate(entry, None))
+                    .is_ok_and(|program| program.warnings.is_empty())
+        };
+        let untyped_because = if is_server && fits_environment() {
             match self.typed_server(entry) {
                 Ok(program) => return Ok(Ok(program)),
                 Err(reasons) => reasons,
@@ -449,6 +457,7 @@ impl Project {
             entry,
             transform: &self.native_transform,
             facts,
+            environment: &self.options.environment,
         })
     }
 
@@ -990,6 +999,7 @@ fn ecma_program(program: trioxide_translate::Program) -> NativeProgram {
         main: program.main,
         modules: program.modules,
         host: program.host,
+        warnings: program.warnings,
         untyped_because: Vec::new(),
         islands: Vec::new(),
     }
