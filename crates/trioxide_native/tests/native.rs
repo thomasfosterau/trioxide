@@ -64,22 +64,24 @@ fn translated_programs() {
     }
 }
 
+/// What keeps a server from being compiled with its types.
 #[test]
-fn unsupported_server_code() {
-    diagnostics(&repo().join("tests/native/unsupported"), "server.ts");
+fn untyped_servers() {
+    let dir = repo().join("tests/native/unsupported");
+    let program = compile(&dir.join("server.ts")).unwrap();
+    assert_eq!(program.host, ["buffer", "http", "tcp", "url", "util"]);
+    diagnostics(&dir, program.untyped_because);
 }
 
 #[test]
 fn unsupported_programs() {
-    diagnostics(
-        &repo().join("tests/native/unsupported-language"),
-        "input.ts",
-    );
+    let dir = repo().join("tests/native/unsupported-language");
+    diagnostics(&dir, compile(&dir.join("input.ts")).unwrap_err());
 }
 
-fn diagnostics(dir: &Path, entry: &str) {
+fn diagnostics(dir: &Path, diagnostics: Vec<Diagnostic>) {
     let mut text = String::new();
-    for diagnostic in compile(&dir.join(entry)).unwrap_err() {
+    for diagnostic in diagnostics {
         let file = diagnostic.file.as_deref().unwrap();
         let source = std::fs::read_to_string(file).unwrap();
         let span = diagnostic.labels[0].span;

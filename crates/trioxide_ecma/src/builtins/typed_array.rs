@@ -1,6 +1,9 @@
 //! `ArrayBuffer`, `DataView` and the typed arrays (ECMA-262 §23.2, §25.1, §25.3).
 
-use std::cell::{OnceCell, RefCell};
+use std::{
+    cell::{OnceCell, RefCell},
+    ops::Range,
+};
 
 use crate::{
     Attributes, BigInt, Call, Completion, Object, PropertyKey, Symbol, Value,
@@ -350,9 +353,14 @@ fn new_buffer(bytes: Vec<u8>) -> Object {
 
 /// A `Uint8Array` of its own buffer.
 pub(crate) fn from_bytes(bytes: Vec<u8>) -> Object {
+    uint8_array(bytes, kind(Element::Uint8).0)
+}
+
+/// A `Uint8Array` of its own buffer, with another prototype.
+pub fn uint8_array(bytes: Vec<u8>, prototype: Object) -> Object {
     let length = bytes.len();
     Object::with_slots(
-        Some(kind(Element::Uint8).0),
+        Some(prototype),
         Slots::TypedArray(TypedArray {
             element: Element::Uint8,
             view: View {
@@ -364,17 +372,38 @@ pub(crate) fn from_bytes(bytes: Vec<u8>) -> Object {
     )
 }
 
-/// The bytes of an `ArrayBuffer`, or of the part of one that a view shows.
-pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
-    let view = match value.as_object()?.slots() {
-        Slots::ArrayBuffer(buffer) => return Some(buffer.to_vec()),
-        Slots::TypedArray(array) => &array.view,
-        Slots::DataView(view) => view,
+/// The buffer behind an `ArrayBuffer` or a view, and the part of it that shows.
+fn byte_range(value: &Value) -> Option<(&Buffer, Range<usize>)> {
+    Some(match value.as_object()?.slots() {
+        Slots::ArrayBuffer(own) => (own, 0..own.len().unwrap_or(0)),
+        Slots::TypedArray(TypedArray { view, .. }) | Slots::DataView(view) => {
+            let length = view.byte_length().unwrap_or(0);
+            (buffer(&view.buffer), view.offset..view.offset + length)
+        }
         _ => return None,
-    };
-    let length = view.byte_length().unwrap_or(0);
-    let bytes = buffer(&view.buffer).to_vec();
-    Some(bytes.get(view.offset..view.offset + length)?.to_vec())
+    })
+}
+
+/// Reads the bytes of an `ArrayBuffer`, or of the part of one that a view shows. `None` if
+/// `value` is neither. `read` can't run code of the program.
+pub fn with_bytes<T>(value: &Value, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    let (own, range) = byte_range(value)?;
+    let bytes = own.bytes.borrow();
+    let bytes = bytes.as_deref().unwrap_or(&[]);
+    Some(read(bytes.get(range).unwrap_or(&[])))
+}
+
+/// Changes the bytes [`with_bytes`] reads.
+pub fn with_bytes_mut<T>(value: &Value, write: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
+    let (own, range) = byte_range(value)?;
+    let mut bytes = own.bytes.borrow_mut();
+    let bytes = bytes.as_deref_mut().unwrap_or(&mut []);
+    Some(write(bytes.get_mut(range).unwrap_or(&mut [])))
+}
+
+/// A copy of what [`with_bytes`] reads.
+pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
+    with_bytes(value, <[u8]>::to_vec)
 }
 
 /// Moves an `ArrayBuffer`'s bytes to a new one, which leaves it detached.

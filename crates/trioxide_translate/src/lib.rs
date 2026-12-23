@@ -8,11 +8,15 @@
 //! Before lowering, [`analysis`] decides which variables need the counted bindings of the
 //! naive translation and which are plain Rust variables, `f64`s and constants.
 //!
+//! Node's own modules are JavaScript too ([`library`]), and are translated with the program that
+//! imports them.
+//!
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
 mod commonjs;
 mod features;
+mod library;
 mod lower;
 mod module;
 mod names;
@@ -25,8 +29,11 @@ use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
 
-use crate::features::Features;
-use crate::module::{Graph, Module, Parsed};
+use crate::{
+    features::Features,
+    library::Library,
+    module::{Graph, Module, Parsed},
+};
 
 pub(crate) const CODE: &str = "trioxide(native)";
 
@@ -65,6 +72,8 @@ pub struct Program {
     pub modules: Vec<(String, String)>,
     /// The features of the runtime it needs.
     pub features: Vec<&'static str>,
+    /// The modules of `trioxide_host` it calls, which are also that crate's features.
+    pub host: Vec<String>,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -78,12 +87,13 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             parsed.insert(module.id, result);
         }
     }
+    let library = library::add(&allocator, input.transform, &mut parsed, &mut diagnostics);
     if diagnostics.iter().any(Diagnostic::is_error) {
         return Err(diagnostics);
     }
 
-    let order = evaluation_order(input.entry, &parsed, &mut diagnostics);
-    let cyclic = cyclic_modules(&order, &parsed);
+    let order = evaluation_order(input.entry, &parsed, &library, &mut diagnostics);
+    let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Vec::new();
     let mut features = Features::default();
@@ -98,7 +108,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             &parsed.exported_symbols(),
             cyclic.contains(id),
         );
-        let requests = requests(&parsed);
+        let requests = requests(&parsed, &library);
         features = features.union(Features::of(&parsed.nodes));
         graph.push(Module {
             id: *id,
@@ -117,6 +127,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             scoping: parsed.scoping,
             nodes: parsed.nodes,
             name,
+            is_library: parsed.is_library,
             imports: parsed.imports,
             helpers: parsed.helpers,
             exports: parsed.exports,
@@ -136,12 +147,17 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     })
 }
 
-fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
-    parsed
-        .module
-        .imports
-        .iter()
-        .filter_map(|(specifier, id)| Some((specifier.clone(), (*id)?)))
+fn requests(parsed: &Parsed<'_>, library: &Library) -> FxHashMap<String, ModuleId> {
+    let own = parsed.module.imports.iter();
+    let specifiers = parsed.specifiers.iter().chain(&parsed.dynamic);
+    own.filter_map(|(specifier, id)| Some((specifier.clone(), (*id)?)))
+        // As in Node, its own modules win over packages with their names.
+        .chain(specifiers.filter_map(|specifier| {
+            Some((
+                specifier.clone(),
+                library.get(specifier, parsed.is_library)?,
+            ))
+        }))
         .collect()
 }
 
@@ -150,11 +166,13 @@ fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {
 fn evaluation_order(
     entry: ModuleId,
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+    library: &Library,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<ModuleId> {
     fn visit(
         id: ModuleId,
         parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+        library: &Library,
         seen: &mut FxHashSet<ModuleId>,
         order: &mut Vec<ModuleId>,
         diagnostics: &mut Vec<Diagnostic>,
@@ -165,17 +183,26 @@ fn evaluation_order(
         let Some(module) = parsed.get(&id) else {
             return;
         };
-        let requests = requests(module);
+        let requests = requests(module, library);
         for specifier in module.specifiers.iter().chain(&module.dynamic) {
             match requests.get(specifier) {
                 Some(target) if parsed.contains_key(target) => {
-                    visit(*target, parsed, seen, order, diagnostics);
+                    visit(*target, parsed, library, seen, order, diagnostics);
                 }
+                None if module.is_library && library::native(specifier).is_some() => {}
                 _ => diagnostics.push(
-                    Diagnostic::error(format!(
-                        "\"{specifier}\" can't be compiled to Rust: only modules with source \
-                         in the program can be imported"
-                    ))
+                    Diagnostic::error(if specifier.starts_with("node:") {
+                        format!(
+                            "\"{specifier}\" can't be compiled to Rust: of Node's modules only \
+                             {} can be imported",
+                            library::list()
+                        )
+                    } else {
+                        format!(
+                            "\"{specifier}\" can't be compiled to Rust: only modules with source \
+                             in the program can be imported"
+                        )
+                    })
                     .with_code(CODE)
                     .with_file(module.module.path)
                     .with_label(module.spans[specifier], None),
@@ -188,6 +215,7 @@ fn evaluation_order(
     visit(
         entry,
         parsed,
+        library,
         &mut FxHashSet::default(),
         &mut order,
         diagnostics,
@@ -200,10 +228,11 @@ fn evaluation_order(
 fn cyclic_modules(
     order: &[ModuleId],
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+    library: &Library,
 ) -> FxHashSet<ModuleId> {
     let imports: FxHashMap<ModuleId, Vec<ModuleId>> = order
         .iter()
-        .map(|id| (*id, requests(&parsed[id]).into_values().collect()))
+        .map(|id| (*id, requests(&parsed[id], library).into_values().collect()))
         .collect();
     order
         .iter()

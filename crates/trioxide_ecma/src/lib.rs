@@ -46,7 +46,10 @@ pub use trioxide_rt::math;
 
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
-    builtins::regexp::{RegExp, regexp_create, regexp_literal},
+    builtins::{
+        regexp::{RegExp, regexp_create, regexp_literal},
+        typed_array::{uint8_array, with_bytes, with_bytes_mut},
+    },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, default_constructor,
         default_derived_constructor, define_field_accessor, define_getter, define_method,
@@ -65,10 +68,10 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, FunctionKind, OwnedCall, derived_constructor_result, function_create,
-        make_method,
+        make_method, native_closure, native_function,
     },
-    host::run,
-    inspect::inspect,
+    host::{EventSource, has_events, queue_event, run, set_event_source},
+    inspect::{format, inspect, inspect_with_options},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,

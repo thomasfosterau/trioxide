@@ -1,0 +1,363 @@
+// node:url, and the globals URL and URLSearchParams.
+
+import { codedError, invalidArgumentType } from 'internal/errors';
+import { inspect as show } from 'native:util';
+import { parse, parse_query, serialize_query, update } from 'native:url';
+
+const custom = Symbol.for('nodejs.util.inspect.custom');
+
+function missing(...names) {
+  const list = names.map((name) => `"${name}"`).join(' and ');
+  const noun = names.length === 1 ? 'argument' : 'arguments';
+  return codedError(TypeError, 'ERR_MISSING_ARGS', `The ${list} ${noun} must be specified`);
+}
+
+function pairsFrom(init) {
+  if (init == null) return [];
+  if (typeof init !== 'object' && typeof init !== 'function') {
+    const text = `${init}`;
+    return parse_query(text.startsWith('?') ? text.slice(1) : text);
+  }
+  const list = [];
+  if (init[Symbol.iterator] != null) {
+    for (const pair of init) {
+      const own = pair == null ? [] : [...pair];
+      if (own.length !== 2) {
+        throw codedError(
+          TypeError,
+          'ERR_INVALID_TUPLE',
+          'Each query pair must be an iterable [name, value] tuple',
+        );
+      }
+      list.push(`${own[0]}`.toWellFormed(), `${own[1]}`.toWellFormed());
+    }
+    return list;
+  }
+  for (const name of Reflect.ownKeys(init)) {
+    if (Object.prototype.propertyIsEnumerable.call(init, name)) {
+      list.push(`${name}`.toWellFormed(), `${init[name]}`.toWellFormed());
+    }
+  }
+  return list;
+}
+
+const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+
+function iterate(params, pick) {
+  let index = 0;
+  return {
+    __proto__: IteratorPrototype,
+    next() {
+      const list = params.list;
+      if (index >= list.length) return { value: undefined, done: true };
+      index += 2;
+      return { value: pick(list[index - 2], list[index - 1]), done: false };
+    },
+  };
+}
+
+let listOf;
+let attach;
+
+export class URLSearchParams {
+  // Names and values in turn, in an object that iterators can share.
+  #state = { list: [] };
+  #url = null;
+
+  static {
+    listOf = (params) => params.#state;
+    attach = (params, url) => (params.#url = url);
+  }
+
+  constructor(init = undefined) {
+    this.#state.list = init instanceof URLSearchParams ? [...init.#state.list] : pairsFrom(init);
+  }
+
+  #changed() {
+    if (this.#url !== null) this.#url.search = this.toString();
+  }
+
+  get size() {
+    return this.#state.list.length / 2;
+  }
+
+  append(...args) {
+    if (args.length < 2) throw missing('name', 'value');
+    this.#state.list.push(`${args[0]}`.toWellFormed(), `${args[1]}`.toWellFormed());
+    this.#changed();
+  }
+
+  delete(...args) {
+    if (args.length < 1) throw missing('name');
+    const name = `${args[0]}`.toWellFormed();
+    const value = args[1] === undefined ? undefined : `${args[1]}`;
+    const list = this.#state.list;
+    for (let i = 0; i < list.length; ) {
+      if (list[i] === name && (value === undefined || list[i + 1] === value)) list.splice(i, 2);
+      else i += 2;
+    }
+    this.#changed();
+  }
+
+  get(...args) {
+    if (args.length < 1) throw missing('name');
+    const name = `${args[0]}`.toWellFormed();
+    const list = this.#state.list;
+    for (let i = 0; i < list.length; i += 2) if (list[i] === name) return list[i + 1];
+    return null;
+  }
+
+  getAll(...args) {
+    if (args.length < 1) throw missing('name');
+    const name = `${args[0]}`.toWellFormed();
+    const list = this.#state.list;
+    return list.filter((_, i) => i % 2 === 1 && list[i - 1] === name);
+  }
+
+  has(...args) {
+    if (args.length < 1) throw missing('name');
+    const name = `${args[0]}`.toWellFormed();
+    const value = args[1] === undefined ? undefined : `${args[1]}`;
+    const list = this.#state.list;
+    for (let i = 0; i < list.length; i += 2) {
+      if (list[i] === name && (value === undefined || list[i + 1] === value)) return true;
+    }
+    return false;
+  }
+
+  set(...args) {
+    if (args.length < 2) throw missing('name', 'value');
+    const name = `${args[0]}`.toWellFormed();
+    const value = `${args[1]}`.toWellFormed();
+    const list = this.#state.list;
+    let isFound = false;
+    for (let i = 0; i < list.length; ) {
+      if (list[i] !== name) i += 2;
+      else if (isFound) list.splice(i, 2);
+      else {
+        list[i + 1] = value;
+        isFound = true;
+        i += 2;
+      }
+    }
+    if (!isFound) list.push(name, value);
+    this.#changed();
+  }
+
+  sort() {
+    const list = this.#state.list;
+    const pairs = [];
+    for (let i = 0; i < list.length; i += 2) pairs.push([list[i], list[i + 1]]);
+    pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    this.#state.list = pairs.flat();
+    this.#changed();
+  }
+
+  forEach(callback, thisArg = undefined) {
+    if (typeof callback !== 'function') {
+      throw invalidArgumentType('callback', 'of type function', callback);
+    }
+    for (const [name, value] of this) callback.call(thisArg, value, name, this);
+  }
+
+  entries() {
+    return iterate(this.#state, (name, value) => [name, value]);
+  }
+
+  keys() {
+    return iterate(this.#state, (name) => name);
+  }
+
+  values() {
+    return iterate(this.#state, (_, value) => value);
+  }
+
+  toString() {
+    return serialize_query(this.#state.list);
+  }
+
+  [custom](depth) {
+    if (typeof depth === 'number' && depth < 0) return '[Object]';
+    const pairs = [...this].map(([name, value]) => `${show(name)} => ${show(value)}`);
+    const text = pairs.join(', ');
+    if (pairs.length === 0) return 'URLSearchParams {}';
+    if (text.length <= 72) return `URLSearchParams { ${text} }`;
+    return `URLSearchParams {\n  ${pairs.join(',\n  ')} }`;
+  }
+}
+Object.defineProperties(URLSearchParams.prototype, {
+  [Symbol.iterator]: {
+    value: URLSearchParams.prototype.entries,
+    configurable: true,
+    writable: true,
+  },
+  [Symbol.toStringTag]: { value: 'URLSearchParams', configurable: true },
+});
+
+export class URL {
+  // href, origin, protocol, username, password, host, hostname, port, pathname, search, hash
+  #parts;
+  #params = null;
+
+  constructor(...args) {
+    if (args.length === 0) throw missing('url');
+    const input = `${args[0]}`;
+    const base = args[1] === undefined ? undefined : `${args[1]}`;
+    this.#parts = parse(input, base);
+    if (this.#parts === undefined) {
+      const error = codedError(TypeError, 'ERR_INVALID_URL', 'Invalid URL');
+      error.input = input;
+      if (base !== undefined) error.base = base;
+      throw error;
+    }
+  }
+
+  static canParse(url, base = undefined) {
+    return parse(`${url}`, base === undefined ? undefined : `${base}`) !== undefined;
+  }
+
+  static parse(url, base = undefined) {
+    return URL.canParse(url, base) ? new URL(url, base) : null;
+  }
+
+  #update(part, value) {
+    this.#parts = update(this.#parts[0], part, `${value}`);
+  }
+
+  get href() {
+    return this.#parts[0];
+  }
+  set href(value) {
+    const parts = parse(`${value}`);
+    if (parts === undefined) throw codedError(TypeError, 'ERR_INVALID_URL', 'Invalid URL');
+    this.#parts = parts;
+    this.#reload();
+  }
+  get origin() {
+    return this.#parts[1];
+  }
+  get protocol() {
+    return this.#parts[2];
+  }
+  set protocol(value) {
+    this.#update('protocol', value);
+  }
+  get username() {
+    return this.#parts[3];
+  }
+  set username(value) {
+    this.#update('username', value);
+  }
+  get password() {
+    return this.#parts[4];
+  }
+  set password(value) {
+    this.#update('password', value);
+  }
+  get host() {
+    return this.#parts[5];
+  }
+  set host(value) {
+    this.#update('host', value);
+  }
+  get hostname() {
+    return this.#parts[6];
+  }
+  set hostname(value) {
+    this.#update('hostname', value);
+  }
+  get port() {
+    return this.#parts[7];
+  }
+  set port(value) {
+    this.#update('port', value);
+  }
+  get pathname() {
+    return this.#parts[8];
+  }
+  set pathname(value) {
+    this.#update('pathname', value);
+  }
+  get search() {
+    return this.#parts[9];
+  }
+  set search(value) {
+    this.#update('search', value);
+    this.#reload();
+  }
+  get searchParams() {
+    if (this.#params === null) {
+      this.#params = new URLSearchParams(this.#parts[9]);
+      attach(this.#params, this);
+    }
+    return this.#params;
+  }
+  get hash() {
+    return this.#parts[10];
+  }
+  set hash(value) {
+    this.#update('hash', value);
+  }
+
+  /** Gives `searchParams` what the query has now. */
+  #reload() {
+    if (this.#params !== null) listOf(this.#params).list = parse_query(this.#parts[9].slice(1));
+  }
+
+  toString() {
+    return this.#parts[0];
+  }
+
+  toJSON() {
+    return this.#parts[0];
+  }
+
+  [custom](depth, options, inspect) {
+    if (typeof depth === 'number' && depth < 0) return '[Object]';
+    const shown = {};
+    for (const name of [
+      'href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port',
+      'pathname', 'search', 'searchParams', 'hash',
+    ]) {
+      shown[name] = this[name];
+    }
+    return `URL ${inspect(shown, options)}`;
+  }
+}
+Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL', configurable: true });
+for (const name of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port',
+  'pathname', 'search', 'searchParams', 'hash', 'toString', 'toJSON']) {
+  Object.defineProperty(URL.prototype, name, { enumerable: true });
+}
+for (const name of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', 'forEach', 'entries',
+  'keys', 'values', 'size', 'toString']) {
+  Object.defineProperty(URLSearchParams.prototype, name, { enumerable: true });
+}
+
+export function fileURLToPath(value) {
+  const url = typeof value === 'string' ? new URL(value) : value;
+  if (url.protocol !== 'file:') {
+    throw codedError(TypeError, 'ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file');
+  }
+  if (/%2f/i.test(url.pathname)) {
+    throw codedError(
+      TypeError,
+      'ERR_INVALID_FILE_URL_PATH',
+      'File URL path must not include encoded / characters',
+    );
+  }
+  return decodeURIComponent(url.pathname);
+}
+
+export function pathToFileURL(path) {
+  const absolute = path.startsWith('/') ? path : `${process.cwd()}/${path}`;
+  const url = new URL('file:///');
+  url.pathname = absolute.replace(/[%\\\n\r\t?#]/g, (it) => encodeURIComponent(it));
+  return url;
+}
+
+for (const [name, value] of Object.entries({ URL, URLSearchParams })) {
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+}
+
+export default { URL, URLSearchParams, fileURLToPath, pathToFileURL };

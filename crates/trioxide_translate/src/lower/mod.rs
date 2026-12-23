@@ -335,6 +335,7 @@ pub fn program(
             main: pretty(&main),
             modules: files,
             features: Vec::new(),
+            host: crate::library::natives(graph),
         })
     } else {
         Err(errors)
@@ -467,7 +468,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.unsupported(Span::default(), "this name can't be compiled to Rust");
         };
         let Some(&target) = module.requests.get(specifier) else {
-            return Ex::undefined();
+            return match (crate::library::native(specifier), import) {
+                (Some(native), ImportName::Named(name)) => Ex::value(format!(
+                    "js::native!({}, trioxide_host::{native}::{name})",
+                    quote(name)
+                )),
+                _ => Ex::undefined(),
+            };
         };
         let resolved = match import {
             ImportName::Namespace | ImportName::Required => Some(Resolved::Namespace(target)),
