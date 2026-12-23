@@ -11,6 +11,7 @@ use crate::{
     realm::{Intrinsics, intrinsics},
     relative_index, species_constructor, string_to_number, to_bigint, to_boolean, to_index,
     to_integer_or_infinity, to_number, to_object,
+    trace::{Trace, Tracer},
     value::length_to_number,
 };
 
@@ -53,6 +54,12 @@ pub(crate) struct View {
     buffer: Object,
     offset: usize,
     length: Option<usize>,
+}
+
+impl Trace for View {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.buffer.trace(tracer);
+    }
 }
 
 impl View {
@@ -221,6 +228,12 @@ pub(super) fn number_to_half(number: f64) -> u16 {
 pub(crate) struct TypedArray {
     pub(crate) element: Element,
     view: View,
+}
+
+impl Trace for TypedArray {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.view.trace(tracer);
+    }
 }
 
 impl TypedArray {

@@ -13,6 +13,7 @@ use crate::{
     function::{closure, get_prototype_from_constructor},
     get_v, key,
     realm::intrinsics,
+    trace::{Trace, Tracer},
 };
 
 /// A promise's internal slots.
@@ -63,6 +64,39 @@ enum Handler {
     Functions(Value, Value),
     /// The runtime continues with the outcome, as `Await` does.
     Native(Rc<dyn Fn(Completion)>),
+}
+
+impl Trace for Promise {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.cell(&self.state);
+    }
+}
+
+impl Trace for State {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Pending(reactions) => reactions.trace(tracer),
+            Self::Fulfilled(value) | Self::Rejected(value) => value.trace(tracer),
+        }
+    }
+}
+
+impl Trace for Capability {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.promise.trace(tracer);
+        self.resolve.trace(tracer);
+        self.reject.trace(tracer);
+    }
+}
+
+impl Trace for Reaction {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.capability.trace(tracer);
+        if let Handler::Functions(on_fulfilled, on_rejected) = &self.handler {
+            on_fulfilled.trace(tracer);
+            on_rejected.trace(tracer);
+        }
+    }
 }
 
 type Job = Box<dyn FnOnce()>;
