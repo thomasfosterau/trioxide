@@ -22,7 +22,7 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
     Diagnostic, ExplainQuery, IslandArtifact, IslandSource, ModuleOutput, Options, Project,
-    WASM_URL_PLACEHOLDER,
+    Severity, WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
 
@@ -364,6 +364,21 @@ fn native(
     let entry = absolute(entry)?;
     let mut project = open_project(global, Some(&entry))?;
     let program = compiled(project.native_program(&entry)?, renderer)?;
+    // The first is enough to look into: there can be one for every line.
+    if let Some(reason) = program.untyped_because.first() {
+        renderer.project_diagnostic(&Diagnostic {
+            severity: Severity::Advice,
+            message: format!(
+                "compiled without its types, which is slower, because of {}: {}",
+                match program.untyped_because.len() {
+                    1 => "one part".to_owned(),
+                    count => format!("{count} parts, such as this one"),
+                },
+                reason.message
+            ),
+            ..reason.clone()
+        });
+    }
     if global.emit == Emit::Rust {
         print_rust(
             "src/main.rs",

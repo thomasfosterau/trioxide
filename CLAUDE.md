@@ -27,13 +27,15 @@ Also useful:
 - Browser tests (plugin HMR, `examples/dom-app`) use Playwright's Chromium if installed, else
   `CHROMIUM_PATH` or a system Chrome. Never run `playwright install`.
 - `trioxide native examples/http-server/src/server.ts -o server` compiles a small `node:http`
-  server to a native binary on Tokio (experimental; `--emit=rust` prints the Rust).
+  server to a native binary on Tokio (experimental; `--emit=rust` prints the Rust). Servers
+  outside that typed subset are translated like any other program, and the CLI says why.
   `pnpm --filter trioxide-example-http-server test` compares such binaries with Node.
 - `trioxide native main.ts -o main` compiles any other program by translating it one to one to
   Rust that calls ECMA-262's abstract operations (`trioxide_translate`, `trioxide_ecma`).
   `pnpm --filter trioxide-native-tests test` compares such binaries with Node;
   `FIXTURE=generators` picks fixtures. The runtime's sources are embedded in the CLI, so rebuild
-  it after changing `trioxide_ecma`, and list new files in `trioxide_native/src/build.rs`.
+  it after changing `trioxide_ecma` or `trioxide_host` (Node's modules, in JavaScript), and list
+  new files in `trioxide_native/src/build.rs`.
 - `trioxide svelte examples/sveltekit` compiles a small SvelteKit app to WASM through Rust, into
   `build-wasm` (experimental; `--emit=rust` prints the Rust).
   `pnpm --filter trioxide-example-sveltekit test` compares such apps with SvelteKit's own build in

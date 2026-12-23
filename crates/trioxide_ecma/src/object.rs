@@ -754,8 +754,17 @@ impl Object {
             }
         }
         let mut object = self.clone();
+        let mut is_new = false;
         loop {
             match object.slots() {
+                Slots::Ordinary if !object.0.properties.borrow().contains(key) => {
+                    is_new |= own_receiver && object == *self;
+                    let Some(parent) = object.0.prototype.borrow().clone() else {
+                        break;
+                    };
+                    object = parent;
+                    continue;
+                }
                 Slots::Proxy(proxy) => return proxy::set(proxy, key, value, receiver),
                 Slots::Namespace(_) => return Ok(false),
                 Slots::TypedArray(array) => {
@@ -786,6 +795,11 @@ impl Object {
                 break;
             };
             object = parent;
+        }
+        if is_new && self.0.extensible.get() {
+            let property = Property::data(value, Attributes::ALL);
+            self.0.properties.borrow_mut().insert(key.clone(), property);
+            return Ok(true);
         }
         let Value::Object(receiver) = receiver else {
             return Ok(false);
