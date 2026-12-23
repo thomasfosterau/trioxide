@@ -12,6 +12,7 @@
 
 mod analysis;
 mod commonjs;
+mod features;
 mod lower;
 mod module;
 mod names;
@@ -61,6 +62,8 @@ pub struct Program {
     pub main: String,
     /// A file in `src` for each module: path and contents.
     pub modules: Vec<(String, String)>,
+    /// Whether it needs the runtime's `intl` feature.
+    pub uses_intl: bool,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -82,6 +85,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let cyclic = cyclic_modules(&order, &parsed);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Vec::new();
+    let mut uses_intl = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
         let Some(parsed) = parsed.remove(id) else {
             continue;
@@ -94,6 +98,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             cyclic.contains(id),
         );
         let requests = requests(&parsed);
+        uses_intl |= features::uses_intl(&parsed.nodes);
         graph.push(Module {
             id: *id,
             path: parsed.module.path,
@@ -123,7 +128,11 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     let mut graph = Graph(graph);
     graph.resolve_required();
-    lower::program(&mut graph, input.entry, &cyclic)
+    let program = lower::program(&mut graph, input.entry, &cyclic)?;
+    Ok(Program {
+        uses_intl,
+        ..program
+    })
 }
 
 fn requests(parsed: &Parsed<'_>) -> FxHashMap<String, ModuleId> {

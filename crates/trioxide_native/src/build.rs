@@ -68,12 +68,44 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/errors.rs"),
     ),
     (
+        "builtins/dom_exception.rs",
+        include_str!("../../trioxide_ecma/src/builtins/dom_exception.rs"),
+    ),
+    (
+        "builtins/events.rs",
+        include_str!("../../trioxide_ecma/src/builtins/events.rs"),
+    ),
+    (
         "builtins/function.rs",
         include_str!("../../trioxide_ecma/src/builtins/function.rs"),
     ),
     (
         "builtins/global.rs",
         include_str!("../../trioxide_ecma/src/builtins/global.rs"),
+    ),
+    (
+        "builtins/intl/case.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/case.rs"),
+    ),
+    (
+        "builtins/intl/collator.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/collator.rs"),
+    ),
+    (
+        "builtins/intl/list.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/list.rs"),
+    ),
+    (
+        "builtins/intl/locales.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/locales.rs"),
+    ),
+    (
+        "builtins/intl/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/mod.rs"),
+    ),
+    (
+        "builtins/intl/segmenter.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/segmenter.rs"),
     ),
     (
         "builtins/iterator.rs",
@@ -283,8 +315,9 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
     write(
         &app.join("Cargo.toml"),
         &format!(
-            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\" }}\n{dependencies}",
-            package_table("app")
+            "{}\n[dependencies]\n{name} = {{ path = \"../{name}\", default-features = false, features = {:?} }}\n{dependencies}",
+            package_table("app"),
+            program.features
         ),
     )?;
     for (path, source) in &program.modules {

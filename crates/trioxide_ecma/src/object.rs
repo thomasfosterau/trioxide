@@ -58,7 +58,7 @@ impl Trace for Rare {
 }
 
 /// A reference that doesn't keep its object alive.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct WeakObject(Weak<Data>);
 
 impl WeakObject {

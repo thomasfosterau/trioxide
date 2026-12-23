@@ -98,10 +98,12 @@ pub fn package_table(name: &str) -> String {
 
 /// The runtime's manifest without what it inherits from trioxide's workspace.
 pub fn runtime_manifest(name: &str, manifest: &str) -> String {
-    let (_, dependencies) = manifest
-        .split_once("[dependencies]")
+    // The features, if there are any, and the dependencies.
+    let start = manifest
+        .find("[features]")
+        .or_else(|| manifest.find("[dependencies]"))
         .expect("the runtime has dependencies");
-    format!("{}\n[dependencies]{dependencies}", package_table(name))
+    format!("{}\n{}", package_table(name), &manifest[start..])
 }
 
 fn island_manifest(island: &IslandSource, runtime: &Path) -> String {
