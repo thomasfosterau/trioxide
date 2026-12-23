@@ -299,6 +299,29 @@ impl TypedArray {
         (&self.view.buffer, position)
     }
 
+    /// The bytes of its elements.
+    fn to_bytes(&self) -> Vec<u8> {
+        let length = self.length().unwrap_or(0) * self.element.size();
+        let start = self.view.offset;
+        let bytes = buffer(&self.view.buffer).bytes.borrow();
+        bytes
+            .as_ref()
+            .map_or_else(Vec::new, |bytes| bytes[start..start + length].to_vec())
+    }
+
+    /// Stores the bytes of elements of the same type, as many as there is room for.
+    fn write_bytes(&self, index: usize, elements: &[u8]) {
+        let size = self.element.size();
+        let room = self.length().unwrap_or(0).saturating_sub(index) * size;
+        let elements = &elements[..elements.len().min(room)];
+        let start = self.view.offset + index * size;
+        if let Some(bytes) = &mut *buffer(&self.view.buffer).bytes.borrow_mut()
+            && !elements.is_empty()
+        {
+            bytes[start..start + elements.len()].copy_from_slice(elements);
+        }
+    }
+
     fn values(&self) -> Vec<Value> {
         (0..self.length().unwrap_or(0))
             .filter_map(|index| self.get(index))
@@ -352,7 +375,7 @@ fn new_buffer(bytes: Vec<u8>) -> Object {
 }
 
 /// A `Uint8Array` of its own buffer.
-pub(crate) fn from_bytes(bytes: Vec<u8>) -> Object {
+pub fn from_bytes(bytes: Vec<u8>) -> Object {
     uint8_array(bytes, kind(Element::Uint8).0)
 }
 
@@ -785,6 +808,14 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
                     "Cannot mix BigInt and other types, use explicit conversions",
                 ));
             }
+            if array.element == element {
+                let count = array.length().unwrap_or(0);
+                let created = allocate_array(element, prototype, count)?;
+                if let Slots::TypedArray(target) = created.slots() {
+                    target.write_bytes(0, &array.to_bytes());
+                }
+                return Ok(created.into());
+            }
             from_values(element, prototype, &array.values())
         }
         _ => from_values(element, prototype, &list_of(&first)?),
@@ -1055,6 +1086,15 @@ fn set_up_own_methods(prototype: &Object) {
                         "Cannot mix BigInt and other types, use explicit conversions",
                     ));
                 }
+                if source.element == array.element {
+                    let bytes = source.to_bytes();
+                    let count = bytes.len() / source.element.size();
+                    if length_to_number(count) + offset > length_to_number(length) {
+                        return Err(error::range_error("offset is out of bounds"));
+                    }
+                    array.write_bytes(crate::number_to_index(offset), &bytes);
+                    return Ok(Value::Undefined);
+                }
                 source.values()
             } else {
                 // Checked before any element is read.
@@ -1079,6 +1119,17 @@ fn set_up_own_methods(prototype: &Object) {
             let end = relative_index(&call.argument(1), length, length)?.max(start);
             let count = end - start;
             let created = species_create(this_object(call), array.element, &[count.into()])?;
+            if let Slots::TypedArray(target) = created.slots()
+                && target.element == array.element
+                && !std::ptr::eq(target.view.buffer.slots(), array.view.buffer.slots())
+            {
+                let size = array.element.size();
+                let bytes = array.to_bytes();
+                // Creating the target can have shrunk this array.
+                let part = start * size..(end * size).min(bytes.len());
+                target.write_bytes(0, bytes.get(part).unwrap_or_default());
+                return Ok(created.into());
+            }
             for index in start..end {
                 if let Some(value) = array.get(index) {
                     crate::set(&created, &PropertyKey::from_index(index - start), value)?;

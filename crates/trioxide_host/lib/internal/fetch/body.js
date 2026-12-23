@@ -199,7 +199,7 @@ async function readFully({ stream }, finish, fail) {
   }
 }
 
-async function readBytes(reader) {
+export async function readBytes(reader) {
   const chunks = [];
   let length = 0;
   for (;;) {
