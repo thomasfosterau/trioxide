@@ -278,13 +278,13 @@ impl Function {
         let _depth = Depth::enter()?;
         let (this, code) = match &self.behaviour {
             Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
-                let object = Object::create(Some(get_prototype_from_constructor(
-                    new_target,
-                    &intrinsics().object_prototype,
-                )?));
-                if *kind == FunctionKind::Class {
-                    crate::initialize_instance_elements(&object, function)?;
-                }
+                let prototype =
+                    get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
+                let object = if *kind == FunctionKind::Class {
+                    crate::class::create_instance(prototype, function)?
+                } else {
+                    Object::create(Some(prototype))
+                };
                 (Value::Object(object), code)
             }
             // The compiled constructor binds `this` when `super(…)` returns, and returns it.
@@ -433,6 +433,14 @@ pub(crate) fn get_prototype_from_constructor(
     constructor: &Object,
     default: &Object,
 ) -> Completion<Object> {
+    if let Slots::Function(function) = constructor.slots()
+        && let Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) =
+            function.behaviour
+        && let Some(prototype) = &*function.home_object.borrow()
+    {
+        // A class's `prototype` can't be changed.
+        return Ok(prototype.clone());
+    }
     Ok(
         match constructor.get(&key!("prototype"), &constructor.into())? {
             Value::Object(prototype) => prototype,

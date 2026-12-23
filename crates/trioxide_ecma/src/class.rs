@@ -8,6 +8,7 @@ use crate::{
     Symbol, Value,
     builtins::Slots,
     error, function_create, key, make_method,
+    properties::Shape,
     realm::intrinsics,
     trace::{Trace, Tracer},
 };
@@ -157,6 +158,39 @@ pub(crate) struct ClassFields {
     private_methods: Vec<(PrivateName, PrivateElement)>,
     /// What the decorators of its methods passed to `addInitializer`.
     initializers: Option<ElementInitializers>,
+    /// The fields instances are made with.
+    layout: Option<InstanceLayout>,
+}
+
+/// The first fields of a class, if nothing has to run to know their values.
+#[derive(Debug)]
+struct InstanceLayout {
+    shape: &'static Shape,
+    values: Vec<Value>,
+}
+
+impl InstanceLayout {
+    fn new(fields: &[FieldDefinition]) -> Option<Self> {
+        let object = Object::new();
+        let mut values = Vec::new();
+        for field in fields {
+            let ElementName::Property(key) = &field.name else {
+                break;
+            };
+            if field.initializer.is_some() || field.decorated.is_some() {
+                break;
+            }
+            object.literal_property(key.clone(), field.constant.clone());
+            // Not where a key is there twice, or can't be part of a shape.
+            let is_new = object.shape_with(values.len() + 1).is_some();
+            if !is_new {
+                return None;
+            }
+            values.push(field.constant.clone());
+        }
+        let shape = object.shape_with(values.len())?;
+        (!values.is_empty()).then_some(Self { shape, values })
+    }
 }
 
 impl Trace for ClassFields {
@@ -256,6 +290,7 @@ pub fn set_class_elements(
     if let Slots::Function(function) = constructor.slots() {
         constructor.add_candidate();
         *function.class.borrow_mut() = Some(Rc::new(ClassFields {
+            layout: InstanceLayout::new(&fields),
             fields,
             private_methods,
             initializers: None,
@@ -276,8 +311,33 @@ pub fn set_decorated_elements(
             fields,
             private_methods,
             initializers: Some(initializers),
+            layout: None,
         }));
     }
+}
+
+/// `OrdinaryCreateFromConstructor` and `InitializeInstanceElements` for a class without
+/// `extends`.
+pub(crate) fn create_instance(prototype: Object, constructor: &Object) -> Completion<Object> {
+    let Slots::Function(function) = constructor.slots() else {
+        return Ok(Object::create(Some(prototype)));
+    };
+    let Some(class) = function.class.borrow().clone() else {
+        return Ok(Object::create(Some(prototype)));
+    };
+    let Some(layout) = &class.layout else {
+        let object = Object::create(Some(prototype));
+        initialize_instance_elements(&object, constructor)?;
+        return Ok(object);
+    };
+    let object = Object::with_values(prototype, layout.shape, &layout.values);
+    for (name, method) in &class.private_methods {
+        private_method_or_accessor_add(&object, name, method.clone())?;
+    }
+    for field in &class.fields[layout.values.len()..] {
+        field.define(&object)?;
+    }
+    Ok(object)
 }
 
 /// `InitializeInstanceElements`.
