@@ -183,7 +183,11 @@ pub fn lower(input: &Input<'_>) -> Result<NativeProgram, Vec<Diagnostic>> {
         context: Context::default(),
         errors: Vec::new(),
     };
-    let numeric = numeric::compile(input, &numeric_functions(input, &program.body));
+    let numeric = numeric::compile(
+        input.modules,
+        input.facts,
+        &numeric_functions(input, &program.body),
+    );
     let main = lowerer.program(input, entry, &program.body, &numeric);
     diagnostics.extend(lowerer.errors.into_iter().map(|error| {
         Diagnostic::error(error.message)

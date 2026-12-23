@@ -40,6 +40,8 @@ jobs:
         run: cargo clippy -p trioxide_cli -p trioxide_napi --no-default-features -- -D warnings
       - name: Clippy trioxide_rt for wasm32 (with std, as islands build it)
         run: cargo clippy -p trioxide_rt --target wasm32-unknown-unknown --features std -- -D warnings
+      - name: Clippy trioxide_ui for wasm32
+        run: cargo clippy -p trioxide_ui --target wasm32-unknown-unknown -- -D warnings
 
   test:
     name: cargo test + pnpm test + differential
@@ -83,6 +85,10 @@ jobs:
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
         run: pnpm --filter trioxide-example-http-server test
+      - name: SvelteKit apps in WASM against SvelteKit's own build
+        env:
+          TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
+        run: pnpm --filter trioxide-example-sveltekit check && pnpm --filter trioxide-example-sveltekit test
       - name: Differential suite
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide

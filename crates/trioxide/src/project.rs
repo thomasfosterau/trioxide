@@ -12,6 +12,7 @@ use trioxide_project::{
     CompilerSettings, ContentCache, ContentHash, GraphOptions, ImportTarget, ModuleGraph,
     find_tsconfig,
 };
+use trioxide_svelte::SvelteProgram;
 use trioxide_types::{SourceText, TypeOracle, default_oracle};
 use trioxide_wasm::{IslandBuilder, IslandSource};
 
@@ -276,8 +277,25 @@ impl Project {
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        if let Err(errors) = self.analyse_trusted() {
+            return Ok(Err(errors));
+        }
+        let imports = self.module_imports();
+        let module_ids = targets(&imports);
+        let modules = self.source_modules(&module_ids);
+        Ok(trioxide_native::compile(&trioxide_native::Input {
+            modules: &modules,
+            entry,
+            imports: &imports[entry.index()],
+            facts: &self.analysis.facts,
+        }))
+    }
+
+    /// Analyses the program for [`native_program`](Self::native_program) and
+    /// [`svelte_program`](Self::svelte_program), or returns the errors in its modules.
+    fn analyse_trusted(&mut self) -> std::result::Result<(), Vec<Diagnostic>> {
         self.built_from_entries = true;
-        // Sound here: the server code checks every argument it passes to a numeric function
+        // Sound here: the generated code checks every argument it passes to a numeric function
         // against the parameter's type, and no other code of the program can call one.
         let trust_types = std::mem::replace(&mut self.options.trust_types, true);
         self.analyse();
@@ -291,19 +309,19 @@ impl Project {
             .filter(|diagnostic| diagnostic.is_error())
             .cloned()
             .collect();
-        if !errors.is_empty() {
-            return Ok(Err(errors));
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
-        let imports = self.module_imports();
-        let module_ids: Vec<Vec<ModuleId>> = imports
-            .iter()
-            .map(|imports| imports.iter().filter_map(|(_, id)| *id).collect())
-            .collect();
-        let modules: Vec<SourceModule<'_>> = self
-            .graph
+    }
+
+    /// Every module of the graph, given the modules each imports.
+    fn source_modules<'s>(&'s self, imports: &'s [Vec<ModuleId>]) -> Vec<SourceModule<'s>> {
+        self.graph
             .modules()
             .iter()
-            .zip(&module_ids)
+            .zip(imports)
             .map(|(module, imports)| SourceModule {
                 id: module.id,
                 path: &module.path,
@@ -311,13 +329,47 @@ impl Project {
                 source_type: module.source_type,
                 imports,
             })
-            .collect();
-        Ok(trioxide_native::compile(&trioxide_native::Input {
+            .collect()
+    }
+
+    /// Compiles the SvelteKit app in the project's root to a Rust program for WASM, without
+    /// building it (experimental, [`trioxide_svelte`]). As with
+    /// [`native_program`](Self::native_program), what it can't compile is an error in the
+    /// inner result. It runs `node` with the app's own Svelte to parse the components.
+    pub fn svelte_program(
+        &mut self,
+    ) -> Result<std::result::Result<SvelteProgram, Vec<Diagnostic>>> {
+        let app = trioxide_svelte::app::read(&self.root).map_err(|message| Error::Io {
+            path: self.root.clone(),
+            source: std::io::Error::other(message),
+        })?;
+        self.graph.add_entries(&app.modules)?;
+        if let Err(errors) = self.analyse_trusted() {
+            return Ok(Err(errors));
+        }
+        let imports = self.module_imports();
+        let module_ids = targets(&imports);
+        let modules = self.source_modules(&module_ids);
+        Ok(trioxide_svelte::compile(&trioxide_svelte::Input {
+            app: &app,
             modules: &modules,
-            entry,
-            imports: &imports[entry.index()],
+            imports: &imports,
             facts: &self.analysis.facts,
         }))
+    }
+
+    /// Builds a [`svelte_program`](Self::svelte_program) with cargo, in
+    /// [`Options::cache_dir`](crate::Options::cache_dir), and writes the site to `out`.
+    pub fn build_svelte(&self, program: &SvelteProgram, out: &Path) -> Result<()> {
+        let options = trioxide_svelte::BuildOptions {
+            staging_dir: islands::cache_dir(&self.root, &self.options).join("svelte"),
+            island_runtime: self.island_runtime_dir()?,
+            root: self.root.clone(),
+        };
+        trioxide_svelte::build(program, &options, out).map_err(|error| Error::Io {
+            path: out.to_path_buf(),
+            source: std::io::Error::other(error.to_string()),
+        })
     }
 
     /// Builds a [`native_program`](Self::native_program) with cargo, in
@@ -791,4 +843,12 @@ pub fn strip_types(
     Ok(project
         .compiler
         .compile(&input, &mut facts, &mut log, false, None))
+}
+
+/// The modules each module's imports refer to.
+fn targets(imports: &[Vec<(String, Option<ModuleId>)>]) -> Vec<Vec<ModuleId>> {
+    imports
+        .iter()
+        .map(|imports| imports.iter().filter_map(|(_, id)| *id).collect())
+        .collect()
 }

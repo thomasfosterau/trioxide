@@ -15,8 +15,9 @@
 
 mod build;
 mod lower;
-mod numeric;
+pub mod numeric;
 mod value;
+pub mod workspace;
 
 use trioxide_analysis::Facts;
 use trioxide_common::{Diagnostic, ModuleId};
@@ -24,6 +25,7 @@ use trioxide_rust::SourceModule;
 use trioxide_wasm::IslandSource;
 
 pub use build::{BuildOptions, build};
+pub use value::{escape, quote};
 
 /// The program to compile.
 #[derive(Debug, Clone, Copy)]

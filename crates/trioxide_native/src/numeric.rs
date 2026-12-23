@@ -1,9 +1,10 @@
-//! The numeric functions a server calls, compiled by the WASM islands' backend.
+//! The numeric functions a generated program calls, compiled by the WASM islands' backend.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Declaration, Expression, Statement};
 use oxc_parser::Parser;
 use rustc_hash::FxHashMap;
+use trioxide_analysis::Facts;
 use trioxide_common::{ModuleId, Span};
 use trioxide_rust::{
     IslandRequest, NoExtraFacts, SourceModule,
@@ -12,30 +13,36 @@ use trioxide_rust::{
 };
 use trioxide_wasm::{AbiType, IslandSource};
 
-use crate::Input;
-
 /// A function of an island crate.
 #[derive(Debug, Clone)]
 pub struct NumericFn {
     /// The path to call it by.
     pub path: String,
+    /// What the path takes.
     pub params: Vec<AbiType>,
+    /// What it returns.
     pub ret: Option<AbiType>,
 }
 
 /// What became of the numeric functions the entry refers to.
 #[derive(Debug, Default)]
 pub struct Numeric {
+    /// The compiled ones.
     pub functions: FxHashMap<(ModuleId, String), NumericFn>,
     /// Why the others weren't compiled.
     pub rejected: FxHashMap<(ModuleId, String), String>,
+    /// Their crates.
     pub islands: Vec<IslandSource>,
 }
 
 /// Compiles those of `wanted` (functions by module and name) that the backend can.
-pub fn compile(input: &Input<'_>, wanted: &[(ModuleId, String)]) -> Numeric {
+pub fn compile(
+    modules: &[SourceModule<'_>],
+    facts: &Facts,
+    wanted: &[(ModuleId, String)],
+) -> Numeric {
     let mut out = Numeric::default();
-    let candidates = candidates(input.modules, input.facts, &NoExtraFacts, &[]);
+    let candidates = candidates(modules, facts, &NoExtraFacts, &[]);
     let mut chosen = Vec::new();
     for key in wanted {
         let candidate = candidates
@@ -43,7 +50,7 @@ pub fn compile(input: &Input<'_>, wanted: &[(ModuleId, String)]) -> Numeric {
             .find(|c| c.function.module == key.0 && c.name == key.1);
         match candidate.map_or_else(
             || Err("it isn't a top-level function declaration of that module".to_string()),
-            |candidate| check(input.modules, candidate),
+            |candidate| check(modules, candidate),
         ) {
             Ok(function) => chosen.push(function),
             Err(reason) => {
@@ -55,7 +62,7 @@ pub fn compile(input: &Input<'_>, wanted: &[(ModuleId, String)]) -> Numeric {
         automatic: &chosen,
         ..IslandRequest::default()
     };
-    for island in islands(input.modules, input.facts, &NoExtraFacts, &request).islands {
+    for island in islands(modules, facts, &NoExtraFacts, &request).islands {
         // Arrays live in the islands' WASM memory arena, which the glue resets after a call.
         let uses_memory = island
             .source
