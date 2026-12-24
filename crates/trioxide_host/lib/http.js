@@ -495,50 +495,36 @@ function integerOption(options, name, otherwise) {
   return value;
 }
 
-export function Server(options, listener) {
-  if (!(this instanceof Server)) return new Server(options, listener);
-  let own = options;
-  let onRequest = listener;
-  if (typeof options === 'function') [own, onRequest] = [{}, options];
-  else if (options == null) own = {};
-  else if (typeof options !== 'object') {
-    throw invalidArgumentType('options', 'of type object', options);
+/** Makes a server of `net` one of HTTP. `event` is that of a new connection. */
+export function _serve(server, options, event) {
+  server._IncomingMessage = options.IncomingMessage || IncomingMessage;
+  server._ServerResponse = options.ServerResponse || ServerResponse;
+  server.maxHeaderSize = integerOption(options, 'maxHeaderSize', maxHeaderSize) || maxHeaderSize;
+  server.requestTimeout = integerOption(options, 'requestTimeout', 300_000);
+  server.headersTimeout = integerOption(options, 'headersTimeout', Math.min(60_000, server.requestTimeout || 60_000));
+  if (server.requestTimeout > 0 && server.headersTimeout > server.requestTimeout) {
+    throw outOfRange('headersTimeout', '<= requestTimeout', options.headersTimeout);
   }
-  this._IncomingMessage = own.IncomingMessage || IncomingMessage;
-  this._ServerResponse = own.ServerResponse || ServerResponse;
-  this.maxHeaderSize = integerOption(own, 'maxHeaderSize', maxHeaderSize) || maxHeaderSize;
-  this.requestTimeout = integerOption(own, 'requestTimeout', 300_000);
-  this.headersTimeout = integerOption(own, 'headersTimeout', Math.min(60_000, this.requestTimeout || 60_000));
-  if (this.requestTimeout > 0 && this.headersTimeout > this.requestTimeout) {
-    throw outOfRange('headersTimeout', '<= requestTimeout', own.headersTimeout);
-  }
-  this.keepAliveTimeout = integerOption(own, 'keepAliveTimeout', 5000);
-  this.connectionsCheckingInterval = integerOption(own, 'connectionsCheckingInterval', 30_000);
-  this.requireHostHeader = own.requireHostHeader ?? true;
-  this.joinDuplicateHeaders = own.joinDuplicateHeaders ?? false;
-  NetServer.call(this, {
-    allowHalfOpen: true,
-    noDelay: own.noDelay ?? true,
-    keepAlive: own.keepAlive,
-    keepAliveInitialDelay: own.keepAliveInitialDelay,
-    highWaterMark: own.highWaterMark,
-  });
-  if (onRequest) this.on('request', onRequest);
-  this.httpAllowHalfOpen = false;
-  this.timeout = 0;
-  this.maxHeadersCount = null;
-  this.maxRequestsPerSocket = 0;
-  this._sockets = new Set();
-  this.on('connection', (socket) => new Connection(this, socket));
-  this.on('listening', () => {
-    clearInterval(this._checker);
-    this._checker = setInterval(() => {
+  server.keepAliveTimeout = integerOption(options, 'keepAliveTimeout', 5000);
+  server.connectionsCheckingInterval = integerOption(options, 'connectionsCheckingInterval', 30_000);
+  server.requireHostHeader = options.requireHostHeader ?? true;
+  server.joinDuplicateHeaders = options.joinDuplicateHeaders ?? false;
+  server.httpAllowHalfOpen = false;
+  server.timeout = 0;
+  server.maxHeadersCount = null;
+  server.maxRequestsPerSocket = 0;
+  server._sockets = new Set();
+  server.on(event, (socket) => new Connection(server, socket));
+  server.on('listening', () => {
+    clearInterval(server._checker);
+    server._checker = setInterval(() => {
       const now = performance.now();
-      for (const connection of this._sockets) connection.checkTimeouts(now);
-    }, this.connectionsCheckingInterval).unref();
+      for (const connection of server._sockets) connection.checkTimeouts(now);
+    }, server.connectionsCheckingInterval).unref();
   });
 }
-inherit(Server, NetServer, {
+
+export const _serverMembers = {
   setTimeout(delay, callback) {
     this.timeout = delay;
     if (callback) this.on('timeout', callback);
@@ -556,7 +542,28 @@ inherit(Server, NetServer, {
   closeIdleConnections() {
     for (const connection of this._sockets) if (connection.isIdle) connection.socket.destroy();
   },
-});
+};
+
+export function Server(options, listener) {
+  if (!(this instanceof Server)) return new Server(options, listener);
+  let own = options;
+  let onRequest = listener;
+  if (typeof options === 'function') [own, onRequest] = [{}, options];
+  else if (options == null) own = {};
+  else if (typeof options !== 'object') {
+    throw invalidArgumentType('options', 'of type object', options);
+  }
+  NetServer.call(this, {
+    allowHalfOpen: true,
+    noDelay: own.noDelay ?? true,
+    keepAlive: own.keepAlive,
+    keepAliveInitialDelay: own.keepAliveInitialDelay,
+    highWaterMark: own.highWaterMark,
+  });
+  _serve(this, own, 'connection');
+  if (onRequest) this.on('request', onRequest);
+}
+inherit(Server, NetServer, _serverMembers);
 
 export function createServer(options, listener) {
   return new Server(options, listener);

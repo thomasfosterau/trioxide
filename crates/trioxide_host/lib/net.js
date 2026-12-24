@@ -429,7 +429,7 @@ Object.setPrototypeOf(Server.prototype, EventEmitter.prototype);
 Object.setPrototypeOf(Server, EventEmitter);
 
 function onConnection(server, handle) {
-  const socket = new Socket({
+  const socket = server._createSocket({
     handle,
     allowHalfOpen: server.allowHalfOpen,
     pauseOnCreate: server.pauseOnConnect,
@@ -485,6 +485,9 @@ function listenOn(server, address, port, backlog) {
 }
 
 const serverMembers = {
+  _createSocket(options) {
+    return new Socket(options);
+  },
   listen(...args) {
     const [options, callback] = normalize(args);
     if (this._isListening) {

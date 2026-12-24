@@ -4,13 +4,14 @@
 // Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
 
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:https';
-import { createServer as createTcpServer } from 'node:net';
+import { Agent, createServer, request } from 'node:https';
+import { connect as connectTcp, createServer as createTcpServer } from 'node:net';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { connect } from 'node:tls';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
@@ -66,7 +67,7 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  await Promise.all(['client', 'request'].map(async (name) => {
+  await Promise.all(['client', 'request', 'server'].map(async (name) => {
     const source = path.join(here, `${name}.ts`);
     writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
     await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
@@ -76,6 +77,7 @@ before(async () => {
   certify('localhost', 'localhost', true);
   certify('other', 'other.example', true);
   certify('self', 'localhost', false);
+  certify('person', 'someone', true);
   certify('elliptic', 'localhost', true, ['ec', '-pkeyopt', 'ec_paramgen_curve:P-384']);
   const right = await serve('localhost');
   urls = [
@@ -117,7 +119,6 @@ test('certificates of an unknown authority', async () => {
 });
 
 test('node:https', async () => {
-  certify('person', 'someone', true);
   const read = (name) => readFileSync(path.join(out, name), 'utf8');
   const asking = createServer(
     {
@@ -138,4 +139,108 @@ test('node:https', async () => {
   assert.match(lines[0], /^200 /);
   assert.ok(lines.includes('someone true'));
   await compare('', 'request', { ...env, NODE_TLS_REJECT_UNAUTHORIZED: '0' });
+});
+
+/** Everything that a server sends, or its error. */
+async function talk(socket, data) {
+  let all = '';
+  socket.setEncoding('latin1').on('data', (chunk) => (all += chunk));
+  const failed = new Promise((resolve) => socket.on('error', ({ code }) => resolve(code)));
+  socket.write(data);
+  return Promise.race([failed, new Promise((resolve) => socket.on('close', () => resolve(all)))]);
+}
+
+/** What a client sees of the servers of `server.ts`, and what they say themselves. */
+async function visit(command, args) {
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const env = {
+    ...process.env, CA: read('ca.pem'), CERT: read('localhost.pem'), KEY: read('localhost.key'),
+    EC_CERT: read('elliptic.pem'), EC_KEY: read('elliptic.key'), OTHER_CERT: read('other.pem'),
+    OTHER_KEY: read('other.key'), SELF: read('self.pem'), SELF_KEY: read('self.key'),
+  };
+  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let stdout = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => (stdout += chunk));
+  while (!stdout.includes('\n')) await once(child.stdout, 'data');
+  const ports = JSON.parse(stdout.split('\n')[0]);
+  const seen = [];
+  const ask = async (name, options = {}, body = undefined) => {
+    const own = request({
+      host: '127.0.0.1', port: ports[name], servername: 'localhost', rejectUnauthorized: false, agent: false, ...options,
+    });
+    own.end(body);
+    try {
+      const [response] = await once(own, 'response');
+      const { CN } = response.socket.getPeerCertificate().subject;
+      const { asn1Curve } = response.socket.getPeerCertificate();
+      const { statusCode, headers } = response;
+      let text = '';
+      for await (const chunk of response) text += chunk;
+      seen.push([name, statusCode, headers, CN, asn1Curve, text.length, text.slice(0, 200), own.reusedSocket]);
+    } catch ({ code }) {
+      seen.push([name, code]);
+    }
+    // For the server to notice.
+    await setTimeout(20);
+  };
+  const agent = new Agent({ keepAlive: true });
+  await ask('plain', { agent });
+  await ask('plain', { agent, method: 'POST', path: '/big' }, 'y'.repeat(1_000_000));
+  await ask('plain', { agent, path: '/again' });
+  agent.destroy();
+  await ask('plain', { maxVersion: 'TLSv1.2' });
+  await ask('plain', { servername: '' });
+  await ask('plain', { ALPNProtocols: ['http/1.1'] });
+  await ask('plain', { ALPNProtocols: ['h2'] });
+  const person = { cert: read('person.pem'), key: read('person.key') };
+  const self = { cert: read('self.pem'), key: read('self.key') };
+  for (const maxVersion of ['TLSv1.3', 'TLSv1.2']) {
+    for (const name of ['asking', 'strict']) {
+      for (const identity of [person, self, {}]) await ask(name, { ...identity, maxVersion });
+    }
+  }
+  for (const servername of ['localhost', 'a.example', 'a.b.example', 'example']) {
+    await ask('hosts', { servername });
+  }
+  await ask('both');
+  await ask('both', { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-ECDSA-AES128-GCM-SHA256' });
+  await ask('both', { maxVersion: 'TLSv1.2', ciphers: 'ECDHE-RSA-AES128-GCM-SHA256' });
+  await ask('old', { ALPNProtocols: ['http/1.1', 'x'] });
+  await ask('old', { minVersion: 'TLSv1.3' });
+  await ask('empty');
+  const { plain: port } = ports;
+  const secure = () => connect({ port, host: '127.0.0.1', rejectUnauthorized: false });
+  const raw = () => connectTcp(port, '127.0.0.1');
+  for (const [socket, data] of [
+    [raw(), 'GET / HTTP/1.1\r\n\r\n'],
+    [raw(), 'nonsense that is long enough'],
+    [secure(), 'nonsense\r\n\r\n'],
+    [secure(), 'GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n'],
+  ]) {
+    const answer = await talk(socket, data);
+    // The alerts of a server that gives up aren't always the same.
+    seen.push(answer.startsWith('HTTP') ? answer : '');
+    await setTimeout(20);
+  }
+  raw().end();
+  await setTimeout(50);
+  const upgraded = secure();
+  upgraded.on('data', (chunk) => String(chunk).endsWith('ping') && upgraded.end());
+  setTimeout(100).then(() => upgraded.write('ping'));
+  seen.push(await talk(upgraded, 'GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n'));
+  await ask('plain', { path: '/renew' });
+  await ask('plain');
+  await ask('plain', { path: '/quit' });
+  const [code] = await once(child, 'close');
+  return { seen, code, lines: stdout.split('\n').slice(1) };
+}
+
+test('servers of node:https', async () => {
+  const [node, native] = await Promise.all([
+    visit(process.execPath, [path.join(out, 'server.js')]),
+    visit(path.join(out, 'server'), []),
+  ]);
+  assert.deepEqual(native, node);
+  assert.equal(node.code, 0);
+  assert.equal(node.seen[0][1], 200);
 });
