@@ -696,13 +696,7 @@ fn concat(call: &Call<'_>) -> Completion {
     let result = array_species_create(&object, 0)?;
     let mut count = 0;
     for item in std::iter::once(&Value::from(&object)).chain(call.arguments) {
-        let spreadable = match item {
-            Value::Object(_) => match get_v(item, &Symbol::is_concat_spreadable().into())? {
-                Value::Undefined => is_array(item)?,
-                spreadable => to_boolean(&spreadable),
-            },
-            _ => false,
-        };
+        let spreadable = is_concat_spreadable(item)?;
         if let Value::Object(source) = item
             && spreadable
         {
@@ -909,6 +903,38 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
     }
     values.resize(count, Value::Undefined);
     Ok(values)
+}
+
+/// The elements of an array that aren't holes, with their indexes, and its length.
+pub(crate) type Present<T> = (Vec<(usize, T)>, usize);
+
+/// What `concat` adds of a value that is spreadable: the elements that aren't holes, with their indexes,
+/// and the length.
+pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>> {
+    let Value::Object(source) = item else {
+        return Ok(None);
+    };
+    if !is_concat_spreadable(item)? {
+        return Ok(None);
+    }
+    let length = length_of_array_like(source)?;
+    let mut elements = Vec::new();
+    for_each_present(source, length, |index, value| {
+        elements.push((index, value));
+        Ok(())
+    })?;
+    Ok(Some((elements, length)))
+}
+
+/// `IsConcatSpreadable`.
+fn is_concat_spreadable(item: &Value) -> Completion<bool> {
+    Ok(match item {
+        Value::Object(_) => match get_v(item, &Symbol::is_concat_spreadable().into())? {
+            Value::Undefined => is_array(item)?,
+            spreadable => to_boolean(&spreadable),
+        },
+        _ => false,
+    })
 }
 
 /// Sorts with a comparison that can throw. `moves(later, earlier)` says whether the value that

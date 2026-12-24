@@ -14,11 +14,16 @@ use rustc_hash::FxHashMap;
 pub use self::changes::ListPart;
 
 use crate::{
-    Completion, Value, error,
+    Completion, Value,
+    builtins::array::{Present, concat_elements},
+    error,
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
-    operations::{has_property, iterate, known_number, number_to_string},
-    string::StringBuilder,
+    operations::{
+        check_length, has_property, is_strictly_equal, iterate, known_number, number_to_string,
+        to_string,
+    },
+    string::{JsString, StringBuilder},
     trace::Reference,
 };
 
@@ -61,6 +66,22 @@ pub trait ListElement: Clone + Default + 'static {
     /// `IsStrictlyEqual`.
     fn is_same(&self, other: &Self) -> bool;
 
+    /// `ToString`, for lists that nothing else than `join` and `sort` without a function needs
+    /// it for.
+    fn text(&self) -> Completion<JsString> {
+        unreachable!("lists of instances have neither")
+    }
+
+    /// Whether `join` leaves it out.
+    fn is_nullish(&self) -> bool {
+        false
+    }
+
+    /// What `concat` adds instead of the value itself, if it is an array.
+    fn spread(&self) -> Completion<Option<Present<Self>>> {
+        Ok(None)
+    }
+
     /// Whether it is the Number NaN.
     fn is_nan(&self) -> bool {
         false
@@ -76,6 +97,28 @@ impl<T: 'static> ListElement for Nullable<T> {
 
     fn is_same(&self, other: &Self) -> bool {
         self == other
+    }
+}
+
+impl ListElement for Value {
+    fn is_same(&self, other: &Self) -> bool {
+        is_strictly_equal(self, other)
+    }
+
+    fn is_nan(&self) -> bool {
+        matches!(self, Self::Number(number) if number.is_nan())
+    }
+
+    fn text(&self) -> Completion<JsString> {
+        to_string(self)
+    }
+
+    fn is_nullish(&self) -> bool {
+        self.is_nullish()
+    }
+
+    fn spread(&self) -> Completion<Option<Present<Self>>> {
+        concat_elements(self)
     }
 }
 
@@ -152,6 +195,14 @@ impl ListElement for OptionalNumber {
 
     fn is_nan(&self) -> bool {
         self.0.is_nan() && !self.is_undefined()
+    }
+
+    fn text(&self) -> Completion<JsString> {
+        Ok(number_to_string(self.0))
+    }
+
+    fn is_nullish(&self) -> bool {
+        self.is_undefined()
     }
 }
 
@@ -557,6 +608,12 @@ pub fn added<L: Cyclic>(list: &Instance<L>, is_newer: bool) {
     }
 }
 
+/// [`List::is_newer`] for a list of values that can be part of a cycle.
+#[inline]
+pub fn is_newer_value<L: Cyclic>(list: &L, value: &Value) -> bool {
+    list.header().is_older_than(value)
+}
+
 /// The index that an argument means, counted from the end if it is negative.
 #[expect(
     clippy::cast_possible_truncation,
@@ -722,20 +779,28 @@ pub fn array_length(length: f64) -> Completion<u32> {
     }
 }
 
-/// What the module does with a list of Numbers.
-impl<L: List<Element = OptionalNumber>> Instance<L> {
+/// What the module does with a list of Numbers or of values.
+impl<L: List> Instance<L> {
     /// `list.join(separator)`.
-    pub fn join(&self, separator: &str) -> Value {
+    pub fn join(&self, separator: &str) -> Completion {
         let mut text = StringBuilder::default();
-        for (index, number) in self.clone().iterate().enumerate() {
+        let length = self.elements().0.borrow().length();
+        let mut total = 0;
+        for index in 0..length {
             if index > 0 {
                 text.push_str(separator);
+                total += separator.len();
             }
-            if !number.is_undefined() {
-                text.push(&number_to_string(number.number()));
+            // `toString` can change the list.
+            let value = self.at(f64::from(index));
+            if !value.is_nullish() {
+                let shown = value.text()?;
+                total += shown.len();
+                text.push(&shown);
             }
+            check_length(total)?;
         }
-        Value::String(text.finish())
+        Ok(Value::String(text.finish()))
     }
 }
 

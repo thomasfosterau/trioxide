@@ -2889,7 +2889,7 @@ impl Analysis {
             {
                 Type::Number
             }
-            Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
+            Expression::CallExpression(it) if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
                     | ListMethod::Unshift
@@ -2901,7 +2901,10 @@ impl Analysis {
                         .and_then(|it| self.direct.get(&it.function.node_id()))
                         .map_or(Type::Any, |function| function.returns),
                     // Instances and lists have a type of their own.
-                    _ => Type::OptionalNumber,
+                    _ => match self.structs.all[list.of.0].element() {
+                        Some(Type::Number | Type::OptionalNumber) => Type::OptionalNumber,
+                        _ => Type::Any,
+                    },
                 }
             }
             Expression::ComputedMemberExpression(it) => self.type_of_element(it),

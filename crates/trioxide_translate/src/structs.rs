@@ -137,7 +137,7 @@ pub enum ListMethod {
     Slice,
     Fill,
     Reverse,
-    /// Only of Numbers.
+    /// Not of instances.
     Join,
     ForEach,
     Some,
@@ -502,6 +502,11 @@ impl Ty {
     /// Whether it is a Number or `undefined`.
     fn is_number(self) -> bool {
         self.is_numeric() && self.other
+    }
+
+    /// Whether something is known of it, and it can't be an instance.
+    fn is_value(self) -> bool {
+        self.class.is_none() && !self.is_mixed && self != Self::default()
     }
 
     /// The type of `left operator right`, or of a unary operator's result.
@@ -1052,6 +1057,8 @@ struct Walker<'w, 'c, 'a> {
     known: RefCell<FxHashMap<(usize, NodeId), Ty>>,
     /// The kinds of the literals that are evaluated, in order.
     evaluated: Vec<usize>,
+    /// The lists that hold both instances and something else.
+    mixed: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
     dropped: &'w mut Vec<bool>,
     has_dropped: bool,
@@ -1113,6 +1120,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             has_merged: Cell::new(false),
             known: RefCell::default(),
             evaluated: Vec::new(),
+            mixed: Vec::new(),
             dropped,
             has_dropped: false,
             by_symbol,
@@ -1154,6 +1162,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
+        if !self.has_dropped {
+            for list in std::mem::take(&mut self.mixed) {
+                self.drop_literal(list);
+            }
+        }
     }
 
     /// Has lists that are always empty be of Numbers, as any type will do.
@@ -1514,7 +1527,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             names.iter().map(property).collect()
         } else {
             let slot = Slot::Element(kind);
-            let numbers = if self.slot(slot).undefined {
+            let numbers = if !self.slot(slot).is_number() {
+                Type::Any
+            } else if self.slot(slot).undefined {
                 Type::OptionalNumber
             } else {
                 Type::Number
@@ -1550,8 +1565,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         }
-        for literal in count..self.dropped.len() {
-            if self.kind(literal) == class {
+        let element = self.slot(Slot::Element(class));
+        if element.is_mixed || element.class.is_some() && element.other {
+            // It can hold any values once the instances among them are objects.
+            self.mixed.push(class);
+        } else {
+            self.drop_literal(class);
+        }
+    }
+
+    fn drop_literal(&mut self, kind: usize) {
+        for literal in self.context.candidates.len()..self.dropped.len() {
+            if self.kind(literal) == kind {
                 self.has_dropped |= !self.dropped[literal];
                 self.dropped[literal] = true;
             }
@@ -1590,6 +1615,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let method = ListMethod::named(&member.property.name)?;
         let list = self.list(&member.object)?;
+        if method == ListMethod::Sort && it.arguments.is_empty() && !it.optional {
+            return Some((list, method));
+        }
         if method.callback().is_some() {
             return self.callback(it).map(|_| (list, method));
         }
@@ -1621,7 +1649,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ListMethod::Fill | ListMethod::IndexOf | ListMethod::Includes => arguments.len() == 1,
             ListMethod::Join => {
                 let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
-                self.slot(Slot::Element(list)).is_numeric()
+                let element = self.slot(Slot::Element(list));
+                (element == Ty::default() || element.is_value())
                     && arguments.len() <= 1
                     && arguments.iter().all(|it| is_text(it))
             }
@@ -2062,6 +2091,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 _ => Ty::OTHER,
             },
+            AssignmentTarget::ComputedMemberExpression(it) => self.ty_of_element(it),
             target => self.ty_of_member(self.target(target)),
         };
         let left = match operator {
@@ -2366,7 +2396,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn check_list(&mut self, list: usize) {
         self.evaluated.push(list);
         let element = self.slot(Slot::Element(list));
-        if element.only().is_none() && !element.is_number() {
+        if element == Ty::default() {
+            self.drop_class(Some(list));
+        } else if element.only().is_none() && !element.is_value() {
+            self.drop_class(element.class);
             self.drop_class(Some(list));
         }
     }
@@ -2436,6 +2469,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some(callback) = self.callback(it) {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
+            }
+            if method == ListMethod::Sort && self.is_checking {
+                // Instances have no text to sort by.
+                let element = self.slot(Slot::Element(list));
+                if !element.is_value() {
+                    self.drop_class(element.class);
+                    self.drop_class(Some(list));
+                }
             }
             let first_item = it.arguments.len() - method.items(&it.arguments).len();
             for (index, argument) in it.arguments.iter().enumerate() {
@@ -2782,7 +2823,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             },
             AssignmentTarget::ComputedMemberExpression(member)
-                if it.operator == AssignmentOperator::Assign && self.element(member).is_some() =>
+                if is_plain && self.element(member).is_some() =>
             {
                 self.walk_element(member);
                 if let Some(list) = self.element(member) {
@@ -2804,10 +2845,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// The list of Numbers of which something reads and assigns an element.
+    /// The list of Numbers or values of which something reads and assigns an element.
     fn updates(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
         let list = self.element(it)?;
-        self.slot(Slot::Element(list)).is_numeric().then_some(list)
+        let element = self.slot(Slot::Element(list));
+        (element == Ty::default() || element.is_value()).then_some(list)
     }
 
     /// Something assigns a property that isn't a field, like `length`.

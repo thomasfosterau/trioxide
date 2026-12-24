@@ -182,7 +182,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::evaluate_call(
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
-            found.join(" "),
+            found.join(" ")?,
             js::Value::Number(found.index_of(&js::OptionalNumber::from(6.0))),
             js::Value::Boolean(found.includes(&js::OptionalNumber::from(4.0))),
             js::Value::Boolean({
@@ -195,7 +195,7 @@ pub fn evaluate() -> js::Completion<()> {
     )?;
     js::evaluate_call(
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[self::counts_direct(&self::cube_direct(9.0)?, 4.0)?.reverse().join(",")],
+        &[self::counts_direct(&self::cube_direct(9.0)?, 4.0)?.reverse().join(",")?],
         "console.log",
     )?;
     Ok(())

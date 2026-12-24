@@ -21,6 +21,21 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn account_constructor_direct(this: &js::Value, owner: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     js::put_value_at(this, js::site!("owner"), owner.clone())?;
@@ -131,18 +146,17 @@ pub fn evaluate() -> js::Completion<()> {
             .define(&constructor)?;
         js::Value::Object(constructor)
     };
-    let accounts = js::Value::Object(
-        js::create_array_from_list([
-            self::account_new(&account, &js::string!("a"))?,
-            self::account_new(&account, &js::string!("b"))?,
-        ]),
-    );
+    let accounts = self::list_new([
+        self::account_new(&account, &js::string!("a"))?,
+        self::account_new(&account, &js::string!("b"))?,
+    ]);
     {
-        let mut iterator = js::iterate(&accounts, "accounts")?;
-        while let Some(account_2) = iterator.step_value()? {
+        let mut iterator = accounts.clone().iterate();
+        while let Some(value) = iterator.next() {
+            let account_2 = value;
             {
                 let mut turn = 0.0;
-                while turn < js::get_number_at(&accounts, js::site!("length"))? {
+                while turn < accounts.length() {
                     {
                         self::account_deposit_direct(&account_2, turn)?;
                     }
@@ -161,16 +175,10 @@ pub fn evaluate() -> js::Completion<()> {
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
         &[
             js::Value::Number(
-                js::get_number_at(
-                    &js::get_element(&accounts, &js::Value::Number(0.0))?,
-                    js::site!("balance"),
-                )? + 1.0,
+                js::get_number_at(&accounts.at(0.0), js::site!("balance"))? + 1.0,
             ),
             js::add(&lied, &js::Value::Number(1.0))?,
-            js::get_v_at(
-                &js::get_element(&accounts, &js::Value::Number(0.0))?,
-                js::site!("count"),
-            )?,
+            js::get_v_at(&accounts.at(0.0), js::site!("count"))?,
         ],
         "console.log",
     )?;

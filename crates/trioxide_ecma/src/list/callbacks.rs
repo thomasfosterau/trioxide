@@ -234,6 +234,30 @@ impl<L: List> Instance<L> {
         &self,
         mut compare: impl FnMut(L::Element, L::Element) -> Completion<f64>,
     ) -> Completion<Self> {
+        self.sort_with(|values| {
+            merge_sort(values, &mut |later: &L::Element, earlier: &L::Element| {
+                Ok(compare(later.clone(), earlier.clone())? < 0.0)
+            })
+        })
+    }
+
+    /// `list.sort()`, by what `ToString` makes of the elements.
+    pub fn sort_as_text(&self) -> Completion<Self> {
+        self.sort_with(|values| {
+            let mut keyed = Vec::with_capacity(values.len());
+            for value in values {
+                keyed.push((value.text()?, value));
+            }
+            keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+            Ok(keyed.into_iter().map(|(_, value)| value).collect())
+        })
+    }
+
+    /// `SortIndexedProperties`, which leaves `undefined` and holes at the end.
+    fn sort_with(
+        &self,
+        sort: impl FnOnce(Vec<L::Element>) -> Completion<Vec<L::Element>>,
+    ) -> Completion<Self> {
         let length = self.elements().0.borrow().length();
         let undefined = L::Element::default();
         let elements = self.elements().0.borrow();
@@ -241,9 +265,7 @@ impl<L: List> Instance<L> {
         let (missing, values): (Vec<_>, Vec<_>) =
             present.partition(|element| element.is_same(&undefined));
         drop(elements);
-        let sorted = merge_sort(values, &mut |later: &L::Element, earlier: &L::Element| {
-            Ok(compare(later.clone(), earlier.clone())? < 0.0)
-        })?;
+        let sorted = sort(values)?;
         let mut next = 0;
         for element in sorted.into_iter().chain(missing) {
             self.set_at(f64::from(next), element);

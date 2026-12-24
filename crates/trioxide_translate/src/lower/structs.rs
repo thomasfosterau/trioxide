@@ -209,6 +209,11 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let public = public(list);
             let (name, elements, new) = (&names.name, &names.fields[0], &names.new);
+            let (is_newer, trace) = if matches!(element, Type::Instance(_)) {
+                ("is_newer", "elements")
+            } else {
+                ("is_newer_value", "values")
+            };
             let element = self.representation(stored_element(element));
             let is_cyclic = list.is_cyclic;
             let (header, header_value) = if is_cyclic {
@@ -219,7 +224,7 @@ impl<'a> Lowerer<'_, 'a> {
             // The collector follows the elements only if they can lead back to the list.
             let notes = if is_cyclic {
                 format!(
-                    "fn is_newer(&self, value: &{element}) -> bool {{ js::is_newer(self, value) }}
+                    "fn is_newer(&self, value: &{element}) -> bool {{ js::{is_newer}(self, value) }}
                     fn added(list: &js::Instance<Self>, is_newer: bool) {{ js::added(list, is_newer); }}"
                 )
             } else {
@@ -247,7 +252,7 @@ impl<'a> Lowerer<'_, 'a> {
                     out,
                     "\nimpl js::Cyclic for {name} {{
                         fn header(&self) -> &js::Header {{ &self.header }}
-                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.elements(&self.{elements}); }}
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.{trace}(&self.{elements}); }}
                     }}\n"
                 );
             }
@@ -500,7 +505,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let mut object = self.object_of(&member.object, member.optional);
         self.keep(&mut object, &arguments);
-        if method.callback().is_some() {
+        if method.callback().is_some() && !arguments.is_empty() {
             return self.callback_call(it, &object, ty, element);
         }
         let list = method_receiver(&object, &member.property.name);
@@ -549,13 +554,14 @@ impl<'a> Lowerer<'_, 'a> {
             ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
+            ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),
             ListMethod::Join => {
                 let separator = match arguments.first() {
                     Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
                     _ => None,
                 };
                 let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
-                Ex::value(format!("{list}.join({separator})"))
+                Ex::value(format!("{list}.join({separator})?"))
             }
             ListMethod::Push => {
                 let push = if arguments.len() == 1 {
