@@ -51,6 +51,7 @@ pub use self::families::Families;
 use self::families::{Target, super_call};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
+    intrinsics::Changes,
     module::Variable,
 };
 
@@ -351,7 +352,7 @@ pub struct Context<'c, 'a> {
     /// What [`find`] finds out about those that extend each other.
     pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
-    pub can_change_prototypes: bool,
+    pub changes: Changes,
 }
 
 /// What is known of the rest of a module.
@@ -371,8 +372,8 @@ pub struct ModuleContext<'c, 'a> {
     /// Whether they share the `this` of a function or field definition.
     pub shares_this: Box<dyn Fn(NodeId) -> bool + 'c>,
     pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
-    /// Whether an expression always evaluates to a Number.
-    pub is_number: Box<dyn Fn(&Expression<'a>) -> bool + 'c>,
+    /// What an expression always evaluates to, if that is known.
+    pub primitive: Box<FindPrimitive<'c, 'a>>,
     /// Whether a call is one of a function of `Math` with the elements of an array.
     pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
 }
@@ -423,6 +424,34 @@ struct FieldSource<'a> {
     is_definite: bool,
 }
 
+/// Finds what an expression always evaluates to.
+type FindPrimitive<'c, 'a> = dyn Fn(&Expression<'a>) -> Option<Primitive> + 'c;
+
+/// A type of primitive values that lists store as a Rust type of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Primitive {
+    Number,
+    Boolean,
+    String,
+}
+
+/// What a value that is neither nullish nor an instance can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Kinds(u8);
+
+impl Kinds {
+    const NONE: Self = Self(0);
+    const NUMBER: Self = Self(1);
+    const BOOLEAN: Self = Self(2);
+    const STRING: Self = Self(4);
+    /// Anything.
+    const ANY: Self = Self(15);
+
+    fn join(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// What a value can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Ty {
@@ -434,9 +463,7 @@ struct Ty {
     /// change that, so that a type only ever becomes wider.
     is_mixed: bool,
     /// Anything else.
-    other: bool,
-    /// Whether that can be something else than a Number.
-    is_unknown: bool,
+    others: Kinds,
 }
 
 impl Ty {
@@ -445,29 +472,55 @@ impl Ty {
         null: false,
         class: None,
         is_mixed: false,
-        other: true,
-        is_unknown: true,
+        others: Kinds::ANY,
     };
-    const NUMBER: Self = Self {
-        is_unknown: false,
-        ..Self::OTHER
-    };
+    const NUMBER: Self = Self::of(Kinds::NUMBER);
+    const BOOLEAN: Self = Self::of(Kinds::BOOLEAN);
+    const STRING: Self = Self::of(Kinds::STRING);
     const UNDEFINED: Self = Self {
         undefined: true,
         null: false,
         class: None,
         is_mixed: false,
-        other: false,
-        is_unknown: false,
+        others: Kinds::NONE,
     };
     const NULL: Self = Self {
         undefined: false,
         null: true,
         class: None,
         is_mixed: false,
-        other: false,
-        is_unknown: false,
+        others: Kinds::NONE,
     };
+
+    const fn of(others: Kinds) -> Self {
+        Self {
+            others,
+            ..Self::OTHER
+        }
+    }
+
+    /// Whether it can be neither nullish nor an instance.
+    fn has_others(self) -> bool {
+        self.others != Kinds::NONE
+    }
+
+    /// Whether it can be something else than a Number, an instance or nullish.
+    fn is_unknown(self) -> bool {
+        self.others.join(Kinds::NUMBER) != Kinds::NUMBER
+    }
+
+    /// The type of all it can be, except for `undefined`.
+    fn primitive(self) -> Option<Primitive> {
+        if self.class.is_some() || self.null {
+            return None;
+        }
+        match self.others {
+            Kinds::NUMBER => Some(Primitive::Number),
+            Kinds::BOOLEAN => Some(Primitive::Boolean),
+            Kinds::STRING => Some(Primitive::String),
+            _ => None,
+        }
+    }
 
     fn instance(class: usize) -> Self {
         Self {
@@ -488,20 +541,23 @@ impl Ty {
                 self.class.or(other.class)
             },
             is_mixed,
-            other: self.other || other.other || is_mixed,
-            is_unknown: self.is_unknown || other.is_unknown || is_mixed,
+            others: if is_mixed {
+                Kinds::ANY
+            } else {
+                self.others.join(other.others)
+            },
         }
     }
 
     /// Whether `ToNumber` of it can't have an effect or result in a `BigInt`, going by what is
     /// known so far.
     fn is_numeric(self) -> bool {
-        self.class.is_none() && !self.is_unknown && !self.null
+        self.class.is_none() && !self.is_unknown() && !self.null
     }
 
     /// Whether it is a Number or `undefined`.
     fn is_number(self) -> bool {
-        self.is_numeric() && self.other
+        self.is_numeric() && self.has_others()
     }
 
     /// Whether something is known of it, and it can't be an instance.
@@ -514,6 +570,9 @@ impl Ty {
         if left == Self::default() || right == Self::default() {
             return Self::default();
         }
+        if operator == Some(BinaryOperator::Addition) && [left, right].contains(&Self::STRING) {
+            return Self::STRING;
+        }
         let is_number = match operator {
             Some(BinaryOperator::ShiftRightZeroFill) => true,
             Some(BinaryOperator::Addition) => left.is_numeric() && right.is_numeric(),
@@ -525,11 +584,11 @@ impl Ty {
 
     /// The candidate, if it is an instance of that or nullish.
     fn only(self) -> Option<usize> {
-        self.class.filter(|_| !self.other)
+        self.class.filter(|_| !self.has_others())
     }
 
     fn is_nullish(self) -> bool {
-        (self.undefined || self.null) && self.class.is_none() && !self.other
+        (self.undefined || self.null) && self.class.is_none() && !self.has_others()
     }
 
     fn nullish_part(self) -> Self {
@@ -907,7 +966,7 @@ fn find_in<'a>(
 ) {
     let count = context.candidates.len();
     let mut literals = Literals::default();
-    if !context.can_change_prototypes {
+    if !context.changes.arrays {
         for &module in modules {
             literals.module = module;
             literals.visit_program(context.modules[module].program);
@@ -1527,14 +1586,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             names.iter().map(property).collect()
         } else {
             let slot = Slot::Element(kind);
-            let numbers = if !self.slot(slot).is_number() {
-                Type::Any
-            } else if self.slot(slot).undefined {
-                Type::OptionalNumber
-            } else {
-                Type::Number
+            let element = self.slot(slot);
+            let others = match (element.primitive(), element.undefined) {
+                (Some(Primitive::Number), false) => Type::Number,
+                (Some(Primitive::Number), true) => Type::OptionalNumber,
+                (Some(Primitive::Boolean), false) => Type::Boolean,
+                (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
+                (Some(Primitive::String), _) => Type::OptionalString,
+                (None, _) => Type::Any,
             };
-            vec![field("elements", slot, numbers)]
+            vec![field("elements", slot, others)]
         };
         Struct {
             name: if names.is_some() { "Object" } else { "List" }.to_owned(),
@@ -1566,7 +1627,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         let element = self.slot(Slot::Element(class));
-        if element.is_mixed || element.class.is_some() && element.other {
+        if element.is_mixed || element.class.is_some() && element.has_others() {
             // It can hold any values once the instances among them are objects.
             self.mixed.push(class);
         } else {
@@ -1951,11 +2012,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 | Expression::AssignmentExpression(_)
         );
         // What the analysis of the whole program knows can be more.
-        let ty_of = || match self.ty_of(expression) {
-            ty if ty.is_unknown && ty.class.is_none() && (self.here().is_number)(expression) => {
-                Ty::NUMBER
+        let ty_of = || {
+            let ty = self.ty_of(expression);
+            if !ty.is_unknown() || ty.class.is_some() {
+                return ty;
             }
-            ty => ty,
+            match (self.here().primitive)(expression) {
+                Some(Primitive::Number) => Ty::NUMBER,
+                Some(Primitive::Boolean) => Ty::BOOLEAN,
+                Some(Primitive::String) => Ty::STRING,
+                None => ty,
+            }
         };
         if !is_chain {
             return ty_of();
@@ -1973,6 +2040,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::NumericLiteral(_) => Ty::NUMBER,
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Ty::STRING,
             Expression::Identifier(id) => match self.symbol(id) {
                 Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 None if id.name == "undefined" => Ty::UNDEFINED,
@@ -1989,13 +2057,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let ty = self.ty(&it.argument);
                     Ty::numeric(None, ty, ty)
                 }
-                _ => Ty::OTHER,
+                UnaryOperator::LogicalNot | UnaryOperator::Delete => Ty::BOOLEAN,
+                UnaryOperator::Typeof => Ty::STRING,
+                UnaryOperator::Void => Ty::OTHER,
             },
             Expression::BinaryExpression(it)
                 if it.operator.is_arithmetic() || it.operator.is_bitwise() =>
             {
                 Ty::numeric(Some(it.operator), self.ty(&it.left), self.ty(&it.right))
             }
+            // The other operators compare.
+            Expression::BinaryExpression(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::PrivateInExpression(_) => Ty::BOOLEAN,
             Expression::UpdateExpression(it) => {
                 let ty = self.ty_of_updated(&it.argument);
                 Ty::numeric(None, ty, ty)
@@ -2050,7 +2124,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if left.only().is_none() {
             // Lowered as values, which `walk` checks that no instance becomes.
             return match it.operator {
-                _ if !left.other => right,
+                _ if !left.has_others() => right,
                 LogicalOperator::And => self.either(left, right),
                 _ => self.either(left.object_part(), right),
             };
@@ -2095,7 +2169,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             target => self.ty_of_member(self.target(target)),
         };
         let left = match operator {
-            _ if left.other => left,
+            _ if left.has_others() => left,
             LogicalOperator::And => left.nullish_part(),
             LogicalOperator::Or | LogicalOperator::Coalesce => left.object_part(),
         };
@@ -2110,6 +2184,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some((class, field)) => self.slot(Slot::Field(class, field)),
             None if property.key == Key::Public("length")
                 && self.list(property.object).is_some() =>
+            {
+                Ty::NUMBER
+            }
+            None if property.key == Key::Public("length")
+                && self.ty(property.object).primitive() == Some(Primitive::String) =>
             {
                 Ty::NUMBER
             }
@@ -2131,7 +2210,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if object.only().is_some_and(|kind| self.names(kind).is_some()) {
             return Ty::default();
         }
-        if object.class.is_some() || object.other {
+        if object.class.is_some() || object.has_others() {
             Ty::OTHER
         } else {
             Ty::default()
@@ -2167,14 +2246,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             )) => {
                 return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
             }
-            Some((
-                _,
-                ListMethod::Includes
-                | ListMethod::Join
-                | ListMethod::ForEach
-                | ListMethod::Some
-                | ListMethod::Every,
-            )) => return Ty::OTHER,
+            Some((_, ListMethod::Includes | ListMethod::Some | ListMethod::Every)) => {
+                return Ty::BOOLEAN;
+            }
+            Some((_, ListMethod::Join)) => return Ty::STRING,
+            Some((_, ListMethod::ForEach)) => return Ty::OTHER,
             Some((_, ListMethod::Map)) => {
                 return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
             }
@@ -2918,7 +2994,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if self.is_checking {
                     self.drop_class(class);
                 }
-            } else if ty.other {
+            } else if ty.has_others() {
                 self.join(slot, Ty::OTHER);
             } else if self.is_checking {
                 self.drop_class(self.slot(slot).class);
@@ -3099,7 +3175,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             return;
         }
         if let Some(symbol) = variable {
-            if ty.class.is_some() || ty.other {
+            if ty == Ty::STRING && !self.context.changes.strings {
+                self.join(Slot::Variable(symbol), ty);
+            } else if ty.class.is_some() || ty.has_others() {
                 self.join(Slot::Variable(symbol), Ty::OTHER);
             } else if self.is_checking {
                 self.drop_class(self.slot(Slot::Variable(symbol)).class);
@@ -3203,7 +3281,11 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         Type::Instance(ty) => Some(ty.of.0),
         Type::Any | Type::Unknown => Some(values),
-        Type::Number | Type::OptionalNumber | Type::Boolean => None,
+        Type::Number
+        | Type::OptionalNumber
+        | Type::Boolean
+        | Type::OptionalBoolean
+        | Type::OptionalString => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

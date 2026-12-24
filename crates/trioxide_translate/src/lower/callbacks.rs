@@ -98,11 +98,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(initial) = initial {
                     format!("reduce({initial}, {closure})")
                 } else {
-                    let first = Ex {
-                        ty: stored,
-                        ..Ex::value("first")
-                    };
-                    let first = first.represented_as(returns);
+                    let first = returned(stored, "first".to_owned()).represented_as(returns);
                     format!("reduce_all(|first| {first}, {closure})")
                 }
             }
@@ -142,10 +138,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let name = self.temporary(&format!("argument_{index}"));
             signature.push(format!("{name}: {representation}"));
-            let value = Ex {
-                ty: *ty,
-                ..Ex::value(name)
-            };
+            let value = returned(*ty, name);
             self.declare_early(symbol, &mut out);
             self.declare(symbol, &value.simple(), &mut out);
         }

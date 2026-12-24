@@ -89,8 +89,8 @@ pub use self::{
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
-        Elements, List, ListIteration, ListKey, ListPart, OptionalNumber, added, array_length,
-        is_newer, is_newer_value,
+        Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalNumber,
+        OptionalString, added, array_length, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     module::{

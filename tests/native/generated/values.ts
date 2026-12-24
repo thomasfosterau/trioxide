@@ -18,3 +18,14 @@ export function cyclic() {
   list.push(() => list.length);
   return list[2]();
 }
+
+export function longest(text: string) {
+  const words = ["a"];
+  const isLong = [false];
+  for (const letter of `${text}`) {
+    words.push(words[0] + letter);
+    isLong.push(words[words.length - 1].length > 1);
+  }
+  for (const flag of isLong) if (flag) words[0] = "long";
+  return isLong[3] ? words[0] : words.filter((word) => word === "ab").join();
+}

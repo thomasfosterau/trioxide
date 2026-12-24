@@ -230,6 +230,11 @@ impl Ex {
                 "js::OptionalNumber::UNDEFINED".to_owned()
             }
             (Type::OptionalNumber, _) => format!("js::OptionalNumber::known({})", self.by_ref()),
+            (Type::OptionalBoolean, Type::Boolean) => {
+                format!("js::OptionalBoolean::from({})", self.code)
+            }
+            (Type::OptionalBoolean, _) => format!("js::OptionalBoolean::known({})", self.by_ref()),
+            (Type::OptionalString, _) => format!("js::OptionalString::known({})", self.owned()),
             _ => self.owned(),
         }
     }

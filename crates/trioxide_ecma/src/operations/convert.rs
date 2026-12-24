@@ -67,6 +67,7 @@ pub(crate) fn ordinary_to_primitive(object: &Object, hint: Hint) -> Completion {
 use super::get_method;
 
 /// `ToBoolean`.
+#[inline]
 pub fn to_boolean(value: &Value) -> bool {
     match value {
         Value::Undefined | Value::Null => false,
@@ -280,15 +281,47 @@ pub(crate) fn relative_index(value: &Value, length: usize, default: usize) -> Co
 
 /// `Number::toString` with radix 10.
 pub fn number_to_string(value: f64) -> JsString {
+    JsString::from_latin1(&[NumberText::new(value).as_bytes()])
+}
+
+/// What `Number::toString` with radix 10 makes.
+pub(crate) enum NumberText {
+    /// The digits of a small integer that isn't negative, at the end.
+    Small([u8; 10], usize),
+    Other(String),
+}
+
+impl NumberText {
     #[expect(
         clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
         clippy::float_cmp,
         reason = "checks whether it is a small integer"
     )]
-    if f64::from(value as i32) == value {
-        return (value as i32).to_string().into();
+    pub fn new(value: f64) -> Self {
+        let mut rest = value as u32;
+        if f64::from(rest) != value {
+            return Self::Other(ryu_js::Buffer::new().format(value).to_owned());
+        }
+        let mut digits = [b'0'; 10];
+        let mut start = digits.len();
+        loop {
+            start -= 1;
+            digits[start] += (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                return Self::Small(digits, start);
+            }
+        }
     }
-    ryu_js::Buffer::new().format(value).into()
+
+    /// The text, which is ASCII.
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Small(digits, start) => &digits[*start..],
+            Self::Other(text) => text.as_bytes(),
+        }
+    }
 }
 
 /// `ToString`.

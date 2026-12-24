@@ -36,6 +36,40 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+struct List_2 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_3 {
+    elements: js::Elements<js::OptionalBoolean>,
+}
+impl js::List for List_3 {
+    type Element = js::OptionalBoolean;
+    fn holding(elements: js::Elements<js::OptionalBoolean>) -> Self {
+        List_3 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalBoolean> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(
+    elements: [js::OptionalBoolean; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn words_direct(count: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let list = self::list_new([js::string!("b"), js::string!("a")]);
@@ -119,6 +153,63 @@ fn cyclic_direct() -> js::Completion<f64> {
                 "list[2]",
             )?,
         ),
+    );
+}
+fn longest_direct(text: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let words = self::list_new_2([js::OptionalString::known(js::string!("a"))]);
+    let is_long = self::list_new_3([js::OptionalBoolean::from(false)]);
+    {
+        let mut iterator = js::iterate(
+            &{
+                let mut text_ = js::StringBuilder::default();
+                text_.push(&js::to_string(text)?);
+                js::Value::String(text_.finish())
+            },
+            "(intermediate value)",
+        )?;
+        while let Some(letter) = iterator.step_value()? {
+            words
+                .push(
+                    js::OptionalString::known(js::add(&words.at(0.0).value(), &letter)?),
+                )?;
+            is_long
+                .push(
+                    js::OptionalBoolean::from(
+                        words.at(words.length() - 1.0).length()? > 1.0,
+                    ),
+                )?;
+        }
+    }
+    {
+        let mut iterator_2 = is_long.clone().iterate();
+        while let Some(value) = iterator_2.next() {
+            let flag = js::to_boolean(&value.value());
+            if flag {
+                {
+                    let index = 0.0;
+                    (&words)
+                        .set_at(index, js::OptionalString::known(js::string!("long")));
+                }
+            }
+        }
+    }
+    return Ok(
+        if js::to_boolean(&is_long.at(3.0).value()) {
+            words.at(0.0).value()
+        } else {
+            ({
+                words
+                    .filter(|
+                        argument_0: js::OptionalString,
+                        _: f64,
+                    | -> js::Completion<bool> {
+                        let word = argument_0.value();
+                        Ok(js::is_strictly_equal(&word, &js::string!("ab")))
+                    })?
+            })
+                .join(",")?
+        },
     );
 }
 /// Creates the module's functions.

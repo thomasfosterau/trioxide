@@ -5,6 +5,7 @@ use std::{
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
+    mem,
     rc::Rc,
 };
 
@@ -24,12 +25,36 @@ struct Inner {
     hash: Cell<u32>,
 }
 
-/// A string's code units.
+/// Where a string keeps its code units.
 #[derive(Debug)]
 enum Flat {
+    /// So many, all at most U+00FF, that need no allocation of their own.
+    Short(u8, [u8; MOST_SHORT]),
     /// All at most U+00FF.
     Latin1(Box<[u8]>),
     Utf16(Box<[u16]>),
+}
+
+/// As many as don't make [`Flat`] larger.
+const MOST_SHORT: usize = 22;
+
+/// A string's code units.
+#[derive(Debug, Clone, Copy)]
+enum Units<'s> {
+    /// All at most U+00FF.
+    Latin1(&'s [u8]),
+    Utf16(&'s [u16]),
+}
+
+impl Flat {
+    #[inline]
+    fn units(&self) -> Units<'_> {
+        match self {
+            Self::Short(length, units) => Units::Latin1(&units[..usize::from(*length)]),
+            Self::Latin1(units) => Units::Latin1(units),
+            Self::Utf16(units) => Units::Utf16(units),
+        }
+    }
 }
 
 /// Shorter results are copied at once.
@@ -37,9 +62,9 @@ const MIN_ROPE: usize = 32;
 
 impl JsString {
     fn new(flat: Flat) -> Self {
-        let length = match &flat {
-            Flat::Latin1(units) => units.len(),
-            Flat::Utf16(units) => units.len(),
+        let length = match flat.units() {
+            Units::Latin1(units) => units.len(),
+            Units::Utf16(units) => units.len(),
         };
         Self(Rc::new(Inner {
             length,
@@ -51,13 +76,47 @@ impl JsString {
 
     /// The empty string.
     pub fn empty() -> Self {
-        Self::new(Flat::Latin1(Box::default()))
+        Self::from_latin1(&[&[]])
+    }
+
+    /// The parts of a string whose code units are all at most U+00FF.
+    pub(crate) fn from_latin1(parts: &[&[u8]]) -> Self {
+        let length = parts.iter().map(|part| part.len()).sum();
+        let mut short = [0; MOST_SHORT];
+        let Some(mut rest) = short.get_mut(..length) else {
+            return Self::new(Flat::Latin1(parts.concat().into()));
+        };
+        for part in parts {
+            let place;
+            (place, rest) = rest.split_at_mut(part.len());
+            place.copy_from_slice(part);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "it is short")]
+        Self::new(Flat::Short(length as u8, short))
+    }
+
+    /// The string-concatenation of this and text of only ASCII characters.
+    pub(crate) fn concat_ascii(&self, text: &[u8]) -> Self {
+        match self.units() {
+            Units::Latin1(units) if units.len() + text.len() < MIN_ROPE => {
+                Self::from_latin1(&[units, text])
+            }
+            _ => self.concat(&Self::from_latin1(&[text])),
+        }
+    }
+
+    #[inline]
+    fn units(&self) -> Units<'_> {
+        self.flat().units()
     }
 
     /// A string of the given code units.
     pub fn from_utf16(units: &[u16]) -> Self {
-        let latin1: Option<Box<[u8]>> = units.iter().map(|&u| u8::try_from(u).ok()).collect();
-        Self::new(latin1.map_or_else(|| Flat::Utf16(units.into()), Flat::Latin1))
+        let latin1: Option<Vec<u8>> = units.iter().map(|&u| u8::try_from(u).ok()).collect();
+        match latin1 {
+            Some(latin1) => Self::from_latin1(&[&latin1]),
+            None => Self::new(Flat::Utf16(units.into())),
+        }
     }
 
     /// A string of one code unit.
@@ -99,12 +158,12 @@ impl JsString {
                     }
                     continue;
                 };
-                match flat {
-                    Flat::Latin1(units) if wide => {
+                match flat.units() {
+                    Units::Latin1(units) if wide => {
                         utf16.extend(units.iter().map(|&u| u16::from(u)));
                     }
-                    Flat::Latin1(units) => latin1.extend_from_slice(units),
-                    Flat::Utf16(units) => {
+                    Units::Latin1(units) => latin1.extend_from_slice(units),
+                    Units::Utf16(units) => {
                         if !wide {
                             wide = true;
                             utf16 = latin1.iter().map(|&u| u16::from(u)).collect();
@@ -123,9 +182,9 @@ impl JsString {
 
     /// The code unit at `index`.
     pub fn code_unit_at(&self, index: usize) -> Option<u16> {
-        match self.flat() {
-            Flat::Latin1(units) => units.get(index).map(|&u| u16::from(u)),
-            Flat::Utf16(units) => units.get(index).copied(),
+        match self.units() {
+            Units::Latin1(units) => units.get(index).map(|&u| u16::from(u)),
+            Units::Utf16(units) => units.get(index).copied(),
         }
     }
 
@@ -145,9 +204,9 @@ impl JsString {
 
     /// Every code unit.
     pub fn to_units(&self) -> Vec<u16> {
-        match self.flat() {
-            Flat::Latin1(units) => units.iter().map(|&u| u16::from(u)).collect(),
-            Flat::Utf16(units) => units.to_vec(),
+        match self.units() {
+            Units::Latin1(units) => units.iter().map(|&u| u16::from(u)).collect(),
+            Units::Utf16(units) => units.to_vec(),
         }
     }
 
@@ -161,9 +220,9 @@ impl JsString {
         if start == 0 && end == self.len() {
             return self.clone();
         }
-        match self.flat() {
-            Flat::Latin1(units) => Self::new(Flat::Latin1(units[start..end].into())),
-            Flat::Utf16(units) => Self::from_utf16(&units[start..end]),
+        match self.units() {
+            Units::Latin1(units) => Self::from_latin1(&[&units[start..end]]),
+            Units::Utf16(units) => Self::from_utf16(&units[start..end]),
         }
     }
 
@@ -178,10 +237,8 @@ impl JsString {
         }
         let length = self.len() + other.len();
         if length < MIN_ROPE {
-            return match (self.flat(), other.flat()) {
-                (Flat::Latin1(a), Flat::Latin1(b)) => {
-                    Self::new(Flat::Latin1([&**a, &**b].concat().into()))
-                }
+            return match (self.units(), other.units()) {
+                (Units::Latin1(a), Units::Latin1(b)) => Self::from_latin1(&[a, b]),
                 _ => Self::from_utf16(&[self.to_units(), other.to_units()].concat()),
             };
         }
@@ -203,11 +260,11 @@ impl JsString {
         if search.is_empty() {
             return (from <= self.len()).then_some(from);
         }
-        match (self.flat(), search.flat()) {
-            (Flat::Latin1(a), Flat::Latin1(b)) => find(a, b, from),
-            (Flat::Utf16(a), Flat::Utf16(b)) => find(a, b, from),
-            (Flat::Latin1(_), Flat::Utf16(_)) => None,
-            (Flat::Utf16(a), Flat::Latin1(_)) => find(a, &search.to_units(), from),
+        match (self.units(), search.units()) {
+            (Units::Latin1(a), Units::Latin1(b)) => find(a, b, from),
+            (Units::Utf16(a), Units::Utf16(b)) => find(a, b, from),
+            (Units::Latin1(_), Units::Utf16(_)) => None,
+            (Units::Utf16(a), Units::Latin1(_)) => find(a, &search.to_units(), from),
         }
     }
 
@@ -228,17 +285,17 @@ impl JsString {
 
     /// The string's bytes, if every code unit is ASCII.
     pub fn as_ascii(&self) -> Option<&str> {
-        match self.flat() {
-            Flat::Latin1(units) if units.is_ascii() => std::str::from_utf8(units).ok(),
+        match self.units() {
+            Units::Latin1(units) if units.is_ascii() => std::str::from_utf8(units).ok(),
             _ => None,
         }
     }
 
     /// Whether it has no unpaired surrogate.
     pub fn is_well_formed(&self) -> bool {
-        match self.flat() {
-            Flat::Latin1(_) => true,
-            Flat::Utf16(units) => char::decode_utf16(units.iter().copied()).all(|c| c.is_ok()),
+        match self.units() {
+            Units::Latin1(_) => true,
+            Units::Utf16(units) => char::decode_utf16(units.iter().copied()).all(|c| c.is_ok()),
         }
     }
 
@@ -248,11 +305,11 @@ impl JsString {
             return cached;
         }
         let mix = |hash: u32, unit: u16| (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193);
-        let hash = match self.flat() {
-            Flat::Latin1(units) => units
+        let hash = match self.units() {
+            Units::Latin1(units) => units
                 .iter()
                 .fold(0x811C_9DC5, |hash, &unit| mix(hash, u16::from(unit))),
-            Flat::Utf16(units) => units
+            Units::Utf16(units) => units
                 .iter()
                 .fold(0x811C_9DC5, |hash, &unit| mix(hash, unit)),
         }
@@ -264,7 +321,17 @@ impl JsString {
 
 /// Ropes can be deeper than the stack: drops them without recursing.
 impl Drop for Inner {
+    #[inline]
     fn drop(&mut self) {
+        if self.rope.get_mut().is_some() {
+            self.drop_halves();
+        }
+    }
+}
+
+impl Inner {
+    #[cold]
+    fn drop_halves(&mut self) {
         let mut pending: Vec<JsString> = Vec::new();
         if let Some((left, right)) = self.rope.get_mut().take() {
             pending.push(left);
@@ -284,7 +351,7 @@ impl Drop for Inner {
 impl From<&str> for JsString {
     fn from(text: &str) -> Self {
         if text.is_ascii() {
-            Self::new(Flat::Latin1(text.as_bytes().into()))
+            Self::from_latin1(&[text.as_bytes()])
         } else {
             Self::from_utf16(&text.encode_utf16().collect::<Vec<_>>())
         }
@@ -301,11 +368,11 @@ impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
             || self.len() == other.len()
-                && match (self.flat(), other.flat()) {
-                    (Flat::Latin1(a), Flat::Latin1(b)) => a == b,
-                    (Flat::Utf16(a), Flat::Utf16(b)) => a == b,
+                && match (self.units(), other.units()) {
+                    (Units::Latin1(a), Units::Latin1(b)) => a == b,
+                    (Units::Utf16(a), Units::Utf16(b)) => a == b,
                     // Constructors use Latin-1 whenever they can, but joining keeps UTF-16.
-                    (Flat::Latin1(a), Flat::Utf16(b)) | (Flat::Utf16(b), Flat::Latin1(a)) => {
+                    (Units::Latin1(a), Units::Utf16(b)) | (Units::Utf16(b), Units::Latin1(a)) => {
                         a.iter().zip(b).all(|(&a, &b)| u16::from(a) == b)
                     }
                 }
@@ -332,9 +399,9 @@ impl PartialOrd for JsString {
 /// By code units, as `IsLessThan` does.
 impl Ord for JsString {
     fn cmp(&self, other: &Self) -> Ordering {
-        match (self.flat(), other.flat()) {
-            (Flat::Latin1(a), Flat::Latin1(b)) => a.cmp(b),
-            (Flat::Utf16(a), Flat::Utf16(b)) => a.cmp(b),
+        match (self.units(), other.units()) {
+            (Units::Latin1(a), Units::Latin1(b)) => a.cmp(b),
+            (Units::Utf16(a), Units::Utf16(b)) => a.cmp(b),
             _ => self.to_units().cmp(&other.to_units()),
         }
     }
@@ -364,48 +431,90 @@ impl fmt::Debug for JsString {
 
 /// Collects code units into a string.
 #[derive(Debug, Default)]
-pub struct StringBuilder(Vec<u16>);
+pub struct StringBuilder {
+    /// The code units, while all are at most U+00FF.
+    latin1: Vec<u8>,
+    /// All of them once one isn't.
+    utf16: Option<Vec<u16>>,
+}
 
 impl StringBuilder {
+    /// One that is expected to have this many code units.
+    pub(crate) fn with_capacity(length: usize) -> Self {
+        Self {
+            latin1: Vec::with_capacity(length),
+            utf16: None,
+        }
+    }
+
     /// Appends a string.
     pub fn push(&mut self, text: &JsString) {
-        match text.flat() {
-            Flat::Latin1(units) => self.0.extend(units.iter().map(|&u| u16::from(u))),
-            Flat::Utf16(units) => self.0.extend_from_slice(units),
+        match (text.units(), &mut self.utf16) {
+            (Units::Latin1(units), None) => self.latin1.extend_from_slice(units),
+            (Units::Latin1(units), Some(utf16)) => {
+                utf16.extend(units.iter().map(|&unit| u16::from(unit)));
+            }
+            (Units::Utf16(units), _) => self.wide().extend_from_slice(units),
         }
     }
 
     /// Appends text.
     pub fn push_str(&mut self, text: &str) {
-        self.0.extend(text.encode_utf16());
+        if self.utf16.is_none() && text.is_ascii() {
+            self.latin1.extend_from_slice(text.as_bytes());
+        } else {
+            for unit in text.encode_utf16() {
+                self.push_unit(unit);
+            }
+        }
     }
 
     /// Appends one code unit.
     pub fn push_unit(&mut self, unit: u16) {
-        self.0.push(unit);
+        match (u8::try_from(unit), &self.utf16) {
+            (Ok(unit), None) => self.latin1.push(unit),
+            _ => self.wide().push(unit),
+        }
     }
 
     /// Appends a code point.
     pub fn push_code_point(&mut self, point: u32) {
         match char::from_u32(point) {
-            Some(c) => self.0.extend_from_slice(c.encode_utf16(&mut [0; 2])),
-            None => self.0.push(u16::try_from(point).unwrap_or(0xFFFD)),
+            Some(c) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    self.push_unit(*unit);
+                }
+            }
+            None => self.push_unit(u16::try_from(point).unwrap_or(0xFFFD)),
         }
+    }
+
+    /// All code units, of which one can be above U+00FF.
+    fn wide(&mut self) -> &mut Vec<u16> {
+        let latin1 = &mut self.latin1;
+        self.utf16
+            .get_or_insert_with(|| mem::take(latin1).into_iter().map(u16::from).collect())
     }
 
     /// How many code units there are so far.
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.utf16.as_ref().map_or(self.latin1.len(), Vec::len)
     }
 
     /// Drops everything after the first `length` code units.
     pub(crate) fn truncate(&mut self, length: usize) {
-        self.0.truncate(length);
+        match &mut self.utf16 {
+            Some(utf16) => utf16.truncate(length),
+            None => self.latin1.truncate(length),
+        }
     }
 
     /// The string.
     pub fn finish(&self) -> JsString {
-        JsString::from_utf16(&self.0)
+        match &self.utf16 {
+            Some(utf16) => JsString::from_utf16(utf16),
+            None => JsString::from_latin1(&[&self.latin1]),
+        }
     }
 }
 
@@ -423,6 +532,27 @@ mod tests {
         assert_eq!(copy.len(), 2_000_003);
         assert_eq!(copy.code_unit_at(2_000_001), Some(0xD83D));
         drop(text);
+    }
+
+    #[test]
+    fn builders_and_short_strings_keep_every_unit() {
+        for length in [0, 21, 22, 23, 40] {
+            let text = "a".repeat(length);
+            let string = JsString::from(text.as_str());
+            assert_eq!((string.len(), string.to_string()), (length, text.clone()));
+            let mut builder = StringBuilder::default();
+            builder.push(&string);
+            builder.push_unit(0xE9);
+            assert_eq!(builder.finish(), JsString::from(format!("{text}é")));
+            builder.push_code_point(0x1F600);
+            builder.push(&string);
+            assert_eq!(builder.len(), 2 * length + 3);
+            assert_eq!(builder.finish(), JsString::from(format!("{text}é😀{text}")));
+            assert_eq!(
+                string.concat_ascii(b"bc"),
+                JsString::from(format!("{text}bc"))
+            );
+        }
     }
 
     #[test]

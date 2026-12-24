@@ -39,6 +39,7 @@ use crate::{
     analysis::Analysis,
     facts::Known,
     features::Features,
+    intrinsics::Changes,
     library::Library,
     module::{Graph, Module, Parsed},
 };
@@ -124,9 +125,11 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let order = evaluation_order(input.entry, &parsed, &library, &mut diagnostics);
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
-    let can_change_prototypes = parsed
+    let changes = parsed
         .values()
-        .any(|it| !it.is_library && intrinsics::can_change_prototypes(it.program, &it.scoping));
+        .filter(|it| !it.is_library)
+        .map(|it| Changes::of(it.program, &it.scoping))
+        .fold(Changes::default(), Changes::join);
     let mut graph = Graph(Vec::new());
     let mut known = Vec::new();
     let mut features = Features::default();
@@ -172,7 +175,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     graph.resolve_required();
     let links = graph.links(&cyclic);
-    let analyses = analysis::analyse(&graph, &links, known, can_change_prototypes);
+    let analyses = analysis::analyse(&graph, &links, known, changes);
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;

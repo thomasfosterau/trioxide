@@ -4,7 +4,8 @@
 use num_traits::{Signed as _, Zero as _};
 
 use super::{
-    Hint, number_to_int32, number_to_uint32, shift_distance, to_numeric, to_primitive, to_string,
+    Hint, convert::NumberText, number_to_int32, number_to_uint32, shift_distance, to_numeric,
+    to_primitive, to_string,
 };
 use crate::{BigInt, Completion, Value, error};
 
@@ -16,6 +17,11 @@ pub fn add(x: &Value, y: &Value) -> Completion {
         (Value::String(x), Value::String(y)) => {
             check_length(x.len() + y.len())?;
             Ok(Value::String(x.concat(y)))
+        }
+        (Value::String(x), Value::Number(y)) => {
+            let y = NumberText::new(*y);
+            check_length(x.len() + y.as_bytes().len())?;
+            Ok(Value::String(x.concat_ascii(y.as_bytes())))
         }
         _ => add_slow(x, y),
     }
