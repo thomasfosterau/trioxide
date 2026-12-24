@@ -156,8 +156,12 @@ export function systemError([code, errno], syscall, address, port) {
   }
   // Connecting reports only the code.
   if (syscall !== 'connect') message += `: ${DESCRIPTIONS[code]}`;
-  const error = new Error(`${message} ${address}:${port}`);
-  return Object.assign(error, { errno, code, syscall, address, port });
+  // Sockets with a path have no port, or -1 if a server fails.
+  const isPath = port === undefined || port < 0;
+  const error = new Error(`${message} ${address}${isPath ? '' : `:${port}`}`);
+  Object.assign(error, { errno, code, syscall, address });
+  if (port !== undefined) error.port = port;
+  return error;
 }
 
 /** The error of an operation on a file, given what `native:fs` says went wrong. */

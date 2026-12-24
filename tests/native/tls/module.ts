@@ -322,3 +322,15 @@ try {
   // What OpenSSL says depends on what the key looks like then.
   show((error as Failure).code?.startsWith('ERR_OSSL_'));
 }
+
+// Over a Unix socket, which has a path but no name to check.
+const path = `/tmp/trioxide-tls-${process.pid}.sock`;
+const local = createServer(identity, (socket) => {
+  show('path', socket.remoteAddress, socket.address(), socket.servername);
+  socket.pipe(socket);
+});
+await new Promise<void>((resolve) => local.listen(path, resolve));
+show(await talk({ host: undefined, path }), local.address() === path);
+show(await talk({ host: undefined, path, servername: undefined }));
+await new Promise((resolve) => local.close(resolve));
+show(await talk({ host: undefined, path }).then((error) => error.replace(path, 'PATH')));
