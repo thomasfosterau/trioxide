@@ -151,14 +151,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ReturnStatement(it) => {
                 let mut value = match &it.argument {
-                    Some(argument) => {
-                        let value = self.expression(argument);
-                        if self.is_in_boundary() {
-                            value.owned()
-                        } else {
-                            value.represented_as(self.body.returns)
-                        }
-                    }
+                    Some(argument) => self.result(argument, out),
                     None if self.is_in_boundary() => "js::Value::Undefined".to_owned(),
                     None => Ex::undefined().represented_as(self.body.returns),
                 };
@@ -980,7 +973,7 @@ impl<'a> Lowerer<'_, 'a> {
         out.push_str("Err(_) => unreachable!(), }\n");
     }
 
-    fn is_in_boundary(&self) -> bool {
+    pub(super) fn is_in_boundary(&self) -> bool {
         self.jumps
             .iter()
             .any(|jump| matches!(jump, Jump::Boundary { .. }))

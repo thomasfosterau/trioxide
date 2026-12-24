@@ -522,7 +522,8 @@ functions, and code proven never to run, alone. Inlining (`"inline-fn"`) and sca
 replacement (`"scalar"`) are **off by default**: V8's optimising tiers already inline and
 scalar-replace hot code, and `benchmarks/passes/` measures them neutral or slower there
 (0.82–1.00×) and faster only in cold code (1.19–3.2× with `--no-opt --no-maglev`). Partial
-evaluation and closure hoisting are on. With `passes.specialize`, the `"params"` pass removes
+evaluation and closure hoisting are on, though programs compiled to Rust keep the functions that
+calls pass where they are. With `passes.specialize`, the `"params"` pass removes
 parameters every caller passes the same literal, whether or not inlining is on.
 - *Inlining (5)*: calls of the module's function declarations and class methods (a method's
   receiver, a name that is never reassigned or `this` (outside derived-class constructors),
@@ -980,10 +981,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `at`, `indexOf`, `includes`, `slice`, `fill`, `reverse` and, for Numbers,
   `join`. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
-  which for native programs includes a `map` alone. `new Array(length)` makes a list as well. An element
-  of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an `f64` with a
-  NaN of its own for `undefined`, so that `ToNumber` is free. All array literals that can end
-  up in one place are one kind of list. A program that can get hold of `Array.prototype` or
+  which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
+- A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
+  `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
+  object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
+  which stay on the stack, and `this` directly, as nothing calls it once the method is done.
+  `map` makes a list of what the function returns, if that is Numbers or instances. Functions
+  that are async, take the array itself, or have patterns, default values or `var`s stay
+  objects, and so does the array. The analysis first takes every such function for a closure,
+  and starts again without those that anything else than a list turned out to call.
+- An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
+  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. All array literals
+  that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - An object literal makes a struct too if all its properties are `name: value`, and the module
   only reads and assigns those of the object. All literals that can end up in one place are one

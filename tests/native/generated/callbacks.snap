@@ -1,0 +1,221 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod callbacks;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        callbacks::instantiate();
+        callbacks::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- callbacks.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::Nullable<Point>>,
+}
+impl js::List for List {
+    type Element = js::Nullable<Point>;
+    fn holding(elements: js::Elements<js::Nullable<Point>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Point>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Nullable<Point>; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Point {
+    x: ::std::cell::Cell<f64>,
+    y: ::std::cell::Cell<f64>,
+}
+fn point_constructor_direct(
+    this: &js::Instance<Point>,
+    x: f64,
+    y: f64,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    (this).x.set(x);
+    (this).y.set(y);
+    Ok(js::Value::Undefined)
+}
+fn point_new_2(argument_0: f64, argument_1: f64) -> js::Completion<js::Instance<Point>> {
+    let this = js::Instance::new(Point {
+        x: ::std::default::Default::default(),
+        y: ::std::default::Default::default(),
+    });
+    self::point_constructor_direct(&this, argument_0, argument_1)?;
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let points = self::list_new([]);
+    {
+        let mut index = 0.0;
+        while index < 5.0 {
+            {
+                points
+                    .push(js::Nullable::Object(self::point_new_2(5.0 - index, index)?))?;
+            }
+            index += 1.0;
+        }
+    }
+    let mut seen = 0.0;
+    if ({
+        points
+            .some(|argument_0: js::Nullable<Point>, _: f64| -> js::Completion<bool> {
+                let point_2 = argument_0.known();
+                Ok(point_2.y.get() == 3.0)
+            })?
+    }) {
+        seen += 1.0;
+    }
+    let _ = {
+        points
+            .for_each(|
+                argument_0: js::Nullable<Point>,
+                _: f64,
+            | -> js::Completion<js::Value> {
+                let point_3 = argument_0.known();
+                seen += point_3.x.get();
+                Ok(js::Value::Undefined)
+            })?;
+        js::Value::Undefined
+    };
+    let _ = {
+        points
+            .sort(|
+                argument_0: js::Nullable<Point>,
+                argument_1: js::Nullable<Point>,
+            | -> js::Completion<f64> {
+                let a = argument_0.known();
+                let b = argument_1.known();
+                Ok(a.x.get() - b.x.get())
+            })?
+    };
+    let found = {
+        points
+            .find(|argument_0: js::Nullable<Point>, _: f64| -> js::Completion<bool> {
+                let point_4 = argument_0;
+                Ok(point_4.reading("x")?.x.get() > 1.0)
+            })?
+    };
+    let widths = {
+        let list = {
+            points
+                .filter(|
+                    argument_0: js::Nullable<Point>,
+                    _: f64,
+                | -> js::Completion<bool> {
+                    let point_5 = argument_0.known();
+                    Ok(point_5.y.get() > 0.0)
+                })?
+        };
+        list.map::<
+                List_2,
+            >(|
+            argument_0: js::Nullable<Point>,
+            argument_1: f64,
+        | -> js::Completion<js::OptionalNumber> {
+            let point_6 = argument_0.known();
+            let index_2 = argument_1;
+            Ok(js::OptionalNumber::from(point_6.x.get() * index_2))
+        })?
+    };
+    let _ = {
+        widths
+            .for_each(|
+                argument_0: js::OptionalNumber,
+                _: f64,
+            | -> js::Completion<js::Value> {
+                let width = argument_0.number();
+                if width == 0.0 {
+                    return Ok(js::Value::Undefined);
+                }
+                seen += width;
+                Ok(js::Value::Undefined)
+            })?;
+        js::Value::Undefined
+    };
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[
+            js::Value::Number(seen),
+            'chain2: {
+                js::Value::Number(
+                    ({
+                        let base = found.clone();
+                        if base.is_nullish() {
+                            break 'chain2 js::Value::Undefined;
+                        }
+                        base.known()
+                    })
+                        .y
+                        .get(),
+                )
+            },
+            js::Value::Number({
+                let initial = 0.0;
+                widths
+                    .reduce(
+                        initial,
+                        |
+                            argument_0: f64,
+                            argument_1: js::OptionalNumber,
+                            _: f64,
+                        | -> js::Completion<f64> {
+                            let a_2 = argument_0;
+                            let b_2 = argument_1.number();
+                            Ok(a_2 + b_2)
+                        },
+                    )?
+            }),
+            {
+                widths
+                    .map_to_values(|
+                        argument_0: js::OptionalNumber,
+                        _: f64,
+                    | -> js::Completion<js::Value> {
+                        let it = argument_0.number();
+                        Ok({
+                            let mut text = js::StringBuilder::default();
+                            text.push(&js::number_to_string(it));
+                            js::Value::String(text.finish())
+                        })
+                    })?
+            },
+        ],
+        "console.log",
+    )?;
+    Ok(())
+}

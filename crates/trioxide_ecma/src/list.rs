@@ -4,6 +4,8 @@
 //! is here: element access, `length`, `in`, some methods and `for`-`of`. Nothing else can see
 //! such an array. A hole is stored as `undefined`, and noted apart from the elements.
 
+mod callbacks;
+
 use std::{any::Any, cell::RefCell, collections::VecDeque, mem, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;

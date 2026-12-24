@@ -1,6 +1,7 @@
 //! Lowering: Rust source text for each module.
 
 mod assign;
+mod callbacks;
 mod class;
 mod expression;
 mod function;
@@ -285,6 +286,8 @@ struct Body {
     is_derived_constructor: bool,
     /// How it represents what it returns. `Any` unless it is called directly.
     returns: Type,
+    /// What the caller does with it.
+    results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
     receiver: Option<Type>,
 }
@@ -295,6 +298,7 @@ impl Body {
         is_generator: false,
         is_derived_constructor: false,
         returns: Type::Any,
+        results: crate::structs::Results::Value,
         receiver: None,
     };
 

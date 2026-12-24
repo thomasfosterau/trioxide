@@ -186,10 +186,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Code::Statements(statements) => {
                 self.hoist_block(statements, &mut run, None);
                 self.scoped_statements(statements, &mut run);
-                let is_left = matches!(
-                    statements.last(),
-                    Some(Statement::ReturnStatement(_) | Statement::ThrowStatement(_))
-                ) && !Self::has_using(statements);
+                let is_left = Self::is_left(statements);
                 if let Type::Instance(ty) = self.body.returns
                     && ty.is_nullable
                 {
@@ -228,6 +225,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 )
             }
         }
+    }
+
+    /// Whether a function's statements obviously don't complete normally.
+    pub(super) fn is_left(statements: &[Statement<'a>]) -> bool {
+        let last = statements.last();
+        let leaves = |it| {
+            matches!(
+                it,
+                &Statement::ReturnStatement(_) | &Statement::ThrowStatement(_)
+            )
+        };
+        last.is_some_and(leaves) && !Self::has_using(statements)
     }
 
     /// `let [a, b] = call.captures();`
@@ -721,7 +730,8 @@ pub(super) fn direct_names(
     analysis: &Analysis,
     names: &mut Names,
 ) -> (FxHashMap<NodeId, String>, FxHashMap<NodeId, String>) {
-    let mut functions: Vec<(&NodeId, &Direct)> = analysis.direct.iter().collect();
+    let functions = analysis.direct.iter();
+    let mut functions: Vec<_> = functions.filter(|(_, it)| !it.is_callback()).collect();
     functions.sort_unstable_by_key(|(id, _)| **id);
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
