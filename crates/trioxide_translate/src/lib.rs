@@ -29,6 +29,7 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
+use oxc_syntax::symbol::SymbolId;
 use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
@@ -36,10 +37,11 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 pub use crate::environment::{CustomEnvironment, Environment, EnvironmentPreset};
 use crate::{
+    analysis::{ImportedFunction, Links},
     facts::Known,
     features::Features,
     library::Library,
-    module::{ExportEntry, Graph, ImportName, Imported, Module, Parsed},
+    module::{ExportEntry, Graph, ImportName, Imported, Module, Parsed, Resolved},
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -127,7 +129,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         .values()
         .any(|it| !it.is_library && intrinsics::can_change_prototypes(it.program, &it.scoping));
     let imported = imported_names(&order, &parsed, &library);
-    let mut graph = Vec::new();
+    let mut graph = Graph(Vec::new());
     let mut features = Features::default();
     let mut has_commonjs = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
@@ -138,19 +140,29 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             Some(facts) if !parsed.is_library => Known::new(facts, &parsed.module, &parsed.nodes),
             _ => Known::default(),
         };
+        let requests = requests(&parsed, &library);
+        // What a module that isn't in a cycle imports has been analysed.
+        let imported_functions = if cyclic.contains(id) {
+            FxHashMap::default()
+        } else {
+            imported_functions(&parsed, &requests, &graph, &cyclic)
+        };
+        let links = Links {
+            exported: parsed.exported_symbols(imported.get(id).unwrap_or(&Imported::Everything)),
+            imported: imported_functions,
+        };
         let analysis = analysis::analyse(
             parsed.program,
             &parsed.scoping,
             &parsed.nodes,
             known,
-            &parsed.exported_symbols(imported.get(id).unwrap_or(&Imported::Everything)),
+            &links,
             cyclic.contains(id),
             can_change_prototypes,
         );
-        let requests = requests(&parsed, &library);
         features = features.union(Features::of(&parsed.nodes));
         has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
-        graph.push(Module {
+        graph.0.push(Module {
             id: *id,
             path: parsed.module.path,
             source: parsed.module.source,
@@ -178,7 +190,6 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    let mut graph = Graph(graph);
     graph.resolve_required();
     let program = lower::program(&mut graph, input.entry, &cyclic, &missing.globals)?;
     Ok(Program {
@@ -265,6 +276,34 @@ fn evaluation_order(
         diagnostics,
     );
     order
+}
+
+/// The functions that a module imports and can call directly.
+fn imported_functions(
+    parsed: &Parsed<'_>,
+    requests: &FxHashMap<String, ModuleId>,
+    graph: &Graph<'_>,
+    cyclic: &FxHashSet<ModuleId>,
+) -> FxHashMap<SymbolId, ImportedFunction> {
+    let functions = parsed
+        .imports
+        .iter()
+        .filter_map(|(local, (specifier, name))| {
+            let ImportName::Named(name) = name else {
+                return None;
+            };
+            let Resolved::Variable(id, symbol) =
+                graph.resolve_export(*requests.get(specifier)?, name)?
+            else {
+                return None;
+            };
+            if cyclic.contains(&id) {
+                return None;
+            }
+            let function = graph.module(id).analysis.exported_function(id, symbol)?;
+            Some((*local, function))
+        });
+    functions.collect()
 }
 
 /// What other modules can get of each module.

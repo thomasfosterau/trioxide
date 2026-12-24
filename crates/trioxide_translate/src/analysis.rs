@@ -29,6 +29,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_common::ModuleId;
 
 use crate::{
     facts::Known,
@@ -176,9 +177,30 @@ pub struct Direct {
     pub is_constructor: bool,
 }
 
+/// How a module's variables are tied to other modules.
+#[derive(Debug, Default)]
+pub struct Links {
+    /// The variables that others import.
+    pub exported: FxHashSet<SymbolId>,
+    /// The functions it imports that can be called directly.
+    pub imported: FxHashMap<SymbolId, ImportedFunction>,
+}
+
+/// A function of another module that can be called directly.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportedFunction {
+    pub module: ModuleId,
+    pub function: NodeId,
+    /// How many parameters it has.
+    count: usize,
+    returns: Type,
+}
+
 /// The results for one module.
 #[derive(Debug)]
 pub struct Analysis {
+    /// The calls that can call functions of other modules directly.
+    pub imported_calls: FxHashMap<NodeId, ImportedFunction>,
     /// Functions that can be called directly.
     pub direct: FxHashMap<NodeId, Direct>,
     /// The calls of them that do.
@@ -1011,15 +1033,15 @@ impl<'a> Collector<'_, 'a> {
     }
 }
 
-/// Analyses a module whose TypeScript is stripped. `exported` are the variables it exports.
-/// `is_cyclic` says whether other modules may run code of this one before it is evaluated, and
-/// `can_change_prototypes` whether the program may change what arrays inherit.
+/// Analyses a module whose TypeScript is stripped. `is_cyclic` says whether other modules may run
+/// code of this one before it is evaluated, and `can_change_prototypes` whether the program may
+/// change what arrays inherit.
 pub fn analyse<'a>(
     program: &'a Program<'a>,
     scoping: &Scoping,
     nodes: &AstNodes<'a>,
     known: Known,
-    exported: &FxHashSet<SymbolId>,
+    links: &Links,
     is_cyclic: bool,
     can_change_prototypes: bool,
 ) -> Analysis {
@@ -1072,7 +1094,7 @@ pub fn analyse<'a>(
         program,
         collector,
         known,
-        exported,
+        links,
         is_cyclic,
         can_change_prototypes,
     )
@@ -1082,10 +1104,11 @@ fn resolve<'a>(
     program: &'a Program<'a>,
     collector: Collector<'_, 'a>,
     known: Known,
-    exported: &FxHashSet<SymbolId>,
+    links: &Links,
     is_cyclic: bool,
     can_change_prototypes: bool,
 ) -> Analysis {
+    let Links { exported, imported } = links;
     let Collector {
         scoping,
         nodes,
@@ -1311,7 +1334,15 @@ fn resolve<'a>(
         }
     }
 
+    let imported_calls = collector.calls.iter().filter_map(|call| {
+        let Callee::Variable(symbol) = call.callee else {
+            return None;
+        };
+        let function = imported.get(&symbol)?;
+        (call.arguments? <= function.count).then_some((call.node, *function))
+    });
     let mut analysis = Analysis {
+        imported_calls: imported_calls.collect(),
         structs,
         direct,
         direct_calls,
@@ -1657,6 +1688,27 @@ impl Direct {
 }
 
 impl Analysis {
+    /// An exported function, if other modules can call it directly once this one is evaluated.
+    pub fn exported_function(
+        &self,
+        module: ModuleId,
+        symbol: SymbolId,
+    ) -> Option<ImportedFunction> {
+        let mut functions = self.direct.iter();
+        let (function, direct) = functions.find(|(_, it)| it.symbol == Some(symbol))?;
+        let parameters = direct.parameters.iter().map(|it| self.variables[it].ty);
+        // Other modules don't know this one's structs.
+        let is_plain = parameters
+            .chain([direct.returns])
+            .all(|ty| !matches!(ty, Type::Instance(_)));
+        is_plain.then_some(ImportedFunction {
+            module,
+            function: *function,
+            count: direct.count(),
+            returns: direct.returns,
+        })
+    }
+
     /// The function that `call` can call directly.
     pub fn direct_call(&self, call: &CallExpression<'_>) -> Option<(NodeId, &Direct)> {
         let function = self.direct_calls.get(&call.node_id.get())?;
@@ -2014,9 +2066,12 @@ impl Analysis {
             {
                 Type::Number
             }
-            Expression::CallExpression(it) => self
-                .direct_call(it)
-                .map_or(Type::Any, |(_, function)| function.returns),
+            Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
+                Some(function) => function.returns,
+                None => self
+                    .direct_call(it)
+                    .map_or(Type::Any, |(_, function)| function.returns),
+            },
             Expression::StaticMemberExpression(it)
                 if self.is_math(scoping, &it.object)
                     && math_constant(&it.property.name).is_some() =>
