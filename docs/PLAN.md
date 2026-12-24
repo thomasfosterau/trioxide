@@ -1000,7 +1000,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `events`, `http` (servers), `net`, `stream`, `string_decoder`, `timers`, `url` and `util`, and
+  `events`, `http` (servers), `net`, `path` (without the experimental `matchesGlob`), `stream`,
+  `string_decoder`, `timers`, `url` and `util`, and
   only those a program reaches are translated and linked with it. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,

@@ -1,7 +1,7 @@
 ---
 source: crates/trioxide_native/tests/native.rs
 ---
-input.ts:2 `'node:fs'`
-    "node:fs" can't be compiled to Rust: of Node's modules only node:buffer, node:events, node:http, node:net, node:stream, node:stream/promises, node:stream/web, node:string_decoder, node:timers, node:timers/promises, node:url, node:util can be imported
+input.ts:2 `'node:child_process'`
+    "node:child_process" can't be compiled to Rust: of Node's modules only node:buffer, node:events, node:http, node:net, node:path, node:path/posix, node:path/win32, node:stream, node:stream/promises, node:stream/web, node:string_decoder, node:timers, node:timers/promises, node:url, node:util can be imported
 input.ts:3 `'./missing.js'`
     "./missing.js" can't be compiled to Rust: only modules with source in the program can be imported
