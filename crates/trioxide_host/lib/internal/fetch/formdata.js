@@ -5,7 +5,7 @@ import {
   defineIterable, illegalInvocation, notConvertible, requireArguments, toUSVString,
 } from 'internal/fetch/webidl';
 import { isToken } from 'internal/fetch/headers';
-import { custom, defineInterface } from 'internal/streams/common';
+import { custom, defineClone, defineInterface } from 'internal/streams/common';
 import { from_string, to_string } from 'native:buffer';
 
 let entriesOf;
@@ -83,6 +83,7 @@ export class FormData {
 }
 defineIterable(FormData, (value) => entriesOf(value));
 defineInterface(FormData, ['append', 'delete', 'get', 'getAll', 'has', 'set']);
+defineClone(FormData, null);
 
 export function isFormData(value) {
   return value instanceof FormData;

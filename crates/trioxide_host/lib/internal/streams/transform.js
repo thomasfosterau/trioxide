@@ -1,7 +1,7 @@
 // TransformStream (Streams Standard §6).
 
 import {
-  INTERNAL, custom, defineInterface, extractHighWaterMark, extractSize, illegalConstructor,
+  INTERNAL, custom, defineClone, defineInterface, extractHighWaterMark, extractSize, illegalConstructor,
   invalidState, invalidThis, invalidValue, optionalObject, promiseCallback, showAs,
 } from 'internal/streams/common';
 import {
@@ -98,6 +98,7 @@ export class TransformStream {
   }
 }
 defineInterface(TransformStream, ['readable', 'writable']);
+defineClone(TransformStream, {});
 
 function setBackpressure(stream, backpressure) {
   stream.change.resolve();

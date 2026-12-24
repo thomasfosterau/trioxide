@@ -8,7 +8,7 @@ import {
   failure, illegalInvocation, requireArguments, toByteString, toDictionary, toUSVString,
   toUnsignedShort,
 } from 'internal/fetch/webidl';
-import { INTERNAL, custom, defineInterface } from 'internal/streams/common';
+import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { readableOf } from 'internal/streams/readable';
 
 const NULL_BODY = [101, 204, 205, 304];
@@ -139,6 +139,7 @@ defineBody(Response, (value) => stateOf(value));
 defineInterface(Response, [
   'type', 'url', 'status', 'ok', 'redirected', 'statusText', 'headers', 'clone', 'body', 'bodyUsed',
 ]);
+defineClone(Response, null);
 for (const name of ['json', 'redirect', 'error']) Object.defineProperty(Response, name, { enumerable: true });
 
 export function createState(own = {}) {

@@ -1,12 +1,9 @@
 //! The global object's own functions and values (ECMA-262 §19).
 
 use crate::{
-    Attributes, Call, Code, Completion, JsString, Object, PropertyKey, StringBuilder, Value,
-    builtins::{Slots, callback},
-    digits_to_number, error, is_whitespace,
-    promise::enqueue_job,
-    realm::Intrinsics,
-    to_int32, to_number, to_string,
+    Attributes, Call, Code, Completion, JsString, StringBuilder, Value, builtins::callback,
+    digits_to_number, error, is_whitespace, promise::enqueue_job, realm::Intrinsics, to_int32,
+    to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -64,27 +61,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 }
             });
             Ok(Value::Undefined)
-        }),
-        ("structuredClone", 2, |call| {
-            let mut copies = Vec::new();
-            let options = call.argument(1);
-            if !options.is_nullish() {
-                let transfer = crate::get_v(&options, &crate::key!("transfer"))?;
-                if !transfer.is_undefined() {
-                    for value in crate::iterable_to_list(&transfer, "")? {
-                        match (
-                            crate::builtins::typed_array::transfer_buffer(&value),
-                            &value,
-                        ) {
-                            (Some(moved), Value::Object(object)) => {
-                                copies.push((object.clone(), moved));
-                            }
-                            _ => return Err(cannot_clone("Value")),
-                        }
-                    }
-                }
-            }
-            structured_clone(&call.argument(0), &mut copies)
         }),
     ]);
 }
@@ -262,109 +238,4 @@ fn decode(call: &Call<'_>, preserved: &[u8]) -> Completion {
 fn uri_error() -> crate::Throw {
     let prototype = &crate::realm::intrinsics().uri_error_prototype;
     crate::Throw(error::create(prototype, "URI malformed").into())
-}
-
-/// `structuredClone` of the HTML specification, for the built-in objects there are.
-fn structured_clone(value: &Value, copies: &mut Vec<(Object, Object)>) -> Completion {
-    let Value::Object(object) = value else {
-        if let Value::Symbol(symbol) = value {
-            return Err(cannot_clone(&symbol.descriptive_string()));
-        }
-        return Ok(value.clone());
-    };
-    if let Some((_, copy)) = copies.iter().find(|(own, _)| own == object) {
-        return Ok(copy.into());
-    }
-    let intrinsics = crate::realm::intrinsics();
-    let with = |prototype: &Object, slots| Object::with_slots(Some(prototype.clone()), slots);
-    let copy = match object.slots() {
-        Slots::Array(_) => crate::array::array_create(
-            crate::value::length_to_number(crate::length_of_array_like(object)?),
-            None,
-        )?,
-        Slots::Map(_) => with(
-            &intrinsics.map_prototype,
-            Slots::Map(super::collections::Table::default()),
-        ),
-        Slots::Set(_) => with(
-            &intrinsics.set_prototype,
-            Slots::Set(super::collections::Table::default()),
-        ),
-        Slots::Boolean(own) => with(&intrinsics.boolean_prototype, Slots::Boolean(*own)),
-        Slots::Number(own) => with(&intrinsics.number_prototype, Slots::Number(*own)),
-        Slots::String(own) => with(&intrinsics.string_prototype, Slots::String(own.clone())),
-        Slots::BigInt(own) => with(&intrinsics.bigint_prototype, Slots::BigInt(own.clone())),
-        Slots::Date(time) => crate::builtins::date::create(time.get()),
-        Slots::RegExp(regexp) => {
-            let copy = crate::builtins::regexp::regexp_create(&regexp.borrow());
-            return Ok(copy);
-        }
-        Slots::Error => {
-            let name = crate::get_v(value, &crate::key!("name"))?;
-            let message = to_string(&crate::get_v(value, &crate::key!("message"))?)?;
-            let prototype = match to_string(&name)?.to_string().as_str() {
-                "EvalError" => &intrinsics.eval_error_prototype,
-                "RangeError" => &intrinsics.range_error_prototype,
-                "ReferenceError" => &intrinsics.reference_error_prototype,
-                "SyntaxError" => &intrinsics.syntax_error_prototype,
-                "TypeError" => &intrinsics.type_error_prototype,
-                "URIError" => &intrinsics.uri_error_prototype,
-                _ => &intrinsics.error_prototype,
-            };
-            let copy = error::create(prototype, &message.to_string());
-            copies.push((object.clone(), copy.clone()));
-            if object.get_own_property(&crate::key!("cause"))?.is_some() {
-                let cause = crate::get_v(value, &crate::key!("cause"))?;
-                let cause = structured_clone(&cause, copies)?;
-                copy.define("cause", cause, Attributes::HIDDEN);
-            }
-            return Ok(copy.into());
-        }
-        // Shared memory stays shared. Structured cloning gives a new object for it, which only a
-        // comparison of the two could tell.
-        Slots::ArrayBuffer(buffer) if buffer.is_shared => return Ok(value.clone()),
-        Slots::TypedArray(array) if array.is_shared() => {
-            return crate::invoke(value, &crate::key!("subarray"), &[]);
-        }
-        Slots::ArrayBuffer(_) | Slots::TypedArray(_) => {
-            let copy = crate::invoke(value, &crate::key!("slice"), &[])?;
-            return Ok(copy);
-        }
-        Slots::Ordinary | Slots::Arguments => Object::new(),
-        _ => return Err(cannot_clone(&error::describe(value))),
-    };
-    copies.push((object.clone(), copy.clone()));
-    match (object.slots(), copy.slots()) {
-        (Slots::Map(table), Slots::Map(target)) => {
-            for (key, value) in table.entries() {
-                let key = structured_clone(&key, copies)?;
-                target.set(key, structured_clone(&value, copies)?);
-            }
-        }
-        (Slots::Set(table), Slots::Set(target)) => {
-            for (key, _) in table.entries() {
-                target.set(structured_clone(&key, copies)?, Value::Undefined);
-            }
-        }
-        (Slots::Ordinary | Slots::Arguments | Slots::Array(_), _) => {
-            for key in object.own_property_keys()? {
-                let enumerable = matches!(
-                    object.get_own_property(&key)?, Some(own) if own.attributes.enumerable
-                );
-                if matches!(key, PropertyKey::Symbol(_)) || !enumerable {
-                    continue;
-                }
-                let value = object.get(&key, value)?;
-                let value = structured_clone(&value, copies)?;
-                crate::create_data_property_or_throw(&copy, &key, value)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(copy.into())
-}
-
-/// A `DataCloneError`, which is a `DOMException`.
-fn cannot_clone(what: &str) -> crate::Throw {
-    super::dom_exception::throw("DataCloneError", &format!("{what} could not be cloned."))
 }

@@ -10,7 +10,7 @@ pub(crate) mod date;
 mod disposable;
 pub(crate) mod dom_exception;
 mod errors;
-mod events;
+pub mod events;
 mod function;
 mod global;
 #[cfg(feature = "intl")]
@@ -24,6 +24,7 @@ mod promise;
 mod reflect;
 pub(crate) mod regexp;
 pub(crate) mod string;
+pub(crate) mod structured_clone;
 mod symbol;
 pub(crate) mod typed_array;
 mod web;
@@ -167,6 +168,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     atomics::set_up(realm);
     disposable::set_up(realm);
     global::set_up(realm);
+    structured_clone::set_up(realm);
     events::set_up(realm);
     web::set_up(realm);
     #[cfg(feature = "intl")]

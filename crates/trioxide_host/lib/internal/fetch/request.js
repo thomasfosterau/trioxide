@@ -7,7 +7,7 @@ import {
   failure, illegalInvocation, requireArguments, toByteString, toDOMString, toDictionary,
   toUSVString,
 } from 'internal/fetch/webidl';
-import { INTERNAL, custom, defineInterface } from 'internal/streams/common';
+import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { readableOf } from 'internal/streams/readable';
 import { TransformStream } from 'internal/streams/transform';
 
@@ -222,6 +222,7 @@ const SHOWN = [
 ];
 defineBody(Request, (value) => stateOf(value));
 defineInterface(Request, [...SHOWN, 'clone', 'duplex', 'body', 'bodyUsed']);
+defineClone(Request, null);
 
 export { stateOf as requestOf };
 

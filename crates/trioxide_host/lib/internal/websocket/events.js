@@ -5,12 +5,18 @@ import {
   failure, illegalInvocation, requireArguments, show, toDOMString, toDictionary, toSequence, toUSVString,
   toUnsignedLong, toUnsignedShort,
 } from 'internal/fetch/webidl';
-import { defineGlobals, defineInterface } from 'internal/streams/common';
+import { defineClone, defineGlobals, defineInterface } from 'internal/streams/common';
 
 const any = (value) => value;
 
-// There are no ports yet, so nothing is one.
+// Only programs with message ports have what tells them apart.
+let isPort = () => false;
+export function setPortCheck(check) {
+  isPort = check;
+}
+
 function toPort(value, prefix, argument) {
+  if (isPort(value)) return value;
   throw failure(prefix, `Expected ${argument} ("${show(value)}") to be an instance of MessagePort.`);
 }
 const toPorts = toSequence(toPort);
@@ -88,6 +94,7 @@ export class MessageEvent extends Event {
   }
 }
 defineInterface(MessageEvent, ['data', 'origin', 'lastEventId', 'source', 'ports', 'initMessageEvent']);
+defineClone(MessageEvent, null);
 
 export class CloseEvent extends Event {
   #init;
@@ -119,6 +126,7 @@ export class CloseEvent extends Event {
   }
 }
 defineInterface(CloseEvent, ['wasClean', 'code', 'reason']);
+defineClone(CloseEvent, null);
 
 export class ErrorEvent extends Event {
   #init;
@@ -158,5 +166,6 @@ export class ErrorEvent extends Event {
   }
 }
 defineInterface(ErrorEvent, ['message', 'filename', 'lineno', 'colno', 'error']);
+defineClone(ErrorEvent, null);
 
 defineGlobals({ MessageEvent });

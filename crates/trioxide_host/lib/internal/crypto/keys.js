@@ -14,6 +14,7 @@ import {
   invalidArgumentValue,
 } from 'internal/errors';
 import { equal, fill_random } from 'native:crypto';
+import { set_clone_steps } from 'native:util';
 
 /** What only the library can construct a KeyObject with. */
 export const INTERNAL = Symbol('internal');
@@ -54,6 +55,7 @@ export class KeyObject {
 }
 Object.defineProperty(KeyObject.prototype, Symbol.toStringTag, { value: 'KeyObject', configurable: true });
 Object.defineProperty(KeyObject, 'length', { value: 2, configurable: true });
+set_clone_steps(KeyObject.prototype, { clone: (key) => key });
 
 class SecretKeyObject extends KeyObject {
   constructor(bytes) {
