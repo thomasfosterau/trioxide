@@ -1,8 +1,8 @@
 //! Which classes can be Rust structs.
 //!
-//! This follows the instances of a class through the module. If they only ever go where their
+//! This follows the instances of a class through the program. If they only ever go where their
 //! type is known (variables, parameters and results of functions that are only
-//! called directly, and fields of other such classes), and the module only reads and assigns
+//! called directly, and fields of other such classes), and the program only reads and assigns
 //! their declared fields, calls their methods and compares them, then nothing can tell that
 //! they aren't objects.
 //!
@@ -18,17 +18,21 @@
 //! Objects that literals make are followed like that too. Those that end up in the same place are
 //! one struct, with the properties of all of them. The module can read and assign those.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use oxc_ast::ast::{
     ArrayExpression, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     BinaryExpression, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
-    ComputedMemberExpression, Declaration, DoWhileStatement, Expression, ExpressionStatement,
-    ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function, IdentifierReference,
-    IfStatement, LogicalExpression, NewExpression, ObjectExpression, ObjectPropertyKind,
-    PrivateFieldExpression, Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget,
-    Statement, StaticMemberExpression, TaggedTemplateExpression, ThisExpression, TryStatement,
-    UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
+    ComputedMemberExpression, Declaration, DoWhileStatement, ExportSpecifier, Expression,
+    ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
+    IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
+    ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, TaggedTemplateExpression,
+    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
+    VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -40,7 +44,10 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::analysis::{Direct, Type, is_decorated};
+use crate::{
+    analysis::{Direct, FunctionPlace, Type, is_decorated},
+    module::Variable,
+};
 
 /// A class whose instances are Rust structs: an index into [`Structs::all`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,10 +61,14 @@ pub struct InstanceType {
     pub is_nullable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Struct {
     pub name: String,
-    /// The variable of its class, which nothing else uses, or `None` for a list or literals.
+    /// Where the module that declares it is in the graph.
+    pub module: usize,
+    /// Whether other modules use it.
+    pub is_shared: bool,
+    /// The variable of its class, which has no object, or `None` for a list or literals.
     pub symbol: Option<SymbolId>,
     /// Whether it is a list.
     pub is_list: bool,
@@ -104,12 +115,22 @@ impl ListMethod {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
     pub ty: Type,
     /// Whether it can lead back to the instance it is in.
     pub is_link: bool,
+}
+
+impl Field {
+    /// The number of the struct whose instances it holds.
+    fn held(&self) -> Option<usize> {
+        match self.ty {
+            Type::Instance(ty) => Some(ty.of.0),
+            _ => None,
+        }
+    }
 }
 
 /// Something that gives a field a value.
@@ -126,7 +147,10 @@ pub enum Assigned<'a> {
 /// The results for one module.
 #[derive(Debug, Default)]
 pub struct Structs {
-    pub all: Vec<Struct>,
+    /// Those of the whole program.
+    pub all: Rc<Vec<Struct>>,
+    /// The variables of the module's classes that are structs.
+    pub classes: FxHashSet<SymbolId>,
     pub by_class: FxHashMap<NodeId, StructId>,
     /// The classes, with their variables, that nothing uses.
     pub unused: FxHashMap<NodeId, SymbolId>,
@@ -137,34 +161,47 @@ pub struct Structs {
     /// The functions that return instances.
     pub returns: FxHashMap<NodeId, InstanceType>,
     /// The calls and `new`s of the structs' methods and constructors, with the function.
-    pub calls: Vec<(NodeId, NodeId)>,
+    pub calls: Vec<(NodeId, FunctionPlace)>,
 }
 
-/// What each field of the structs that isn't an instance is given, by the struct and its index.
+/// What code of a module gives each field of the structs that isn't an instance, by the struct
+/// and its index.
 pub type FieldValues<'a> = Vec<(StructId, usize, Assigned<'a>)>;
 
-/// What is known of the rest of the module.
+/// What is known of the rest of the program.
 pub struct Context<'c, 'a> {
-    pub scoping: &'c Scoping,
-    /// The variables whose every value is in the source, where this sees it.
-    pub tracked: &'c dyn Fn(SymbolId) -> bool,
-    pub direct: &'c FxHashMap<NodeId, Direct>,
-    pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
+    /// In the order of the graph.
+    pub modules: Vec<ModuleContext<'c, 'a>>,
     pub candidates: Vec<Candidate<'a>>,
-    /// Whether closures share a variable.
-    pub is_shared: &'c dyn Fn(SymbolId) -> bool,
-    /// Whether they share the `this` of a function or field definition.
-    pub shares_this: &'c dyn Fn(NodeId) -> bool,
-    pub private_id: PrivateIds<'c>,
-    /// Whether an expression always evaluates to a Number.
-    pub is_number: &'c dyn Fn(&Expression<'a>) -> bool,
     /// Whether the program may change what arrays and other objects inherit.
     pub can_change_prototypes: bool,
+}
+
+/// What is known of the rest of a module.
+pub struct ModuleContext<'c, 'a> {
+    pub program: &'a Program<'a>,
+    pub scoping: &'c Scoping,
+    /// The variables of other modules that its imports stand for.
+    pub imports: &'c FxHashMap<SymbolId, Variable>,
+    /// The variables whose every value is in the source, where this sees it.
+    pub tracked: Box<dyn Fn(SymbolId) -> bool + 'c>,
+    pub direct: &'c FxHashMap<NodeId, Direct>,
+    pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
+    pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
+    /// Whether closures share a variable.
+    pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
+    /// Whether they share the `this` of a function or field definition.
+    pub shares_this: Box<dyn Fn(NodeId) -> bool + 'c>,
+    pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
+    /// Whether an expression always evaluates to a Number.
+    pub is_number: Box<dyn Fn(&Expression<'a>) -> bool + 'c>,
 }
 
 /// A class of the right form.
 #[derive(Debug, Clone)]
 pub struct Candidate<'a> {
+    /// Where its module is in the graph.
+    module: usize,
     pub symbol: SymbolId,
     class: &'a Class<'a>,
     fields: Vec<FieldSource<'a>>,
@@ -172,7 +209,7 @@ pub struct Candidate<'a> {
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
 }
 
-/// The name of a property, or the number of a private name, which is unique in the module.
+/// The name of a property, or the number of a private name, which is unique in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Key<'k> {
     Public(&'k str),
@@ -288,22 +325,23 @@ impl Ty {
 /// Something that holds values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
-    Variable(SymbolId),
+    Variable(Variable),
     /// A field of a candidate, or a property of a kind of object by the number of its name.
     Field(usize, usize),
     /// What a function returns.
-    Result(NodeId),
+    Result(FunctionPlace),
     /// The elements of a kind of list.
     Element(usize),
 }
 
 impl<'a> Candidate<'a> {
-    /// The module's classes that could be structs, going by their declarations alone.
-    /// `is_simple_frame` says whether a method or initialiser uses nothing else of its caller than
+    /// The classes of the module at `place` that could be structs, going by their declarations
+    /// alone. `opaque` are the variables that other modules may use as values. `is_simple_frame` says whether a method or initialiser uses nothing else of its caller than
     /// `this`.
     pub fn all(
+        place: usize,
         program: &'a Program<'a>,
-        exported: &FxHashSet<SymbolId>,
+        opaque: &FxHashSet<SymbolId>,
         scoping: &Scoping,
         private_id: PrivateIds<'_>,
         is_simple_frame: impl Fn(NodeId) -> bool,
@@ -320,9 +358,9 @@ impl<'a> Candidate<'a> {
                 _ => None,
             })
             .filter(|class| !is_decorated(class))
-            .filter_map(|class| Self::new(class, private_id))
+            .filter_map(|class| Self::new(place, class, private_id))
             .filter(|it| {
-                !exported.contains(&it.symbol)
+                !opaque.contains(&it.symbol)
                     && !scoping.symbol_is_mutated(it.symbol)
                     && it.frames().all(&is_simple_frame)
             })
@@ -347,12 +385,13 @@ impl<'a> Candidate<'a> {
         })
     }
 
-    fn new(class: &'a Class<'a>, private_id: PrivateIds<'_>) -> Option<Self> {
+    fn new(module: usize, class: &'a Class<'a>, private_id: PrivateIds<'_>) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
         if class.heritage.is_some() {
             return None;
         }
         let mut candidate = Self {
+            module,
             symbol,
             class,
             fields: Vec::new(),
@@ -528,28 +567,96 @@ fn static_key<'a>(
     }
 }
 
-/// Finds the structs among the candidates.
-pub fn find<'a>(program: &'a Program<'a>, context: &Context<'_, 'a>) -> (Structs, FieldValues<'a>) {
+/// Finds the structs of the program, and what each module has of them.
+pub fn find<'a>(context: &Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+    let mut all = Vec::new();
+    let mut found = Vec::new();
+    found.resize_with(context.modules.len(), Default::default);
+    for modules in linked_modules(context) {
+        find_in(context, &modules, &mut all, &mut found);
+    }
+    let mut open: Vec<usize> = (0..all.len()).collect();
+    // What a shared one holds is as public as it is.
+    while let Some(index) = open.pop() {
+        let it: &Struct = &all[index];
+        let (module, is_shared) = (it.module, it.is_shared);
+        let held: Vec<usize> = it.fields.iter().filter_map(Field::held).collect();
+        for held in held {
+            let it = &mut all[held];
+            if !it.is_shared && (is_shared || it.module != module) {
+                it.is_shared = true;
+                open.push(held);
+            }
+        }
+    }
+    (all, found)
+}
+
+/// Divides the modules into those that use variables of each other.
+fn linked_modules(context: &Context<'_, '_>) -> Vec<Vec<usize>> {
+    let count = context.modules.len();
+    let mut linked = vec![Vec::new(); count];
+    for (place, module) in context.modules.iter().enumerate() {
+        for &(other, _) in module.imports.values() {
+            linked[place].push(other);
+            linked[other].push(place);
+        }
+    }
+    let mut seen = vec![false; count];
+    let mut groups = Vec::new();
+    for start in 0..count {
+        let mut group = Vec::new();
+        let mut open = vec![start];
+        while let Some(next) = open.pop() {
+            if !std::mem::replace(&mut seen[next], true) {
+                group.push(next);
+                open.extend(&linked[next]);
+            }
+        }
+        if !group.is_empty() {
+            group.sort_unstable();
+            groups.push(group);
+        }
+    }
+    groups
+}
+
+/// Finds the structs of modules that no others are linked to.
+fn find_in<'a>(
+    context: &Context<'_, 'a>,
+    modules: &[usize],
+    all: &mut Vec<Struct>,
+    found: &mut [(Structs, FieldValues<'a>)],
+) {
     let count = context.candidates.len();
     let mut literals = Literals::default();
     if !context.can_change_prototypes {
-        literals.visit_program(program);
-    }
-    let mut dropped = vec![false; count + literals.records.len()];
-    while dropped.contains(&false) {
-        let mut walker = Walker::new(context, &literals, &mut dropped);
-        walker.solve(program);
-        if !walker.has_dropped {
-            return walker.finish();
+        for &module in modules {
+            literals.module = module;
+            literals.visit_program(context.modules[module].program);
         }
     }
-    (Structs::default(), Vec::new())
+    let candidates = context.candidates.iter();
+    let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
+    dropped.resize(count + literals.records.len(), false);
+    while dropped.contains(&false) {
+        let mut walker = Walker::new(context, modules, &literals, &mut dropped);
+        walker.solve();
+        if !walker.has_dropped {
+            walker.finish(all, found);
+            return;
+        }
+    }
 }
 
 /// Numbers the array and object literals that could be lists and structs.
 #[derive(Default)]
 struct Literals<'a> {
-    by_node: FxHashMap<NodeId, usize>,
+    /// The module this goes through.
+    module: usize,
+    by_node: FxHashMap<(usize, NodeId), usize>,
+    /// The module of each literal.
+    modules: Vec<usize>,
     /// For each object literal the numbers of its properties' names, and `None` for arrays.
     records: Vec<Option<Vec<usize>>>,
     /// The names of properties.
@@ -559,7 +666,9 @@ struct Literals<'a> {
 
 impl<'a> Literals<'a> {
     fn add(&mut self, node: NodeId, record: Option<Vec<usize>>) {
-        self.by_node.insert(node, self.records.len());
+        let place = (self.module, node);
+        self.by_node.insert(place, self.records.len());
+        self.modules.push(self.module);
         self.records.push(record);
     }
 
@@ -629,10 +738,14 @@ fn is_inherited(name: &str) -> bool {
         )
 }
 
-/// Goes through the module, repeatedly, and through those functions of the candidates that it
-/// calls.
+/// Goes through modules, repeatedly, and through those functions of the candidates that they
+/// call.
 struct Walker<'w, 'c, 'a> {
     context: &'w Context<'c, 'a>,
+    /// The modules it goes through.
+    modules: &'w [usize],
+    /// The one this is in.
+    module: usize,
     /// The array and object literals. Their numbers follow those of the candidates.
     literals: &'w Literals<'a>,
     /// For each literal, one of the same kind, or itself if it stands for the kind.
@@ -646,7 +759,7 @@ struct Walker<'w, 'c, 'a> {
     /// Which candidates and literals turned out not to be structs.
     dropped: &'w mut Vec<bool>,
     has_dropped: bool,
-    by_symbol: FxHashMap<SymbolId, usize>,
+    by_symbol: FxHashMap<Variable, usize>,
     slots: FxHashMap<Slot, Ty>,
     /// The candidates that are constructed, and their methods that are called, in order.
     constructed: Vec<usize>,
@@ -660,24 +773,30 @@ struct Walker<'w, 'c, 'a> {
     function: Option<NodeId>,
     /// Around code whose `return`s don't leave the Rust function they are in.
     is_guarded: bool,
-    types: FxHashMap<NodeId, Ty>,
-    calls: Vec<(NodeId, NodeId)>,
-    values: Vec<(usize, usize, Assigned<'a>)>,
+    /// The types of expressions, by their module and node.
+    types: FxHashMap<(usize, NodeId), Ty>,
+    /// The calls in each module.
+    calls: Vec<(usize, NodeId, FunctionPlace)>,
+    /// What each module gives fields.
+    values: Vec<(usize, usize, usize, Assigned<'a>)>,
 }
 
 impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn new(
         context: &'w Context<'c, 'a>,
+        modules: &'w [usize],
         literals: &'w Literals<'a>,
         dropped: &'w mut Vec<bool>,
     ) -> Self {
         let by_symbol = context.candidates.iter().enumerate();
         let by_symbol = by_symbol
             .filter(|(index, _)| !dropped[*index])
-            .map(|(index, it)| (it.symbol, index))
+            .map(|(index, it)| ((it.module, it.symbol), index))
             .collect();
         Self {
             context,
+            modules,
+            module: 0,
             literals,
             kinds: RefCell::new((0..literals.records.len()).collect()),
             records: RefCell::new(literals.records.clone()),
@@ -700,10 +819,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    fn solve(&mut self, program: &'a Program<'a>) {
+    /// The module this is in.
+    fn here(&self) -> &'w ModuleContext<'c, 'a> {
+        &self.context.modules[self.module]
+    }
+
+    fn solve(&mut self) {
         loop {
             self.has_changed = false;
-            self.pass(program);
+            self.pass();
             if self.has_merged.take() {
                 self.merge_slots();
             } else if !self.has_changed {
@@ -711,7 +835,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         self.is_checking = true;
-        self.pass(program);
+        self.pass();
     }
 
     /// The number that stands for a class or kind of literal.
@@ -785,12 +909,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    fn pass(&mut self, program: &'a Program<'a>) {
-        self.visit_program(program);
+    fn pass(&mut self) {
+        for &module in self.modules {
+            self.module = module;
+            self.visit_program(self.here().program);
+        }
         let mut index = 0;
         while let Some(&class) = self.constructed.get(index) {
             index += 1;
             let candidate = &self.context.candidates[class];
+            self.module = candidate.module;
             self.this = Some(class);
             for (index, field) in candidate.fields.iter().enumerate() {
                 if !field.is_definite {
@@ -815,6 +943,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Goes through a method or constructor.
     fn run(&mut self, class: usize, function: &'a Function<'a>) {
+        self.module = self.context.candidates[class].module;
         self.this = Some(class);
         self.enter(function);
         self.this = None;
@@ -823,20 +952,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Goes through a function's body.
     fn enter(&mut self, function: &Function<'a>) {
         let id = function.node_id.get();
-        let direct = self.context.direct.get(&id);
+        let place = (self.module, id);
+        let direct = self.here().direct.get(&id);
         // Methods of other classes are called through their objects.
         let known = direct.filter(|it| self.this.is_some() || !it.needs_object);
         if let Some(direct) = direct
             && known.is_none()
         {
             for parameter in direct.parameters() {
-                self.join(Slot::Variable(*parameter), Ty::OTHER);
+                self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
             }
         }
         let outer = std::mem::replace(&mut self.function, known.map(|_| id));
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
         if known.is_some_and(|it| it.can_complete) {
-            self.join(Slot::Result(id), Ty::UNDEFINED);
+            self.join(Slot::Result(place), Ty::UNDEFINED);
         }
         self.visit_formal_parameters(&function.params);
         if let Some(body) = &function.body {
@@ -846,12 +976,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.is_guarded = was_guarded;
     }
 
-    fn finish(mut self) -> (Structs, FieldValues<'a>) {
+    /// Adds the structs to `all`, and what each module has of them to `found`.
+    fn finish(mut self, all: &mut Vec<Struct>, found: &mut [(Structs, FieldValues<'a>)]) {
         let mut ids: FxHashMap<usize, StructId> = FxHashMap::default();
         self.evaluated.sort_unstable();
         self.evaluated.dedup();
         for &class in self.constructed.iter().chain(&self.evaluated) {
-            ids.insert(class, StructId(ids.len()));
+            ids.insert(class, StructId(all.len() + ids.len()));
         }
         // One that is never constructed has no instances.
         let instance = |ty: Ty| {
@@ -860,106 +991,127 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_nullable: ty.undefined || ty.null,
             })
         };
-        let mut structs = Structs::default();
         for &class in &self.constructed {
             let candidate = &self.context.candidates[class];
-            let fields = candidate.fields.iter().enumerate().map(|(index, field)| {
-                let ty = self.slots.get(&Slot::Field(class, index)).copied();
-                Field {
-                    name: match field.key {
-                        Key::Public(name) => name.to_owned(),
-                        Key::Private(_) => format!("#{}", field.name),
-                    },
-                    ty: ty.and_then(instance).map_or(Type::Unknown, Type::Instance),
-                    is_link: false,
-                }
-            });
-            let methods = self.called.iter().filter(|(of, _)| *of == class);
+            let structs = &mut found[candidate.module].0;
             structs
                 .by_class
                 .insert(candidate.class.node_id.get(), ids[&class]);
-            structs.all.push(Struct {
-                name: candidate
-                    .class
-                    .id
-                    .as_ref()
-                    .map_or_else(String::new, |id| id.name.to_string()),
-                symbol: Some(candidate.symbol),
-                is_list: false,
-                fields: fields.collect(),
-                constructor: candidate.constructor.map(|it| it.node_id.get()),
-                methods: methods.map(|(_, method)| method.node_id.get()).collect(),
-                is_cyclic: false,
-                is_captured: candidate.frames().any(|it| (self.context.shares_this)(it)),
-                frames: candidate.frames().collect(),
-            });
+            structs.classes.insert(candidate.symbol);
+            all.push(self.class_struct(class, instance));
         }
         for &kind in &self.evaluated {
-            let field = |name: &str, slot: Slot, other: Type| Field {
-                name: name.to_owned(),
-                ty: instance(self.slot(slot)).map_or(other, Type::Instance),
-                is_link: false,
-            };
-            let names = self.names(kind);
-            structs.all.push(Struct {
-                name: if names.is_some() { "Object" } else { "List" }.to_owned(),
-                symbol: None,
-                is_list: names.is_none(),
-                fields: match &names {
-                    Some(names) => names
-                        .iter()
-                        .map(|&name| {
-                            let slot = Slot::Field(kind, name);
-                            field(self.literals.names[name], slot, Type::Unknown)
-                        })
-                        .collect(),
-                    None => vec![field("elements", Slot::Element(kind), Type::Any)],
-                },
-                constructor: None,
-                methods: Vec::new(),
-                is_cyclic: false,
-                is_captured: false,
-                frames: Vec::new(),
-            });
+            all.push(self.literal_struct(kind, instance));
         }
         for &class in self.by_symbol.values() {
             if !ids.contains_key(&class) {
                 let candidate = &self.context.candidates[class];
                 let node = candidate.class.node_id.get();
+                let structs = &mut found[candidate.module].0;
                 structs.unused.insert(node, candidate.symbol);
             }
         }
+        let use_in = |module: usize, ty: InstanceType, all: &mut Vec<Struct>| {
+            let it = &mut all[ty.of.0];
+            it.is_shared |= it.module != module;
+        };
         for (slot, ty) in &self.slots {
             let Some(ty) = instance(*ty) else { continue };
             match slot {
-                Slot::Variable(symbol) => {
-                    structs.all[ty.of.0].is_captured |= (self.context.is_shared)(*symbol);
-                    structs.variables.insert(*symbol, ty);
+                Slot::Variable((module, symbol)) => {
+                    use_in(*module, ty, all);
+                    let is_shared = &self.context.modules[*module].is_shared;
+                    all[ty.of.0].is_captured |= is_shared(*symbol);
+                    found[*module].0.variables.insert(*symbol, ty);
                 }
-                Slot::Result(function) => {
-                    structs.returns.insert(*function, ty);
+                Slot::Result((module, function)) => {
+                    use_in(*module, ty, all);
+                    found[*module].0.returns.insert(*function, ty);
                 }
                 Slot::Field(..) | Slot::Element(_) => {}
             }
         }
-        for (node, ty) in std::mem::take(&mut self.types) {
+        for ((module, node), ty) in std::mem::take(&mut self.types) {
             if let Some(ty) = instance(ty) {
-                structs.types.insert(node, ty);
+                use_in(module, ty, all);
+                found[module].0.types.insert(node, ty);
             }
         }
-        structs.calls = self.calls;
-        let values = self.values.into_iter();
-        let values = values.map(|(class, field, value)| {
+        for &(module, call, function) in &self.calls {
+            found[module].0.calls.push((call, function));
+        }
+        for &(module, class, field, value) in &self.values {
             let index = self
-                .records
-                .borrow()
-                .get(class.wrapping_sub(self.context.candidates.len()))
-                .and_then(Option::as_ref)
+                .names(class)
                 .and_then(|names| names.iter().position(|name| *name == field));
-            (ids[&class], index.unwrap_or(field), value)
+            let value = (ids[&class], index.unwrap_or(field), value);
+            found[module].1.push(value);
+        }
+    }
+
+    /// The struct for a class. `instance` gives the types of instances.
+    fn class_struct(&self, class: usize, instance: impl Fn(Ty) -> Option<InstanceType>) -> Struct {
+        let candidate = &self.context.candidates[class];
+        let fields = candidate.fields.iter().enumerate().map(|(index, field)| {
+            let ty = self.slots.get(&Slot::Field(class, index)).copied();
+            Field {
+                name: match field.key {
+                    Key::Public(name) => name.to_owned(),
+                    Key::Private(_) => format!("#{}", field.name),
+                },
+                ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
+                is_link: false,
+            }
         });
-        let values = values.collect();
-        (structs, values)
+        let name = candidate.class.id.as_ref();
+        let methods = self.called.iter().filter(|(of, _)| *of == class);
+        let shares_this = &self.context.modules[candidate.module].shares_this;
+        Struct {
+            name: name.map_or_else(String::new, |id| id.name.to_string()),
+            module: candidate.module,
+            is_shared: false,
+            symbol: Some(candidate.symbol),
+            is_list: false,
+            fields: fields.collect(),
+            constructor: candidate.constructor.map(|it| it.node_id.get()),
+            methods: methods.map(|(_, method)| method.node_id.get()).collect(),
+            is_cyclic: false,
+            is_captured: candidate.frames().any(shares_this),
+            frames: candidate.frames().collect(),
+        }
+    }
+
+    /// The struct for a kind of literal.
+    fn literal_struct(&self, kind: usize, instance: impl Fn(Ty) -> Option<InstanceType>) -> Struct {
+        let field = |name: &str, slot: Slot, other: Type| Field {
+            name: name.to_owned(),
+            ty: instance(self.slot(slot)).map_or(other, Type::Instance),
+            is_link: false,
+        };
+        let names = self.names(kind);
+        let fields = match &names {
+            Some(names) => names
+                .iter()
+                .map(|&name| {
+                    let slot = Slot::Field(kind, name);
+                    field(self.literals.names[name], slot, Type::Unknown)
+                })
+                .collect(),
+            None => vec![field("elements", Slot::Element(kind), Type::Any)],
+        };
+        Struct {
+            name: if names.is_some() { "Object" } else { "List" }.to_owned(),
+            module: self.literals.modules[kind - self.context.candidates.len()],
+            is_shared: false,
+            symbol: None,
+            is_list: names.is_none(),
+            fields,
+            constructor: None,
+            methods: Vec::new(),
+            is_cyclic: false,
+            is_captured: false,
+            frames: Vec::new(),
+        }
     }
 
     fn drop_class(&mut self, class: Option<usize>) {
@@ -989,7 +1141,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The kind of list or object that a literal makes.
     fn made(&self, literal: NodeId) -> Option<usize> {
-        let literal = self.context.candidates.len() + self.literals.by_node.get(&literal)?;
+        let number = self.literals.by_node.get(&(self.module, literal))?;
+        let literal = self.context.candidates.len() + number;
         (!self.dropped[literal]).then(|| self.kind(literal))
     }
 
@@ -1010,12 +1163,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The list whose element a member expression reads or assigns.
     fn element(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
         let list = self.list(&it.object)?;
-        (self.context.is_number)(&it.expression).then_some(list)
+        (self.here().is_number)(&it.expression).then_some(list)
     }
 
-    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
-        let reference = self.context.scoping.get_reference(id.reference_id.get()?);
-        reference.symbol_id()
+    /// The variable that an identifier refers to, which can be another module's.
+    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<Variable> {
+        let here = self.here();
+        let reference = here.scoping.get_reference(id.reference_id.get()?);
+        let symbol = reference.symbol_id()?;
+        let imported = here.imports.get(&symbol).copied();
+        Some(imported.unwrap_or((self.module, symbol)))
+    }
+
+    /// Whether every value of a variable is in the source, where this sees it.
+    fn is_tracked(&self, (module, symbol): Variable) -> bool {
+        (self.context.modules[module].tracked)(symbol)
     }
 
     fn slot(&self, slot: Slot) -> Ty {
@@ -1034,14 +1196,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Notes what a field that may not hold an instance is given.
     fn value(&mut self, class: usize, field: usize, value: Assigned<'a>) {
         if self.is_checking {
-            self.values.push((class, field, value));
+            self.values.push((self.module, class, field, value));
         }
     }
 
     /// `expression`'s value goes to `slot`.
     fn flow(&mut self, expression: &Expression<'a>, slot: Slot) {
         let is_tracked = match slot {
-            Slot::Variable(symbol) => (self.context.tracked)(symbol),
+            Slot::Variable(variable) => self.is_tracked(variable),
             _ => true,
         };
         if !is_tracked {
@@ -1086,7 +1248,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn private<'e>(&self, it: &'e PrivateFieldExpression<'a>) -> Option<Property<'e, 'a>> {
         Some(Property {
             object: &it.object,
-            key: Key::Private((self.context.private_id)(it.field.node_id.get())?),
+            key: Key::Private((self.here().private_id)(it.field.node_id.get())?),
         })
     }
 
@@ -1136,26 +1298,34 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let property = self.property(&it.callee)?;
         let class = self.ty(property.object).only()?;
         let method = self.context.candidates.get(class)?.method(property.key)?;
-        (!it.optional && self.can_pass(method, it.arguments.len(), &it.arguments))
-            .then_some((class, method))
+        (!it.optional && self.can_pass(class, method, &it.arguments)).then_some((class, method))
     }
 
+    /// Whether a method or constructor of a candidate can be passed these arguments directly.
     fn can_pass(
         &self,
+        class: usize,
         function: &Function<'a>,
-        count: usize,
         arguments: &[oxc_ast::ast::Argument<'a>],
     ) -> bool {
-        let direct = self.context.direct.get(&function.node_id.get());
-        direct.is_some_and(|it| count <= it.count())
+        let direct = self.direct(self.place(class, function));
+        direct.is_some_and(|it| arguments.len() <= it.count())
             && arguments.iter().all(|it| it.as_expression().is_some())
     }
 
+    fn direct(&self, (module, function): FunctionPlace) -> Option<&'c Direct> {
+        self.context.modules[module].direct.get(&function)
+    }
+
     /// The function a call calls directly, if all its callers do.
-    fn function(&self, it: &CallExpression<'a>) -> Option<(NodeId, &'c Direct)> {
-        let function = self.context.direct_calls.get(&it.node_id.get())?;
-        let direct = self.context.direct.get(function)?;
-        (!direct.needs_object).then_some((*function, direct))
+    fn function(&self, it: &CallExpression<'a>) -> Option<(FunctionPlace, &'c Direct)> {
+        let (here, call) = (self.here(), it.node_id.get());
+        let function = match here.direct_calls.get(&call) {
+            Some(function) => (self.module, *function),
+            None => *here.imported_calls.get(&call)?,
+        };
+        let direct = self.direct(function)?;
+        (!direct.needs_object).then_some((function, direct))
     }
 
     /// What a `new` constructs.
@@ -1165,7 +1335,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let class = *self.by_symbol.get(&self.symbol(id)?)?;
         match self.context.candidates[class].constructor {
-            Some(constructor) => self.can_pass(constructor, it.arguments.len(), &it.arguments),
+            Some(constructor) => self.can_pass(class, constructor, &it.arguments),
             None => it.arguments.is_empty(),
         }
         .then_some(class)
@@ -1175,7 +1345,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::Identifier(id) => match self.symbol(id) {
-                Some(symbol) if (self.context.tracked)(symbol) => self.slot(Slot::Variable(symbol)),
+                Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 None if id.name == "undefined" => Ty::UNDEFINED,
                 _ => Ty::OTHER,
             },
@@ -1250,7 +1420,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     ) -> Ty {
         let left = match &it.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => match self.symbol(id) {
-                Some(symbol) if (self.context.tracked)(symbol) => self.slot(Slot::Variable(symbol)),
+                Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 _ => Ty::OTHER,
             },
             target => self.ty_of_member(self.target(target)),
@@ -1294,9 +1464,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Where a function of a candidate is.
+    fn place(&self, class: usize, function: &Function<'a>) -> FunctionPlace {
+        let module = self.context.candidates[class].module;
+        (module, function.node_id.get())
+    }
+
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
-        if let Some((_, method)) = self.method(it) {
-            return self.slot(Slot::Result(method.node_id.get()));
+        if let Some((class, method)) = self.method(it) {
+            return self.slot(Slot::Result(self.place(class, method)));
         }
         if let Some((list, ListMethod::Pop | ListMethod::Shift)) = self.list_call(it) {
             return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
@@ -1314,7 +1490,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.is_checking {
             let ty = self.ty(expression);
             if ty.class.is_some() {
-                self.types.insert(expression.node_id(), ty);
+                self.types.insert((self.module, expression.node_id()), ty);
             }
         }
         match expression {
@@ -1484,13 +1660,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some(property) = self.property(&it.callee) {
                 self.walk(property.object);
             }
-            let id = method.node_id.get();
-            if !self.called.iter().any(|(_, it)| it.node_id.get() == id) {
+            let place = self.place(class, method);
+            let mut called = self.called.iter();
+            if !called.any(|(class, it)| self.place(*class, it) == place) {
                 self.called.push((class, method));
                 self.has_changed = true;
             }
-            self.pass_arguments(&self.context.direct[&id], &it.arguments);
-            self.note_call(it.node_id.get(), id);
+            self.pass_arguments(place, &it.arguments);
+            self.note_call(it.node_id.get(), place);
         } else if let Some((list, _)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 self.walk(&member.object);
@@ -1498,8 +1675,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
                 self.flow(argument, Slot::Element(list));
             }
-        } else if let Some((_, direct)) = self.function(it) {
-            self.pass_arguments(direct, &it.arguments);
+        } else if let Some((function, _)) = self.function(it) {
+            self.pass_arguments(function, &it.arguments);
         } else {
             self.uses_receiver(&it.callee);
             walk::walk_call_expression(self, it);
@@ -1535,21 +1712,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.has_changed = true;
         }
         if let Some(constructor) = self.context.candidates[class].constructor {
-            let id = constructor.node_id.get();
-            self.pass_arguments(&self.context.direct[&id], &it.arguments);
-            self.note_call(it.node_id.get(), id);
+            let place = self.place(class, constructor);
+            self.pass_arguments(place, &it.arguments);
+            self.note_call(it.node_id.get(), place);
         }
     }
 
-    fn note_call(&mut self, call: NodeId, function: NodeId) {
+    fn note_call(&mut self, call: NodeId, function: FunctionPlace) {
         if self.is_checking {
-            self.calls.push((call, function));
+            self.calls.push((self.module, call, function));
         }
     }
 
-    fn pass_arguments(&mut self, function: &Direct, arguments: &[oxc_ast::ast::Argument<'a>]) {
-        for (index, parameter) in function.parameters().iter().enumerate() {
-            let slot = Slot::Variable(*parameter);
+    fn pass_arguments(
+        &mut self,
+        function: FunctionPlace,
+        arguments: &[oxc_ast::ast::Argument<'a>],
+    ) {
+        let parameters = self.direct(function).map_or(&[][..], Direct::parameters);
+        for (index, parameter) in parameters.iter().enumerate() {
+            let slot = Slot::Variable((function.0, *parameter));
             match arguments.get(index).and_then(|it| it.as_expression()) {
                 Some(argument) => self.flow(argument, slot),
                 None => self.join(slot, Ty::UNDEFINED),
@@ -1640,8 +1822,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_expression(object);
         }
         for it in taken {
-            let slot = Slot::Variable(it.symbol);
-            let is_tracked = (self.context.tracked)(it.symbol);
+            let slot = Slot::Variable((self.module, it.symbol));
+            let is_tracked = self.is_tracked((self.module, it.symbol));
             let property = Property {
                 object,
                 key: Key::Public(it.name),
@@ -1698,6 +1880,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         }
     }
 
+    /// Exporting a variable doesn't use its value.
+    fn visit_export_specifier(&mut self, _: &ExportSpecifier<'a>) {}
+
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.uses_receiver(&it.tag);
         walk::walk_tagged_template_expression(self, it);
@@ -1705,7 +1890,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_class(&mut self, it: &Class<'a>) {
         let symbol = it.id.as_ref().and_then(|id| id.symbol_id.get());
-        if symbol.is_some_and(|symbol| self.by_symbol.contains_key(&symbol)) {
+        let is_candidate = |symbol| self.by_symbol.contains_key(&(self.module, symbol));
+        if symbol.is_some_and(is_candidate) {
             // `pass` goes through what is used of it.
             return;
         }
@@ -1747,12 +1933,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             && let Some(init) = &it.init
             && let Some(symbol) = id.symbol_id.get()
         {
-            self.flow(init, Slot::Variable(symbol));
+            self.flow(init, Slot::Variable((self.module, symbol)));
         } else {
             if let BindingPattern::BindingIdentifier(id) = &it.id
                 && let Some(symbol) = id.symbol_id.get()
             {
-                self.join(Slot::Variable(symbol), Ty::UNDEFINED);
+                self.join(Slot::Variable((self.module, symbol)), Ty::UNDEFINED);
             }
             walk::walk_variable_declarator(self, it);
         }
@@ -1763,18 +1949,19 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
-        let function = self.function.filter(|_| !self.is_guarded);
+        let own = self.function.map(|function| (self.module, function));
+        let function = own.filter(|_| !self.is_guarded);
         match (function, &it.argument) {
             (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
             (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
             (None, Some(argument)) => {
                 self.visit_expression(argument);
-                if let Some(function) = self.function {
+                if let Some(function) = own {
                     self.join(Slot::Result(function), Ty::OTHER);
                 }
             }
             (None, None) => {
-                if let Some(function) = self.function {
+                if let Some(function) = own {
                     self.join(Slot::Result(function), Ty::OTHER);
                 }
             }
@@ -1816,13 +2003,13 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        let variable = element_variable(it);
+        let variable = element_variable(it).map(|symbol| (self.module, symbol));
         let ty = self.ty(&it.right);
         if let (Some(symbol), Some(list)) = (variable, self.list(&it.right)) {
             self.walk(&it.right);
             let element = self.slot(Slot::Element(list));
             let slot = Slot::Variable(symbol);
-            if (self.context.tracked)(symbol) {
+            if self.is_tracked(symbol) {
                 self.join(slot, element);
             }
             if self.is_checking && self.slot(slot).only() != element.class {
@@ -1914,46 +2101,44 @@ pub fn element_variable(it: &ForOfStatement<'_>) -> Option<SymbolId> {
 impl Structs {
     /// Whether a variable is that of a class that has no object.
     pub fn is_class(&self, symbol: SymbolId) -> bool {
-        self.all.iter().any(|it| it.symbol == Some(symbol))
-            || self.unused.values().any(|unused| *unused == symbol)
+        self.classes.contains(&symbol) || self.unused.values().any(|unused| *unused == symbol)
     }
+}
 
-    /// Finds the fields that can lead back to their instance, once all have their types.
-    pub fn find_cycles(&mut self) {
-        // Values can lead to closures, and those to what they hold.
-        let values = self.all.len();
-        let target = |field: &Field| match field.ty {
-            Type::Instance(ty) => Some(ty.of.0),
-            Type::Any | Type::Unknown => Some(values),
-            Type::Number | Type::Boolean => None,
-        };
-        let captured = self.all.iter().enumerate();
-        let captured = captured.filter(|(_, it)| it.is_captured);
-        let captured = captured.map(|(index, _)| index).collect();
-        let targets: Vec<Vec<usize>> = self
-            .all
-            .iter()
-            .map(|it| it.fields.iter().filter_map(target).collect())
-            .chain([captured])
-            .collect();
-        let reaches = |from: usize, to: usize| {
-            let mut seen = vec![false; targets.len()];
-            let mut open = vec![from];
-            while let Some(next) = open.pop() {
-                if next == to {
-                    return true;
-                }
-                if !std::mem::replace(&mut seen[next], true) {
-                    open.extend(&targets[next]);
-                }
+/// Finds the fields that can lead back to their instance, once all have their types.
+pub fn find_cycles(structs: &mut [Struct]) {
+    // Values can lead to closures, and those to what they hold.
+    let values = structs.len();
+    let target = |field: &Field| match field.ty {
+        Type::Instance(ty) => Some(ty.of.0),
+        Type::Any | Type::Unknown => Some(values),
+        Type::Number | Type::Boolean => None,
+    };
+    let captured = structs.iter().enumerate();
+    let captured = captured.filter(|(_, it)| it.is_captured);
+    let captured = captured.map(|(index, _)| index).collect();
+    let targets: Vec<Vec<usize>> = structs
+        .iter()
+        .map(|it| it.fields.iter().filter_map(target).collect())
+        .chain([captured])
+        .collect();
+    let reaches = |from: usize, to: usize| {
+        let mut seen = vec![false; targets.len()];
+        let mut open = vec![from];
+        while let Some(next) = open.pop() {
+            if next == to {
+                return true;
             }
-            false
-        };
-        for (index, it) in self.all.iter_mut().enumerate() {
-            for field in &mut it.fields {
-                field.is_link = target(field).is_some_and(|target| reaches(target, index));
-                it.is_cyclic |= field.is_link;
+            if !std::mem::replace(&mut seen[next], true) {
+                open.extend(&targets[next]);
             }
+        }
+        false
+    };
+    for (index, it) in structs.iter_mut().enumerate() {
+        for field in &mut it.fields {
+            field.is_link = target(field).is_some_and(|target| reaches(target, index));
+            it.is_cyclic |= field.is_link;
         }
     }
 }

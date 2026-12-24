@@ -5,19 +5,19 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
-use std::{cell::Cell, collections::hash_map::Entry};
+use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
 
 use oxc_ast::{
     AstKind,
     ast::{
         Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentPattern,
         AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression, BinaryExpression,
-        BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Expression,
-        ForInStatement, ForOfStatement, FormalParameters, Function, IdentifierReference,
-        NewExpression, NewTarget, PrivateIdentifier, Program, PropertyDefinition, ReturnStatement,
-        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
-        SwitchStatement, ThisExpression, UpdateExpression, VariableDeclarationKind,
-        VariableDeclarator, YieldExpression,
+        BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, ExportSpecifier,
+        Expression, ForInStatement, ForOfStatement, FormalParameters, Function,
+        IdentifierReference, NewExpression, NewTarget, PrivateIdentifier, PropertyDefinition,
+        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
+        Super, SwitchCase, SwitchStatement, ThisExpression, UpdateExpression,
+        VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -29,12 +29,12 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::ModuleId;
 
 use crate::{
     facts::Known,
+    module::{Graph, Links, Module},
     names::Names,
-    structs::{self, Candidate, FieldValues, InstanceType, ListMethod, Structs},
+    structs::{self, Candidate, FieldValues, InstanceType, ListMethod, Struct, Structs},
 };
 
 /// A function, or something else whose code runs by itself: an index into
@@ -177,29 +177,22 @@ pub struct Direct {
     pub is_constructor: bool,
 }
 
-/// How a module's variables are tied to other modules.
-#[derive(Debug, Default)]
-pub struct Links {
-    /// The variables that others import.
-    pub exported: FxHashSet<SymbolId>,
-    /// The functions it imports that can be called directly.
-    pub imported: FxHashMap<SymbolId, ImportedFunction>,
-}
+/// A function of the module at this place in the [`Graph`].
+pub type FunctionPlace = (usize, NodeId);
 
-/// A function of another module that can be called directly.
+/// A function of another module that is called directly.
 #[derive(Debug, Clone, Copy)]
 pub struct ImportedFunction {
-    pub module: ModuleId,
+    /// Where its module is in the [`Graph`].
+    pub module: usize,
     pub function: NodeId,
-    /// How many parameters it has.
-    count: usize,
     returns: Type,
 }
 
 /// The results for one module.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Analysis {
-    /// The calls that can call functions of other modules directly.
+    /// The calls and `new`s that call functions of other modules directly.
     pub imported_calls: FxHashMap<NodeId, ImportedFunction>,
     /// Functions that can be called directly.
     pub direct: FxHashMap<NodeId, Direct>,
@@ -517,6 +510,11 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             ordinal,
             is_ordered,
         });
+    }
+
+    /// Exporting a variable doesn't use its value.
+    fn visit_export_specifier(&mut self, _: &ExportSpecifier<'a>) {
+        self.tick();
     }
 
     fn visit_statement(&mut self, it: &Statement<'a>) {
@@ -1033,18 +1031,9 @@ impl<'a> Collector<'_, 'a> {
     }
 }
 
-/// Analyses a module whose TypeScript is stripped. `is_cyclic` says whether other modules may run
-/// code of this one before it is evaluated, and `can_change_prototypes` whether the program may
-/// change what arrays inherit.
-pub fn analyse<'a>(
-    program: &'a Program<'a>,
-    scoping: &Scoping,
-    nodes: &AstNodes<'a>,
-    known: Known,
-    links: &Links,
-    is_cyclic: bool,
-    can_change_prototypes: bool,
-) -> Analysis {
+/// Goes through a module whose TypeScript is stripped.
+fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
+    let (scoping, nodes) = (&module.scoping, &module.nodes);
     let mut collector = Collector {
         scoping,
         nodes,
@@ -1089,337 +1078,421 @@ pub fn analyse<'a>(
         private_methods: Vec::new(),
         quiet: Vec::new(),
     };
-    collector.visit_program(program);
-    resolve(
-        program,
-        collector,
-        known,
-        links,
-        is_cyclic,
-        can_change_prototypes,
-    )
+    collector.visit_program(module.program);
+    collector
 }
 
-fn resolve<'a>(
-    program: &'a Program<'a>,
-    collector: Collector<'_, 'a>,
-    known: Known,
-    links: &Links,
-    is_cyclic: bool,
+/// Analyses every module. `links` and `known` are in the order of the modules, and
+/// `can_change_prototypes` says whether the program may change what arrays inherit.
+pub fn analyse(
+    graph: &Graph<'_>,
+    links: &[Links],
+    known: Vec<Known>,
     can_change_prototypes: bool,
-) -> Analysis {
-    let Links { exported, imported } = links;
-    let Collector {
-        scoping,
-        nodes,
-        mut frames,
-        scope_frames,
-        declared,
-        references,
-        mut assigned,
-        ..
-    } = collector;
-    let (mut direct, mut direct_calls) = direct_calls(
-        collector.direct,
-        &collector.constructors,
-        &collector.calls,
-        &frames,
-        &references,
-        &known,
-        |symbol| {
-            let scope = scoping.symbol_scope_id(symbol);
-            (scope != scoping.root_scope_id()).then(|| scope_frames.get(&scope).copied())?
-        },
-        exported,
-        &mut assigned,
-    );
-
-    let frame_of_symbol = |symbol: SymbolId| {
-        scope_frames
-            .get(&scoping.symbol_scope_id(symbol))
-            .copied()
-            .unwrap_or(PROGRAM)
-    };
-    // The function between a reference and the frame of its variable that is made last.
-    let outermost = |frames: &[Frame], from: FrameId, to: FrameId| {
-        let mut frame = from;
-        while let Some(parent) = frames[frame.0].parent
-            && parent != to
-        {
-            frame = parent;
-        }
-        frame
-    };
-
-    // When each function declaration could first run.
-    let mut first_use: FxHashMap<SymbolId, u32> = collector
-        .hoisted_in_same_frame
+) -> Vec<Analysis> {
+    let mut drafts: Vec<Draft<'_, '_>> = graph
+        .0
         .iter()
-        .map(|symbol| {
-            let ordinal = if is_cyclic && exported.contains(symbol) {
-                0
-            } else {
-                u32::MAX
-            };
-            (*symbol, ordinal)
-        })
+        .zip(links)
+        .zip(known)
+        .map(|((module, links), known)| Draft::new(collect(module), links, known))
         .collect();
-    // A function can run no earlier than the first statement after it that calls anything.
-    // Other modules can call those of a cyclic one before. Only for top-level variables.
-    let quiet = if is_cyclic {
-        Vec::new()
-    } else {
-        collector.quiet
-    };
-    let first_run = |created: u32| {
-        quiet.iter().fold(
-            created,
-            |runs, &(start, end)| {
-                if start <= runs { runs.max(end) } else { runs }
-            },
-        )
-    };
-    loop {
-        let mut changed = false;
-        for reference in &references {
-            let Some(&current) = first_use.get(&reference.symbol) else {
-                continue;
-            };
-            let home = frame_of_symbol(reference.symbol);
-            let used = if reference.frame == home {
-                reference.ordinal
-            } else {
-                let function = &frames[outermost(&frames, reference.frame, home).0];
-                match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
-                    Some(&first) => first,
-                    None if home == PROGRAM => first_run(function.created),
-                    None => function.created,
-                }
-            };
-            if used < current {
-                first_use.insert(reference.symbol, used);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
+    call_directly(&mut drafts);
+    for draft in &mut drafts {
+        draft.find_variables();
+    }
+    let (structs, found) = find_structs(graph, &drafts, can_change_prototypes);
+    use_structs(&mut drafts, &found);
+    let mut parts = Vec::new();
+    let mut analyses = Vec::new();
+    for (draft, (structs, values)) in drafts.into_iter().zip(found) {
+        let (analysis, rest) = draft.analysis(structs, values);
+        analyses.push(analysis);
+        parts.push(rest);
+    }
+    infer_types(&mut analyses, structs, &parts);
+    for (analysis, parts) in analyses.iter_mut().zip(parts) {
+        analysis.finish(parts);
+    }
+    analyses
+}
+
+/// What is known of a module before the structs are.
+struct Draft<'s, 'a> {
+    collector: Collector<'s, 'a>,
+    links: &'s Links,
+    known: Known,
+    /// How often each variable is used, other than by exporting it.
+    uses: FxHashMap<SymbolId, usize>,
+    direct: FxHashMap<NodeId, Direct>,
+    direct_calls: FxHashMap<NodeId, NodeId>,
+    /// The calls of other modules' functions.
+    imported_calls: FxHashMap<NodeId, FunctionPlace>,
+    variables: FxHashMap<SymbolId, Variable>,
+}
+
+/// What types are inferred from, and what is only needed after that.
+struct Parts<'s, 'a> {
+    collector: Collector<'s, 'a>,
+    /// The variables whose types are inferred.
+    candidates: Vec<SymbolId>,
+    field_values: FieldValues<'a>,
+}
+
+impl<'s, 'a> Draft<'s, 'a> {
+    fn new(mut collector: Collector<'s, 'a>, links: &'s Links, known: Known) -> Self {
+        let (uses, direct) = direct_functions(&mut collector);
+        Self {
+            collector,
+            links,
+            known,
+            uses,
+            direct,
+            direct_calls: FxHashMap::default(),
+            imported_calls: FxHashMap::default(),
+            variables: FxHashMap::default(),
         }
     }
 
-    let mut variables: FxHashMap<SymbolId, Variable> = scoping
-        .symbol_ids()
-        .filter(|symbol| {
-            !scoping
-                .symbol_flags(*symbol)
-                .intersects(SymbolFlags::Import)
-        })
-        .map(|symbol| {
-            let is_exported = exported.contains(&symbol);
-            let variable = Variable {
-                frame: frame_of_symbol(symbol),
-                storage: if is_exported {
+    /// Finds where each variable lives, and which need checks that they are initialised.
+    fn find_variables(&mut self) {
+        let Links {
+            exported,
+            is_cyclic,
+            ..
+        } = self.links;
+        let is_cyclic = *is_cyclic;
+        let collector = &self.collector;
+        let Collector {
+            scoping,
+            frames,
+            scope_frames,
+            declared,
+            references,
+            ..
+        } = collector;
+        let frame_of_symbol = |symbol: SymbolId| {
+            scope_frames
+                .get(&scoping.symbol_scope_id(symbol))
+                .copied()
+                .unwrap_or(PROGRAM)
+        };
+        // The function between a reference and the frame of its variable that is made last.
+        let outermost = |frames: &[Frame], from: FrameId, to: FrameId| {
+            let mut frame = from;
+            while let Some(parent) = frames[frame.0].parent
+                && parent != to
+            {
+                frame = parent;
+            }
+            frame
+        };
+
+        // When each function declaration could first run.
+        let mut first_use: FxHashMap<SymbolId, u32> = collector
+            .hoisted_in_same_frame
+            .iter()
+            .map(|symbol| {
+                let ordinal = if is_cyclic && exported.contains(symbol) {
+                    0
+                } else {
+                    u32::MAX
+                };
+                (*symbol, ordinal)
+            })
+            .collect();
+        // A function can run no earlier than the first statement after it that calls anything.
+        // Other modules can call those of a cyclic one before. Only for top-level variables.
+        let quiet = if is_cyclic {
+            Vec::new()
+        } else {
+            collector.quiet.clone()
+        };
+        let first_run = |created: u32| {
+            quiet.iter().fold(
+                created,
+                |runs, &(start, end)| {
+                    if start <= runs { runs.max(end) } else { runs }
+                },
+            )
+        };
+        loop {
+            let mut changed = false;
+            for reference in references {
+                let Some(&current) = first_use.get(&reference.symbol) else {
+                    continue;
+                };
+                let home = frame_of_symbol(reference.symbol);
+                let used = if reference.frame == home {
+                    reference.ordinal
+                } else {
+                    let function = &frames[outermost(frames, reference.frame, home).0];
+                    match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+                        Some(&first) => first,
+                        None if home == PROGRAM => first_run(function.created),
+                        None => function.created,
+                    }
+                };
+                if used < current {
+                    first_use.insert(reference.symbol, used);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut variables: FxHashMap<SymbolId, Variable> = scoping
+            .symbol_ids()
+            .filter(|symbol| {
+                !scoping
+                    .symbol_flags(*symbol)
+                    .intersects(SymbolFlags::Import)
+            })
+            .map(|symbol| {
+                let is_exported = exported.contains(&symbol);
+                let variable = Variable {
+                    frame: frame_of_symbol(symbol),
+                    storage: if is_exported {
+                        Storage::Static
+                    } else {
+                        Storage::Local
+                    },
+                    ty: Type::Any,
+                    is_checked: false,
+                    is_early: false,
+                    declared: declared.get(&symbol).copied().unwrap_or(0),
+                };
+                (symbol, variable)
+            })
+            .collect();
+
+        for reference in references {
+            let Some(variable) = variables.get_mut(&reference.symbol) else {
+                continue;
+            };
+            let flags = scoping.symbol_flags(reference.symbol);
+            // Everything but `var`s and functions starts uninitialised.
+            let has_dead_zone = (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+                || collector.parameters.contains(&reference.symbol))
+                && !flags.is_function()
+                && variable.declared > 0;
+            if reference.frame == variable.frame {
+                if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered)
+                {
+                    variable.is_checked = true;
+                    variable.is_early = true;
+                }
+                continue;
+            }
+            let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
+            if variable.storage != Storage::Static {
+                variable.storage = if is_top_level {
                     Storage::Static
                 } else {
-                    Storage::Local
-                },
-                ty: Type::Any,
-                is_checked: false,
-                is_early: false,
-                declared: declared.get(&symbol).copied().unwrap_or(0),
+                    Storage::Shared
+                };
+            }
+            let function = &frames[outermost(frames, reference.frame, variable.frame).0];
+            let runs = if reference.ordinal == u32::MAX {
+                u32::MAX
+            } else if let Some(&first) = function.hoisted.and_then(|symbol| first_use.get(&symbol))
+            {
+                variable.is_early = true;
+                first
+            } else {
+                variable.is_early |= function.created < variable.declared;
+                if variable.frame == PROGRAM {
+                    first_run(function.created)
+                } else {
+                    function.created
+                }
             };
-            (symbol, variable)
-        })
-        .collect();
-
-    for reference in &references {
-        let Some(variable) = variables.get_mut(&reference.symbol) else {
-            continue;
-        };
-        let flags = scoping.symbol_flags(reference.symbol);
-        // Everything but `var`s and functions starts uninitialised.
-        let has_dead_zone = (!flags.intersects(SymbolFlags::FunctionScopedVariable)
-            || collector.parameters.contains(&reference.symbol))
-            && !flags.is_function()
-            && variable.declared > 0;
-        if reference.frame == variable.frame {
-            if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered) {
+            if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
                 variable.is_checked = true;
                 variable.is_early = true;
             }
-            continue;
         }
-        let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
-        if variable.storage != Storage::Static {
-            variable.storage = if is_top_level {
-                Storage::Static
-            } else {
-                Storage::Shared
-            };
-        }
-        let function = &frames[outermost(&frames, reference.frame, variable.frame).0];
-        let runs = if reference.ordinal == u32::MAX {
-            u32::MAX
-        } else if let Some(&first) = function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
-            variable.is_early = true;
-            first
-        } else {
-            variable.is_early |= function.created < variable.declared;
-            if variable.frame == PROGRAM {
-                first_run(function.created)
-            } else {
-                function.created
+        for variable in variables.values_mut() {
+            if variable.is_checked && variable.storage == Storage::Local {
+                variable.storage = Storage::Shared;
             }
-        };
-        if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
-            variable.is_checked = true;
-            variable.is_early = true;
         }
-    }
-    for variable in variables.values_mut() {
-        if variable.is_checked && variable.storage == Storage::Local {
-            variable.storage = Storage::Shared;
-        }
+
+        self.variables = variables;
     }
 
-    let (structs, field_values) = {
-        let private_id = |node| collector.private_references.get(&node).copied();
-        let context = structs::Context {
-            scoping,
-            tracked: &tracked(
-                scoping,
-                nodes,
-                &variables,
-                &assigned,
-                &references,
-                &direct,
-                exported,
-            ),
-            direct: &direct,
-            direct_calls: &direct_calls,
-            is_shared: &|symbol| variables[&symbol].storage == Storage::Shared,
-            shares_this: &|node| {
-                let frame = &frames[collector.frame_of[&node].0];
-                frame.shared.contains(&Capture::This)
-            },
-            is_number: &|expression| {
-                matches!(expression, Expression::NumericLiteral(_))
-                    || known.node(expression.node_id()) == Type::Number
-            },
-            can_change_prototypes,
-            private_id: &private_id,
-            candidates: Candidate::all(program, exported, scoping, &private_id, |function| {
-                let frame = &frames[collector.frame_of[&function].0];
-                !frame.uses_call
-            })
-            .into_iter()
-            .filter(|it| {
-                let variable = &variables[&it.symbol];
-                let constructor = it.constructor.map(|it| it.node_id.get());
-                !variable.is_checked && constructor.is_none_or(|it| direct.contains_key(&it))
-            })
-            .collect(),
+    /// The analysis without its types, and what those are inferred from.
+    fn analysis(
+        self,
+        structs: Structs,
+        field_values: FieldValues<'a>,
+    ) -> (Analysis, Parts<'s, 'a>) {
+        let mut collector = self.collector;
+        let imported = self.imported_calls.into_iter();
+        let imported = imported.map(|(call, (module, function))| {
+            let function = ImportedFunction {
+                module,
+                function,
+                returns: Type::Unknown,
+            };
+            (call, function)
+        });
+        let mut analysis = Analysis {
+            imported_calls: imported.collect(),
+            structs,
+            direct: self.direct,
+            direct_calls: self.direct_calls,
+            by_reference: FxHashSet::default(),
+            frames: Vec::new(),
+            frame_of: std::mem::take(&mut collector.frame_of),
+            variables: self.variables,
+            private_names: std::mem::take(&mut collector.private_names),
+            class_private_names: std::mem::take(&mut collector.class_private_names),
+            private_references: std::mem::take(&mut collector.private_references),
+            statics: FxHashMap::default(),
+            items: Names::default(),
+            math_is_intrinsic: collector.math_is_intrinsic,
+            suspending: std::mem::take(&mut collector.suspending),
+            known: self.known,
         };
-        structs::find(program, &context)
-    };
-    use_structs(
-        &structs,
-        &mut variables,
-        &mut direct,
-        &mut direct_calls,
-        &mut assigned,
-    );
-    for function in &collector.private_methods {
-        if !structs.calls.iter().any(|(_, callee)| callee == function) {
-            direct.remove(function);
-        }
+        analysis.find_constants(&collector, &self.links.exported);
+        let candidates = analysis.untyped(&collector);
+        let parts = Parts {
+            collector,
+            candidates,
+            field_values,
+        };
+        (analysis, parts)
     }
+}
 
-    let imported_calls = collector.calls.iter().filter_map(|call| {
-        let Callee::Variable(symbol) = call.callee else {
-            return None;
-        };
-        let function = imported.get(&symbol)?;
-        (call.arguments? <= function.count).then_some((call.node, *function))
-    });
-    let mut analysis = Analysis {
-        imported_calls: imported_calls.collect(),
-        structs,
-        direct,
-        direct_calls,
-        by_reference: FxHashSet::default(),
-        frames: Vec::new(),
-        frame_of: collector.frame_of,
-        variables,
-        private_names: collector.private_names,
-        class_private_names: collector.class_private_names,
-        private_references: collector.private_references,
-        statics: FxHashMap::default(),
-        items: Names::default(),
-        math_is_intrinsic: collector.math_is_intrinsic,
-        suspending: collector.suspending,
-        known,
-    };
-    analysis.find_constants(scoping, nodes, &assigned, exported);
-    analysis.infer_types(
-        scoping,
-        nodes,
-        &assigned,
-        &references,
-        &collector.parameters,
-        &field_values,
-    );
-    for direct in analysis.direct.values() {
-        for symbol in &direct.parameters {
-            if matches!(analysis.variables[symbol].ty, Type::Any | Type::Instance(_))
+impl Analysis {
+    /// Finds what depends on the types.
+    fn finish(&mut self, parts: Parts<'_, '_>) {
+        let collector = parts.collector;
+        let scoping = collector.scoping;
+        for symbol in self.direct.values().flat_map(|direct| &direct.parameters) {
+            if matches!(self.variables[symbol].ty, Type::Any | Type::Instance(_))
                 && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
-                analysis.by_reference.insert(*symbol);
+                self.by_reference.insert(*symbol);
             }
         }
-    }
+        let mut frames = collector.frames;
 
-    // What each function captures.
-    let captured = references
-        .iter()
-        .filter(|reference| {
-            analysis
-                .variables
-                .get(&reference.symbol)
-                .is_some_and(|variable| variable.storage == Storage::Shared)
-        })
-        .map(|reference| {
-            let home = analysis.variables[&reference.symbol].frame;
-            (Capture::Symbol(reference.symbol), reference.frame, home)
-        })
-        .chain(collector.private_uses.iter().filter_map(|&(id, frame)| {
-            let name = &analysis.private_names[id];
-            (!name.is_static).then_some((Capture::Private(id), frame, name.frame))
-        }));
-    for (capture, mut frame, home) in captured {
-        while frame != home {
-            add(&mut frames[frame.0].captures, capture);
-            let Some(parent) = frames[frame.0].parent else {
-                break;
-            };
-            frame = parent;
+        // What each function captures.
+        let captured = collector
+            .references
+            .iter()
+            .filter(|reference| {
+                self.variables
+                    .get(&reference.symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Shared)
+            })
+            .map(|reference| {
+                let home = self.variables[&reference.symbol].frame;
+                (Capture::Symbol(reference.symbol), reference.frame, home)
+            })
+            .chain(collector.private_uses.iter().filter_map(|&(id, frame)| {
+                let name = &self.private_names[id];
+                (!name.is_static).then_some((Capture::Private(id), frame, name.frame))
+            }));
+        let captured: Vec<_> = captured.collect();
+        for (capture, mut frame, home) in captured {
+            while frame != home {
+                add(&mut frames[frame.0].captures, capture);
+                let Some(parent) = frames[frame.0].parent else {
+                    break;
+                };
+                frame = parent;
+            }
         }
+        self.frames = frames;
+        self.name(scoping);
     }
-    analysis.frames = frames;
-    analysis.name(scoping);
-    analysis
+}
+
+/// Finds the structs of the program, and what each module has of them.
+fn find_structs<'a>(
+    graph: &Graph<'a>,
+    drafts: &[Draft<'_, 'a>],
+    can_change_prototypes: bool,
+) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+    let mut candidates = Vec::new();
+    let mut modules = Vec::new();
+    let mut private_names = 0;
+    for (place, (draft, module)) in drafts.iter().zip(&graph.0).enumerate() {
+        let Draft {
+            collector,
+            links,
+            variables,
+            ..
+        } = draft;
+        // The numbers of private names are unique in the program.
+        let first = private_names;
+        private_names += collector.private_names.len();
+        let private_id = move |node| {
+            let id = collector.private_references.get(&node)?;
+            Some(first + id)
+        };
+        let frame = |node: NodeId| &collector.frames[collector.frame_of[&node].0];
+        let found = Candidate::all(
+            place,
+            module.program,
+            &links.opaque,
+            collector.scoping,
+            &private_id,
+            |function| !frame(function).uses_call,
+        );
+        candidates.extend(found.into_iter().filter(|it| {
+            let variable = &variables[&it.symbol];
+            let constructor = it.constructor.map(|it| it.node_id.get());
+            !variable.is_checked && constructor.is_none_or(|it| draft.direct.contains_key(&it))
+        }));
+        modules.push(structs::ModuleContext {
+            program: module.program,
+            scoping: collector.scoping,
+            imports: &links.imports,
+            tracked: Box::new(tracked(draft)),
+            direct: &draft.direct,
+            direct_calls: &draft.direct_calls,
+            imported_calls: &draft.imported_calls,
+            is_shared: Box::new(|symbol| variables[&symbol].storage == Storage::Shared),
+            shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
+            is_number: Box::new(|expression| {
+                matches!(expression, Expression::NumericLiteral(_))
+                    || draft.known.node(expression.node_id()) == Type::Number
+            }),
+            private_id: Box::new(private_id),
+        });
+    }
+    structs::find(&structs::Context {
+        modules,
+        candidates,
+        can_change_prototypes,
+    })
 }
 
 /// Says which variables get no value but those in the source.
-fn tracked<'r>(
-    scoping: &'r Scoping,
-    nodes: &'r AstNodes<'_>,
-    variables: &'r FxHashMap<SymbolId, Variable>,
-    assigned: &'r FxHashMap<SymbolId, Vec<Assigned>>,
-    references: &[Reference],
-    direct: &FxHashMap<NodeId, Direct>,
-    exported: &'r FxHashSet<SymbolId>,
-) -> impl Fn(SymbolId) -> bool + 'r {
+fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
+    let Draft {
+        collector,
+        links,
+        variables,
+        direct,
+        ..
+    } = draft;
+    let Collector {
+        scoping,
+        nodes,
+        assigned,
+        references,
+        ..
+    } = collector;
+    let exported = &links.exported;
     // Uses of others before their declaration are checked.
     let early: FxHashSet<SymbolId> = references
         .iter()
@@ -1458,66 +1531,67 @@ fn tracked<'r>(
 }
 
 /// Gives the structs' variables and functions their types, and has their methods called directly.
-fn use_structs(
-    structs: &Structs,
-    variables: &mut FxHashMap<SymbolId, Variable>,
-    direct: &mut FxHashMap<NodeId, Direct>,
-    direct_calls: &mut FxHashMap<NodeId, NodeId>,
-    assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>,
-) {
-    let mut calls_of: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
-    for &(call, function) in &structs.calls {
-        calls_of.entry(function).or_default().push(call);
-    }
-    // Any other calls are in code that never runs, whose values have no type.
-    direct_calls.retain(|_, function| !calls_of.contains_key(function));
-    direct_calls.extend(structs.calls.iter().copied());
-    for (function, calls) in calls_of {
-        let Some(direct) = direct.get_mut(&function) else {
-            continue;
-        };
-        direct.needs_object = false;
-        for (index, parameter) in direct.parameters.iter().enumerate() {
-            if let Some(first) = assigned.get_mut(parameter).and_then(|all| all.first_mut()) {
-                *first = Assigned::Arguments(index, calls.clone());
+fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)]) {
+    // The functions of each module, with the calls in the same module.
+    let mut calls_of: Vec<FxHashMap<NodeId, Vec<NodeId>>> = Vec::new();
+    calls_of.resize_with(drafts.len(), FxHashMap::default);
+    for (place, (structs, _)) in found.iter().enumerate() {
+        for &(call, (home, function)) in &structs.calls {
+            let calls = calls_of[home].entry(function).or_default();
+            if home == place {
+                calls.push(call);
+            } else {
+                let imported = &mut drafts[place].imported_calls;
+                imported.insert(call, (home, function));
             }
         }
     }
-    for (symbol, ty) in &structs.variables {
-        if let Some(variable) = variables.get_mut(symbol) {
-            variable.ty = Type::Instance(*ty);
+    for ((draft, (structs, _)), calls_of) in drafts.iter_mut().zip(found).zip(calls_of) {
+        // Any other calls are in code that never runs, whose values have no type.
+        draft
+            .direct_calls
+            .retain(|_, function| !calls_of.contains_key(function));
+        for function in &draft.collector.private_methods {
+            if !calls_of.contains_key(function) {
+                draft.direct.remove(function);
+            }
         }
-    }
-    for (function, ty) in &structs.returns {
-        if let Some(direct) = direct.get_mut(function) {
-            direct.returns = Type::Instance(*ty);
+        for (function, calls) in calls_of {
+            let direct_calls = calls.iter().map(|call| (*call, function));
+            draft.direct_calls.extend(direct_calls);
+            if let Some(direct) = draft.direct.get_mut(&function) {
+                direct.needs_object = false;
+                direct.note_arguments(&mut draft.collector.assigned, &calls);
+            }
+        }
+        for (symbol, ty) in &structs.variables {
+            if let Some(variable) = draft.variables.get_mut(symbol) {
+                variable.ty = Type::Instance(*ty);
+            }
+        }
+        for (function, ty) in &structs.returns {
+            if let Some(direct) = draft.direct.get_mut(function) {
+                direct.returns = Type::Instance(*ty);
+            }
         }
     }
 }
 
-/// Which functions can be called directly, and the calls that do. Notes what those pass.
-/// `home` gives the frame of a variable that isn't a top-level one.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "these are parts of the collector"
-)]
-fn direct_calls(
-    found: FxHashMap<NodeId, (FrameId, Direct)>,
-    constructors: &FxHashMap<NodeId, NodeId>,
-    calls: &[Call],
-    frames: &[Frame],
-    references: &[Reference],
-    known: &Known,
-    home: impl Fn(SymbolId) -> Option<FrameId>,
-    exported: &FxHashSet<SymbolId>,
-    assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>,
-) -> (FxHashMap<NodeId, Direct>, FxHashMap<NodeId, NodeId>) {
+/// How often each variable is used, and the functions that calls could call directly.
+fn direct_functions(
+    collector: &mut Collector<'_, '_>,
+) -> (FxHashMap<SymbolId, usize>, FxHashMap<NodeId, Direct>) {
+    let found = std::mem::take(&mut collector.direct);
+    let (scoping, frames) = (collector.scoping, &collector.frames);
     let mut uses: FxHashMap<SymbolId, usize> = FxHashMap::default();
     let mut capturing: FxHashSet<FrameId> = FxHashSet::default();
-    for reference in references {
+    for reference in &collector.references {
         *uses.entry(reference.symbol).or_default() += 1;
         // What a function captures is passed to it with the call.
-        if let Some(home) = home(reference.symbol) {
+        let scope = scoping.symbol_scope_id(reference.symbol);
+        if scope != scoping.root_scope_id()
+            && let Some(&home) = collector.scope_frames.get(&scope)
+        {
             let mut frame = reference.frame;
             while frame != home {
                 capturing.insert(frame);
@@ -1528,63 +1602,87 @@ fn direct_calls(
             }
         }
     }
-    let mut direct: FxHashMap<NodeId, Direct> = found
-        .into_iter()
-        .filter(|(_, (frame, direct))| {
-            let is_method = direct.symbol.is_none();
-            let code = &frames[frame.0];
-            !code.uses_call && (is_method || !code.uses_this) && !capturing.contains(frame)
-        })
-        .map(|(function, (_, direct))| (function, direct))
-        .collect();
-    let by_symbol: FxHashMap<SymbolId, NodeId> = direct
+    let direct = found.into_iter().filter(|(_, (frame, direct))| {
+        let is_method = direct.symbol.is_none();
+        let code = &frames[frame.0];
+        !code.uses_call && (is_method || !code.uses_this) && !capturing.contains(frame)
+    });
+    let direct = direct.map(|(function, (_, direct))| (function, direct));
+    (uses, direct.collect())
+}
+
+/// Finds the calls that call functions directly. Notes what those pass.
+fn call_directly(drafts: &mut [Draft<'_, '_>]) {
+    let by_symbol: Vec<FxHashMap<SymbolId, (NodeId, usize)>> = drafts
         .iter()
-        .filter_map(|(function, direct)| Some((direct.symbol?, *function)))
+        .map(|draft| {
+            let functions = draft.direct.iter();
+            functions
+                .filter_map(|(function, it)| Some((it.symbol?, (*function, it.count()))))
+                .collect()
+        })
         .collect();
-    let mut calls_of: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
-    for call in calls {
-        let callee = match call.callee {
-            Callee::Variable(symbol) => by_symbol.get(&symbol).copied(),
-            Callee::Member(member) => known
-                .function(member)
-                .filter(|function| direct.get(function).is_some_and(|it| it.symbol.is_none())),
-            Callee::New => known
-                .constructed(call.node)
-                .and_then(|class| constructors.get(&class).copied())
-                .filter(|function| direct.contains_key(function)),
-        };
-        if let Some(callee) = callee
-            && call
-                .arguments
-                .is_some_and(|count| count <= direct[&callee].parameters.len())
-        {
-            calls_of.entry(callee).or_default().push(call.node);
-        }
-    }
-    for (function, direct) in &mut direct {
-        let Some(symbol) = direct.symbol else {
-            continue;
-        };
-        let calls = calls_of.get(function).map_or(&[][..], Vec::as_slice);
-        direct.needs_object =
-            exported.contains(&symbol) || uses.get(&symbol).copied().unwrap_or(0) != calls.len();
-        if direct.needs_object {
-            continue;
-        }
-        for (index, parameter) in direct.parameters.iter().enumerate() {
-            // What a parameter starts with is noted before what is assigned to it.
-            if let Some(first @ Assigned::Anything) =
-                assigned.get_mut(parameter).and_then(|all| all.first_mut())
+    // The variables of functions whose objects other modules use.
+    let mut used: Vec<FxHashSet<SymbolId>> = Vec::new();
+    used.extend(drafts.iter().map(|draft| draft.links.opaque.clone()));
+    for draft in drafts.iter_mut() {
+        let mut calls: FxHashMap<SymbolId, usize> = FxHashMap::default();
+        for call in &draft.collector.calls {
+            let Callee::Variable(local) = call.callee else {
+                continue;
+            };
+            if let Some(&(module, symbol)) = draft.links.imports.get(&local)
+                && let Some(&(function, count)) = by_symbol[module].get(&symbol)
+                && call.arguments.is_some_and(|it| it <= count)
             {
-                *first = Assigned::Arguments(index, calls.to_vec());
+                draft.imported_calls.insert(call.node, (module, function));
+                *calls.entry(local).or_default() += 1;
+            }
+        }
+        for (local, &(module, symbol)) in &draft.links.imports {
+            if draft.uses.get(local) != calls.get(local) {
+                used[module].insert(symbol);
             }
         }
     }
-    let direct_calls = calls_of
-        .into_iter()
-        .flat_map(|(function, calls)| calls.into_iter().map(move |call| (call, function)))
-        .collect();
-    (direct, direct_calls)
+    for ((draft, by_symbol), used) in drafts.iter_mut().zip(by_symbol).zip(used) {
+        let mut calls_of: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+        for call in &draft.collector.calls {
+            let (direct, known) = (&draft.direct, &draft.known);
+            let callee = match call.callee {
+                Callee::Variable(symbol) => by_symbol.get(&symbol).map(|(function, _)| *function),
+                Callee::Member(member) => known
+                    .function(member)
+                    .filter(|function| direct.get(function).is_some_and(Direct::is_method)),
+                Callee::New => known
+                    .constructed(call.node)
+                    .and_then(|class| draft.collector.constructors.get(&class).copied())
+                    .filter(|function| direct.contains_key(function)),
+            };
+            if let Some(callee) = callee
+                && call
+                    .arguments
+                    .is_some_and(|count| count <= direct[&callee].count())
+            {
+                calls_of.entry(callee).or_default().push(call.node);
+            }
+        }
+        for (function, direct) in &mut draft.direct {
+            let Some(symbol) = direct.symbol else {
+                continue;
+            };
+            let calls = calls_of.get(function).map_or(&[][..], Vec::as_slice);
+            direct.needs_object = used.contains(&symbol)
+                || draft.uses.get(&symbol).copied().unwrap_or(0) != calls.len();
+            if !direct.needs_object {
+                direct.note_arguments(&mut draft.collector.assigned, calls);
+            }
+        }
+        let calls = calls_of.into_iter();
+        let calls =
+            calls.flat_map(|(function, calls)| calls.into_iter().map(move |call| (call, function)));
+        draft.direct_calls = calls.collect();
+    }
 }
 
 /// Whether running a top-level statement calls nothing, not even implicitly.
@@ -1685,28 +1783,98 @@ impl Direct {
     pub fn count(&self) -> usize {
         self.parameters.len()
     }
+
+    /// Notes that its parameters only start with what direct calls pass, of which `calls` are
+    /// those in the same module.
+    fn note_arguments(&self, assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>, calls: &[NodeId]) {
+        for (index, parameter) in self.parameters.iter().enumerate() {
+            // What a parameter starts with is noted before what is assigned to it.
+            if let Some(first) = assigned.get_mut(parameter).and_then(|all| all.first_mut()) {
+                *first = Assigned::Arguments(index, calls.to_vec());
+            }
+        }
+    }
+}
+
+/// Finds the variables, results and fields that only ever hold Numbers, or only Booleans.
+fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'_, '_>]) {
+    let settle = |ty: &mut Type| {
+        if *ty == Type::Unknown {
+            *ty = Type::Any;
+        }
+    };
+    let mut structs = Rc::new(structs);
+    let mut passed: Vec<FxHashMap<SymbolId, Type>> = Vec::new();
+    passed.resize_with(analyses.len(), FxHashMap::default);
+    loop {
+        let mut has_changed = false;
+        for place in 0..analyses.len() {
+            has_changed |= update_results(analyses, place);
+            let (analysis, parts) = (&mut analyses[place], &parts[place]);
+            std::mem::swap(&mut structs, &mut analysis.structs.all);
+            has_changed |= analysis.infer(parts, &passed[place]);
+            let analysis = &analyses[place];
+            let Collector { scoping, nodes, .. } = &parts.collector;
+            for (call, it) in &analysis.imported_calls {
+                let parameters = &analyses[it.module].direct[&it.function].parameters;
+                for (index, parameter) in parameters.iter().enumerate() {
+                    let ty = analysis.type_of_argument(scoping, nodes, *call, index);
+                    let current = passed[it.module].entry(*parameter).or_insert(Type::Unknown);
+                    let joined = current.join(ty);
+                    has_changed |= joined != *current;
+                    *current = joined;
+                }
+            }
+            std::mem::swap(&mut structs, &mut analyses[place].structs.all);
+        }
+        if !has_changed {
+            break;
+        }
+    }
+    let all = Rc::make_mut(&mut structs);
+    for field in all.iter_mut().flat_map(|it| &mut it.fields) {
+        settle(&mut field.ty);
+    }
+    structs::find_cycles(all);
+    for (analysis, parts) in analyses.iter_mut().zip(parts) {
+        for function in analysis.direct.values_mut() {
+            settle(&mut function.returns);
+        }
+        for symbol in &parts.candidates {
+            if let Some(variable) = analysis.variables.get_mut(symbol) {
+                settle(&mut variable.ty);
+            }
+        }
+        analysis.structs.all = Rc::clone(&structs);
+    }
+    for place in 0..analyses.len() {
+        update_results(analyses, place);
+    }
+}
+
+/// Gives a module the types of what functions of others return, and returns whether they were
+/// different.
+fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
+    let mut has_changed = false;
+    let mut calls = std::mem::take(&mut analyses[place].imported_calls);
+    for it in calls.values_mut() {
+        let returns = analyses[it.module].direct[&it.function].returns;
+        has_changed |= it.returns != returns;
+        it.returns = returns;
+    }
+    analyses[place].imported_calls = calls;
+    has_changed
 }
 
 impl Analysis {
-    /// An exported function, if other modules can call it directly once this one is evaluated.
-    pub fn exported_function(
-        &self,
-        module: ModuleId,
-        symbol: SymbolId,
-    ) -> Option<ImportedFunction> {
-        let mut functions = self.direct.iter();
-        let (function, direct) = functions.find(|(_, it)| it.symbol == Some(symbol))?;
-        let parameters = direct.parameters.iter().map(|it| self.variables[it].ty);
-        // Other modules don't know this one's structs.
-        let is_plain = parameters
-            .chain([direct.returns])
-            .all(|ty| !matches!(ty, Type::Instance(_)));
-        is_plain.then_some(ImportedFunction {
-            module,
-            function: *function,
-            count: direct.count(),
-            returns: direct.returns,
-        })
+    /// Where the function is that a call or `new` in this module, the one at `place`, calls
+    /// directly.
+    pub fn called(&self, place: usize, call: NodeId) -> Option<FunctionPlace> {
+        if let Some(function) = self.direct_calls.get(&call) {
+            return Some((place, *function));
+        }
+        let imported = self.imported_calls.get(&call)?;
+        Some((imported.module, imported.function))
     }
 
     /// The function that `call` can call directly.
@@ -1736,13 +1904,13 @@ impl Analysis {
     }
 
     /// Turns `const`s with numeric values into Rust constants.
-    fn find_constants(
-        &mut self,
-        scoping: &Scoping,
-        nodes: &AstNodes<'_>,
-        assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
-        exported: &FxHashSet<SymbolId>,
-    ) {
+    fn find_constants(&mut self, collector: &Collector<'_, '_>, exported: &FxHashSet<SymbolId>) {
+        let Collector {
+            scoping,
+            nodes,
+            assigned,
+            ..
+        } = collector;
         loop {
             let mut found = Vec::new();
             for (symbol, assignments) in assigned {
@@ -1814,16 +1982,17 @@ impl Analysis {
         }
     }
 
-    /// Finds the stack variables that only ever hold Numbers, or only Booleans.
-    fn infer_types(
-        &mut self,
-        scoping: &Scoping,
-        nodes: &AstNodes<'_>,
-        assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
-        references: &[Reference],
-        parameters: &FxHashSet<SymbolId>,
-        field_values: &FieldValues<'_>,
-    ) {
+    /// Finds the stack variables whose types are inferred from what they are given, and gives
+    /// them those that are known.
+    fn untyped(&mut self, collector: &Collector<'_, '_>) -> Vec<SymbolId> {
+        let Collector {
+            scoping,
+            nodes,
+            assigned,
+            references,
+            parameters,
+            ..
+        } = collector;
         let mut candidates: Vec<SymbolId> = assigned
             .iter()
             .filter(|(symbol, assignments)| {
@@ -1857,25 +2026,30 @@ impl Analysis {
             }
         }
         candidates.retain(|symbol| self.known.symbol(*symbol) == Type::Any);
+        candidates
+    }
+
+    /// Infers types from what is known so far, and returns whether that found out more.
+    /// `passed` are the types of what other modules pass to parameters.
+    fn infer(&mut self, parts: &Parts<'_, '_>, passed: &FxHashMap<SymbolId, Type>) -> bool {
+        let Collector {
+            scoping,
+            nodes,
+            assigned,
+            ..
+        } = &parts.collector;
+        let mut has_changed = false;
         loop {
             let mut changed = false;
-            for symbol in &candidates {
+            for symbol in &parts.candidates {
                 let current = self.variables[symbol].ty;
-                let ty = assigned[symbol].iter().fold(current, |ty, how| {
+                let passed = passed.get(symbol).copied().unwrap_or(Type::Unknown);
+                let start = current.join(passed);
+                let ty = assigned[symbol].iter().fold(start, |ty, how| {
                     ty.join(match how {
                         Assigned::Arguments(index, calls) => {
                             calls.iter().fold(Type::Unknown, |ty, call| {
-                                let arguments = match nodes.kind(*call) {
-                                    AstKind::CallExpression(call) => &call.arguments[..],
-                                    AstKind::NewExpression(new) => &new.arguments[..],
-                                    _ => &[],
-                                };
-                                let argument = arguments.get(*index);
-                                ty.join(
-                                    argument
-                                        .and_then(Argument::as_expression)
-                                        .map_or(Type::Any, |it| self.type_of(scoping, it)),
-                                )
+                                ty.join(self.type_of_argument(scoping, nodes, *call, *index))
                             })
                         }
                         Assigned::Declarator(node) => match nodes.kind(*node) {
@@ -1937,7 +2111,7 @@ impl Analysis {
                     changed = true;
                 }
             }
-            for &(of, field, value) in field_values {
+            for &(of, field, value) in &parts.field_values {
                 let current = self.structs.all[of.0].fields[field].ty;
                 if matches!(current, Type::Any | Type::Instance(_)) {
                     continue;
@@ -1959,31 +2133,31 @@ impl Analysis {
                 });
                 if ty != current {
                     changed = true;
-                    self.structs.all[of.0].fields[field].ty = ty;
+                    Rc::make_mut(&mut self.structs.all)[of.0].fields[field].ty = ty;
                 }
             }
             if !changed {
-                break;
+                return has_changed;
             }
+            has_changed = true;
         }
-        for field in self.structs.all.iter_mut().flat_map(|it| &mut it.fields) {
-            if field.ty == Type::Unknown {
-                field.ty = Type::Any;
-            }
-        }
-        self.structs.find_cycles();
-        for function in self.direct.values_mut() {
-            if function.returns == Type::Unknown {
-                function.returns = Type::Any;
-            }
-        }
-        for symbol in &candidates {
-            if let Some(variable) = self.variables.get_mut(symbol)
-                && variable.ty == Type::Unknown
-            {
-                variable.ty = Type::Any;
-            }
-        }
+    }
+
+    /// The type of the argument at `index` of a call or `new`.
+    fn type_of_argument(
+        &self,
+        scoping: &Scoping,
+        nodes: &AstNodes<'_>,
+        call: NodeId,
+        index: usize,
+    ) -> Type {
+        let arguments = match nodes.kind(call) {
+            AstKind::CallExpression(call) => &call.arguments[..],
+            AstKind::NewExpression(new) => &new.arguments[..],
+            _ => &[],
+        };
+        let argument = arguments.get(index).and_then(Argument::as_expression);
+        argument.map_or(Type::Any, |it| self.type_of(scoping, it))
     }
 
     fn type_of_assignment(&self, scoping: &Scoping, it: &AssignmentExpression<'_>) -> Type {

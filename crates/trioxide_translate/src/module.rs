@@ -103,11 +103,21 @@ pub enum ImportName {
     Required,
 }
 
-/// What other modules can get of a module.
-pub enum Imported {
-    Everything,
-    /// The exports with these names.
-    Names(FxHashSet<String>),
+/// A variable of the module at this place in the [`Graph`].
+pub type Variable = (usize, SymbolId);
+
+/// How a module's variables are tied to those of others.
+#[derive(Debug, Default)]
+pub struct Links {
+    /// The variables that others import.
+    pub exported: FxHashSet<SymbolId>,
+    /// Those of them that may be used other than through [`Links::imports`].
+    pub opaque: FxHashSet<SymbolId>,
+    /// The variables that its imports stand for, where those are initialised before any code
+    /// that uses the import runs.
+    pub imports: FxHashMap<SymbolId, Variable>,
+    /// Whether other modules may run code of this one before it is evaluated.
+    pub is_cyclic: bool,
 }
 
 /// A module after parsing and stripping, before analysis.
@@ -386,21 +396,6 @@ impl Parsed<'_> {
         };
         self.exports.push((name, entry));
     }
-
-    /// The variables other modules can see, which import `imported` of this one.
-    pub fn exported_symbols(&self, imported: &Imported) -> FxHashSet<SymbolId> {
-        self.exports
-            .iter()
-            .filter(|(name, _)| match imported {
-                Imported::Everything => true,
-                Imported::Names(names) => names.contains(name),
-            })
-            .filter_map(|(_, entry)| match entry {
-                ExportEntry::Local(symbol) => Some(*symbol),
-                _ => None,
-            })
-            .collect()
-    }
 }
 
 /// Every module of the program.
@@ -435,6 +430,67 @@ impl<'a> Graph<'a> {
                 }
             }
         }
+    }
+
+    /// Finds which variables the modules use of each other. `cyclic` are those that import
+    /// themselves through others.
+    pub fn links(&self, cyclic: &FxHashSet<ModuleId>) -> Vec<Links> {
+        let places: FxHashMap<ModuleId, usize> = self.0.iter().map(|it| it.id).zip(0..).collect();
+        let mut links: Vec<Links> = self
+            .0
+            .iter()
+            .map(|module| Links {
+                is_cyclic: cyclic.contains(&module.id),
+                ..Links::default()
+            })
+            .collect();
+        let mut objects: FxHashSet<ModuleId> = FxHashSet::default();
+        for (place, module) in self.0.iter().enumerate() {
+            if module.is_library {
+                objects.insert(module.id);
+            }
+            let dynamic = module.dynamic.iter();
+            let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
+                ExportEntry::Namespace(specifier) => Some(specifier),
+                _ => None,
+            });
+            let specifiers = dynamic.chain(exports);
+            objects.extend(specifiers.filter_map(|it| module.requests.get(it)));
+            for (local, (specifier, name)) in &module.imports {
+                let Some(&target) = module.requests.get(specifier) else {
+                    continue;
+                };
+                let ImportName::Named(name) = name else {
+                    objects.insert(target);
+                    continue;
+                };
+                let resolved = self.resolve_export(target, name);
+                // Otherwise it is a property of the value that the module exports.
+                let is_direct = resolved.is_some();
+                let resolved = resolved.or_else(|| self.resolve_export(target, "default"));
+                let Some(Resolved::Variable(id, symbol)) = resolved else {
+                    continue;
+                };
+                let home = places[&id];
+                links[home].exported.insert(symbol);
+                if is_direct && !links[place].is_cyclic && !links[home].is_cyclic {
+                    links[place].imports.insert(*local, (home, symbol));
+                } else {
+                    links[home].opaque.insert(symbol);
+                }
+            }
+        }
+        // Their namespace objects have every export.
+        for id in objects {
+            for name in self.exported_names(id) {
+                if let Some(Resolved::Variable(id, symbol)) = self.resolve_export(id, &name) {
+                    let home = &mut links[places[&id]];
+                    home.exported.insert(symbol);
+                    home.opaque.insert(symbol);
+                }
+            }
+        }
+        links
     }
 
     /// Where a module is, relative to the directory all of the program's modules share.

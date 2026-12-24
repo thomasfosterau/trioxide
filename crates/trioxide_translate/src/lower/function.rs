@@ -9,13 +9,11 @@ use oxc_ast::ast::{
 use oxc_semantic::SymbolFlags;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::ModuleId;
+use rustc_hash::FxHashMap;
 
 use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
 use crate::{
-    analysis::{Analysis, Capture, Direct, FrameId, PROGRAM, Storage, Type},
-    module::Graph,
+    analysis::{Analysis, Capture, Direct, FrameId, FunctionPlace, PROGRAM, Storage, Type},
     names::Names,
 };
 
@@ -36,7 +34,7 @@ struct Saved {
     next_id: u32,
 }
 
-impl<'a> Lowerer<'_, 'a> {
+impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers `lower`'s code as part of another function.
     pub(super) fn in_function<T>(
         &mut self,
@@ -483,25 +481,35 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Chooses the names of the Rust functions that direct calls call.
-    pub(super) fn name_direct(&mut self) {
-        let (direct, new) = direct_names(&self.module.analysis, &mut self.item_names);
-        self.direct_names = direct;
-        self.new_names = new;
+    /// The function that a call or `new` calls directly.
+    pub(super) fn called(&self, call: NodeId) -> Option<(FunctionPlace, &'g Direct)> {
+        let place = self.module.analysis.called(self.place, call)?;
+        let function = self.graph.0[place.0].analysis.direct.get(&place.1)?;
+        Some((place, function))
+    }
+
+    /// The path of an item of the module at `place`.
+    pub(super) fn item(&self, place: usize, name: &str) -> String {
+        if place == self.place {
+            return format!("self::{name}");
+        }
+        format!("crate::{}::{name}", self.graph.0[place].name)
     }
 
     /// Code for an argument of a direct call.
     pub(super) fn passed(&self, function: &Direct, index: usize, argument: &Ex) -> String {
-        Self::passed_to(&self.module.analysis, function, index, argument)
+        self.passed_to(self.place, function, index, argument)
     }
 
-    /// Code for an argument of a direct call of a function in the module that `analysis` is of.
+    /// Code for an argument of a direct call of a function in the module at `place`.
     pub(super) fn passed_to(
-        analysis: &Analysis,
+        &self,
+        place: usize,
         function: &Direct,
         index: usize,
         argument: &Ex,
     ) -> String {
+        let analysis = &self.graph.0[place].analysis;
         let (symbol, ty) = analysis.parameter(function, index);
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
@@ -579,13 +587,13 @@ impl<'a> Lowerer<'_, 'a> {
             out.push_str(&this.code(None, None, Code::Statements(statements)));
             out
         });
-        let name = self.direct_names[&it.node_id.get()].clone();
+        let name = self.names.direct[self.place][&it.node_id.get()].clone();
         let returns = match function.returns {
             Type::Any | Type::Unknown => String::new(),
             ty => format!("<{}>", self.representation(ty)),
         };
-        let id = (self.module.id, it.node_id.get());
-        let public = if self.imported_functions.contains_key(&id) {
+        let place = (self.place, it.node_id.get());
+        let public = if self.names.shared.contains(&place) {
             "pub "
         } else {
             ""
@@ -610,14 +618,14 @@ impl<'a> Lowerer<'_, 'a> {
             "\nfn {}({}) -> js::Completion {{ js::construct_with(class, |this| self::{}({})) }}\n",
             self.new_names[&id],
             signature.join(", "),
-            self.direct_names[&id],
+            self.names.direct[self.place][&id],
             arguments.join(", ")
         );
     }
 
     /// The body of the object of a function that direct calls call too.
     pub(super) fn direct_object_code(&self, id: NodeId, function: &Direct) -> String {
-        let name = &self.direct_names[&id];
+        let name = &self.names.direct[self.place][&id];
         let mut arguments = Vec::new();
         if function.is_method() {
             arguments.push("call.this".to_owned());
@@ -698,7 +706,7 @@ pub(super) fn length(params: &FormalParameters<'_>) -> usize {
 
 /// The names of the Rust functions that direct calls call, and of those that make an instance
 /// and call its constructor. `names` are the module's, without any so far.
-fn direct_names(
+pub(super) fn direct_names(
     analysis: &Analysis,
     names: &mut Names,
 ) -> (FxHashMap<NodeId, String>, FxHashMap<NodeId, String>) {
@@ -713,23 +721,4 @@ fn direct_names(
         }
     }
     (direct, new)
-}
-
-/// The names of the functions that other modules than their own call directly.
-pub(super) fn imported(graph: &Graph<'_>) -> FxHashMap<(ModuleId, NodeId), String> {
-    let calls = graph
-        .0
-        .iter()
-        .flat_map(|it| it.analysis.imported_calls.values());
-    let called: FxHashSet<_> = calls.map(|it| (it.module, it.function)).collect();
-    let modules: FxHashSet<_> = called.iter().map(|(module, _)| *module).collect();
-    let names = modules.into_iter().flat_map(|id| {
-        let (names, _) = direct_names(&graph.module(id).analysis, &mut Names::default());
-        names
-            .into_iter()
-            .map(move |(function, name)| ((id, function), name))
-    });
-    names
-        .filter(|(function, _)| called.contains(function))
-        .collect()
 }

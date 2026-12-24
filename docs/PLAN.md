@@ -956,17 +956,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A class is a Rust struct, and its instances are counted references to that, where nothing can
   tell the difference (`trioxide_translate::structs`). Its instances may only be in variables,
   those of closures and the top level included, in parameters and results of functions that are
-  called directly, and in fields of other such classes, and the module may only read and assign
+  called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that another module imports,
-  or that extends another, or has static or computed members, accessors or decorators, or whose
-  private fields could be read before they exist. Private names need no checks at run time then:
+  recognised included, keeps the class's objects. So does a class that extends another, or has
+  static or computed members, accessors or decorators, or whose private fields could be read
+  before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
+  all modules that import from each other at once. Import cycles and namespace objects
+  (`import * as`, `import()`) keep the objects of what they give access to.
 - An array of such instances is a list, a struct around a deque of them (`trioxide_ecma::list`),
-  if the module only reads and assigns its elements by a proven Number, reads `length`, calls
+  if the program only reads and assigns its elements by a proven Number, reads `length`, calls
   `push`, `pop` and `shift`, and goes through it with `for`-`of`. All array literals that can end
   up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
