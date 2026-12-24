@@ -1,0 +1,36 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/passes/hidden-class/names
+input_file: tests/fixtures/passes/hidden-class/names/input.ts
+---
+//- input.ts
+// Only properties whose names are identifiers can be declared as fields.
+class Named {
+	d = undefined;
+	kept = 1;
+}
+class Methods {
+	#method() {
+		return 7;
+	}
+	write() {
+		try {
+			this.#method = 1;
+		} catch (error) {
+			return String(error);
+		}
+		return "written";
+	}
+	read() {
+		return this.#method();
+	}
+}
+export function main() {
+	const named = new Named();
+	named["a-b"] = 2;
+	named["#c"] = 3;
+	named["d"] = 4;
+	console.log(1, named["a-b"], named["#c"], named.d);
+	const methods = new Methods();
+	console.log(methods.write(), 7);
+}

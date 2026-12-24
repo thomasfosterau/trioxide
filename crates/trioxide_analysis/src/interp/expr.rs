@@ -1933,9 +1933,14 @@ impl<'a> Cx<'_, '_, 'a> {
                 is_static,
             )
         {
-            let value = match getter {
-                Accessor::Unit(getter) => self.call_unit_as_getter(getter, receiver, node),
-                _ => Val::proven(Type::Undefined),
+            let value = if let Accessor::Unit(getter) = getter {
+                self.call_unit_as_getter(getter, receiver, node)
+            } else {
+                // Reading a private setter throws.
+                if name.starts_with('#') {
+                    self.always(EffectKind::Throws);
+                }
+                Val::proven(Type::Undefined)
             };
             // A field may define an own property of the same name, shadowing the accessor
             // (`useDefineForClassFields`).
@@ -2310,6 +2315,19 @@ impl<'a> Cx<'_, '_, 'a> {
                         ObjKind::Class(class) => Some((class, true)),
                         _ => None,
                     };
+                    // Private methods can't be assigned.
+                    if let Some((class, is_static)) = class
+                        && name.starts_with('#')
+                        && self.an.world.classes.get(&class).is_none_or(|info| {
+                            info.members.iter().any(|member| {
+                                member.is_static == is_static
+                                    && member.name == name
+                                    && member.role == Some(super::super::world::MethodRole::Method)
+                            })
+                        })
+                    {
+                        self.always(EffectKind::Throws);
+                    }
                     if let Some((class, is_static)) = class
                         && let setter @ (Accessor::Unit(_) | Accessor::Missing) = self.accessor(
                             class,
