@@ -975,9 +975,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.
-- An array of such instances is a list, a struct around a deque of them (`trioxide_ecma::list`),
-  if the program only reads and assigns its elements by a proven Number, reads `length`, calls
-  `push`, `pop` and `shift`, and goes through it with `for`-`of`. All array literals that can end
+- An array of such instances, or of Numbers, is a list, a struct around a deque of them
+  (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
+  reads `length`, calls `push`, `pop` and `shift`, and goes through it with `for`-`of`. An element
+  of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an `f64` with a
+  NaN of its own for `undefined`, so that `ToNumber` is free. All array literals that can end
   up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - An object literal makes a struct too if all its properties are `name: value`, and the module

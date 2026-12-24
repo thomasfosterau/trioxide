@@ -115,12 +115,9 @@ impl Struct {
         self.classes.len() > 1
     }
 
-    /// The type of the elements, for a list.
-    pub fn element(&self) -> Option<InstanceType> {
-        match self.fields.first()?.ty {
-            Type::Instance(ty) if self.is_list => Some(ty),
-            _ => None,
-        }
+    /// The type of the elements, for a list: instances or Numbers.
+    pub fn element(&self) -> Option<Type> {
+        self.is_list.then(|| self.fields[0].ty)
     }
 }
 
@@ -309,6 +306,8 @@ struct Ty {
     is_mixed: bool,
     /// Anything else.
     other: bool,
+    /// Whether that can be something else than a Number.
+    is_unknown: bool,
 }
 
 impl Ty {
@@ -318,6 +317,11 @@ impl Ty {
         class: None,
         is_mixed: false,
         other: true,
+        is_unknown: true,
+    };
+    const NUMBER: Self = Self {
+        is_unknown: false,
+        ..Self::OTHER
     };
     const UNDEFINED: Self = Self {
         undefined: true,
@@ -325,6 +329,7 @@ impl Ty {
         class: None,
         is_mixed: false,
         other: false,
+        is_unknown: false,
     };
     const NULL: Self = Self {
         undefined: false,
@@ -332,6 +337,7 @@ impl Ty {
         class: None,
         is_mixed: false,
         other: false,
+        is_unknown: false,
     };
 
     fn instance(class: usize) -> Self {
@@ -354,7 +360,33 @@ impl Ty {
             },
             is_mixed,
             other: self.other || other.other || is_mixed,
+            is_unknown: self.is_unknown || other.is_unknown || is_mixed,
         }
+    }
+
+    /// Whether `ToNumber` of it can't have an effect or result in a `BigInt`, going by what is
+    /// known so far.
+    fn is_numeric(self) -> bool {
+        self.class.is_none() && !self.is_unknown && !self.null
+    }
+
+    /// Whether it is a Number or `undefined`.
+    fn is_number(self) -> bool {
+        self.is_numeric() && self.other
+    }
+
+    /// The type of `left operator right`, or of a unary operator's result.
+    fn numeric(operator: Option<BinaryOperator>, left: Self, right: Self) -> Self {
+        if left == Self::default() || right == Self::default() {
+            return Self::default();
+        }
+        let is_number = match operator {
+            Some(BinaryOperator::ShiftRightZeroFill) => true,
+            Some(BinaryOperator::Addition) => left.is_numeric() && right.is_numeric(),
+            // A Number can't be mixed with a BigInt.
+            _ => left.is_numeric() || right.is_numeric(),
+        };
+        if is_number { Self::NUMBER } else { Self::OTHER }
     }
 
     /// The candidate, if it is an instance of that or nullish.
@@ -1301,15 +1333,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_link: false,
         };
         let names = self.names(kind);
-        let fields = match &names {
-            Some(names) => names
-                .iter()
-                .map(|&name| {
-                    let slot = Slot::Field(kind, name);
-                    field(self.literals.names[name], slot, Type::Unknown)
-                })
-                .collect(),
-            None => vec![field("elements", Slot::Element(kind), Type::Any)],
+        let fields = if let Some(names) = &names {
+            let property = |&name: &usize| {
+                let slot = Slot::Field(kind, name);
+                field(self.literals.names[name], slot, Type::Unknown)
+            };
+            names.iter().map(property).collect()
+        } else {
+            let slot = Slot::Element(kind);
+            let numbers = if self.slot(slot).undefined {
+                Type::OptionalNumber
+            } else {
+                Type::Number
+            };
+            vec![field("elements", slot, numbers)]
         };
         Struct {
             name: if names.is_some() { "Object" } else { "List" }.to_owned(),
@@ -1379,7 +1416,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The list whose element a member expression reads or assigns.
     fn element(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
         let list = self.list(&it.object)?;
-        (self.here().is_number)(&it.expression).then_some(list)
+        let index = self.ty(&it.expression);
+        (index.is_number() || index == Ty::default()).then_some(list)
     }
 
     /// The variable that an identifier refers to, which can be another module's.
@@ -1438,6 +1476,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.drop_class(holds.class);
+                if let Slot::Element(list) = slot {
+                    self.drop_class(Some(list));
+                }
             }
             if let Slot::Field(class, field) = slot {
                 let expression = self.alloc(expression);
@@ -1651,15 +1692,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 | Expression::ChainExpression(_)
                 | Expression::LogicalExpression(_)
                 | Expression::ConditionalExpression(_)
+                | Expression::BinaryExpression(_)
+                | Expression::AssignmentExpression(_)
         );
+        // What the analysis of the whole program knows can be more.
+        let ty_of = || match self.ty_of(expression) {
+            ty if ty.is_unknown && ty.class.is_none() && (self.here().is_number)(expression) => {
+                Ty::NUMBER
+            }
+            ty => ty,
+        };
         if !is_chain {
-            return self.ty_of(expression);
+            return ty_of();
         }
         let place = (self.module, expression.node_id());
         if let Some(ty) = self.known.borrow().get(&place) {
             return *ty;
         }
-        let ty = self.canonical(self.ty_of(expression));
+        let ty = self.canonical(ty_of());
         self.known.borrow_mut().insert(place, ty);
         ty
     }
@@ -1667,6 +1717,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn ty_of(&self, expression: &Expression<'a>) -> Ty {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
+            Expression::NumericLiteral(_) => Ty::NUMBER,
             Expression::Identifier(id) => match self.symbol(id) {
                 Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 None if id.name == "undefined" => Ty::UNDEFINED,
@@ -1676,6 +1727,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if it.operator == UnaryOperator::Void && it.argument.is_literal() =>
             {
                 Ty::UNDEFINED
+            }
+            Expression::UnaryExpression(it) => match it.operator {
+                UnaryOperator::UnaryPlus => Ty::NUMBER,
+                UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot => {
+                    let ty = self.ty(&it.argument);
+                    Ty::numeric(None, ty, ty)
+                }
+                _ => Ty::OTHER,
+            },
+            Expression::BinaryExpression(it)
+                if it.operator.is_arithmetic() || it.operator.is_bitwise() =>
+            {
+                Ty::numeric(Some(it.operator), self.ty(&it.left), self.ty(&it.right))
+            }
+            Expression::UpdateExpression(it) => {
+                let ty = self.ty_of_updated(&it.argument);
+                Ty::numeric(None, ty, ty)
             }
             Expression::ThisExpression(_) => self.this.map_or(Ty::OTHER, Ty::instance),
             Expression::ParenthesizedExpression(it) => self.ty(&it.expression),
@@ -1691,7 +1759,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::AssignmentExpression(it) => match it.operator.to_logical_operator() {
                 Some(operator) => self.ty_of_logical_assignment(it, operator),
-                None => Ty::OTHER,
+                None => self.ty_of_compound(it),
             },
             Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_) => {
                 self.ty_of_member(self.property(expression))
@@ -1723,10 +1791,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let (left, right) = (self.ty(&it.left), self.ty(&it.right));
         if left.only().is_none() {
             // Lowered as values, which `walk` checks that no instance becomes.
-            return if left.other {
-                self.either(left, right)
-            } else {
-                right
+            return match it.operator {
+                _ if !left.other => right,
+                LogicalOperator::And => self.either(left, right),
+                _ => self.either(left.object_part(), right),
             };
         }
         let left = match it.operator {
@@ -1734,6 +1802,25 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             LogicalOperator::Or | LogicalOperator::Coalesce => left.object_part(),
         };
         self.either(left, right)
+    }
+
+    /// The type of what a compound assignment or an update reads.
+    fn ty_of_updated(&self, target: &SimpleAssignmentTarget<'a>) -> Ty {
+        match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => match self.symbol(id) {
+                Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
+                _ => Ty::OTHER,
+            },
+            SimpleAssignmentTarget::ComputedMemberExpression(it) => self.ty_of_element(it),
+            target => self.ty_of_member(self.updated(target)),
+        }
+    }
+
+    /// The type of what a compound assignment assigns.
+    fn ty_of_compound(&self, it: &AssignmentExpression<'a>) -> Ty {
+        let left = it.left.as_simple_assignment_target();
+        let left = left.map_or(Ty::OTHER, |left| self.ty_of_updated(left));
+        Ty::numeric(it.operator.to_binary_operator(), left, self.ty(&it.right))
     }
 
     fn ty_of_logical_assignment(
@@ -1762,6 +1849,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         match self.field(property) {
             Some((class, field)) => self.slot(Slot::Field(class, field)),
+            None if property.key == Key::Public("length")
+                && self.list(property.object).is_some() =>
+            {
+                Ty::NUMBER
+            }
             None => self.ty_of_unknown(property.object),
         }
     }
@@ -1800,8 +1892,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 results.map(|it| self.slot(Slot::Result(self.place(it.owner, it.function))));
             return results.fold(Ty::default(), |all, ty| self.either(all, ty));
         }
-        if let Some((list, ListMethod::Pop | ListMethod::Shift)) = self.list_call(it) {
-            return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
+        match self.list_call(it) {
+            Some((_, ListMethod::Push)) => return Ty::NUMBER,
+            Some((list, ListMethod::Pop | ListMethod::Shift)) => {
+                return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
+            }
+            None => {}
         }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
@@ -1974,7 +2070,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(list);
-            if self.slot(Slot::Element(list)).only().is_none() {
+            let element = self.slot(Slot::Element(list));
+            if element.only().is_none() && !element.is_number() {
                 self.drop_class(Some(list));
             }
         }
@@ -2196,7 +2293,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.flow(&it.right, Slot::Field(class, field));
                 }
                 Some((class, field)) => {
-                    self.join(Slot::Field(class, field), Ty::OTHER);
+                    let ty = self.ty_of_compound(it);
+                    self.join(Slot::Field(class, field), ty);
                     self.visit_expression(&it.right);
                     let assignment = self.alloc(it);
                     self.value(class, field, Assigned::Compound(assignment));
@@ -2213,7 +2311,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(symbol) if is_plain => self.flow(&it.right, Slot::Variable(symbol)),
                 symbol => {
                     if let Some(symbol) = symbol {
-                        self.join(Slot::Variable(symbol), Ty::OTHER);
+                        let ty = self.ty_of_compound(it);
+                        self.join(Slot::Variable(symbol), ty);
                     }
                     self.visit_expression(&it.right);
                 }
@@ -2228,8 +2327,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.flow(&it.right, Slot::Element(list));
                 }
             }
+            AssignmentTarget::ComputedMemberExpression(member)
+                if !is_plain && let Some(list) = self.updates(member) =>
+            {
+                self.walk_element(member);
+                self.join(Slot::Element(list), Ty::UNDEFINED);
+                let ty = self.ty_of_compound(it);
+                self.join(Slot::Element(list), ty);
+                self.visit_expression(&it.right);
+            }
             _ => walk::walk_assignment_expression(self, it),
         }
+    }
+
+    /// The list of Numbers of which something reads and assigns an element.
+    fn updates(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
+        let list = self.element(it)?;
+        self.slot(Slot::Element(list)).is_numeric().then_some(list)
     }
 
     /// Something assigns a property that isn't a field, like `length`.
@@ -2240,15 +2354,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_update(&mut self, it: &UpdateExpression<'a>) {
+        let ty = self.ty_of_updated(&it.argument);
+        let ty = Ty::numeric(None, ty, ty);
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &it.argument {
             if let Some(symbol) = self.symbol(id) {
-                self.join(Slot::Variable(symbol), Ty::OTHER);
+                self.join(Slot::Variable(symbol), ty);
             }
+        } else if let SimpleAssignmentTarget::ComputedMemberExpression(member) = &it.argument
+            && let Some(list) = self.updates(member)
+        {
+            self.walk_element(member);
+            self.join(Slot::Element(list), Ty::UNDEFINED);
+            self.join(Slot::Element(list), ty);
         } else if let Some(member) = self.updated(&it.argument)
             && self.walk_member(member)
         {
             if let Some((class, field)) = self.field(member) {
-                self.join(Slot::Field(class, field), Ty::OTHER);
+                self.join(Slot::Field(class, field), ty);
                 self.value(class, field, Assigned::Update);
             } else {
                 self.assigns_other(member);
@@ -2482,6 +2604,17 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
+            for id in declaration
+                .declarations
+                .iter()
+                .flat_map(|it| it.id.get_binding_identifiers())
+            {
+                if let Some(symbol) = id.symbol_id.get() {
+                    self.join(Slot::Variable((self.module, symbol)), Ty::OTHER);
+                }
+            }
+        }
         self.guarded(|this| walk::walk_for_in_statement(this, it));
     }
 
@@ -2565,7 +2698,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let target = |field: &Field| match field.ty {
         Type::Instance(ty) => Some(ty.of.0),
         Type::Any | Type::Unknown => Some(values),
-        Type::Number | Type::Boolean => None,
+        Type::Number | Type::OptionalNumber | Type::Boolean => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

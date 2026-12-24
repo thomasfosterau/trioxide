@@ -1,4 +1,4 @@
-//! Arrays of instances, for those the compiler follows everywhere like the instances themselves.
+//! Arrays of instances or of Numbers, for those the compiler follows everywhere like instances.
 //!
 //! The compiler makes a struct for each kind of list, with its [`Elements`], and only uses what
 //! is here: element access, `length`, a few methods and `for`-`of`. Nothing else can see such an
@@ -12,7 +12,7 @@ use crate::{
     Completion, Value, error,
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
-    operations::iterate,
+    operations::{iterate, known_number},
     trace::Reference,
 };
 
@@ -25,7 +25,7 @@ const MOST_ELEMENTS: u32 = u32::MAX;
 /// A struct that the compiler makes for a kind of list.
 pub trait List: Sized + 'static {
     /// What it is a list of.
-    type Element: 'static;
+    type Element: ListElement;
 
     /// Its elements.
     fn elements(&self) -> &Elements<Self::Element>;
@@ -36,27 +36,156 @@ pub trait List: Sized + 'static {
 
     /// Whether `value` was made after the list, for the collector.
     #[inline]
-    fn is_newer(&self, _value: &Nullable<Self::Element>) -> bool {
+    fn is_newer(&self, _value: &Self::Element) -> bool {
         false
     }
 }
 
-/// The elements of a list.
-pub struct Elements<T: 'static>(pub(crate) RefCell<Contents<T>>);
+/// What lists can hold. The default stands for `undefined` and holes.
+pub trait ListElement: Clone + Default + 'static {
+    /// Drops it later, for elements of which that could overflow the stack.
+    fn free_later(self) {}
+}
 
-pub(crate) struct Contents<T: 'static> {
+impl<T: 'static> ListElement for Nullable<T> {
+    fn free_later(self) {
+        if let Self::Object(instance) = self {
+            heap::free_later(Freed::Instance(instance.0 as Rc<dyn Any>));
+        }
+    }
+}
+
+/// A Number or `undefined`, which is what reading a list of Numbers gives.
+///
+/// `undefined` is a NaN of its own, so that `ToNumber` is free. Any other NaN is the usual one.
+#[derive(Debug, Clone, Copy)]
+pub struct OptionalNumber(f64);
+
+/// The bits of the NaN that stands for `undefined`.
+const UNDEFINED: u64 = 0x7ff8_0000_756e_6465;
+
+impl OptionalNumber {
+    /// `undefined`.
+    pub const UNDEFINED: Self = Self(f64::from_bits(UNDEFINED));
+
+    /// One in a value that the compiler proved to be a Number or `undefined`.
+    pub fn known(value: &Value) -> Self {
+        match value {
+            Value::Undefined => Self::UNDEFINED,
+            value => known_number(value).into(),
+        }
+    }
+
+    /// `ToNumber`.
+    #[inline]
+    pub fn number(self) -> f64 {
+        self.0
+    }
+
+    /// Whether it is `undefined`.
+    #[inline]
+    pub fn is_undefined(self) -> bool {
+        self.0.to_bits() == UNDEFINED
+    }
+
+    /// `IsStrictlyEqual`.
+    #[inline]
+    #[expect(clippy::float_cmp, reason = "this is `===`")]
+    pub fn is(self, other: Self) -> bool {
+        self.0 == other.0 || self.is_undefined() && other.is_undefined()
+    }
+
+    /// As any value.
+    #[inline]
+    pub fn value(self) -> Value {
+        if self.is_undefined() {
+            Value::Undefined
+        } else {
+            Value::Number(self.0)
+        }
+    }
+}
+
+impl From<f64> for OptionalNumber {
+    #[inline]
+    fn from(number: f64) -> Self {
+        // One that is calculated from `undefined` can have the same bits.
+        Self(if number.is_nan() { f64::NAN } else { number })
+    }
+}
+
+impl Default for OptionalNumber {
+    #[inline]
+    fn default() -> Self {
+        Self::UNDEFINED
+    }
+}
+
+impl ListElement for OptionalNumber {}
+
+/// What names an element: a Number, or `undefined`.
+pub trait ListKey: Copy {
+    /// The Number, or a NaN.
+    fn number(self) -> f64;
+
+    /// The bits that stand for a key that isn't an index.
+    fn bits(self) -> u64;
+
+    /// As any value.
+    fn value(self) -> Value;
+}
+
+impl ListKey for f64 {
+    #[inline]
+    fn number(self) -> f64 {
+        self
+    }
+
+    fn bits(self) -> u64 {
+        // `-0` is the key "0".
+        if self.is_nan() { f64::NAN } else { self + 0.0 }.to_bits()
+    }
+
+    fn value(self) -> Value {
+        Value::Number(self)
+    }
+}
+
+impl ListKey for OptionalNumber {
+    #[inline]
+    fn number(self) -> f64 {
+        self.0
+    }
+
+    fn bits(self) -> u64 {
+        if self.is_undefined() {
+            UNDEFINED
+        } else {
+            self.0.bits()
+        }
+    }
+
+    fn value(self) -> Value {
+        self.value()
+    }
+}
+
+/// The elements of a list.
+pub struct Elements<T: ListElement>(pub(crate) RefCell<Contents<T>>);
+
+pub(crate) struct Contents<T: ListElement> {
     /// The elements from 0.
-    dense: VecDeque<Nullable<T>>,
+    dense: VecDeque<T>,
     sparse: Option<Box<Sparse<T>>>,
 }
 
 /// What is not at the start of a list.
-struct Sparse<T: 'static> {
+struct Sparse<T: ListElement> {
     /// The length of the array, which is at least that of `dense`.
     length: u32,
     /// The other elements, and properties whose names are numbers but not indexes, by the bits
     /// of the number.
-    others: FxHashMap<u64, Nullable<T>>,
+    others: FxHashMap<u64, T>,
 }
 
 /// The index that a number is as a property key.
@@ -72,21 +201,11 @@ fn to_index(number: f64) -> Option<u32> {
     (f64::from(index) == number && index != u32::MAX).then_some(index)
 }
 
-fn other_key(number: f64) -> u64 {
-    // `-0` is the key "0".
-    if number.is_nan() {
-        f64::NAN
-    } else {
-        number + 0.0
-    }
-    .to_bits()
-}
-
 fn index_key(index: u32) -> u64 {
-    other_key(f64::from(index))
+    f64::from(index).bits()
 }
 
-impl<T> Default for Contents<T> {
+impl<T: ListElement> Default for Contents<T> {
     fn default() -> Self {
         Self {
             dense: VecDeque::new(),
@@ -95,7 +214,7 @@ impl<T> Default for Contents<T> {
     }
 }
 
-impl<T> Contents<T> {
+impl<T: ListElement> Contents<T> {
     #[inline]
     fn length(&self) -> u32 {
         match &self.sparse {
@@ -111,43 +230,43 @@ impl<T> Contents<T> {
     }
 
     #[inline]
-    fn get(&self, key: f64) -> Nullable<T> {
-        if let Some(index) = to_index(key)
+    fn get(&self, key: impl ListKey) -> T {
+        if let Some(index) = to_index(key.number())
             && let Some(value) = self.dense.get(index as usize)
         {
             return value.clone();
         }
         let other = self.sparse.as_ref();
         other
-            .and_then(|sparse| sparse.others.get(&other_key(key)))
+            .and_then(|sparse| sparse.others.get(&key.bits()))
             .cloned()
             .unwrap_or_default()
     }
 
     /// Changes an element, and returns the one it had.
     #[inline]
-    fn set(&mut self, key: f64, value: Nullable<T>) -> Nullable<T> {
-        if let Some(index) = to_index(key) {
+    fn set(&mut self, key: impl ListKey, value: T) -> T {
+        if let Some(index) = to_index(key.number()) {
             let index = index as usize;
             if let Some(element) = self.dense.get_mut(index) {
                 return mem::replace(element, value);
             }
             if self.length() as usize == self.dense.len() && index - self.dense.len() <= MOST_HOLES
             {
-                self.dense.resize_with(index, Nullable::default);
+                self.dense.resize_with(index, T::default);
                 self.dense.push_back(value);
                 let length = self.dense_length();
                 if let Some(sparse) = &mut self.sparse {
                     sparse.length = length;
                 }
-                return Nullable::Undefined;
+                return T::default();
             }
         }
         self.set_other(key, value)
     }
 
     #[cold]
-    fn set_other(&mut self, key: f64, value: Nullable<T>) -> Nullable<T> {
+    fn set_other(&mut self, key: impl ListKey, value: T) -> T {
         let length = self.length();
         let sparse = self.sparse.get_or_insert_with(|| {
             Box::new(Sparse {
@@ -155,19 +274,19 @@ impl<T> Contents<T> {
                 others: FxHashMap::default(),
             })
         });
-        if let Some(index) = to_index(key) {
+        if let Some(index) = to_index(key.number()) {
             sparse.length = length.max(index + 1);
         }
-        let old = sparse.others.insert(other_key(key), value);
+        let old = sparse.others.insert(key.bits(), value);
         old.unwrap_or_default()
     }
 
-    fn pop(&mut self) -> Nullable<T> {
+    fn pop(&mut self) -> T {
         let Some(sparse) = &mut self.sparse else {
             return self.dense.pop_back().unwrap_or_default();
         };
         let Some(last) = sparse.length.checked_sub(1) else {
-            return Nullable::Undefined;
+            return T::default();
         };
         sparse.length = last;
         let value = if self.dense.len() > last as usize {
@@ -178,7 +297,7 @@ impl<T> Contents<T> {
         value.unwrap_or_default()
     }
 
-    fn shift(&mut self) -> Nullable<T> {
+    fn shift(&mut self) -> T {
         let first = self.dense.pop_front();
         let Some(sparse) = &mut self.sparse else {
             return first.unwrap_or_default();
@@ -195,21 +314,21 @@ impl<T> Contents<T> {
     }
 
     /// Every value it refers to.
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Nullable<T>> {
+    pub(crate) fn values(&self) -> impl Iterator<Item = &T> {
         let others = self.sparse.iter().flat_map(|sparse| sparse.others.values());
         self.dense.iter().chain(others)
     }
 }
 
-impl<T> Default for Elements<T> {
+impl<T: ListElement> Default for Elements<T> {
     fn default() -> Self {
         Self(RefCell::default())
     }
 }
 
-impl<T> Elements<T> {
+impl<T: ListElement> Elements<T> {
     /// The elements of an array literal.
-    pub fn new(values: impl IntoIterator<Item = Nullable<T>>) -> Self {
+    pub fn new(values: impl IntoIterator<Item = T>) -> Self {
         Self(RefCell::new(Contents {
             dense: values.into_iter().collect(),
             sparse: None,
@@ -217,20 +336,18 @@ impl<T> Elements<T> {
     }
 }
 
-impl<T> Drop for Elements<T> {
+impl<T: ListElement> Drop for Elements<T> {
     #[inline]
     fn drop(&mut self) {
         // Long chains of lists would overflow the stack.
-        if heap::is_stack_deep() {
+        if mem::needs_drop::<T>() && heap::is_stack_deep() {
             let contents = mem::take(self.0.get_mut());
             let others = contents
                 .sparse
                 .into_iter()
                 .flat_map(|it| it.others.into_values());
             for value in contents.dense.into_iter().chain(others) {
-                if let Nullable::Object(instance) = value {
-                    heap::free_later(Freed::Instance(instance.0 as Rc<dyn Any>));
-                }
+                value.free_later();
             }
         }
     }
@@ -238,10 +355,7 @@ impl<T> Drop for Elements<T> {
 
 /// [`List::is_newer`] for a list that can be part of a cycle.
 #[inline]
-pub fn is_newer<L: List + Cyclic>(list: &L, value: &Nullable<L::Element>) -> bool
-where
-    L::Element: Cyclic,
-{
+pub fn is_newer<L: Cyclic, T: Cyclic>(list: &L, value: &Nullable<T>) -> bool {
     matches!(value, Nullable::Object(value)
         if list.header().is_older_than_node(value.header()))
 }
@@ -264,13 +378,13 @@ impl<L: List> Instance<L> {
 
     /// `list[key]`.
     #[inline]
-    pub fn at(&self, key: f64) -> Nullable<L::Element> {
+    pub fn at(&self, key: impl ListKey) -> L::Element {
         self.elements().0.borrow().get(key)
     }
 
     /// `list[key] = value`.
     #[inline]
-    pub fn set_at(&self, key: f64, value: Nullable<L::Element>) {
+    pub fn set_at(&self, key: impl ListKey, value: L::Element) {
         let is_newer = self.is_newer(&value);
         // Dropped once the list can be used again.
         let _old = self.elements().0.borrow_mut().set(key, value);
@@ -279,7 +393,7 @@ impl<L: List> Instance<L> {
 
     /// `list.push(value)`.
     #[inline]
-    pub fn push(&self, value: Nullable<L::Element>) -> Completion<f64> {
+    pub fn push(&self, value: L::Element) -> Completion<f64> {
         let length = self.elements().0.borrow().length();
         if length == MOST_ELEMENTS {
             // It would be a property like any other, but the length can't follow.
@@ -291,7 +405,7 @@ impl<L: List> Instance<L> {
     }
 
     /// `list.push(…values)`.
-    pub fn push_all<const N: usize>(&self, values: [Nullable<L::Element>; N]) -> Completion<f64> {
+    pub fn push_all<const N: usize>(&self, values: [L::Element; N]) -> Completion<f64> {
         for value in values {
             self.push(value)?;
         }
@@ -300,13 +414,13 @@ impl<L: List> Instance<L> {
 
     /// `list.pop()`.
     #[inline]
-    pub fn pop(&self) -> Nullable<L::Element> {
+    pub fn pop(&self) -> L::Element {
         self.elements().0.borrow_mut().pop()
     }
 
     /// `list.shift()`.
     #[inline]
-    pub fn shift(&self) -> Nullable<L::Element> {
+    pub fn shift(&self) -> L::Element {
         self.elements().0.borrow_mut().shift()
     }
 
@@ -324,7 +438,7 @@ impl<L: List> Instance<L> {
 impl<L: List> Nullable<L> {
     /// `list[key]`.
     #[inline]
-    pub fn at(&self, key: f64) -> Completion<Nullable<L::Element>> {
+    pub fn at(&self, key: impl ListKey) -> Completion<L::Element> {
         match self {
             Self::Object(list) => Ok(list.at(key)),
             _ => Err(self.no_property(&key_of(key), false)),
@@ -333,7 +447,7 @@ impl<L: List> Nullable<L> {
 
     /// `list[key] = value`.
     #[inline]
-    pub fn set_at(&self, key: f64, value: Nullable<L::Element>) -> Completion<()> {
+    pub fn set_at(&self, key: impl ListKey, value: L::Element) -> Completion<()> {
         match self {
             Self::Object(list) => {
                 list.set_at(key, value);
@@ -356,8 +470,8 @@ impl<L: List> Nullable<L> {
     }
 }
 
-fn key_of(key: f64) -> String {
-    error::describe(&Value::Number(key))
+fn key_of(key: impl ListKey) -> String {
+    error::describe(&key.value())
 }
 
 /// A `for`-`of` loop over a list.
@@ -368,7 +482,7 @@ pub struct ListIteration<L> {
 }
 
 impl<L: List> Iterator for ListIteration<L> {
-    type Item = Nullable<L::Element>;
+    type Item = L::Element;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
@@ -387,17 +501,41 @@ impl<L: List> Iterator for ListIteration<L> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Elements, List};
+    use super::{Elements, List, OptionalNumber};
     use crate::{Instance, Nullable};
+
+    struct Numbers(Elements<OptionalNumber>);
+
+    impl List for Numbers {
+        type Element = OptionalNumber;
+
+        fn elements(&self) -> &Elements<OptionalNumber> {
+            &self.0
+        }
+    }
+
+    #[test]
+    fn undefined_is_no_other_nan() {
+        let list = Instance::new(Numbers(Elements::default()));
+        let undefined = list.at(0.0);
+        assert!(undefined.is_undefined());
+        for number in [undefined.number(), undefined.number() + 1.0, f64::NAN] {
+            assert!(!OptionalNumber::from(number).is_undefined());
+        }
+        list.set_at(f64::NAN, 1.0.into());
+        assert!(list.at(undefined).is_undefined());
+        list.set_at(undefined, 2.0.into());
+        assert!(list.at(undefined).is(2.0.into()) && list.at(f64::NAN).is(1.0.into()));
+    }
 
     struct Item(f64);
 
-    struct Items(Elements<Item>);
+    struct Items(Elements<Nullable<Item>>);
 
     impl List for Items {
-        type Element = Item;
+        type Element = Nullable<Item>;
 
-        fn elements(&self) -> &Elements<Item> {
+        fn elements(&self) -> &Elements<Nullable<Item>> {
             &self.0
         }
     }

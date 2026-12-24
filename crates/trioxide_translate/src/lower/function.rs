@@ -378,6 +378,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
+                (Storage::Local, Type::OptionalNumber) => {
+                    writeln!(out, "let mut {name} = js::OptionalNumber::UNDEFINED;")
+                }
                 // Its first declaration always runs before anything uses it.
                 (Storage::Local, ty @ Type::Instance(_)) => {
                     writeln!(out, "let mut {name}: {};", self.representation(ty))
@@ -648,6 +651,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         match function.returns {
             Type::Number => format!("Ok(js::Value::Number({call}?))"),
             Type::Boolean => format!("Ok(js::Value::Boolean({call}?))"),
+            Type::OptionalNumber => format!("Ok({call}?.value())"),
             _ => call,
         }
     }

@@ -96,6 +96,23 @@ impl Ex {
         }
     }
 
+    /// A `js::OptionalNumber`.
+    fn optional_number(code: impl Into<String>) -> Self {
+        Self {
+            ty: Type::OptionalNumber,
+            ..Self::value(code)
+        }
+    }
+
+    /// `ToNumber` of one that is `undefined` or a Number, and others as they are.
+    fn defined(&self) -> Self {
+        if self.ty != Type::OptionalNumber {
+            return self.clone();
+        }
+        let number = Self::number(self.to_number()).simple();
+        if self.is_pure { number.pure() } else { number }
+    }
+
     fn simple(mut self) -> Self {
         self.is_simple = true;
         self
@@ -147,6 +164,7 @@ impl Ex {
         match (self.ty, self.kind) {
             (Type::Number, _) => format!("js::Value::Number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::Boolean({})", self.code),
+            (Type::OptionalNumber, _) => format!("{}.value()", self.operand()),
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
         }
@@ -179,6 +197,7 @@ impl Ex {
             Type::Boolean if is_block(&self.code) => format!("({})", self.code),
             Type::Boolean => self.code.clone(),
             Type::Number => format!("js::number_to_boolean({})", self.code),
+            Type::OptionalNumber => format!("js::number_to_boolean({})", self.to_number()),
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
@@ -191,6 +210,7 @@ impl Ex {
         match self.ty {
             Type::Number => self.code.clone(),
             Type::Boolean => format!("f64::from({})", self.code),
+            Type::OptionalNumber => format!("{}.number()", self.operand()),
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }
@@ -201,6 +221,14 @@ impl Ex {
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::Instance(ty), _) => self.as_instance(ty),
+            (Type::OptionalNumber, Type::OptionalNumber) => self.code.clone(),
+            (Type::OptionalNumber, Type::Number) => {
+                format!("js::OptionalNumber::from({})", self.code)
+            }
+            (Type::OptionalNumber, _) if self.code == "js::Value::Undefined" => {
+                "js::OptionalNumber::UNDEFINED".to_owned()
+            }
+            (Type::OptionalNumber, _) => format!("js::OptionalNumber::known({})", self.by_ref()),
             _ => self.owned(),
         }
     }

@@ -1,0 +1,167 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod numbers;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        numbers::instantiate();
+        numbers::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- numbers.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(List {
+        elements: js::Elements::new(elements),
+    })
+}
+struct List_2 {
+    elements: js::Elements<js::Nullable<List_3>>,
+}
+impl js::List for List_2 {
+    type Element = js::Nullable<List_3>;
+    fn elements(&self) -> &js::Elements<js::Nullable<List_3>> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::Nullable<List_3>; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(List_2 {
+        elements: js::Elements::new(elements),
+    })
+}
+struct List_3 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_3 {
+    type Element = js::OptionalNumber;
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_3<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_3> {
+    js::Instance::new(List_3 {
+        elements: js::Elements::new(elements),
+    })
+}
+fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
+    let _depth = js::Depth::enter()?;
+    let composite = self::list_new([
+        js::OptionalNumber::from(1.0),
+        js::OptionalNumber::from(1.0),
+    ]);
+    let primes = self::list_new_3([]);
+    while composite.length() <= limit {
+        composite.push(js::OptionalNumber::from(0.0))?;
+    }
+    {
+        let mut i = 2.0;
+        while i <= limit {
+            'next2: {
+                if js::number_to_boolean(composite.at(i).number()) {
+                    break 'next2;
+                }
+                primes.push(js::OptionalNumber::from(i))?;
+                {
+                    let mut j = i * i;
+                    while j <= limit {
+                        {
+                            {
+                                let index = j;
+                                (&composite)
+                                    .set_at(
+                                        index,
+                                        js::OptionalNumber::from(
+                                            (&composite).at(index).number() + 1.0,
+                                        ),
+                                    );
+                            };
+                        }
+                        j += i;
+                    }
+                }
+            }
+            i += 1.0;
+        }
+    }
+    return Ok(primes.clone());
+}
+fn find_direct(numbers: &js::Instance<List_3>, wanted: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    {
+        let mut iterator = numbers.clone().iterate();
+        while let Some(value) = iterator.next() {
+            let number = value.number();
+            if number >= wanted {
+                return Ok(js::Value::Number(number));
+            }
+        }
+    }
+    return Ok(js::Value::Undefined);
+}
+fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let left = rows.at(0.0).at(0.0)?;
+        if left.is_undefined() { -1.0 } else { left.number() }
+    });
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let primes = self::sieve_direct(50.0)?;
+    let found = self::find_direct(&primes, 24.0)?;
+    if !found.clone().is_undefined() {
+        js::evaluate_call(
+            &js::Callee::member(
+                js::get_global(&js::key!("console"))?,
+                js::site!("log"),
+            )?,
+            &[
+                found.clone(),
+                js::Value::Number(js::number_operand(&found)? * 2.0),
+                primes.at(99.0).value(),
+            ],
+            "console.log",
+        )?;
+    }
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[
+            js::Value::Number(
+                self::first_direct(
+                    &self::list_new_2([
+                        js::Nullable::Object(primes.clone()),
+                        js::Nullable::Object(self::list_new_3([])),
+                    ]),
+                )?,
+            ),
+        ],
+        "console.log",
+    )?;
+    Ok(())
+}

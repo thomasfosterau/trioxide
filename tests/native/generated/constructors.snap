@@ -47,7 +47,7 @@ fn box_constructor_direct(
     label: &js::Value,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    if matches!(item, js::Value::Null) {
+    if matches!(item.clone(), js::Value::Null) {
         return Ok(js::Value::Undefined);
     }
     js::evaluate_call(

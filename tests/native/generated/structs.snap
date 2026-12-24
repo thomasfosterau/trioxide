@@ -26,11 +26,11 @@ js::instance_environment! {
 }
 struct List {
     header: js::Header,
-    elements: js::Elements<Branch>,
+    elements: js::Elements<js::Nullable<Branch>>,
 }
 impl js::List for List {
-    type Element = Branch;
-    fn elements(&self) -> &js::Elements<Branch> {
+    type Element = js::Nullable<Branch>;
+    fn elements(&self) -> &js::Elements<js::Nullable<Branch>> {
         &self.elements
     }
     fn is_newer(&self, value: &js::Nullable<Branch>) -> bool {
