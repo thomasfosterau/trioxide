@@ -68,6 +68,8 @@ impl js::EventSource for Reactor {
 
     fn wait(&self, timeout: Option<Duration>) {
         let event = poll_fn(|context| {
+            // Before looking for events, so that none can come from another thread in between.
+            js::set_waker(context.waker());
             if js::has_events() {
                 return Poll::Ready(());
             }

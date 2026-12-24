@@ -21,6 +21,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use rustc_hash::FxHashSet;
+
 use crate::{
     Binding, Object, Value,
     environment::WeakBinding,
@@ -447,6 +449,40 @@ pub(crate) fn collect(full: bool) {
     members.retain(|member| !member.is_live);
     for member in &members {
         member.node.trace_contents(&mut Tracer::Clear);
+    }
+}
+
+/// Empties everything that `roots` lead to and every object in a cycle, for a thread that ends.
+pub(crate) fn tear_down(roots: &[&Object]) {
+    fn add(nodes: &mut Vec<Node>, seen: &mut FxHashSet<*const Header>, reference: Reference<'_>) {
+        if seen.insert(reference.header()) {
+            nodes.push(reference.into());
+        }
+    }
+
+    let mut nodes = Vec::new();
+    let mut seen = FxHashSet::default();
+    for root in roots {
+        add(&mut nodes, &mut seen, Reference::Object(root));
+    }
+    let candidates = HEAP.with(|heap| {
+        let (young, old) = (heap.young.borrow(), heap.old.borrow());
+        let candidates = young.iter().chain(old.iter());
+        candidates.filter_map(WeakNode::upgrade).collect::<Vec<_>>()
+    });
+    for candidate in &candidates {
+        add(&mut nodes, &mut seen, candidate.reference());
+    }
+    let mut next = 0;
+    while next < nodes.len() {
+        let node = nodes[next].clone();
+        node.trace_contents(&mut Tracer::Visit(&mut |reference| {
+            add(&mut nodes, &mut seen, reference);
+        }));
+        next += 1;
+    }
+    for node in &nodes {
+        node.trace_contents(&mut Tracer::Clear);
     }
 }
 

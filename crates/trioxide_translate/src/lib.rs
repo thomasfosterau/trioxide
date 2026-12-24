@@ -68,6 +68,8 @@ pub struct Input<'s> {
     pub modules: &'s [SourceModule<'s>],
     /// The module to run.
     pub entry: ModuleId,
+    /// The modules that its workers run.
+    pub workers: &'s [ModuleId],
     /// How to strip TypeScript.
     pub transform: &'s TransformOptions,
     /// What the whole-program analysis found out about exactly these modules.
@@ -114,6 +116,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let library = library::add(
         &allocator,
         input.transform,
+        !input.workers.is_empty(),
         &mut parsed,
         &missing,
         &mut diagnostics,
@@ -122,7 +125,11 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         return Err(diagnostics);
     }
 
-    let order = evaluation_order(input.entry, &parsed, &library, &mut diagnostics);
+    let prelude = library.get(library::WORKER_PRELUDE, true);
+    let roots = std::iter::once(input.entry)
+        .chain(prelude.filter(|_| !input.workers.is_empty()))
+        .chain(input.workers.iter().copied());
+    let order = evaluation_order(roots, &parsed, &library, &mut diagnostics);
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let changes = parsed
@@ -180,7 +187,19 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());
         module.analysis = analysis;
     }
-    let program = lower::program(&mut graph, input.entry, &cyclic, &missing.globals)?;
+    let threads = prelude
+        .filter(|_| !input.workers.is_empty())
+        .map(|prelude| lower::Threads {
+            prelude,
+            workers: input.workers,
+        });
+    let program = lower::program(
+        &mut graph,
+        input.entry,
+        threads.as_ref(),
+        &cyclic,
+        &missing.globals,
+    )?;
     Ok(Program {
         features: features.list(),
         has_commonjs,
@@ -203,10 +222,10 @@ fn requests(parsed: &Parsed<'_>, library: &Library<'_>) -> FxHashMap<String, Mod
         .collect()
 }
 
-/// The modules the entry needs, each after those it imports. The order of modules that
-/// `import()` loads is only known at run time.
+/// The modules that the entry and the workers need, each after those it imports. The order of
+/// modules that `import()` loads is only known at run time.
 fn evaluation_order(
-    entry: ModuleId,
+    roots: impl Iterator<Item = ModuleId>,
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
     library: &Library<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -256,14 +275,10 @@ fn evaluation_order(
         order.push(id);
     }
     let mut order = Vec::new();
-    visit(
-        entry,
-        parsed,
-        library,
-        &mut FxHashSet::default(),
-        &mut order,
-        diagnostics,
-    );
+    let mut seen = FxHashSet::default();
+    for root in roots {
+        visit(root, parsed, library, &mut seen, &mut order, diagnostics);
+    }
     order
 }
 

@@ -15,7 +15,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Property, PropertyKey, PropertyValue, Value, heap,
+    Attributes, Property, PropertyKey, PropertyValue, Value, heap, lasting,
     trace::{Trace, Tracer},
 };
 
@@ -25,7 +25,7 @@ const MAX_SHAPED: usize = 64;
 /// How many shapes one can lead to. More means that the keys are data.
 const MAX_NEXT: usize = 256;
 
-/// How many shapes there can be. They are never freed.
+/// How many shapes there can be. They live as long as the thread.
 const MAX_SHAPES: usize = 1 << 14;
 
 /// With more keys than this, finding one takes a hash table.
@@ -46,7 +46,7 @@ pub(crate) struct Shape {
 
 thread_local! {
     /// The shape without properties.
-    static EMPTY: &'static Shape = Box::leak(Box::default());
+    static EMPTY: &'static Shape = lasting::keep(Shape::default());
     static SHAPES: Cell<usize> = const { Cell::new(0) };
     /// How many layouts of an object's own keys there were.
     static LAYOUTS: Cell<usize> = const { Cell::new(0) };
@@ -91,10 +91,10 @@ impl Shape {
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
         keys.extend_from_slice(&self.keys);
         keys.push(entry.clone());
-        let shape: &'static Self = Box::leak(Box::new(Self {
+        let shape: &'static Self = lasting::keep(Self {
             keys,
             ..Self::default()
-        }));
+        });
         next.insert(entry, shape);
         self.latest.set(Some(shape));
         Some(shape)

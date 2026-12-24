@@ -192,6 +192,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/mod.rs"),
     ),
     (
+        "builtins/message.rs",
+        include_str!("../../trioxide_ecma/src/builtins/message.rs"),
+    ),
+    (
         "builtins/number.rs",
         include_str!("../../trioxide_ecma/src/builtins/number.rs"),
     ),
@@ -210,6 +214,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/regexp.rs",
         include_str!("../../trioxide_ecma/src/builtins/regexp.rs"),
+    ),
+    (
+        "builtins/shared_memory.rs",
+        include_str!("../../trioxide_ecma/src/builtins/shared_memory.rs"),
     ),
     (
         "builtins/string.rs",
@@ -319,6 +327,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/promise.rs"),
     ),
     (
+        "lasting.rs",
+        include_str!("../../trioxide_ecma/src/lasting.rs"),
+    ),
+    (
         "literal.rs",
         include_str!("../../trioxide_ecma/src/literal.rs"),
     ),
@@ -332,6 +344,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
+    ),
+    (
+        "thread.rs",
+        include_str!("../../trioxide_ecma/src/thread.rs"),
     ),
     ("trace.rs", include_str!("../../trioxide_ecma/src/trace.rs")),
     ("value.rs", include_str!("../../trioxide_ecma/src/value.rs")),
@@ -420,6 +436,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     (
+        "mailbox.rs",
+        include_str!("../../trioxide_host/src/mailbox.rs"),
+    ),
+    (
         "messaging.rs",
         include_str!("../../trioxide_host/src/messaging.rs"),
     ),
@@ -433,6 +453,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tls/server.rs",
         include_str!("../../trioxide_host/src/tls/server.rs"),
+    ),
+    (
+        "threads.rs",
+        include_str!("../../trioxide_host/src/threads.rs"),
     ),
     ("url.rs", include_str!("../../trioxide_host/src/url.rs")),
     ("util.rs", include_str!("../../trioxide_host/src/util.rs")),

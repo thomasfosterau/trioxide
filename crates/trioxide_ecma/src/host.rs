@@ -8,6 +8,7 @@ use std::{
     process::ExitCode,
     rc::Rc,
     sync::mpsc,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -17,10 +18,10 @@ use crate::{
     Attributes, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
     StatementCompletion, Symbol, Throw, Value, call, create_array_from_list, error, get_v,
     inspect::inspect,
-    key,
+    key, lasting,
     promise::{run_jobs, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
-    to_number, to_string,
+    thread, to_number, to_string,
 };
 
 /// Stack space for the program: enough for the deepest recursion calls may reach
@@ -127,27 +128,45 @@ where
     F: Future<Output = StatementCompletion<Value>> + 'static,
 {
     let (sender, exited) = mpsc::channel();
-    std::thread::Builder::new()
-        .stack_size(STACK_SIZE)
-        .spawn(move || {
-            EXIT.with(|exit| exit.set(sender)).expect("a new thread");
-            START.with(|_| ());
-            crate::heap::set_stack_start();
-            let finished = crate::async_function_start(program);
-            run_event_loop();
-            if let Ok(Value::Object(promise)) = finished
-                && crate::promise::is_pending(&promise)
-            {
-                write_error("Warning: Detected unsettled top-level await");
-                exit(13);
-            }
-            exit(exit_code());
-        })
-        .expect("a thread can be started");
+    let program = move || {
+        EXIT.with(|exit| exit.set(sender)).expect("a new thread");
+        exit(run_to_end(program));
+    };
+    drop(spawn::<()>(program).expect("a thread can be started"));
     match exited.recv() {
         Ok(code) => std::process::exit(code),
         Err(_) => ExitCode::from(70),
     }
+}
+
+/// Starts a thread with enough stack for a program.
+pub(crate) fn spawn<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<JoinHandle<T>> {
+    std::thread::Builder::new()
+        .stack_size(STACK_SIZE)
+        .spawn(run)
+}
+
+/// Runs a program on this thread, which is new, and returns its exit code.
+pub(crate) fn run_to_end<F>(program: impl FnOnce(Coroutine) -> F + 'static) -> i32
+where
+    F: Future<Output = StatementCompletion<Value>> + 'static,
+{
+    START.with(|_| ());
+    crate::heap::set_stack_start();
+    let finished = crate::async_function_start(program);
+    run_event_loop();
+    if thread::is_stopping() {
+        return 1;
+    }
+    if let Ok(Value::Object(promise)) = finished
+        && crate::promise::is_pending(&promise)
+    {
+        write_error("Warning: Detected unsettled top-level await");
+        return 13;
+    }
+    exit_code()
 }
 
 fn exit_code() -> i32 {
@@ -157,10 +176,18 @@ fn exit_code() -> i32 {
         .unwrap_or(0)
 }
 
-/// Ends the process from its main thread. This thread's objects are never dropped, which would
-/// only take time.
-fn exit(code: i32) -> ! {
+/// Ends the process from its main thread, or only this thread if it is a worker. This thread's
+/// objects are never dropped, which would only take time, unless other threads go on.
+pub(crate) fn exit(code: i32) -> ! {
     flush();
+    if thread::with_owner(|owner| owner.end(code)).is_some() {
+        tear_down();
+        // SAFETY: the thread runs no more code.
+        drop(unsafe { lasting::take() });
+        loop {
+            std::thread::park();
+        }
+    }
     let is_sent = EXIT.with(|exit| exit.get().is_some_and(|exit| exit.send(code).is_ok()));
     if !is_sent {
         std::process::exit(code);
@@ -170,9 +197,40 @@ fn exit(code: i32) -> ! {
     }
 }
 
-/// Reports an error nothing caught, and stops the program as Node does.
-pub(crate) fn report_uncaught(throw: &Throw) -> ! {
+/// Frees what a worker leaves behind.
+pub(crate) fn tear_down() {
+    crate::builtins::forget_waiters();
+    clear_queues();
+    crate::realm::tear_down();
+}
+
+/// Forgets everything that was still to happen.
+fn clear_queues() {
+    crate::promise::clear_jobs();
+    LOOP.with(|own| {
+        drop(own.timers.take());
+        drop(own.immediates.take());
+        drop(own.ticks.take());
+        drop(own.events.take());
+        own.background_events.set(0);
+        drop(own.closing.take());
+    });
+}
+
+/// Reports an error nothing caught, and stops the program as Node does. In a worker, its event
+/// loop has nothing left to do then, so this is only for code that the loop calls.
+pub(crate) fn report_uncaught(throw: &Throw) {
     let Throw(value) = throw;
+    if thread::with_owner(|owner| {
+        flush();
+        owner.fail(value);
+    })
+    .is_some()
+    {
+        clear_queues();
+        thread::inbox().stop();
+        return;
+    }
     let is_error = matches!(value, Value::Object(object) if matches!(object.slots(), crate::builtins::Slots::Error));
     let shown = inspect(value);
     write_error(&if is_error {
@@ -184,8 +242,14 @@ pub(crate) fn report_uncaught(throw: &Throw) -> ! {
 }
 
 pub(crate) fn write_error(text: &str) {
+    write_error_bytes(format!("{text}\n").as_bytes());
+}
+
+fn write_error_bytes(bytes: &[u8]) {
     flush();
-    let _ = writeln!(std::io::stderr(), "{text}");
+    if thread::with_owner(|owner| owner.write(true, bytes.to_vec())).is_none() {
+        let _ = std::io::stderr().write_all(bytes);
+    }
 }
 
 pub(crate) fn write_output(text: &str) {
@@ -205,6 +269,12 @@ pub fn flush_output() {
 
 pub(crate) fn flush() {
     OUTPUT.with_borrow_mut(|output| {
+        if output.is_empty() {
+            return;
+        }
+        if thread::with_owner(|owner| owner.write(false, std::mem::take(output))).is_some() {
+            return;
+        }
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(output);
         let _ = stdout.flush();
@@ -226,8 +296,30 @@ fn run_microtasks() {
         }
     }
     if let Some(throw) = take_unhandled_rejection() {
-        report_uncaught(&throw);
+        report_uncaught(&match &throw.0 {
+            Value::Object(reason) if matches!(reason.slots(), crate::builtins::Slots::Error) => {
+                throw
+            }
+            reason if thread::with_owner(|_| ()).is_some() => rejection_error(reason),
+            _ => throw,
+        });
     }
+}
+
+/// What a worker's parent hears of a rejection with something that isn't an error.
+fn rejection_error(reason: &Value) -> Throw {
+    let message = format!(
+        "This error originated either by throwing inside of an async function without a catch \
+         block, or by rejecting a promise which was not handled with .catch(). The promise \
+         rejected with the reason \"{}\".",
+        inspect(reason)
+    );
+    let throw = crate::builtins::dom_exception::plain_error("ERR_UNHANDLED_REJECTION", &message);
+    if let Value::Object(error) = &throw.0 {
+        let name = "UnhandledPromiseRejection";
+        error.define("name", name.into(), Attributes::HIDDEN);
+    }
+    throw
 }
 
 fn run_task(task: Task) {
@@ -248,7 +340,7 @@ fn run_event_loop() {
             run_task(timer);
             run_microtasks();
         }
-        if !wait_for_events() {
+        if thread::is_stopping() || !wait_for_events() || thread::is_stopping() {
             return;
         }
         // Events that these cause wait for the next turn, so that they can't keep timers from
@@ -259,11 +351,17 @@ fn run_event_loop() {
             };
             run_task(event);
             run_microtasks();
+            if thread::is_stopping() {
+                return;
+            }
         }
         let immediates = LOOP.with(|own| own.immediates.take());
         for (_, immediate) in immediates {
             run_task(immediate);
             run_microtasks();
+            if thread::is_stopping() {
+                return;
+            }
         }
         let closing = LOOP.with(|own| own.closing.take());
         for task in closing.into_iter().rev() {
@@ -275,6 +373,7 @@ fn run_event_loop() {
 
 /// Waits until there is something to do, or says that nothing is left.
 fn wait_for_events() -> bool {
+    receive_tasks();
     let waiting = LOOP.with(|own| {
         let timers = own.timers.borrow();
         let next = timers.next().map(|(due, _)| due);
@@ -299,8 +398,13 @@ fn wait_for_events() -> bool {
     if timeout != Some(Duration::ZERO) {
         flush();
     }
+    let can_be_woken = thread::has_inbox();
     match (source, timeout) {
         (Some(source), timeout) => source.wait(timeout),
+        (None, Some(timeout)) if can_be_woken && !timeout.is_zero() => {
+            std::thread::park_timeout(timeout);
+        }
+        (None, None) if can_be_woken => std::thread::park(),
         (None, Some(timeout)) if !timeout.is_zero() => std::thread::sleep(timeout),
         (None, Some(_)) => {}
         // Only something that never happens is left, as for a port nobody closes.
@@ -308,7 +412,16 @@ fn wait_for_events() -> bool {
             std::thread::park();
         },
     }
+    receive_tasks();
     true
+}
+
+/// Queues what other threads asked for. Only what a thread waits for keeps it running, not that
+/// something came.
+fn receive_tasks() {
+    for task in thread::take_tasks() {
+        queue_background_event(task);
+    }
 }
 
 /// Sets what the event loop waits for besides timers.
@@ -351,6 +464,7 @@ pub fn keep_running(is_running: bool) {
 
 /// Whether tasks passed to [`queue_event`] are waiting to run.
 pub fn has_events() -> bool {
+    receive_tasks();
     LOOP.with(|own| !own.events.borrow().is_empty())
 }
 
@@ -730,9 +844,7 @@ fn set_up_process(realm: &Intrinsics) {
             Ok(true.into())
         }),
         ("stderr", |call| {
-            flush();
-            let text = to_string(&call.argument(0))?.to_string();
-            let _ = std::io::stderr().write_all(text.as_bytes());
+            write_error_bytes(to_string(&call.argument(0))?.to_string().as_bytes());
             Ok(true.into())
         }),
     ];

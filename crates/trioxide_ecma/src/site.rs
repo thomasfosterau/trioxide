@@ -96,14 +96,14 @@ impl Site {
     /// The access to `name`, which lives as long as the program. For [`site!`](crate::site!).
     pub fn new(name: &str) -> &'static Self {
         let key = PropertyKey::from(name);
-        Box::leak(Box::new(Self {
+        crate::lasting::keep(Self {
             is_length: key == key!("length"),
             is_numeric: numeric_index(&key).is_some(),
             key,
             first: Entry::default(),
             more: OnceCell::new(),
             next: Cell::new(0),
-        }))
+        })
     }
 
     /// The position of the property that the access found first, if that was the own one of an

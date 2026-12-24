@@ -1085,11 +1085,25 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   undici's, down to its messages and limits. Rust makes and masks its frames, and decompresses
   messages; it doesn't compress its own, as undici. There are no servers, as in Node.
 - Message ports (`lib/internal/messaging.js`) and `BroadcastChannel` clone what is sent at once and
-  pass it on in the next turn of the event loop, since every port is on the one thread. The event
-  loop knows of a few things for them: messages that don't keep the program running, ports that
-  do, and what runs when something was closed. Classes of the library say how `structuredClone`
-  treats their objects (`set_clone_steps`), which is how ports are transferred. Streams can't be
-  yet.
+  pass it on in the next turn of the event loop. The event loop knows of a few things for them:
+  messages that don't keep the program running, ports that do, and what runs when something was
+  closed. Classes of the library say how `structuredClone` treats their objects
+  (`set_clone_steps`), which is how ports are transferred. Streams can't be yet.
+- `node:worker_threads` (`lib/worker_threads.js`) gives every worker a thread of the system with a
+  realm, heap and event loop of its own, so nothing is locked or counted atomically for threads:
+  values stay `Rc`s. The modules that workers start from have to be found when the program is
+  compiled (`trioxide_project`'s `workers.rs`): paths and `new URL(…, import.meta.url)` that are
+  constant. They become part of the program, whose modules are then all evaluated through their
+  records, since each thread evaluates its own. What goes to another thread is packed into a
+  `Message` (`builtins/message.rs`), which owns plain data and is unpacked there. A thread that
+  hears from others has an `Inbox` (`thread.rs`), which wakes its event loop; a port that went to
+  another thread is one end of a pair of mailboxes (`trioxide_host`'s `mailbox.rs`). Only a
+  `SharedArrayBuffer` has memory of its own kind (`builtins/shared_memory.rs`), read and written
+  with atomic instructions, and `Atomics.wait` blocks the thread. `terminate()` takes effect when
+  the worker next returns to its event loop or waits; one that does neither is given up, and its
+  thread runs on unheard. What lives as long as a thread (`lasting.rs`), such as the shapes of objects, is
+  freed after a worker has ended. Missing are `eval`, `SHARE_ENV`, `stdin`, enforcing `resourceLimits`,
+  heap snapshots and profiles, and sending `Blob`s and keys.
 - `node:fs` describes each operation once (`lib/internal/fs/operations.js`): its arguments and the
   function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
   threads, as in libuv, and calls back or settles a promise. An operation of several steps, such
@@ -1110,7 +1124,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   JavaScript decides, as in Node. Callbacks that choose certificates or protocols run between the
   client's first message and the rest. Missing are TLS below 1.2, pre-shared keys, `pfx`, `crl`,
   `sigalgs`, renegotiation, and resuming sessions by hand; options that aren't there throw.
-- Sockets are Tokio's. It shares the program's one thread and is the event loop's
+- Sockets are Tokio's. It shares the program's thread (each worker has its own) and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
   `process.nextTick` and promise jobs is Node's.

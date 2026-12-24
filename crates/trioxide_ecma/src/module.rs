@@ -3,7 +3,12 @@
 //! A program without `import()` runs its modules in the order the compiler worked out, and
 //! needs no records.
 
-use std::{cell::RefCell, pin::Pin, thread::LocalKey};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    pin::Pin,
+    thread::LocalKey,
+};
 
 use crate::{
     Attributes, Binding, Completion, Coroutine, JsString, ModuleBinding as _, Object, PropertyKey,
@@ -193,19 +198,54 @@ fn not_found(specifier: &JsString) -> Throw {
     error
 }
 
-/// `import.meta`. `path` is where the module's source was, relative to the program's; at run
-/// time that is relative to the executable.
+/// Where a module is at run time, which is relative to the executable, given where its source was
+/// relative to the program's.
+fn file_of(path: &str) -> PathBuf {
+    let mut file = std::env::current_exe().unwrap_or_default();
+    file.pop();
+    for part in path.split('/') {
+        if part == ".." {
+            file.pop();
+        } else {
+            file.push(part);
+        }
+    }
+    file
+}
+
+/// The module that the program has for a file. What JavaScript calls `a.js` may have been `a.ts`.
+pub(crate) fn find_file(
+    modules: &'static [(&'static str, Module)],
+    path: &str,
+) -> Completion<Module> {
+    let is_script = |own: &Path| {
+        let script = match own.extension().and_then(|extension| extension.to_str()) {
+            Some("ts" | "tsx" | "jsx") => own.with_extension("js"),
+            Some("mts") => own.with_extension("mjs"),
+            Some("cts") => own.with_extension("cjs"),
+            _ => return false,
+        };
+        script == Path::new(path)
+    };
+    let find = |test: &dyn Fn(&Path) -> bool| modules.iter().find(|(own, _)| test(&file_of(own)));
+    let found = find(&|own| own == Path::new(path)).or_else(|| find(&is_script));
+    found.map(|(_, module)| *module).ok_or_else(|| {
+        let error = crate::error::error(&format!(
+            "Cannot find module '{path}': it isn't part of the compiled program"
+        ));
+        if let Value::Object(object) = &error.0 {
+            object.define("code", "MODULE_NOT_FOUND".into(), Attributes::ALL);
+            let stack = crate::create_array_from_list([]);
+            object.define("requireStack", stack.into(), Attributes::ALL);
+        }
+        error
+    })
+}
+
+/// `import.meta`. `path` is where the module's source was, relative to the program's.
 pub fn import_meta(cell: &'static LocalKey<Binding>, path: &str) -> Value {
     if cell.value().is_undefined() {
-        let mut file = std::env::current_exe().unwrap_or_default();
-        file.pop();
-        for part in path.split('/') {
-            if part == ".." {
-                file.pop();
-            } else {
-                file.push(part);
-            }
-        }
+        let file = file_of(path);
         let text = file.to_string_lossy();
         let mut url = String::from("file://");
         for byte in text.bytes() {

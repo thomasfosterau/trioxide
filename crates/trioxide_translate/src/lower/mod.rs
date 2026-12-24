@@ -384,10 +384,46 @@ enum Destructured {
     Named(String),
 }
 
+/// What the threads of a program run.
+pub struct Threads<'w> {
+    /// The module of the library that sets up a worker.
+    pub prelude: ModuleId,
+    pub workers: &'w [ModuleId],
+}
+
+/// Declares what workers can run, and returns the function that runs a program with it.
+fn declare_workers(
+    graph: &Graph<'_>,
+    threads: Option<&Threads<'_>>,
+    missing: &[&str],
+    main: &mut String,
+) -> &'static str {
+    let Some(threads) = threads else {
+        return "js::run(";
+    };
+    let modules: Vec<String> = threads
+        .workers
+        .iter()
+        .map(|id| {
+            let path = quote(&graph.relative_path(*id));
+            format!("({path}, &{}::MODULE)", graph.module(*id).name)
+        })
+        .collect();
+    let _ = writeln!(
+        main,
+        "\nstatic WORKERS: js::Workers = js::Workers {{ hidden: &{missing:?}, prelude: \
+         &{}::MODULE, modules: &[{}] }};",
+        graph.module(threads.prelude).name,
+        modules.join(", ")
+    );
+    "js::run_with_workers(&WORKERS, "
+}
+
 /// Lowers every module.
 pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
+    threads: Option<&Threads<'_>>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
 ) -> Result<Program, Vec<Diagnostic>> {
@@ -397,11 +433,15 @@ pub fn program(
     for module in &graph.0 {
         let _ = writeln!(main, "mod {};", module.name);
     }
-    main.push_str("\nfn main() -> ::std::process::ExitCode {\n js::run(|coroutine| async move {\n");
+    let run = declare_workers(graph, threads, missing, &mut main);
+    let _ = write!(
+        main,
+        "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+    );
     if !missing.is_empty() {
         let _ = writeln!(main, "js::hide_globals(&{missing:?});");
     }
-    let is_dynamic = graph.0.iter().any(Module::has_dynamic_import);
+    let is_dynamic = threads.is_some() || graph.0.iter().any(Module::has_dynamic_import);
     let entry = graph.0.iter().find(|module| module.id == entry);
     if let Some(entry) = entry.filter(|_| is_dynamic) {
         let _ = writeln!(

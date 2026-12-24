@@ -17,10 +17,10 @@ impl Literal {
     /// The literal with these keys, which lives as long as the program. For
     /// [`literal!`](crate::literal!).
     pub fn new(keys: Vec<PropertyKey>) -> &'static Self {
-        Box::leak(Box::new(Self {
+        crate::lasting::keep(Self {
             keys,
             shape: Cell::new(None),
-        }))
+        })
     }
 }
 

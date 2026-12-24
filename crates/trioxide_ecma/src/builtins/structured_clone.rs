@@ -3,6 +3,8 @@
 //!
 //! Classes of the library say how their objects are cloned with [`set_clone_steps`].
 
+use std::cell::{Cell, RefCell};
+
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -16,6 +18,13 @@ use crate::{
 thread_local! {
     /// Of a prototype: the clone steps of the objects of its class.
     static STEPS: PrivateName = PrivateName::new("cloneSteps");
+    /// The clone steps of the classes whose objects can go to other threads, by their names.
+    static NAMED: RefCell<FxHashMap<String, Value>> = RefCell::default();
+    /// Of an object: that the program doesn't let it be transferred, or cloned.
+    static MARKS: [PrivateName; 2] =
+        [PrivateName::new("untransferable"), PrivateName::new("uncloneable")];
+    /// Whether there are any uncloneable objects.
+    static HAS_UNCLONEABLE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sets how the objects that inherit from `prototype` are cloned, to an object whose methods all
@@ -25,13 +34,46 @@ thread_local! {
 /// - `transfer(object)` returns the empty object that a transferred one will move to.
 /// - `move(object, copy)` moves it there, once everything is cloned.
 ///
+/// - `send(object)` returns something that can be cloned and says all about the object, which no
+///   one uses any more. Another thread makes one like it with `receive(data)`, given to the class
+///   with the same `name`.
+///
 /// Without any, they can't be cloned.
 pub fn set_clone_steps(prototype: &Object, steps: Value) {
+    if !steps.is_nullish()
+        && let Ok(Value::String(name)) = get_v(&steps, &key!("name"))
+    {
+        NAMED.with_borrow_mut(|named| named.insert(name.to_string(), steps.clone()));
+    }
     STEPS.with(|name| prototype.set_private_element(name, PrivateElement::Field(steps)));
 }
 
+/// The clone steps of the class with this name, if this thread has it.
+pub(crate) fn named_steps(name: &str) -> Option<Value> {
+    NAMED.with_borrow(|named| named.get(name).cloned())
+}
+
+/// `markAsUntransferable` and `markAsUncloneable`.
+pub fn mark(object: &Object, is_uncloneable: bool) {
+    MARKS.with(|marks| {
+        let name = &marks[usize::from(is_uncloneable)];
+        object.set_private_element(name, PrivateElement::Field(true.into()));
+    });
+    if is_uncloneable {
+        HAS_UNCLONEABLE.set(true);
+    }
+}
+
+/// Whether [`mark`] was called with an object.
+pub fn is_marked(object: &Object, is_uncloneable: bool) -> bool {
+    MARKS.with(|marks| {
+        let mark = object.private_element(&marks[usize::from(is_uncloneable)]);
+        mark.is_some()
+    })
+}
+
 /// The clone steps for an object, if its class has any.
-fn steps_of(object: &Object) -> Option<Value> {
+pub(crate) fn steps_of(object: &Object) -> Option<Value> {
     if !matches!(
         object.slots(),
         Slots::Ordinary | Slots::Event(_) | Slots::EventTarget(_)
@@ -100,7 +142,12 @@ pub fn structured_clone(
 fn prepare(value: &Value, before: &[Transfer], source: Option<&Value>) -> Completion<Transfer> {
     let invalid = || data_clone_error("Found invalid value in transferList.");
     let object = value.as_object().ok_or_else(invalid)?;
-    let is_buffer = matches!(object.slots(), Slots::ArrayBuffer(buffer) if !buffer.is_shared);
+    if is_marked(object, false) {
+        return Err(data_clone_error(
+            "Cannot transfer object of unsupported type.",
+        ));
+    }
+    let is_buffer = matches!(object.slots(), Slots::ArrayBuffer(buffer) if !buffer.is_shared());
     let steps = steps_of(object);
     let step = match &steps {
         Some(steps) if !steps.is_nullish() => get_v(steps, &key!("transfer"))?,
@@ -161,6 +208,13 @@ impl Cloner {
         if let Some(copy) = self.copies.get(&object.address()) {
             return Ok(copy.into());
         }
+        // As in Node, only plain objects and those of its own classes can be marked.
+        if HAS_UNCLONEABLE.get()
+            && matches!(object.slots(), Slots::Ordinary)
+            && is_marked(object, true)
+        {
+            return Err(data_clone_error("Cannot clone object of unsupported type."));
+        }
         if let Some(steps) = steps_of(object) {
             let copy = clone_with(&steps, value)?;
             if let Value::Object(copy) = &copy {
@@ -195,16 +249,20 @@ impl Cloner {
                 _ => unreachable!("RegExpCreate returns an object"),
             },
             Slots::Error => empty_error(object, value)?,
-            // Shared memory stays shared. Structured cloning gives a new object for it, which
-            // only a comparison of the two could tell.
-            Slots::ArrayBuffer(buffer) if buffer.is_shared => object.clone(),
-            Slots::ArrayBuffer(_) => typed_array::copy_buffer(object).ok_or_else(|| {
-                data_clone_error("An ArrayBuffer is detached and could not be cloned.")
-            })?,
+            Slots::ArrayBuffer(buffer) => match typed_array::shared_block(buffer) {
+                Some((block, max_length)) => typed_array::create_shared_buffer(block, max_length),
+                None => typed_array::copy_buffer(object).ok_or_else(|| {
+                    data_clone_error("An ArrayBuffer is detached and could not be cloned.")
+                })?,
+            },
             Slots::TypedArray(_) | Slots::DataView(_) => {
                 let buffer = typed_array::buffer_of(object).expect("it is a view");
                 match self.clone(&buffer.into())? {
-                    Value::Object(buffer) => typed_array::view_over(object, buffer),
+                    Value::Object(buffer) => {
+                        let (element, offset, length) =
+                            typed_array::view_parts(object).expect("it is a view");
+                        typed_array::create_view(element, offset, length, buffer)
+                    }
                     _ => unreachable!("a buffer's copy is one"),
                 }
             }
@@ -310,7 +368,7 @@ fn cannot_clone(value: &Value) -> Throw {
 }
 
 /// A `DataCloneError`, which is a `DOMException`.
-fn data_clone_error(message: &str) -> Throw {
+pub(crate) fn data_clone_error(message: &str) -> Throw {
     dom_exception::throw("DataCloneError", message)
 }
 

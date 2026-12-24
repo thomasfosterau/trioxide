@@ -78,6 +78,7 @@ const MODULES: &[Source] = sources![
     "internal/messaging",
     "internal/navigator",
     "internal/optional",
+    "internal/remote",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
@@ -93,6 +94,8 @@ const MODULES: &[Source] = sources![
     "internal/tls/socket",
     "internal/websocket",
     "internal/websocket/events",
+    "internal/worker/errors",
+    "internal/worker/stdio",
     "internal/x509",
     "net",
     "path",
@@ -107,7 +110,11 @@ const MODULES: &[Source] = sources![
     "tls",
     "url",
     "util",
+    "worker_threads",
 ];
+
+/// The module that sets up a worker before its own does.
+pub const WORKER_PRELUDE: &str = "node:worker_threads";
 
 /// The module that `node:buffer` has too, but only if the program asks it for these.
 const BLOB: &str = "global:internal/blob";
@@ -152,6 +159,11 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "tls",
         "internal/tls/roots",
         &["getCACertificates", "rootCertificates"],
+    ),
+    (
+        "worker_threads",
+        "internal/worker/stdio",
+        &["stderr", "stdout"],
     ),
 ];
 /// Like [`OPTIONAL`], but for names too common to look for anywhere: the program has to take one
@@ -400,6 +412,7 @@ pub fn natives(graph: &Graph<'_>) -> Vec<String> {
 pub fn add<'a, 'm>(
     allocator: &'a Allocator,
     options: &TransformOptions,
+    has_workers: bool,
     parsed: &mut FxHashMap<ModuleId, Parsed<'a>>,
     missing: &'m Missing,
     diagnostics: &mut Vec<Diagnostic>,
@@ -423,6 +436,9 @@ pub fn add<'a, 'm>(
         next = next.max(module.module.id.index() + 1);
         library.request_globals(module);
         wanted.extend(library.requested(module));
+    }
+    if has_workers {
+        wanted.extend(find(WORKER_PRELUDE, true));
     }
     while let Some((name, specifier, source)) = wanted.pop() {
         if library.ids.contains_key(name) {

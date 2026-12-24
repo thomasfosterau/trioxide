@@ -1,8 +1,9 @@
 // Message ports (https://html.spec.whatwg.org/multipage/web-messaging.html), as Node has them: a
-// port is an EventTarget with the methods of an emitter too. All ports are on one thread, so what
-// is sent is cloned at once and waits for the event loop.
+// port is an EventTarget with the methods of an emitter too. What is sent is cloned at once, and
+// waits for the event loop. Only a port that moves to another thread needs more than that.
 
 import { checkString, codedError, outOfRange } from 'internal/errors';
+import { CLOSE, RemoteEnd, prepareToLeave } from 'internal/remote';
 import { Queue, custom, defineGlobals } from 'internal/streams/common';
 import { MessageEvent, setPortCheck } from 'internal/websocket/events';
 import {
@@ -10,9 +11,6 @@ import {
   needs_event, observe_listeners, queue_closing, queue_message, remove_listeners, set_event_handler,
 } from 'native:messaging';
 import { set_clone_steps } from 'native:util';
-
-/** What waits after the last message for a port whose other end was closed */
-const CLOSE = Symbol('close');
 
 const nothing = () => {};
 
@@ -33,7 +31,7 @@ class End {
 
 /** What receives messages for something the program has. */
 export class Handle {
-  end = new End();
+  end;
   isClosed = false;
   isReferenced = false;
   #isClosing = false;
@@ -42,11 +40,14 @@ export class Handle {
   #isBusy = false;
   #receive;
   #onClosed;
+  #onError;
 
-  constructor(receive, onClosed) {
-    this.end.handle = this;
+  constructor(receive, onClosed, onError, end = new End()) {
+    this.end = end;
+    end.handle = this;
     this.#receive = receive;
     this.#onClosed = onClosed;
+    this.#onError = onError;
   }
 
   get isOpen() {
@@ -64,17 +65,25 @@ export class Handle {
 
   /** A task for each message: one that comes while the handle is stopped has none until it starts. */
   wake() {
-    if (this.#isReceiving || this.end.messages.peek() === CLOSE) queue_message(() => this.#deliver());
+    if (this.#isReceiving || this.end.messages.peek() === CLOSE) queue_message(() => this.deliver());
   }
 
-  #deliver() {
+  deliver() {
     const messages = this.end?.messages;
     if (messages === undefined || messages.length === 0) return;
     if (messages.peek() === CLOSE) this.close();
     else if (this.#isReceiving) {
-      const message = messages.shift();
+      let message;
+      let error;
+      try {
+        message = messages.shift();
+      } catch (reason) {
+        // Another thread sent something that this one can't have.
+        error = reason;
+      }
       this.#isBusy = messages.length > 0;
-      this.#receive(message);
+      if (message === undefined) this.#onError(error);
+      else this.#receive(message);
       if (!this.#isReceiving && this.end?.messages.peek() === CLOSE) this.wake();
     }
   }
@@ -96,8 +105,18 @@ export class Handle {
     keep_running(isReferenced);
   }
 
+  /** Lets another thread have the end, by its numbers. */
+  leave() {
+    const { end } = this;
+    this.end = undefined;
+    end.handle = undefined;
+    return end.leave();
+  }
+
   #detach() {
-    if (this.end !== undefined) this.end.handle = undefined;
+    if (this.end === undefined) return;
+    this.end.handle = undefined;
+    if (this.end instanceof RemoteEnd) this.end.close();
     this.end = undefined;
   }
 
@@ -211,11 +230,13 @@ class Port extends NodeEventTarget {
     handleOf = (value) => (value !== null && typeof value === 'object' && #handle in value ? value.#handle : undefined);
   }
 
-  constructor() {
+  constructor(end) {
     super();
     const handle = new Handle(
       ({ value, ports }) => emitValue(this, 'message', value, () => new MessageEvent('message', { data: value, ports })),
       () => this.dispatchEvent(new MessagePortCloseEvent()),
+      (error) => emitValue(this, 'messageerror', error, () => new MessageEvent('messageerror', { data: error })),
+      end,
     );
     this.#handle = handle;
     // Node has these two, which count as listeners.
@@ -238,18 +259,20 @@ class Port extends NodeEventTarget {
     if (args.length === 0) throw codedError(TypeError, 'ERR_MISSING_ARGS', 'Not enough arguments to MessagePort.postMessage');
     const transfer = toTransferList(args[1]);
     const peers = handle.isOpen ? [...handle.end.peers] : [];
-    const isLost = transfer.some((it) => peers.includes(handleOf(it)?.end));
+    const isPeer = (end) => peers.some((peer) => peer === end || (end instanceof RemoteEnd && peer.mailbox === end.mailbox));
+    const isLost = transfer.some((it) => isPeer(handleOf(it)?.end));
     const [value, moved] = clone_message(args[0], transfer, this);
     if (!handle.isOpen) return undefined;
     const ports = moved.filter((it) => handleOf(it) !== undefined);
+    const handles = ports.map(handleOf);
     if (isLost) {
       process.stderr.write(
         `(node:${process.pid}) Warning: The target port was posted to itself, and the communication channel was lost\n`,
       );
-      for (const port of ports) handleOf(port).close();
+      for (const it of handles) it.close();
       return true;
     }
-    for (const peer of peers) peer.push({ value, ports });
+    for (const peer of peers) peer.push({ value, ports, handles });
     return true;
   }
 
@@ -333,8 +356,9 @@ for (const name of ['postMessage', 'start', 'ref', 'unref', 'hasRef', 'onmessage
 }
 Object.defineProperty(Port.prototype, custom, { writable: false, configurable: false });
 
-setPortCheck((value) => handleOf(value) !== undefined);
+setPortCheck((value) => isPort(value));
 set_clone_steps(Port.prototype, {
+  name: 'MessagePort',
   transfer(port) {
     const handle = handleOf(port);
     if (handle === undefined) return undefined;
@@ -346,7 +370,30 @@ set_clone_steps(Port.prototype, {
   move(port, copy) {
     handleOf(copy).take(handleOf(port));
   },
+  send: (port) => handleOf(port).leave(),
+  receive: ([mailbox, peer]) => createPort(mailbox, peer),
 });
+
+/** The ports among what was transferred, which can be sent to another thread after this. */
+export function portsToSend(moved) {
+  const ports = moved.filter(isPort);
+  prepareToLeave(ports.map(handleOf));
+  return ports;
+}
+
+/** A port that reads one mailbox and writes to another. */
+export function createPort(mailbox, peer) {
+  return new Port(new RemoteEnd(mailbox, peer));
+}
+
+/** The next message for a port, or `undefined`. */
+export function receiveMessage(port) {
+  const messages = handleOf(port)?.end?.messages;
+  if (messages === undefined || messages.length === 0 || messages.peek() === CLOSE) return undefined;
+  return { message: messages.shift().value };
+}
+
+export const isPort = (value) => handleOf(value) !== undefined;
 
 export function MessageChannel() {
   if (new.target === undefined) {

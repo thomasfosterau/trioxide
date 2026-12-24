@@ -1,32 +1,64 @@
 //! `Atomics` (ECMA-262 §25.4).
 //!
-//! A compiled program is one agent, so every access is atomic as it is, and nothing can wake
-//! `Atomics.wait` before its timeout. `Atomics.waitAsync` waits for the program's own
-//! `Atomics.notify`.
+//! Only one thread can have an `ArrayBuffer`, so every access of those is atomic as it is.
 
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::Thread,
+    time::{Duration, Instant},
+};
+
+use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, BigInt, Call, Completion, Object, Value,
+    Attributes, Call, Completion, Object, Value,
     builtins::{
         Slots,
+        shared_memory::SharedBlock,
         typed_array::{Element, TypedArray},
     },
     error, host, promise,
     realm::Intrinsics,
+    thread::{self, Inbox, inbox, lock},
     to_bigint, to_index, to_int32, to_integer_or_infinity, to_number,
     value::length_to_number,
 };
 
-/// A `Waiter Record` of `Atomics.waitAsync`.
+/// A Waiter Record.
 struct Waiter {
-    buffer: Object,
+    /// `[[Block]]`, which stays where it is while something waits.
+    block: Arc<SharedBlock>,
     /// `[[ByteIndexInBuffer]]`.
     position: usize,
-    promise: Object,
+    thread: Thread,
+    kind: WaiterKind,
 }
 
-thread_local!(static WAITERS: RefCell<Vec<Waiter>> = const { RefCell::new(Vec::new()) });
+enum WaiterKind {
+    /// Of `Atomics.wait`: whether it was woken.
+    Blocked(Arc<AtomicBool>),
+    /// Of `Atomics.waitAsync`: where to say so, and which of the thread's [`PROMISES`] it has.
+    Async(Arc<Inbox>, u64),
+}
+
+/// The waiter lists of all threads, in the order they started to wait.
+static WAITERS: Mutex<Vec<Waiter>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// The promises of this thread's asynchronous waiters.
+    static PROMISES: RefCell<FxHashMap<u64, Object>> = RefCell::default();
+    static NEXT_PROMISE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Forgets what this thread waits for, as it ends.
+pub(crate) fn forget_waiters() {
+    let thread = std::thread::current().id();
+    lock(&WAITERS).retain(|waiter| waiter.thread.id() != thread);
+}
 
 /// An element of a typed array: the result of `ValidateAtomicAccess`.
 struct Place<'v> {
@@ -97,16 +129,39 @@ impl Place<'_> {
     /// The element. Converting an operand may have detached or shrunk the buffer.
     fn load(&self) -> Completion {
         checked_length(self.array)?;
-        Ok(self.array.get(self.index).unwrap_or_default())
+        let Some((block, position)) = self.array.shared(self.index) else {
+            return Ok(self.array.get(self.index).unwrap_or_default());
+        };
+        let element = self.array.element;
+        let bytes = block.load(position, element.size(), Ordering::SeqCst);
+        Ok(element.read(&bytes[..element.size()]))
     }
 
     /// `AtomicReadModifyWrite`, on the elements' bits.
-    fn modify(&self, operand: &Value, modify: fn(u64, u64) -> u64) -> Completion {
-        let old = self.load()?;
-        let bits = |value: &Value| self.array.element.to_bytes(value).map(u64::from_le_bytes);
-        let new = modify(bits(&old)?, bits(operand)?);
-        self.array.set_bytes(self.index, new.to_le_bytes());
+    fn modify(&self, operand: &Value, modify: impl Fn(u64, u64) -> u64) -> Completion {
+        let operand = self.bits(operand)?;
+        self.update(|old| Some(modify(old, operand)))
+    }
+
+    /// Replaces the element, unless `update` returns `None`, and returns what it was.
+    fn update(&self, update: impl Fn(u64) -> Option<u64>) -> Completion {
+        checked_length(self.array)?;
+        let element = self.array.element;
+        if let Some((block, position)) = self.array.shared(self.index) {
+            let old = block.modify(position, element.size(), |old| {
+                Some(update(u64::from_le_bytes(old))?.to_le_bytes())
+            });
+            return Ok(element.read(&old[..element.size()]));
+        }
+        let old = self.array.get(self.index).unwrap_or_default();
+        if let Some(new) = update(self.bits(&old)?) {
+            self.array.set_bytes(self.index, new.to_le_bytes());
+        }
         Ok(old)
+    }
+
+    fn bits(&self, value: &Value) -> Completion<u64> {
+        self.array.element.to_bytes(value).map(u64::from_le_bytes)
     }
 }
 
@@ -116,93 +171,128 @@ fn read_modify_write(call: &Call<'_>, modify: fn(u64, u64) -> u64) -> Completion
     place.modify(&operand, modify)
 }
 
-/// What `DoWait` does before it waits.
-enum Wait {
-    Done(&'static str),
-    /// For so many milliseconds, or for ever.
-    For(Option<f64>),
+/// What `DoWait` waits for.
+struct Wait<'v> {
+    block: &'v Arc<SharedBlock>,
+    position: usize,
+    size: usize,
+    /// The element's bytes, for as long as it waits.
+    expected: [u8; 8],
+    /// How many milliseconds at most.
+    timeout: Option<f64>,
 }
 
-/// `DoWait` up to where it waits, with the place to wait at.
-fn prepare_wait<'v>(call: &'v Call<'_>) -> Completion<(Place<'v>, Wait)> {
-    let place = place(call, true)?;
-    if !place.array.is_shared() {
-        return Err(error::type_error(&format!(
-            "{} is not a shared typed array.",
-            describe(&call.argument(0))
-        )));
+impl<'v> Wait<'v> {
+    /// The first steps of `DoWait`, which check the arguments.
+    fn new(call: &'v Call<'_>) -> Completion<Self> {
+        let place = place(call, true)?;
+        let (block, position) = place.array.shared(place.index).ok_or_else(|| {
+            error::type_error(&format!(
+                "{} is not a shared typed array.",
+                describe(&call.argument(0))
+            ))
+        })?;
+        let expected: Value = if place.array.element.is_bigint() {
+            to_bigint(&call.argument(2))?.into()
+        } else {
+            to_int32(&call.argument(2))?.into()
+        };
+        let timeout = to_number(&call.argument(3))?;
+        Ok(Self {
+            block,
+            position,
+            size: place.array.element.size(),
+            expected: place.array.element.to_bytes(&expected)?,
+            timeout: (timeout < f64::INFINITY).then(|| timeout.max(0.0)),
+        })
     }
-    let expected: Value = if place.array.element.is_bigint() {
-        let low = crate::bigint_low_bits(&to_bigint(&call.argument(2))?);
-        BigInt::from(low.cast_signed()).into()
-    } else {
-        to_int32(&call.argument(2))?.into()
-    };
-    let timeout = to_number(&call.argument(3))?;
-    let wait = if !crate::is_strictly_equal(&place.load()?, &expected) {
-        Wait::Done("not-equal")
-    } else if timeout.is_nan() || timeout == f64::INFINITY {
-        Wait::For(None)
-    } else if timeout <= 0.0 {
-        Wait::Done("timed-out")
-    } else {
-        Wait::For(Some(timeout))
-    };
-    Ok((place, wait))
+
+    /// Adds a waiter, unless the element is another by now or there is no time to wait. Whoever
+    /// changes it and then wakes the waiters finds this one.
+    fn start(&self, kind: impl FnOnce() -> WaiterKind) -> Option<&'static str> {
+        let mut waiters = lock(&WAITERS);
+        let now = self.block.load(self.position, self.size, Ordering::SeqCst);
+        if now != self.expected {
+            return Some("not-equal");
+        }
+        if self.timeout == Some(0.0) {
+            return Some("timed-out");
+        }
+        waiters.push(Waiter {
+            block: self.block.clone(),
+            position: self.position,
+            thread: std::thread::current(),
+            kind: kind(),
+        });
+        None
+    }
 }
 
 fn wait(call: &Call<'_>) -> Completion {
-    match prepare_wait(call)?.1 {
-        Wait::Done(result) => Ok(result.into()),
-        Wait::For(Some(timeout)) => {
-            host::flush();
-            let duration = Duration::try_from_secs_f64(timeout / 1000.0).unwrap_or(Duration::MAX);
-            std::thread::sleep(duration);
-            Ok("timed-out".into())
+    let wait = Wait::new(call)?;
+    let is_woken = Arc::new(AtomicBool::new(false));
+    if let Some(result) = wait.start(|| WaiterKind::Blocked(is_woken.clone())) {
+        return Ok(result.into());
+    }
+    host::flush();
+    let end = wait.timeout.and_then(|timeout| {
+        Instant::now().checked_add(Duration::try_from_secs_f64(timeout / 1000.0).ok()?)
+    });
+    while !is_woken.load(Ordering::SeqCst) {
+        if thread::is_stopping() {
+            host::exit(1);
         }
-        // No other agent could wake this one.
-        Wait::For(None) => {
-            host::flush();
-            loop {
-                std::thread::park();
-            }
+        let Some(end) = end else {
+            std::thread::park();
+            continue;
+        };
+        let left = end.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            std::thread::park_timeout(left);
+            continue;
+        }
+        let is_it = |waiter: &mut Waiter| matches!(&waiter.kind, WaiterKind::Blocked(own) if Arc::ptr_eq(own, &is_woken));
+        // Something may have woken it since.
+        if lock(&WAITERS).extract_if(.., is_it).count() > 0 {
+            return Ok("timed-out".into());
         }
     }
+    Ok("ok".into())
 }
 
 fn wait_async(call: &Call<'_>) -> Completion {
-    let (place, wait) = prepare_wait(call)?;
-    let (is_async, value) = match wait {
-        Wait::Done(result) => (false, result.into()),
-        Wait::For(timeout) => {
-            let promise = promise::new_promise();
-            let (buffer, position) = place.array.address(place.index);
-            WAITERS.with_borrow_mut(|waiters| {
-                waiters.push(Waiter {
-                    buffer: buffer.clone(),
-                    position,
-                    promise: promise.clone(),
-                });
+    let wait = Wait::new(call)?;
+    let id = NEXT_PROMISE.replace(NEXT_PROMISE.get() + 1);
+    let (is_async, value) = if let Some(result) = wait.start(|| WaiterKind::Async(inbox(), id)) {
+        (false, result.into())
+    } else {
+        let promise = promise::new_promise();
+        PROMISES.with_borrow_mut(|promises| promises.insert(id, promise.clone()));
+        if let Some(timeout) = wait.timeout {
+            let thread = std::thread::current().id();
+            host::set_background_timer(timeout, move || {
+                let is_it = |waiter: &mut Waiter| {
+                    waiter.thread.id() == thread
+                        && matches!(waiter.kind, WaiterKind::Async(_, own) if own == id)
+                };
+                if lock(&WAITERS).extract_if(.., is_it).count() > 0 {
+                    settle(id, "timed-out");
+                }
             });
-            if let Some(timeout) = timeout {
-                let promise = promise.clone();
-                host::set_background_timer(timeout, move || {
-                    let waiter = WAITERS.with_borrow_mut(|waiters| {
-                        let index = waiters.iter().position(|own| own.promise == promise)?;
-                        Some(waiters.remove(index))
-                    });
-                    if let Some(waiter) = waiter {
-                        promise::resolve_promise(&waiter.promise, "timed-out".into());
-                    }
-                });
-            }
-            (true, promise.into())
         }
+        (true, promise.into())
     };
     let result = Object::new();
     result.define("async", is_async.into(), Attributes::ALL);
     result.define("value", value, Attributes::ALL);
     Ok(result.into())
+}
+
+/// Resolves the promise of an asynchronous waiter of this thread.
+fn settle(id: u64, result: &str) {
+    if let Some(promise) = PROMISES.with_borrow_mut(|promises| promises.remove(&id)) {
+        promise::resolve_promise(&promise, result.into());
+    }
 }
 
 fn notify(call: &Call<'_>) -> Completion {
@@ -211,23 +301,34 @@ fn notify(call: &Call<'_>) -> Completion {
         Value::Undefined => f64::INFINITY,
         count => to_integer_or_infinity(&count)?.max(0.0),
     };
-    let (buffer, position) = place.array.address(place.index);
-    let woken: Vec<Waiter> = WAITERS.with_borrow_mut(|waiters| {
-        let mut left = count;
-        waiters
-            .extract_if(.., |waiter| {
-                let is_woken =
-                    left >= 1.0 && waiter.position == position && waiter.buffer == *buffer;
-                if is_woken {
-                    left -= 1.0;
-                }
-                is_woken
-            })
-            .collect()
-    });
+    let Some((block, position)) = place.array.shared(place.index) else {
+        return Ok(0.0.into());
+    };
+    let mut left = count;
+    let is_woken = |waiter: &mut Waiter| {
+        let is_woken =
+            left >= 1.0 && waiter.position == position && Arc::ptr_eq(&waiter.block, block);
+        if is_woken {
+            left -= 1.0;
+        }
+        is_woken
+    };
+    let woken: Vec<Waiter> = lock(&WAITERS).extract_if(.., is_woken).collect();
     let count = woken.len();
-    for waiter in woken {
-        host::queue_task(move || promise::resolve_promise(&waiter.promise, "ok".into()));
+    for Waiter { thread, kind, .. } in woken {
+        match kind {
+            WaiterKind::Blocked(is_woken) => {
+                is_woken.store(true, Ordering::SeqCst);
+                thread.unpark();
+            }
+            WaiterKind::Async(_, id) if thread.id() == std::thread::current().id() => {
+                host::queue_task(move || settle(id, "ok"));
+            }
+            WaiterKind::Async(inbox, id) => inbox.post(move || {
+                settle(id, "ok");
+                Ok(Value::Undefined)
+            }),
+        }
     }
     Ok(length_to_number(count).into())
 }
@@ -252,12 +353,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let place = place(call, false)?;
             let expected = place.operand(&call.argument(2))?;
             let replacement = place.operand(&call.argument(3))?;
-            let element = place.array.element;
-            let old = place.load()?;
-            if element.to_bytes(&old)? == element.to_bytes(&expected)? {
-                place.modify(&replacement, |_, new| new)?;
-            }
-            Ok(old)
+            let (expected, replacement) = (place.bits(&expected)?, place.bits(&replacement)?);
+            place.update(|old| (old == expected).then_some(replacement))
         }),
         ("isLockFree", 1, |call| {
             let size = to_integer_or_infinity(&call.argument(0))?;
