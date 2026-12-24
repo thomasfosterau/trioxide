@@ -71,6 +71,8 @@ const MODULES: &[Source] = sources![
     "internal/http/agent",
     "internal/http/client",
     "internal/http/messages",
+    "internal/https/client",
+    "internal/https/server",
     "internal/optional",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -78,6 +80,9 @@ const MODULES: &[Source] = sources![
     "internal/streams/readable",
     "internal/streams/transform",
     "internal/streams/writable",
+    "internal/tls/client",
+    "internal/tls/options",
+    "internal/tls/server",
     "internal/tls/socket",
     "net",
     "path",
@@ -119,11 +124,23 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
 ];
 /// Like [`OPTIONAL`], but for names too common to look for anywhere: the program has to take one
 /// of these exports from the module.
-const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[(
-    "http",
-    "internal/http/client",
-    &["Agent", "ClientRequest", "get", "globalAgent", "request"],
-)];
+const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
+    (
+        "http",
+        "internal/http/client",
+        &["Agent", "ClientRequest", "get", "globalAgent", "request"],
+    ),
+    (
+        "https",
+        "internal/https/client",
+        &["Agent", "get", "globalAgent", "request"],
+    ),
+    (
+        "https",
+        "internal/https/server",
+        &["Server", "createServer"],
+    ),
+];
 /// What `node:crypto` does with asymmetric keys.
 const ASYMMETRIC: &[&str] = &[
     "ECDH",
