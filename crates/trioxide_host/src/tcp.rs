@@ -1,21 +1,25 @@
-//! `native:tcp`: TCP sockets on Tokio, for `node:net`.
+//! `native:tcp`: TCP and Unix sockets on Tokio, for `node:net`.
 //!
 //! Sockets are numbers here. What happens to one is an event of the program's event loop, which
 //! calls the function the module gave for it, so the program's code never runs inside Tokio.
+
+mod connection;
 
 use std::{
     cell::{Cell, RefCell},
     io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
+    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
 
 use std::collections::{HashMap, VecDeque};
 
-use socket2::{SockRef, TcpKeepalive};
+use connection::{Connection, Listener, Place};
+use socket2::TcpKeepalive;
 use tokio::{
-    net::{TcpListener, TcpSocket, TcpStream},
+    net::{TcpSocket, TcpStream},
     sync::Notify,
     task::{AbortHandle, yield_now},
 };
@@ -40,15 +44,12 @@ struct Handle {
 }
 
 enum Kind {
-    Listener {
-        address: SocketAddr,
-        task: AbortHandle,
-    },
+    Listener { place: Place, task: AbortHandle },
     Stream(Rc<Stream>),
 }
 
 struct Stream {
-    socket: TcpStream,
+    socket: Connection,
     is_reading: Cell<bool>,
     reading_changed: Notify,
     reader: Cell<Option<AbortHandle>>,
@@ -104,7 +105,7 @@ impl Sockets {
         }
     }
 
-    fn insert_stream(&self, socket: TcpStream) -> u32 {
+    fn insert_stream(&self, socket: Connection) -> u32 {
         self.insert(Kind::Stream(Rc::new(Stream {
             socket,
             is_reading: Cell::new(false),
@@ -151,8 +152,10 @@ fn failure(error: &io::Error) -> Value {
         ErrorKind::InvalidInput => "EINVAL",
         ErrorKind::NetworkUnreachable => "ENETUNREACH",
         ErrorKind::NotConnected => "ENOTCONN",
+        ErrorKind::NotFound => "ENOENT",
         ErrorKind::PermissionDenied => "EACCES",
         ErrorKind::TimedOut => "ETIMEDOUT",
+        ErrorKind::Unsupported => "ENOTSUP",
         _ => "UNKNOWN",
     };
     let number = error.raw_os_error().map_or(-4094, |number| -number);
@@ -197,23 +200,46 @@ pub fn listen(call: &Call<'_>) -> Completion {
         let listener = socket.listen(backlog)?;
         Ok((listener.local_addr()?, listener))
     })();
-    let (address, listener) = match bound {
-        Ok(bound) => bound,
-        Err(error) => return Ok(failure(&error)),
-    };
-    let connected = js::bind_async_context(call.argument(3));
-    let task = reactor.tasks.spawn_local(accept(listener, connected));
-    let kind = Kind::Listener {
-        address,
-        task: task.abort_handle(),
-    };
-    Ok(sockets().insert(kind).into())
+    Ok(match bound {
+        Ok((address, listener)) => {
+            let listener = Listener::Tcp(listener);
+            serve(listener, Place::Address(address), call.argument(3))
+        }
+        Err(error) => failure(&error),
+    })
 }
 
-async fn accept(listener: TcpListener, connected: Value) {
+fn serve(listener: Listener, place: Place, connected: Value) -> Value {
+    let connected = js::bind_async_context(connected);
+    let task = reactor().tasks.spawn_local(accept(listener, connected));
+    let kind = Kind::Listener {
+        place,
+        task: task.abort_handle(),
+    };
+    sockets().insert(kind).into()
+}
+
+/// `listen_at(path, backlog, mode, connected)`, like [`listen`] but on a Unix socket. `mode` has the
+/// permissions of its file, or 0.
+pub fn listen_at(call: &Call<'_>) -> Completion {
+    let path = PathBuf::from(crate::text(call, 0)?.to_string());
+    let backlog = u32::try_from(crate::size(call, 1, 511)?).unwrap_or(u32::MAX);
+    let mode = js::to_uint32(&call.argument(2))?;
+    let _guard = reactor().runtime.enter();
+    Ok(match Listener::bind(&path, backlog, mode) {
+        Ok(listener) => serve(listener, Place::Path(path), call.argument(3)),
+        // As libuv.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            failure(&io::Error::from_raw_os_error(13))
+        }
+        Err(error) => failure(&error),
+    })
+}
+
+async fn accept(listener: Listener, connected: Value) {
     loop {
         match listener.accept().await {
-            Ok((socket, _)) => {
+            Ok(socket) => {
                 let reactor = reactor();
                 let id = sockets().insert_stream(socket);
                 reactor.emit(&connected, move || vec![id.into()]);
@@ -229,14 +255,29 @@ async fn accept(listener: TcpListener, connected: Value) {
 /// stream.
 pub fn connect(call: &Call<'_>) -> Completion {
     let at = socket_address(call)?;
-    let connected = js::bind_async_context(call.argument(2));
+    begin(call.argument(2), async move {
+        let at = at.ok_or(ErrorKind::InvalidInput)?;
+        TcpStream::connect(at).await.map(Connection::Tcp)
+    });
+    Ok(Value::Undefined)
+}
+
+/// `connect_to(path, connected)`, like [`connect`] but to a Unix socket.
+pub fn connect_to(call: &Call<'_>) -> Completion {
+    let path = PathBuf::from(crate::text(call, 0)?.to_string());
+    begin(
+        call.argument(1),
+        async move { Connection::open(&path).await },
+    );
+    Ok(Value::Undefined)
+}
+
+fn begin(connected: Value, connecting: impl Future<Output = io::Result<Connection>> + 'static) {
+    let connected = js::bind_async_context(connected);
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     reactor.tasks.spawn_local(async move {
-        let result = match at {
-            Some(at) => TcpStream::connect(at).await,
-            None => Err(ErrorKind::InvalidInput.into()),
-        };
+        let result = connecting.await;
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
         let result = result.map(|socket| sockets().insert_stream(socket));
@@ -245,7 +286,6 @@ pub fn connect(call: &Call<'_>) -> Completion {
             Err(error) => vec![failure(&error)],
         });
     });
-    Ok(Value::Undefined)
 }
 
 /// `lookup(host, found)`: calls `found` with the host's addresses, or `undefined` if it has
@@ -305,7 +345,7 @@ pub fn read_start(call: &Call<'_>) -> Completion {
 pub fn has_pending(call: &Call<'_>) -> Completion {
     let is_pending = sockets().stream(&call.argument(0)).is_some_and(|stream| {
         let mut byte = [std::mem::MaybeUninit::uninit()];
-        match SockRef::from(&stream.socket).peek(&mut byte) {
+        match stream.socket.options().peek(&mut byte) {
             Ok(_) => true,
             Err(error) => !is_retried(&error),
         }
@@ -427,7 +467,7 @@ impl Stream {
     /// Writes as much as the socket takes.
     fn attempt(&self, write: &mut Write) -> io::Result<()> {
         if write.is_end {
-            return SockRef::from(&self.socket).shutdown(std::net::Shutdown::Write);
+            return self.socket.options().shutdown(std::net::Shutdown::Write);
         }
         while write.written < write.bytes.len() {
             write.written += self.socket.try_write(&write.bytes[write.written..])?;
@@ -506,7 +546,7 @@ pub fn close(call: &Call<'_>) -> Completion {
 /// `reset(stream)`: makes closing it abort the connection.
 pub fn reset(call: &Call<'_>) -> Completion {
     if let Some(stream) = sockets().stream(&call.argument(0)) {
-        let _ = SockRef::from(&stream.socket).set_linger(Some(Duration::ZERO));
+        let _ = stream.socket.options().set_linger(Some(Duration::ZERO));
     }
     Ok(Value::Undefined)
 }
@@ -520,14 +560,21 @@ pub fn reference(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
-/// `local_address(handle)`: its IP address, port and family.
+/// `local_address(handle)`: its IP address, port and family, or nothing for a Unix
+/// socket.
 pub fn local_address(call: &Call<'_>) -> Completion {
     let sockets = sockets();
     let handles = sockets.handles.borrow();
     let own = match handles.get(&number(&call.argument(0))).map(|own| &own.kind) {
-        Some(Kind::Listener { address, .. }) => Some(*address),
-        Some(Kind::Stream(stream)) => stream.socket.local_addr().ok(),
-        None => None,
+        Some(Kind::Listener {
+            place: Place::Address(address),
+            ..
+        }) => Some(*address),
+        Some(Kind::Stream(stream)) => {
+            let socket = stream.socket.tcp();
+            socket.and_then(|socket| socket.local_addr().ok())
+        }
+        _ => None,
     };
     Ok(own.map(address).unwrap_or_default())
 }
@@ -535,14 +582,16 @@ pub fn local_address(call: &Call<'_>) -> Completion {
 /// `peer_address(stream)`, like [`local_address`].
 pub fn peer_address(call: &Call<'_>) -> Completion {
     let stream = sockets().stream(&call.argument(0));
-    let peer = stream.and_then(|stream| stream.socket.peer_addr().ok());
+    let peer = stream.and_then(|stream| stream.socket.tcp()?.peer_addr().ok());
     Ok(peer.map(address).unwrap_or_default())
 }
 
 /// `no_delay(stream, isOn)`.
 pub fn no_delay(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0)) {
-        let _ = stream.socket.set_nodelay(js::to_boolean(&call.argument(1)));
+    if let Some(stream) = sockets().stream(&call.argument(0))
+        && let Some(socket) = stream.socket.tcp()
+    {
+        let _ = socket.set_nodelay(js::to_boolean(&call.argument(1)));
     }
     Ok(Value::Undefined)
 }
@@ -551,7 +600,7 @@ pub fn no_delay(call: &Call<'_>) -> Completion {
 pub fn keep_alive(call: &Call<'_>) -> Completion {
     let delay = crate::size(call, 2, 0)?;
     if let Some(stream) = sockets().stream(&call.argument(0)) {
-        let socket = SockRef::from(&stream.socket);
+        let socket = stream.socket.options();
         let _ = socket.set_keepalive(js::to_boolean(&call.argument(1)));
         if delay > 0 {
             let time = Duration::from_secs(delay as u64);

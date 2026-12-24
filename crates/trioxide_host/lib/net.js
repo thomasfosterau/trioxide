@@ -1,9 +1,10 @@
-// node:net, over TCP sockets on Tokio.
+// node:net, over TCP and Unix sockets on Tokio.
 
 import { EventEmitter } from 'events';
 import { Duplex } from 'stream';
 import {
   checkFunction,
+  checkString,
   codedError,
   invalidArgumentType,
   invalidArgumentValue,
@@ -14,10 +15,12 @@ import { provided } from 'internal/optional';
 import {
   close,
   connect as connectTo,
+  connect_to,
   has_pending,
   ip_version,
   keep_alive,
   listen,
+  listen_at,
   local_address,
   lookup,
   no_delay,
@@ -70,9 +73,6 @@ function normalize(args) {
   if (list.length > 1 && typeof second === 'string') options.host = second;
   return [options, callback];
 }
-
-const noPaths = () =>
-  codedError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', "Unix domain sockets aren't supported by trioxide yet");
 
 export function Socket(options) {
   if (!(this instanceof Socket)) return new Socket(options);
@@ -251,15 +251,16 @@ const socketMembers = {
   },
   connect(...args) {
     const [options, callback] = normalize(args);
-    if (options.path) throw noPaths();
-    if (options.port === undefined) {
+    const { path } = options;
+    if (path) checkString(path, 'options.path');
+    else if (options.port === undefined) {
       throw codedError(
         TypeError,
         'ERR_MISSING_ARGS',
         'The "options" or "port" or "path" argument must be specified',
       );
     }
-    const port = checkPort(options.port, 'Port');
+    const port = path ? undefined : checkPort(options.port, 'Port');
     const host = options.host || 'localhost';
     if (this.destroyed) {
       this._readableState.destroyed = false;
@@ -269,7 +270,8 @@ const socketMembers = {
     this.connecting = true;
     if (options.noDelay) this._noDelay = true;
     if (options.keepAlive) this._keepAlive = options.keepAliveInitialDelay ?? 0;
-    if (isIP(host)) this._connectTo([host], port);
+    if (path) this._connectTo([path]);
+    else if (isIP(host)) this._connectTo([host], port);
     else {
       this._host = host;
       lookup(host, (addresses) => {
@@ -289,16 +291,17 @@ const socketMembers = {
     return this;
   },
   _connectTo([address, ...others], port, errors = []) {
-    this.emit('connectionAttempt', address, port, isIP(address));
+    const family = port === undefined ? undefined : isIP(address);
+    if (port !== undefined) this.emit('connectionAttempt', address, port, family);
     const startTime = performance.now();
-    connectTo(address, port, (failure, handle) => {
+    const onDone = (failure, handle) => {
       if (!this.connecting) {
         if (handle !== undefined) close(handle);
         return;
       }
       if (failure !== undefined) {
         const error = systemError(failure, 'connect', address, port);
-        this.emit('connectionAttemptFailed', address, port, isIP(address), error);
+        this.emit('connectionAttemptFailed', address, port, family, error);
         errors.push(error);
         if (others.length > 0) this._connectTo(others, port, errors);
         else if (errors.length === 1) this.destroy(error);
@@ -316,7 +319,9 @@ const socketMembers = {
       if (!this.isPaused()) this.read(0);
       const timeline = provided('timeline');
       if (timeline?.isObserved('net')) timeline.finish('connect', 'net', startTime, { host: address, port });
-    });
+    };
+    if (port === undefined) connect_to(address, onDone);
+    else connectTo(address, port, onDone);
   },
   setTimeout(delay, callback) {
     if (this.destroyed) return this;
@@ -475,9 +480,19 @@ function listenOn(server, address, port, backlog) {
     own = '0.0.0.0';
     handle = open(own);
   }
+  serve(server, handle, own, port);
+}
+
+function listenAt(server, { path, readableAll, writableAll }, backlog) {
+  const mode = (readableAll === true ? 0o444 : 0) | (writableAll === true ? 0o222 : 0);
+  server._pipeName = path;
+  serve(server, listen_at(path, backlog, mode, (handle) => onConnection(server, handle)), path, -1);
+}
+
+function serve(server, handle, address, port) {
   if (Array.isArray(handle)) {
     server._isListening = false;
-    const error = systemError(handle, 'listen', own, port);
+    const error = systemError(handle, 'listen', address, port);
     process.nextTick(() => server.emit('error', error));
     return;
   }
@@ -502,17 +517,23 @@ const serverMembers = {
       );
     }
     if (callback !== null) this.once('listening', callback);
-    if (options.path) throw noPaths();
     const [first] = args;
     const isPortLeftOut =
       args.length === 0 ||
       typeof first === 'function' ||
       (first == null && args.length > 0) ||
       ('port' in options && options.port == null);
-    if (!isPortLeftOut && !('port' in options)) {
+    const usesPath = !isPortLeftOut && options.port === undefined && Boolean(options.path);
+    if (usesPath && typeof options.path !== 'string') throw invalidArgumentValue('options', options);
+    if (usesPath && options.path.startsWith('\0') && (options.readableAll || options.writableAll)) {
+      const reason = 'can not set readableAll or writableAllt to true when path is abstract unix socket';
+      throw invalidArgumentValue('options', options, reason);
+    }
+    if (!isPortLeftOut && !('port' in options) && !usesPath) {
+      if ('path' in options) throw invalidArgumentValue('options', options);
       throw invalidArgumentValue('options', options, 'must have the property "port" or "path"');
     }
-    const port = isPortLeftOut ? 0 : checkPort(options.port, 'options.port');
+    const port = isPortLeftOut || usesPath ? 0 : checkPort(options.port, 'options.port');
     const backlog = options.backlog || args.slice(1, 3).find((it) => typeof it === 'number') || 511;
     this._isListening = true;
     const { host, signal } = options;
@@ -520,7 +541,8 @@ const serverMembers = {
       if (signal.aborted) process.nextTick(() => this.close());
       else signal.addEventListener('abort', () => this.close(), { once: true });
     }
-    if (!host) listenOn(this, undefined, port, backlog);
+    if (usesPath) listenAt(this, options, backlog);
+    else if (!host) listenOn(this, undefined, port, backlog);
     else if (isIP(host)) listenOn(this, host, port, backlog);
     else {
       lookup(host, (addresses) => {
@@ -552,9 +574,12 @@ const serverMembers = {
     return this;
   },
   address() {
-    if (this[kHandle] === null) return null;
-    const [address, port, family] = local_address(this[kHandle]);
-    return { address, family, port };
+    // A closed server still has its path.
+    if (this[kHandle] === null) return this._pipeName ?? null;
+    const address = local_address(this[kHandle]);
+    if (address === undefined) return this._pipeName;
+    const [ip, port, family] = address;
+    return { address: ip, family, port };
   },
   getConnections(callback) {
     process.nextTick(callback, null, this._connections);

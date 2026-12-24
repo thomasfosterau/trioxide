@@ -1136,9 +1136,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   rustls: it takes what arrived and what the program sends, and returns what to send and what the
   program gets. So it works over any stream. A certificate that is wrong doesn't end the handshake:
   JavaScript decides, as in Node. Callbacks that choose certificates or protocols run between the
-  client's first message and the rest. Missing are TLS below 1.2, pre-shared keys, `pfx`, `crl`,
-  `sigalgs`, renegotiation, and resuming sessions by hand; options that aren't there throw.
-- Sockets are Tokio's. It shares the program's thread (each worker has its own) and is the event loop's
+  client's first message and the rest. `pfx` is read in
+  JavaScript, if it's encrypted with AES. rustls doesn't write sessions down, so the program gets a
+  random name for one that `tls/sessions.rs` keeps, and it's only resumed by a connection that trusts
+  and shows the same. Missing are TLS below 1.2, pre-shared keys, OCSP, renegotiation, and
+  `setServername`; options that change whom a connection trusts and aren't there throw.
+- Sockets are Tokio's, over TCP or, on Unix, with a path (`tcp/connection.rs`). It shares the program's thread (each worker has its own) and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
   `process.nextTick` and promise jobs is Node's.
@@ -1153,7 +1156,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, Unix sockets,
+  to. Not supported yet: `eval` and `new Function`, `with`,
   Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks

@@ -93,7 +93,9 @@ function chain(certificate: PeerCertificate): unknown[] {
 
 function aboutConnection(socket: TLSSocket): void {
   const kind = socket.getEphemeralKeyInfo() as { type?: string } | null;
-  show(socket.getProtocol(), socket.getCipher(), kind && kind.type, socket.isSessionReused());
+  // Node's newest way to exchange keys has no name there.
+  const type = socket.getProtocol() === 'TLSv1.3' ? undefined : kind && kind.type;
+  show(socket.getProtocol(), socket.getCipher(), type, socket.isSessionReused());
   show(chain(socket.getPeerCertificate(true) as PeerCertificate), Object.keys(socket.getPeerCertificate()));
   show((socket.getCertificate() as PeerCertificate).subject);
   show(socket.getPeerX509Certificate()?.subject, socket.getX509Certificate()?.subject);
@@ -322,3 +324,15 @@ try {
   // What OpenSSL says depends on what the key looks like then.
   show((error as Failure).code?.startsWith('ERR_OSSL_'));
 }
+
+// Over a Unix socket, which has a path but no name to check.
+const path = `/tmp/trioxide-tls-${process.pid}.sock`;
+const local = createServer(identity, (socket) => {
+  show('path', socket.remoteAddress, socket.address(), socket.servername);
+  socket.pipe(socket);
+});
+await new Promise<void>((resolve) => local.listen(path, resolve));
+show(await talk({ host: undefined, path }), local.address() === path);
+show(await talk({ host: undefined, path, servername: undefined }));
+await new Promise((resolve) => local.close(resolve));
+show(await talk({ host: undefined, path }).then((error) => error.replace(path, 'PATH')));
