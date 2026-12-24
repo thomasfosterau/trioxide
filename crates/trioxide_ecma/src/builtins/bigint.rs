@@ -13,7 +13,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         if call.new_target.is_some() {
             return Err(error::type_error("BigInt is not a constructor"));
         }
-        let value = to_primitive(&call.argument(0), crate::Hint::Number)?;
+        let value = to_primitive(call.borrowed(0), crate::Hint::Number)?;
         Ok(match value {
             Value::Number(value) => number_to_bigint(value)?,
             value => to_bigint(&value)?,
@@ -22,8 +22,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
     });
     constructor.methods(&[
         ("asIntN", 2, |call| {
-            let bits = to_index(&call.argument(0))?;
-            let value = modulo(&to_bigint(&call.argument(1))?, bits);
+            let bits = to_index(call.borrowed(0))?;
+            let value = modulo(&to_bigint(call.borrowed(1))?, bits);
             let half = bits.checked_sub(1).map(|bits| BigInt::one() << bits);
             Ok(match half {
                 Some(half) if value >= half => value - (BigInt::one() << bits),
@@ -32,8 +32,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
             .into())
         }),
         ("asUintN", 2, |call| {
-            let bits = to_index(&call.argument(0))?;
-            Ok(modulo(&to_bigint(&call.argument(1))?, bits).into())
+            let bits = to_index(call.borrowed(0))?;
+            Ok(modulo(&to_bigint(call.borrowed(1))?, bits).into())
         }),
     ]);
     prototype.methods(&[
@@ -42,8 +42,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
             #[cfg(feature = "intl")]
             return super::intl::to_locale_string(
                 &BigInt::clone(&value).into(),
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             );
             #[cfg(not(feature = "intl"))]
             let value = value.to_string();
@@ -56,7 +56,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("toString", 0, |call| {
             let value = this_bigint(call.this)?;
-            let radix = super::number::radix_argument(&call.argument(0))?;
+            let radix = super::number::radix_argument(call.borrowed(0))?;
             Ok(value.to_str_radix(radix).into())
         }),
         ("valueOf", 0, |call| Ok(this_bigint(call.this)?.into())),

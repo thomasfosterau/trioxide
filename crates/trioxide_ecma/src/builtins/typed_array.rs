@@ -91,6 +91,18 @@ impl Buffer {
         }
     }
 
+    /// The bytes of an element, unless the buffer is detached.
+    #[inline]
+    fn element(&self, start: usize, size: usize) -> Option<[u8; 8]> {
+        let bytes = self.bytes.borrow();
+        let Some(bytes) = &*bytes else {
+            return self.load_shared(start, size);
+        };
+        let mut value = [0; 8];
+        value[..size].copy_from_slice(&bytes[start..start + size]);
+        Some(value)
+    }
+
     /// Reads an element of shared memory.
     #[cold]
     fn load_shared(&self, start: usize, size: usize) -> Option<[u8; 8]> {
@@ -613,9 +625,9 @@ fn set_up_buffer(realm: &Intrinsics) {
         if call.new_target.is_none() {
             return Err(error::type_error("Constructor ArrayBuffer requires 'new'"));
         }
-        let length = to_index(&call.argument(0))
+        let length = to_index(call.borrowed(0))
             .map_err(|_| error::range_error("Array buffer allocation failed"))?;
-        let max_length = max_length_option(&call.argument(1), length)?;
+        let max_length = max_length_option(call.borrowed(1), length)?;
         let slots = Buffer::slots(allocate(length)?, max_length);
         let default = &intrinsics().array_buffer_prototype;
         Ok(create_from_constructor(call, "ArrayBuffer", default, slots)?.into())
@@ -651,8 +663,8 @@ fn set_up_buffer(realm: &Intrinsics) {
             let own = this_buffer(call, "slice")?;
             let method = "ArrayBuffer.prototype.slice";
             let length = own.len().ok_or_else(|| detached(method))?;
-            let start = relative_index(&call.argument(0), length, 0)?;
-            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let start = relative_index(call.borrowed(0), length, 0)?;
+            let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let part = {
                 let bytes = own.bytes.borrow();
                 bytes.as_ref().ok_or_else(|| detached(method))?[start..end].to_vec()
@@ -667,7 +679,7 @@ fn set_up_buffer(realm: &Intrinsics) {
                     call.this,
                 ));
             };
-            let length = to_index(&call.argument(0))?;
+            let length = to_index(call.borrowed(0))?;
             let mut bytes = buffer.bytes.borrow_mut();
             let bytes = bytes
                 .as_mut()
@@ -726,9 +738,9 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
                 "Constructor SharedArrayBuffer requires 'new'",
             ));
         }
-        let length = to_index(&call.argument(0))
+        let length = to_index(call.borrowed(0))
             .map_err(|_| error::range_error("Invalid array buffer length"))?;
-        let max_length = max_length_option(&call.argument(1), length)?;
+        let max_length = max_length_option(call.borrowed(1), length)?;
         // Memory that isn't used yet costs nothing, so all it may ever need is there at once.
         let size = max_length.unwrap_or(length);
         let block = (size <= 1 << 40).then(|| SharedBlock::new(length, size));
@@ -757,8 +769,8 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
         ("slice", 2, |call| {
             let own = this_shared_buffer(call, "slice")?;
             let length = own.len().unwrap_or(0);
-            let start = relative_index(&call.argument(0), length, 0)?;
-            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let start = relative_index(call.borrowed(0), length, 0)?;
+            let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let default = get_v(
                 &(&intrinsics().shared_array_buffer_prototype).into(),
                 &key!("constructor"),
@@ -791,7 +803,7 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
                     call.this,
                 ));
             };
-            let length = to_index(&call.argument(0))?;
+            let length = to_index(call.borrowed(0))?;
             let grow = |block: &Arc<SharedBlock>| length <= max && block.grow(length);
             if !buffer.shared.as_ref().is_some_and(grow) {
                 return Err(error::range_error(
@@ -983,7 +995,7 @@ fn view_range(
     size: usize,
     name: &str,
 ) -> Completion<(usize, Option<usize>)> {
-    let offset = to_index(&call.argument(1))
+    let offset = to_index(call.borrowed(1))
         .map_err(|_| error::range_error(&format!("Start offset is too large for {name}")))?;
     if offset % size != 0 {
         return Err(error::range_error(&format!(
@@ -1074,11 +1086,11 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
                 Value::Undefined => None,
                 _ => Some(callback(call, 1)?),
             };
-            let values = list_of(&call.argument(0))?;
+            let values = list_of(call.borrowed(0))?;
             let created = create_from(constructor, &[values.len().into()])?;
             for (index, mut value) in values.into_iter().enumerate() {
                 if let Some(mapper) = &mapper {
-                    value = self::call(mapper, &call.argument(2), &[value, index.into()])?;
+                    value = self::call(mapper, call.borrowed(2), &[value, index.into()])?;
                 }
                 crate::set(&created, &PropertyKey::from_index(index), value)?;
             }
@@ -1170,12 +1182,12 @@ fn set_up_own_methods(prototype: &Object) {
         ("fill", 1, |call| {
             let (array, length) = validate(call.this)?;
             let value: Value = if array.element.is_bigint() {
-                to_bigint(&call.argument(0))?.into()
+                to_bigint(call.borrowed(0))?.into()
             } else {
-                to_number(&call.argument(0))?.into()
+                to_number(call.borrowed(0))?.into()
             };
-            let start = relative_index(&call.argument(1), length, 0)?;
-            let end = relative_index(&call.argument(2), length, length)?;
+            let start = relative_index(call.borrowed(1), length, 0)?;
+            let end = relative_index(call.borrowed(2), length, length)?;
             for index in start..end {
                 array.set(index, &value)?;
             }
@@ -1188,7 +1200,7 @@ fn set_up_own_methods(prototype: &Object) {
             for index in 0..length {
                 let value = array.get(index).unwrap_or_default();
                 let arguments = [value.clone(), index.into(), call.this.clone()];
-                if to_boolean(&self::call(&predicate, &call.argument(1), &arguments)?) {
+                if to_boolean(&self::call(&predicate, call.borrowed(1), &arguments)?) {
                     kept.push(value);
                 }
             }
@@ -1205,21 +1217,21 @@ fn set_up_own_methods(prototype: &Object) {
             for index in 0..length {
                 let value = array.get(index).unwrap_or_default();
                 let arguments = [value, index.into(), call.this.clone()];
-                let mapped = self::call(&mapper, &call.argument(1), &arguments)?;
+                let mapped = self::call(&mapper, call.borrowed(1), &arguments)?;
                 crate::set(&created, &PropertyKey::from_index(index), mapped)?;
             }
             Ok(created.into())
         }),
         ("set", 1, |call| {
             let array = this(call)?;
-            let offset = to_integer_or_infinity(&call.argument(1))?;
+            let offset = to_integer_or_infinity(call.borrowed(1))?;
             if offset < 0.0 {
                 return Err(error::range_error("offset is out of bounds"));
             }
             let length = array
                 .length()
                 .ok_or_else(|| detached("%TypedArray%.prototype.set"))?;
-            let source = to_object(&call.argument(0))?;
+            let source = to_object(call.borrowed(0))?;
             let values = if let Slots::TypedArray(source) = source.slots() {
                 if source.element.is_bigint() != array.element.is_bigint() {
                     return Err(error::type_error(
@@ -1255,8 +1267,8 @@ fn set_up_own_methods(prototype: &Object) {
         }),
         ("slice", 2, |call| {
             let (array, length) = validate(call.this)?;
-            let start = relative_index(&call.argument(0), length, 0)?;
-            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let start = relative_index(call.borrowed(0), length, 0)?;
+            let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let count = end - start;
             let created = species_create(this_object(call), array.element, &[count.into()])?;
             if let Slots::TypedArray(target) = created.slots()
@@ -1288,7 +1300,7 @@ fn set_up_own_methods(prototype: &Object) {
         ("subarray", 2, |call| {
             let array = this(call)?;
             let length = array.length().unwrap_or(0);
-            let start = relative_index(&call.argument(0), length, 0)?;
+            let start = relative_index(call.borrowed(0), length, 0)?;
             let end = call.argument(1);
             let tracks = array.view.length.is_none() && end.is_undefined();
             let end = relative_index(&end, length, length)?.max(start);
@@ -1314,16 +1326,16 @@ fn set_up_own_methods(prototype: &Object) {
         }),
         ("with", 2, |call| {
             let (array, length) = validate(call.this)?;
-            let relative = to_integer_or_infinity(&call.argument(0))?;
+            let relative = to_integer_or_infinity(call.borrowed(0))?;
             let index = if relative < 0.0 {
                 length_to_number(length) + relative
             } else {
                 relative
             };
             let value: Value = if array.element.is_bigint() {
-                to_bigint(&call.argument(1))?.into()
+                to_bigint(call.borrowed(1))?.into()
             } else {
-                to_number(&call.argument(1))?.into()
+                to_number(call.borrowed(1))?.into()
             };
             if index < 0.0 || index >= length_to_number(array.length().unwrap_or(0)) {
                 return Err(error::range_error("Invalid typed array index"));
@@ -1426,31 +1438,34 @@ fn view<'v>(call: &Call<'v>) -> Completion<&'v View> {
 fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
     let view = view(call)?;
     let index = view_index(call)?;
-    let little_endian = to_boolean(&call.argument(1));
+    let little_endian = to_boolean(call.borrowed(1));
     let start = position(view, index, element)?;
-    let mut bytes = buffer(&view.buffer).read(start..start + element.size());
+    let mut value = buffer(&view.buffer)
+        .element(start, element.size())
+        .expect("not detached, as its length is known");
+    let bytes = &mut value[..element.size()];
     if !little_endian {
         bytes.reverse();
     }
-    Ok(element.read(&bytes))
+    Ok(element.read(bytes))
 }
 
 fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
     let view = view(call)?;
     let index = view_index(call)?;
-    let bytes = element.to_bytes(&call.argument(1))?;
-    let little_endian = to_boolean(&call.argument(2));
+    let mut value = element.to_bytes(call.borrowed(1))?;
+    let little_endian = to_boolean(call.borrowed(2));
     let start = position(view, index, element)?;
-    let mut bytes = bytes[..element.size()].to_vec();
+    let bytes = &mut value[..element.size()];
     if !little_endian {
         bytes.reverse();
     }
-    buffer(&view.buffer).write(start, &bytes);
+    buffer(&view.buffer).write(start, bytes);
     Ok(Value::Undefined)
 }
 
 fn view_index(call: &Call<'_>) -> Completion<usize> {
-    to_index(&call.argument(0))
+    to_index(call.borrowed(0))
         .map_err(|_| error::range_error("Offset is outside the bounds of the DataView"))
 }
 

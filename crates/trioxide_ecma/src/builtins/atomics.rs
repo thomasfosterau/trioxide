@@ -103,7 +103,7 @@ fn place<'v>(call: &'v Call<'_>, waitable: bool) -> Completion<Place<'v>> {
     })?;
     let length = checked_length(array)?;
     let outside = || error::range_error("Invalid atomic access index");
-    let index = to_index(&call.argument(1)).map_err(|_| outside())?;
+    let index = to_index(call.borrowed(1)).map_err(|_| outside())?;
     if index >= length {
         return Err(outside());
     }
@@ -167,7 +167,7 @@ impl Place<'_> {
 
 fn read_modify_write(call: &Call<'_>, modify: fn(u64, u64) -> u64) -> Completion {
     let place = place(call, false)?;
-    let operand = place.operand(&call.argument(2))?;
+    let operand = place.operand(call.borrowed(2))?;
     place.modify(&operand, modify)
 }
 
@@ -189,15 +189,15 @@ impl<'v> Wait<'v> {
         let (block, position) = place.array.shared(place.index).ok_or_else(|| {
             error::type_error(&format!(
                 "{} is not a shared typed array.",
-                describe(&call.argument(0))
+                describe(call.borrowed(0))
             ))
         })?;
         let expected: Value = if place.array.element.is_bigint() {
-            to_bigint(&call.argument(2))?.into()
+            to_bigint(call.borrowed(2))?.into()
         } else {
-            to_int32(&call.argument(2))?.into()
+            to_int32(call.borrowed(2))?.into()
         };
-        let timeout = to_number(&call.argument(3))?;
+        let timeout = to_number(call.borrowed(3))?;
         Ok(Self {
             block,
             position,
@@ -339,7 +339,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("load", 2, |call| place(call, false)?.load()),
         ("store", 3, |call| {
             let place = place(call, false)?;
-            let value = place.operand(&call.argument(2))?;
+            let value = place.operand(call.borrowed(2))?;
             place.modify(&value, |_, new| new)?;
             Ok(value)
         }),
@@ -351,13 +351,13 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("exchange", 3, |call| read_modify_write(call, |_, new| new)),
         ("compareExchange", 4, |call| {
             let place = place(call, false)?;
-            let expected = place.operand(&call.argument(2))?;
-            let replacement = place.operand(&call.argument(3))?;
+            let expected = place.operand(call.borrowed(2))?;
+            let replacement = place.operand(call.borrowed(3))?;
             let (expected, replacement) = (place.bits(&expected)?, place.bits(&replacement)?);
             place.update(|old| (old == expected).then_some(replacement))
         }),
         ("isLockFree", 1, |call| {
-            let size = to_integer_or_infinity(&call.argument(0))?;
+            let size = to_integer_or_infinity(call.borrowed(0))?;
             Ok([1.0, 2.0, 4.0, 8.0].contains(&size).into())
         }),
         ("wait", 4, wait),

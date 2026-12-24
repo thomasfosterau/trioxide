@@ -33,17 +33,17 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("create", 2, create),
         ("defineProperties", 2, |call| {
             let target = object_argument(call, "Object.defineProperties")?;
-            define_properties(&target, &call.argument(1))
+            define_properties(&target, call.borrowed(1))
         }),
         ("defineProperty", 3, |call| {
             let target = object_argument(call, "Object.defineProperty")?;
-            let key = to_property_key(&call.argument(1))?;
-            let descriptor = to_property_descriptor(&call.argument(2))?;
+            let key = to_property_key(call.borrowed(1))?;
+            let descriptor = to_property_descriptor(call.borrowed(2))?;
             define_property_or_throw(&target, &key, descriptor)?;
             Ok(target.into())
         }),
         ("entries", 1, |call| {
-            own_enumerable(&call.argument(0), |key, value| {
+            own_enumerable(call.borrowed(0), |key, value| {
                 create_array_from_list([key.to_value(), value]).into()
             })
         }),
@@ -63,15 +63,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(object.into())
         }),
         ("getOwnPropertyDescriptor", 2, |call| {
-            let object = to_object(&call.argument(0))?;
-            let key = to_property_key(&call.argument(1))?;
+            let object = to_object(call.borrowed(0))?;
+            let key = to_property_key(call.borrowed(1))?;
             Ok(object
                 .get_own_property(&key)?
                 .map(|property| from_property_descriptor(&property.into()))
                 .into())
         }),
         ("getOwnPropertyDescriptors", 1, |call| {
-            let object = to_object(&call.argument(0))?;
+            let object = to_object(call.borrowed(0))?;
             let result = Object::new();
             for key in object.own_property_keys()? {
                 if let Some(property) = object.get_own_property(&key)? {
@@ -84,7 +84,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("getOwnPropertyNames", 1, |call| own_keys(call, false)),
         ("getOwnPropertySymbols", 1, |call| own_keys(call, true)),
         ("getPrototypeOf", 1, |call| {
-            Ok(to_object(&call.argument(0))?
+            Ok(to_object(call.borrowed(0))?
                 .get_prototype_of()?
                 .map_or(Value::Null, Value::Object))
         }),
@@ -96,12 +96,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(result.into())
         }),
         ("hasOwn", 2, |call| {
-            let object = to_object(&call.argument(0))?;
-            let key = to_property_key(&call.argument(1))?;
+            let object = to_object(call.borrowed(0))?;
+            let key = to_property_key(call.borrowed(1))?;
             Ok(object.get_own_property(&key)?.is_some().into())
         }),
         ("is", 2, |call| {
-            Ok(same_value(&call.argument(0), &call.argument(1)).into())
+            Ok(same_value(call.borrowed(0), call.borrowed(1)).into())
         }),
         ("isExtensible", 1, |call| match call.argument(0) {
             Value::Object(object) => Ok(object.is_extensible()?.into()),
@@ -116,7 +116,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             _ => Ok(true.into()),
         }),
         ("keys", 1, |call| {
-            let object = to_object(&call.argument(0))?;
+            let object = to_object(call.borrowed(0))?;
             let mut keys = Vec::new();
             for key in object.own_property_keys()? {
                 if !key.is_symbol()
@@ -146,7 +146,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     "Object.setPrototypeOf called on null or undefined",
                 ));
             }
-            let prototype = prototype_argument(&call.argument(1))?;
+            let prototype = prototype_argument(call.borrowed(1))?;
             if let Value::Object(object) = &value
                 && !object.set_prototype_of(prototype)?
             {
@@ -155,7 +155,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(value)
         }),
         ("values", 1, |call| {
-            own_enumerable(&call.argument(0), |_, value| value)
+            own_enumerable(call.borrowed(0), |_, value| value)
         }),
     ]);
 
@@ -181,7 +181,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             )
         }),
         ("hasOwnProperty", 1, |call| {
-            let key = to_property_key(&call.argument(0))?;
+            let key = to_property_key(call.borrowed(0))?;
             Ok(to_object(call.this)?
                 .get_own_property(&key)?
                 .is_some()
@@ -204,7 +204,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(false.into())
         }),
         ("propertyIsEnumerable", 1, |call| {
-            let key = to_property_key(&call.argument(0))?;
+            let key = to_property_key(call.borrowed(0))?;
             Ok(to_object(call.this)?
                 .get_own_property(&key)?
                 .is_some_and(|property| property.attributes.enumerable)
@@ -271,7 +271,7 @@ fn prototype_argument(value: &Value) -> Completion<Option<Object>> {
 }
 
 fn assign(call: &Call<'_>) -> Completion {
-    let target = to_object(&call.argument(0))?;
+    let target = to_object(call.borrowed(0))?;
     for source in call.arguments.iter().skip(1) {
         if source.is_nullish() {
             continue;
@@ -291,7 +291,7 @@ fn assign(call: &Call<'_>) -> Completion {
 }
 
 fn create(call: &Call<'_>) -> Completion {
-    let object = Object::create(prototype_argument(&call.argument(0))?);
+    let object = Object::create(prototype_argument(call.borrowed(0))?);
     let properties = call.argument(1);
     if properties.is_undefined() {
         return Ok(object.into());
@@ -336,7 +336,7 @@ fn own_enumerable(value: &Value, entry: impl Fn(&PropertyKey, Value) -> Value) -
 }
 
 fn own_keys(call: &Call<'_>, symbols: bool) -> Completion {
-    let keys = to_object(&call.argument(0))?.own_property_keys()?;
+    let keys = to_object(call.borrowed(0))?.own_property_keys()?;
     Ok(create_array_from_list(
         keys.iter()
             .filter(|key| key.is_symbol() == symbols)
@@ -408,7 +408,7 @@ pub(super) fn group_by<K: PartialEq>(
 
 fn define_accessor(call: &Call<'_>, accessor: PropertyDescriptor) -> Completion {
     let object = to_object(call.this)?;
-    let key = to_property_key(&call.argument(0))?;
+    let key = to_property_key(call.borrowed(0))?;
     define_property_or_throw(
         &object,
         &key,
@@ -423,7 +423,7 @@ fn define_accessor(call: &Call<'_>, accessor: PropertyDescriptor) -> Completion 
 
 fn lookup_accessor(call: &Call<'_>, getter: bool) -> Completion {
     let mut holder = Some(to_object(call.this)?);
-    let key = to_property_key(&call.argument(0))?;
+    let key = to_property_key(call.borrowed(0))?;
     while let Some(object) = holder {
         if let Some(property) = object.get_own_property(&key)? {
             return Ok(match property.value {

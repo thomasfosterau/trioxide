@@ -337,8 +337,8 @@ impl Inspector {
         let full = self.options.depth.map_or(f64::INFINITY, f64::from);
         options.define("depth", full.into(), Attributes::ALL);
         let inspector = crate::function::builtin("inspect", 2, |call| {
-            let options = Options::from_object(&call.argument(1))?;
-            Ok(inspect_with(&call.argument(0), options).into())
+            let options = Options::from_object(call.borrowed(1))?;
+            Ok(inspect_with(call.borrowed(0), options).into())
         });
         let shown = crate::call(
             &method,

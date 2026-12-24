@@ -300,7 +300,7 @@ fn range(call: &Call<'_>) -> Completion<(Amount, Amount)> {
         }
     }
     let read = |index: usize| {
-        let value = amount(&call.argument(index))?;
+        let value = amount(call.borrowed(index))?;
         if value == Amount::NaN {
             let name = names[index];
             return Err(error::range_error(&format!("Invalid {name} : NaN")));
@@ -364,7 +364,7 @@ pub(super) fn set_up(intl: &Object) {
     let constructor = define_class(intl, "NumberFormat", prototype, |call| {
         let new_target = call.new_target.unwrap_or(call.function);
         let prototype = get_prototype_from_constructor(new_target, &prototypes().number)?;
-        let format = create(&call.argument(0), &call.argument(1))?;
+        let format = create(call.borrowed(0), call.borrowed(1))?;
         let slots = Slots::Intl(Box::new(IntlSlots::Number(format)));
         Ok(Object::with_slots(Some(prototype), slots).into())
     });
@@ -378,7 +378,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("formatToParts", 1, |call| {
             let own = this_format(call, "Intl.NumberFormat.prototype.formatToParts")?;
-            let parts = own.formatter.format(&amount(&call.argument(0))?);
+            let parts = own.formatter.format(&amount(call.borrowed(0))?);
             let parts = parts.into_iter().map(|(kind, text)| {
                 record(&[("type", kind.into()), ("value", text.as_str().into())])
             });
@@ -389,9 +389,10 @@ pub(super) fn set_up(intl: &Object) {
         let own = this_format(call, "get Intl.NumberFormat.prototype.format")?;
         let formatter = own.formatter.clone();
         let format = own.format.get_or_init(|| {
-            closure(1, move |call| {
-                Ok(text(&formatter, &call.argument(0))?.into())
-            })
+            closure(
+                1,
+                move |call| Ok(text(&formatter, call.borrowed(0))?.into()),
+            )
         });
         Ok(format.into())
     });

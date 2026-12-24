@@ -10,7 +10,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let json = Object::create(Some(realm.object_prototype.clone()));
     json.methods(&[
         ("parse", 2, |call| {
-            let text = to_string(&call.argument(0))?;
+            let text = to_string(call.borrowed(0))?;
             let value = parse(&text)?;
             let reviver = call.argument(1);
             if reviver.as_callable().is_none() {
@@ -28,7 +28,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             .into())
         }),
         ("rawJSON", 1, |call| {
-            let text = to_string(&call.argument(0))?;
+            let text = to_string(call.borrowed(0))?;
             let is_blank = |unit: Option<u16>| matches!(unit, None | Some(9 | 10 | 13 | 32));
             if is_blank(text.code_unit_at(0)) || is_blank(text.code_unit_at(text.len() - 1)) {
                 return Err(error::syntax_error("Invalid value for JSON.rawJSON"));
@@ -47,7 +47,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(raw.into())
         }),
         ("stringify", 3, |call| {
-            stringify(&call.argument(0), &call.argument(1), &call.argument(2))
+            stringify(call.borrowed(0), call.borrowed(1), call.borrowed(2))
         }),
     ]);
     json.to_string_tag("JSON");

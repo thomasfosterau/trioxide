@@ -350,7 +350,7 @@ fn set_up_last_match(constructor: &Object) {
     let ignore: function::Code = |_| Ok(Value::Undefined);
     let input: function::Code = |_| Ok(LAST_INPUT.with_borrow(JsString::clone).into());
     let set_input: function::Code = |call| {
-        LAST_INPUT.set(to_string(&call.argument(0))?);
+        LAST_INPUT.set(to_string(call.borrowed(0))?);
         Ok(Value::Undefined)
     };
     let last_group: function::Code = |_| Ok(LastMatch::part(|last| last.last_group.clone()));
@@ -498,7 +498,7 @@ fn step_over_empty(object: &Object, text: &JsString, unicode: bool) -> Completio
 /// `RegExp.prototype[Symbol.match]`.
 fn match_(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@match")?;
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let flags = flags_of(object)?;
     if !contains(&flags, "g") {
         return exec(object, &text);
@@ -526,7 +526,7 @@ fn match_(call: &Call<'_>) -> Completion {
 /// `RegExp.prototype[Symbol.matchAll]`.
 fn match_all(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@matchAll")?;
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let constructor = species_constructor(object, &intrinsics().regexp())?;
     let flags = flags_of(object)?;
     let matcher = crate::evaluate_new(
@@ -559,7 +559,7 @@ fn match_all(call: &Call<'_>) -> Completion {
 /// `RegExp.prototype[Symbol.replace]`.
 fn replace(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@replace")?;
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let replacement = call.argument(1);
     let is_function = replacement.as_callable().is_some();
     let template = if is_function {
@@ -649,7 +649,7 @@ fn replace(call: &Call<'_>) -> Completion {
 /// `RegExp.prototype[Symbol.search]`.
 fn search(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@search")?;
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let this: Value = object.into();
     let previous = object.get(&key!("lastIndex"), &this)?;
     if !same_value(&previous, &0.0.into()) {
@@ -669,7 +669,7 @@ fn search(call: &Call<'_>) -> Completion {
 /// `RegExp.prototype[Symbol.split]`.
 fn split(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@split")?;
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let constructor = species_constructor(object, &intrinsics().regexp())?;
     let flags = flags_of(object)?;
     let unicode = is_unicode(&flags);
@@ -832,7 +832,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             ));
         };
         let object = this_object(call, "exec")?;
-        builtin_exec(object, &regexp, &to_string(&call.argument(0))?)
+        builtin_exec(object, &regexp, &to_string(call.borrowed(0))?)
     });
     prototype.define("exec", (&exec_method).into(), Attributes::HIDDEN);
     ORIGINAL_EXEC.with(|original| original.set(exec_method).expect("set up once"));
@@ -889,7 +889,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 Value::Undefined => Ok(JsString::empty()),
                 value => to_string(&value),
             };
-            let compiled = match slots(&call.argument(0)) {
+            let compiled = match slots(call.borrowed(0)) {
                 Some(regexp) => regexp,
                 None => RegExp::compile(&text(call.argument(0))?, &text(call.argument(1))?)?,
             };
@@ -899,7 +899,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("test", 1, |call| {
             let object = this_object(call, "test")?;
-            let text = to_string(&call.argument(0))?;
+            let text = to_string(call.borrowed(0))?;
             if is_original_exec(&object.get(&key!("exec"), call.this)?)
                 && let Some(regexp) = slots(call.this)
             {

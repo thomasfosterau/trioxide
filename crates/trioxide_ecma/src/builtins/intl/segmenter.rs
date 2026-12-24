@@ -103,7 +103,7 @@ fn this_segments<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Rc<Segment
 }
 
 fn create(call: &Call<'_>) -> Completion<Segmenter> {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = options_object(call.argument(1))?;
     locale_matcher(&options, NAME)?;
     let granularities = ["grapheme", "word", "sentence"];
@@ -141,7 +141,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("segment", 1, |call| {
             let own = this_segmenter(call, "Intl.Segmenter.prototype.segment")?;
-            let segmented = Segmented::new(to_string(&call.argument(0))?, own.granularity);
+            let segmented = Segmented::new(to_string(call.borrowed(0))?, own.granularity);
             let slots = IntlSlots::Segments(Segments(Rc::new(segmented)));
             Ok(with_slots(&prototypes().segments, slots))
         }),
@@ -150,7 +150,7 @@ pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().segments;
     prototype.methods(&[("containing", 1, |call| {
         let own = this_segments(call, "%SegmentsPrototype%.containing")?;
-        let index = to_integer_or_infinity(&call.argument(0))?;
+        let index = to_integer_or_infinity(call.borrowed(0))?;
         if index < 0.0 || !index.is_finite() {
             return Ok(Value::Undefined);
         }

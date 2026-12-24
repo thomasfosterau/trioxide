@@ -269,7 +269,7 @@ fn set_up_map(realm: &Intrinsics) {
     let constructor = realm.constructor("Map", 0, prototype, |call| {
         let slots = Slots::Map(Table::default());
         let map = create_from_constructor(call, "Map", &intrinsics().map_prototype, slots)?;
-        fill(&map, &call.argument(0), "set", true)
+        fill(&map, call.borrowed(0), "set", true)
     });
     constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
     constructor.methods(&[("groupBy", 2, |call| {
@@ -281,17 +281,17 @@ fn set_up_map(realm: &Intrinsics) {
     })]);
     prototype.methods(&[
         ("get", 1, |call| {
-            Ok(this_map(call, "get")?.get(&call.argument(0)).into())
+            Ok(this_map(call, "get")?.get(call.borrowed(0)).into())
         }),
         ("set", 2, |call| {
             this_map(call, "set")?.set(call.argument(0), call.argument(1));
             Ok(call.this.clone())
         }),
         ("has", 1, |call| {
-            Ok(this_map(call, "has")?.has(&call.argument(0)).into())
+            Ok(this_map(call, "has")?.has(call.borrowed(0)).into())
         }),
         ("delete", 1, |call| {
-            Ok(this_map(call, "delete")?.delete(&call.argument(0)).into())
+            Ok(this_map(call, "delete")?.delete(call.borrowed(0)).into())
         }),
         ("clear", 0, |call| {
             this_map(call, "clear")?.clear();
@@ -310,13 +310,13 @@ fn set_up_map(realm: &Intrinsics) {
             let function = callback(call, 0)?;
             while let Some((key, value)) = cursor.next() {
                 let arguments = [value, key, call.this.clone()];
-                self::call(&function, &call.argument(1), &arguments)?;
+                self::call(&function, call.borrowed(1), &arguments)?;
             }
             Ok(Value::Undefined)
         }),
         ("getOrInsert", 2, |call| {
             let map = this_map(call, "getOrInsert")?;
-            if let Some(value) = map.get(&call.argument(0)) {
+            if let Some(value) = map.get(call.borrowed(0)) {
                 return Ok(value);
             }
             map.set(call.argument(0), call.argument(1));
@@ -325,7 +325,7 @@ fn set_up_map(realm: &Intrinsics) {
         ("getOrInsertComputed", 2, |call| {
             let map = this_map(call, "getOrInsertComputed")?;
             let compute = callback(call, 1)?;
-            if let Some(value) = map.get(&call.argument(0)) {
+            if let Some(value) = map.get(call.borrowed(0)) {
                 return Ok(value);
             }
             let value = self::call(&compute, &Value::Undefined, &[call.argument(0)])?;
@@ -460,19 +460,19 @@ fn set_up_set(realm: &Intrinsics) {
     let constructor = realm.constructor("Set", 0, prototype, |call| {
         let slots = Slots::Set(Table::default());
         let set = create_from_constructor(call, "Set", &intrinsics().set_prototype, slots)?;
-        fill(&set, &call.argument(0), "add", false)
+        fill(&set, call.borrowed(0), "add", false)
     });
     constructor.getter(Symbol::species(), |call| Ok(call.this.clone()));
     prototype.methods(&[
         ("has", 1, |call| {
-            Ok(this_set(call, "has")?.has(&call.argument(0)).into())
+            Ok(this_set(call, "has")?.has(call.borrowed(0)).into())
         }),
         ("add", 1, |call| {
             this_set(call, "add")?.set(call.argument(0), Value::Undefined);
             Ok(call.this.clone())
         }),
         ("delete", 1, |call| {
-            Ok(this_set(call, "delete")?.delete(&call.argument(0)).into())
+            Ok(this_set(call, "delete")?.delete(call.borrowed(0)).into())
         }),
         ("clear", 0, |call| {
             this_set(call, "clear")?.clear();
@@ -491,7 +491,7 @@ fn set_up_set(realm: &Intrinsics) {
             let function = callback(call, 0)?;
             while let Some((key, _)) = cursor.next() {
                 let arguments = [key.clone(), key, call.this.clone()];
-                self::call(&function, &call.argument(1), &arguments)?;
+                self::call(&function, call.borrowed(1), &arguments)?;
             }
             Ok(Value::Undefined)
         }),
@@ -505,7 +505,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("union", 1, |call| {
             let own = this_set(call, "union")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             let mut keys = other.keys()?;
             let result = copy(own);
             while let Some(key) = keys.step_value()? {
@@ -515,7 +515,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("intersection", 1, |call| {
             let own = this_set(call, "intersection")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             let result = Table::default();
             if other.is_larger_than(own) {
                 let mut cursor = own.cursor();
@@ -536,7 +536,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("difference", 1, |call| {
             let own = this_set(call, "difference")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             let result = copy(own);
             if other.is_larger_than(own) {
                 let mut cursor = own.cursor();
@@ -555,7 +555,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("symmetricDifference", 1, |call| {
             let own = this_set(call, "symmetricDifference")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             let mut keys = other.keys()?;
             let result = copy(own);
             while let Some(key) = keys.step_value()? {
@@ -569,7 +569,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("isSubsetOf", 1, |call| {
             let own = this_set(call, "isSubsetOf")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             if !other.is_larger_than(own) {
                 return Ok(false.into());
             }
@@ -583,7 +583,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("isSupersetOf", 1, |call| {
             let own = this_set(call, "isSupersetOf")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             if crate::value::length_to_number(own.len()) < other.size {
                 return Ok(false.into());
             }
@@ -598,7 +598,7 @@ fn set_up_set(realm: &Intrinsics) {
         }),
         ("isDisjointFrom", 1, |call| {
             let own = this_set(call, "isDisjointFrom")?;
-            let other = get_set_record(&call.argument(0))?;
+            let other = get_set_record(call.borrowed(0))?;
             if other.is_larger_than(own) {
                 let mut cursor = own.cursor();
                 while let Some((key, _)) = cursor.next() {
@@ -740,14 +740,14 @@ fn set_up_weak(realm: &Intrinsics) {
         let slots = Slots::WeakMap(WeakTable::new());
         let map =
             create_from_constructor(call, "WeakMap", &intrinsics().weak_map_prototype, slots)?;
-        fill(&map, &call.argument(0), "set", true)
+        fill(&map, call.borrowed(0), "set", true)
     });
     prototype.methods(&[
         ("delete", 1, |call| {
-            Ok(weak_map(call, "delete")?.delete(&call.argument(0)).into())
+            Ok(weak_map(call, "delete")?.delete(call.borrowed(0)).into())
         }),
         ("get", 1, |call| {
-            Ok(weak_map(call, "get")?.get(&call.argument(0)).into())
+            Ok(weak_map(call, "get")?.get(call.borrowed(0)).into())
         }),
         ("set", 2, |call| {
             let map = weak_map(call, "set")?;
@@ -756,7 +756,7 @@ fn set_up_weak(realm: &Intrinsics) {
         }),
         ("has", 1, |call| {
             Ok(weak_map(call, "has")?
-                .get(&call.argument(0))
+                .get(call.borrowed(0))
                 .is_some()
                 .into())
         }),
@@ -788,15 +788,15 @@ fn set_up_weak(realm: &Intrinsics) {
         let slots = Slots::WeakSet(WeakTable::new());
         let set =
             create_from_constructor(call, "WeakSet", &intrinsics().weak_set_prototype, slots)?;
-        fill(&set, &call.argument(0), "add", false)
+        fill(&set, call.borrowed(0), "add", false)
     });
     prototype.methods(&[
         ("delete", 1, |call| {
-            Ok(weak_set(call, "delete")?.delete(&call.argument(0)).into())
+            Ok(weak_set(call, "delete")?.delete(call.borrowed(0)).into())
         }),
         ("has", 1, |call| {
             Ok(weak_set(call, "has")?
-                .get(&call.argument(0))
+                .get(call.borrowed(0))
                 .is_some()
                 .into())
         }),

@@ -53,7 +53,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(text.finish().into())
         }),
         ("raw", 1, |call| {
-            let raw = to_object(&get_v(&to_object(&call.argument(0))?.into(), &key!("raw"))?)?;
+            let raw = to_object(&get_v(&to_object(call.borrowed(0))?.into(), &key!("raw"))?)?;
             let length = length_of_array_like(&raw)?;
             let mut text = StringBuilder::default();
             for index in 0..length {
@@ -72,7 +72,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     prototype.methods(&[
         ("at", 1, |call| {
             let text = this_string(call, "at")?;
-            let relative = to_integer_or_infinity(&call.argument(0))?;
+            let relative = to_integer_or_infinity(call.borrowed(0))?;
             let length = crate::value::length_to_number(text.len());
             let index = if relative < 0.0 {
                 length + relative
@@ -83,20 +83,20 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("charAt", 1, |call| {
             let text = this_string(call, "charAt")?;
-            let position = to_integer_or_infinity(&call.argument(0))?;
+            let position = to_integer_or_infinity(call.borrowed(0))?;
             Ok(unit_string(&text, position)
                 .unwrap_or_else(JsString::empty)
                 .into())
         }),
         ("charCodeAt", 1, |call| {
             let text = this_string(call, "charCodeAt")?;
-            let position = to_integer_or_infinity(&call.argument(0))?;
+            let position = to_integer_or_infinity(call.borrowed(0))?;
             let unit = index_in(&text, position).and_then(|index| text.code_unit_at(index));
             Ok(unit.map_or(f64::NAN, f64::from).into())
         }),
         ("codePointAt", 1, |call| {
             let text = this_string(call, "codePointAt")?;
-            let position = to_integer_or_infinity(&call.argument(0))?;
+            let position = to_integer_or_infinity(call.borrowed(0))?;
             let point = index_in(&text, position).and_then(|index| text.code_point_at(index));
             Ok(point.map(|(point, _)| point).into())
         }),
@@ -112,7 +112,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("endsWith", 1, |call| {
             let text = this_string(call, "endsWith")?;
             let search = not_a_regexp(call, "endsWith")?;
-            let end = relative_end(&call.argument(1), text.len(), text.len())?;
+            let end = relative_end(call.borrowed(1), text.len(), text.len())?;
             Ok(end
                 .checked_sub(search.len())
                 .is_some_and(|start| text.has_at(&search, start))
@@ -121,13 +121,13 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("includes", 1, |call| {
             let text = this_string(call, "includes")?;
             let search = not_a_regexp(call, "includes")?;
-            let start = relative_end(&call.argument(1), text.len(), 0)?;
+            let start = relative_end(call.borrowed(1), text.len(), 0)?;
             Ok(text.index_of(&search, start).is_some().into())
         }),
         ("indexOf", 1, |call| {
             let text = this_string(call, "indexOf")?;
-            let search = to_string(&call.argument(0))?;
-            let start = relative_end(&call.argument(1), text.len(), 0)?;
+            let search = to_string(call.borrowed(0))?;
+            let start = relative_end(call.borrowed(1), text.len(), 0)?;
             Ok(text
                 .index_of(&search, start)
                 .map_or(Value::from(-1), Value::from))
@@ -137,8 +137,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("lastIndexOf", 1, |call| {
             let text = this_string(call, "lastIndexOf")?;
-            let search = to_string(&call.argument(0))?;
-            let position = to_number(&call.argument(1))?;
+            let search = to_string(call.borrowed(0))?;
+            let position = to_number(call.borrowed(1))?;
             let start = if position.is_nan() {
                 text.len()
             } else {
@@ -150,14 +150,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("localeCompare", 1, |call| {
             let text = this_string(call, "localeCompare")?;
-            let other = to_string(&call.argument(0))?;
+            let other = to_string(call.borrowed(0))?;
             #[cfg(feature = "intl")]
-            return super::intl::locale_compare(
-                &text,
-                &other,
-                &call.argument(1),
-                &call.argument(2),
-            );
+            return super::intl::locale_compare(&text, &other, call.borrowed(1), call.borrowed(2));
             #[cfg(not(feature = "intl"))]
             Ok(locale_compare(&text, &other).into())
         }),
@@ -209,11 +204,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("repeat", 1, |call| {
             let text = this_string(call, "repeat")?;
-            let count = to_integer_or_infinity(&call.argument(0))?;
+            let count = to_integer_or_infinity(call.borrowed(0))?;
             if count < 0.0 || count.is_infinite() {
                 return Err(error::range_error(&format!(
                     "Invalid count value: {}",
-                    to_string(&call.argument(0))?
+                    to_string(call.borrowed(0))?
                 )));
             }
             if text.is_empty() {
@@ -230,41 +225,41 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("slice", 2, |call| {
             let text = this_string(call, "slice")?;
-            let start = relative_index(&call.argument(0), text.len(), 0)?;
-            let end = relative_index(&call.argument(1), text.len(), text.len())?;
+            let start = relative_index(call.borrowed(0), text.len(), 0)?;
+            let end = relative_index(call.borrowed(1), text.len(), text.len())?;
             Ok(text.substring(start, end.max(start)).into())
         }),
         ("split", 2, split),
         ("startsWith", 1, |call| {
             let text = this_string(call, "startsWith")?;
             let search = not_a_regexp(call, "startsWith")?;
-            let start = relative_end(&call.argument(1), text.len(), 0)?;
+            let start = relative_end(call.borrowed(1), text.len(), 0)?;
             Ok(text.has_at(&search, start).into())
         }),
         ("substr", 2, |call| {
             let text = this_string(call, "substr")?;
-            let start = relative_index(&call.argument(0), text.len(), 0)?;
-            let length = relative_end(&call.argument(1), text.len(), text.len())?;
+            let start = relative_index(call.borrowed(0), text.len(), 0)?;
+            let length = relative_end(call.borrowed(1), text.len(), text.len())?;
             Ok(text
                 .substring(start, (start + length).min(text.len()))
                 .into())
         }),
         ("substring", 2, |call| {
             let text = this_string(call, "substring")?;
-            let start = relative_end(&call.argument(0), text.len(), 0)?;
-            let end = relative_end(&call.argument(1), text.len(), text.len())?;
+            let start = relative_end(call.borrowed(0), text.len(), 0)?;
+            let end = relative_end(call.borrowed(1), text.len(), text.len())?;
             Ok(text.substring(start.min(end), start.max(end)).into())
         }),
         ("toLocaleLowerCase", 0, |call| {
             #[cfg(feature = "intl")]
-            if let Some(change) = super::intl::special_case(&call.argument(0), false)? {
+            if let Some(change) = super::intl::special_case(call.borrowed(0), false)? {
                 return map_well_formed(&this_string(call, "toLocaleLowerCase")?, change);
             }
             to_lower_case(call, "toLocaleLowerCase")
         }),
         ("toLocaleUpperCase", 0, |call| {
             #[cfg(feature = "intl")]
-            if let Some(change) = super::intl::special_case(&call.argument(0), true)? {
+            if let Some(change) = super::intl::special_case(call.borrowed(0), true)? {
                 return map_well_formed(&this_string(call, "toLocaleUpperCase")?, change);
             }
             to_upper_case(call, "toLocaleUpperCase")
@@ -364,7 +359,7 @@ fn create_html(call: &Call<'_>, method: &str, tag: &str, attribute: &str) -> Com
     out.push_str(tag);
     if !attribute.is_empty() {
         out.push_str(&format!(" {attribute}=\""));
-        for unit in to_string(&call.argument(0))?.to_units() {
+        for unit in to_string(call.borrowed(0))?.to_units() {
             if unit == u16::from(b'"') {
                 out.push_str("&quot;");
             } else {
@@ -414,7 +409,7 @@ fn not_a_regexp(call: &Call<'_>, method: &str) -> Completion<JsString> {
 }
 
 fn padding(call: &Call<'_>, text: &JsString) -> Completion<JsString> {
-    let length = crate::to_length(&call.argument(0))?;
+    let length = crate::to_length(call.borrowed(0))?;
     let filler = match call.argument(1) {
         Value::Undefined => " ".into(),
         filler => to_string(&filler)?,

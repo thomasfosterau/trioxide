@@ -241,7 +241,7 @@ fn construct_event(call: &Call<'_>, name: &str, default: &Object, is_custom: boo
     } else {
         None
     };
-    let mut event = Event::new(to_string(&call.argument(0))?, false);
+    let mut event = Event::new(to_string(call.borrowed(0))?, false);
     event.bubbles.set(bubbles);
     event.is_cancelable.set(is_cancelable);
     event.is_composed = is_composed;
@@ -446,7 +446,7 @@ fn add_event_listener(call: &Call<'_>) -> Completion {
             ));
         }
     }
-    let kind = to_string(&call.argument(0))?;
+    let kind = to_string(call.borrowed(0))?;
     let is_known = own.listeners.borrow().iter().any(|listener| {
         !listener.is_handler
             && listener.kind == kind
@@ -480,9 +480,9 @@ fn remove_event_listener(call: &Call<'_>) -> Completion {
     if call.arguments.len() < 2 {
         return Err(missing_listener());
     }
-    let kind = to_string(&call.argument(0))?;
+    let kind = to_string(call.borrowed(0))?;
     let callback = call.argument(1);
-    let capture = is_capture(&call.argument(2))?;
+    let capture = is_capture(call.borrowed(2))?;
     remove_listener(target, own, |listener| {
         !listener.is_handler
             && listener.kind == kind
@@ -538,7 +538,7 @@ pub fn observe_listeners(call: &Call<'_>) -> Completion {
 /// event is about, as `on` of Node's `NodeEventTarget` does.
 pub fn add_value_listener(call: &Call<'_>) -> Completion {
     let (target, own) = target_argument(call)?;
-    let kind = to_string(&call.argument(1))?;
+    let kind = to_string(call.borrowed(1))?;
     let callback = call.argument(2);
     match &callback {
         Value::Object(_) => {}
@@ -563,7 +563,7 @@ pub fn add_value_listener(call: &Call<'_>) -> Completion {
             kind,
             callback,
             is_capture: false,
-            is_once: to_boolean(&call.argument(3)),
+            is_once: to_boolean(call.borrowed(3)),
             is_passive: false,
             is_handler: false,
             takes_value: true,
@@ -576,7 +576,7 @@ pub fn add_value_listener(call: &Call<'_>) -> Completion {
 /// `listener_count(target, type)`.
 pub fn listener_count(call: &Call<'_>) -> Completion {
     let (_, own) = target_argument(call)?;
-    Ok(own.count(&to_string(&call.argument(1))?).into())
+    Ok(own.count(&to_string(call.borrowed(1))?).into())
 }
 
 /// `listener_types(target)`: the types there are listeners for.
@@ -610,7 +610,7 @@ pub fn remove_listeners(call: &Call<'_>) -> Completion {
 /// `needs_event(target, type)`: whether any listener for the type gets an event.
 pub fn needs_event(call: &Call<'_>) -> Completion {
     let (_, own) = target_argument(call)?;
-    let kind = to_string(&call.argument(1))?;
+    let kind = to_string(call.borrowed(1))?;
     let listeners = own.listeners.borrow();
     Ok(listeners
         .iter()
@@ -622,25 +622,25 @@ pub fn needs_event(call: &Call<'_>) -> Completion {
 /// or its value.
 pub fn dispatch_value(call: &Call<'_>) -> Completion {
     let (target, own) = target_argument(call)?;
-    let kind = to_string(&call.argument(1))?;
+    let kind = to_string(call.borrowed(1))?;
     let event_object = call.argument(3);
     let event = event_object
         .as_object()
         .and_then(|object| Some((object, event_of(object)?)));
-    run_listeners(target, own, &kind, &call.argument(2), event);
+    run_listeners(target, own, &kind, call.borrowed(2), event);
     Ok(Value::Undefined)
 }
 
 /// `event_handler(target, type)`: the value of an `on…` property.
 pub fn event_handler(call: &Call<'_>) -> Completion {
     let (_, own) = target_argument(call)?;
-    Ok(own.handler(&to_string(&call.argument(1))?))
+    Ok(own.handler(&to_string(call.borrowed(1))?))
 }
 
 /// `set_event_handler(target, type, value)`: sets an `on…` property.
 pub fn set_event_handler(call: &Call<'_>) -> Completion {
     let (target, own) = target_argument(call)?;
-    set_handler(target, own, to_string(&call.argument(1))?, call.argument(2));
+    set_handler(target, own, to_string(call.borrowed(1))?, call.argument(2));
     Ok(Value::Undefined)
 }
 
@@ -656,7 +656,7 @@ fn show(call: &Call<'_>, properties: &[(&str, Value)]) -> Completion {
         .as_object()
         .and_then(constructor_name)
         .unwrap_or_default();
-    let options = Options::from_object(&call.argument(1))?;
+    let options = Options::from_object(call.borrowed(1))?;
     if matches!(call.argument(0), Value::Number(depth) if depth < 0.0) {
         return Ok(name.into());
     }
@@ -700,10 +700,10 @@ fn set_up_event(realm: &Intrinsics) {
                 ));
             }
             if !event.is_dispatching.get() {
-                let kind = to_string(&call.argument(0))?;
+                let kind = to_string(call.borrowed(0))?;
                 *event.kind.borrow_mut() = kind;
-                event.bubbles.set(to_boolean(&call.argument(1)));
-                event.is_cancelable.set(to_boolean(&call.argument(2)));
+                event.bubbles.set(to_boolean(call.borrowed(1)));
+                event.is_cancelable.set(to_boolean(call.borrowed(2)));
             }
             Ok(Value::Undefined)
         }),
@@ -743,7 +743,7 @@ fn set_up_event(realm: &Intrinsics) {
         "returnValue",
         |call| Ok((!this_event(call)?.is_default_prevented()).into()),
         Some(|call| {
-            if !to_boolean(&call.argument(0)) {
+            if !to_boolean(call.borrowed(0)) {
                 prevent_default(call)?;
             }
             Ok(Value::Undefined)
@@ -764,7 +764,7 @@ fn set_up_event(realm: &Intrinsics) {
         |call| Ok(this_event(call)?.is_stopped.get().into()),
         Some(|call| {
             let event = this_event(call)?;
-            if to_boolean(&call.argument(0)) {
+            if to_boolean(call.borrowed(0)) {
                 event.is_stopped.set(true);
             }
             Ok(Value::Undefined)

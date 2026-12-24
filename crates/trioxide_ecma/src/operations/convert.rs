@@ -201,6 +201,7 @@ pub fn to_integer_or_infinity(value: &Value) -> Completion<f64> {
 }
 
 /// `ToInt32` of a Number.
+#[inline]
 pub fn number_to_int32(value: f64) -> i32 {
     number_to_uint32(value).cast_signed()
 }
@@ -209,19 +210,35 @@ pub fn number_to_int32(value: f64) -> i32 {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::float_cmp,
-    reason = "each cast is exact where it is used"
+    reason = "modulo 2^32"
 )]
+#[inline]
 pub fn number_to_uint32(value: f64) -> u32 {
-    let int = value as i32;
-    if f64::from(int) == value {
-        return int.cast_unsigned();
+    // Two comparisons rather than one of the absolute value: the optimizer sees that both hold
+    // for what was an integer, and then drops the conversions to a Number and back.
+    if value > -EXACT_INT64 && value < EXACT_INT64 {
+        value as i64 as u32
+    } else {
+        large_to_uint32(value)
     }
+}
+
+/// 2^63: Numbers closer to zero are in the range of `i64` once truncated.
+const EXACT_INT64: f64 = 9_223_372_036_854_775_808.0;
+
+/// `ToUint32` of a Number that isn't less than 2^63 from zero, perhaps because it is `NaN`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "each cast is exact"
+)]
+#[cold]
+fn large_to_uint32(value: f64) -> u32 {
     if !value.is_finite() {
         return 0;
     }
     let modulus = 4_294_967_296.0;
-    let wrapped = value.trunc() % modulus;
+    let wrapped = value % modulus;
     if wrapped < 0.0 {
         (wrapped + modulus) as u32
     } else {

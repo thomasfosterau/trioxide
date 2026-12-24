@@ -8,7 +8,7 @@ use crate::{Attributes, Call, Completion, Object, realm::Intrinsics, to_number};
 
 /// The first argument as a Number.
 fn x(call: &Call<'_>) -> Completion<f64> {
-    to_number(&call.argument(0))
+    to_number(call.borrowed(0))
 }
 
 /// Every argument as a Number.
@@ -58,7 +58,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("atanh", 1, |call| Ok(math::atanh(x(call)?).into())),
         ("atan2", 2, |call| {
             let y = x(call)?;
-            Ok(math::atan2(y, to_number(&call.argument(1))?).into())
+            Ok(math::atan2(y, to_number(call.borrowed(1))?).into())
         }),
         ("ceil", 1, |call| Ok(math::ceil(x(call)?).into())),
         ("cbrt", 1, |call| Ok(math::cbrt(x(call)?).into())),
@@ -72,7 +72,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("hypot", 2, |call| Ok(math::hypot(&all(call)?).into())),
         ("imul", 2, |call| {
             let a = x(call)?;
-            Ok(math::imul(a, to_number(&call.argument(1))?).into())
+            Ok(math::imul(a, to_number(call.borrowed(1))?).into())
         }),
         ("log", 1, |call| Ok(math::log(x(call)?).into())),
         ("log1p", 1, |call| Ok(math::log1p(x(call)?).into())),
@@ -82,7 +82,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("min", 2, |call| Ok(math::min_of(&all(call)?).into())),
         ("pow", 2, |call| {
             let base = x(call)?;
-            Ok(crate::number_exponentiate(base, to_number(&call.argument(1))?).into())
+            Ok(crate::number_exponentiate(base, to_number(call.borrowed(1))?).into())
         }),
         ("random", 0, |_| Ok(random().into())),
         ("round", 1, |call| Ok(math::round(x(call)?).into())),

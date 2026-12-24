@@ -179,24 +179,24 @@ pub fn evaluate() -> js::Completion<()> {
         js::Nullable::Object(self::point_new_2(5.0, 6.0)?),
     ]);
     let found = self::heights_direct(&points)?;
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            found.join(" ")?,
-            js::Value::Number(found.index_of(&js::OptionalNumber::from(6.0))),
-            js::Value::Boolean(found.includes(&js::OptionalNumber::from(4.0))),
-            js::Value::Boolean({
-                let key = 1.0;
-                found.has(key)
-            }),
-            found.relative_at(js::ListKey::number(-1.0)).value(),
-        ],
-        "console.log",
-    )?;
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[self::counts_direct(&self::cube_direct(9.0)?, 4.0)?.reverse().join(",")?],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                found.join(" ")?,
+                js::Value::Number(found.index_of(&js::OptionalNumber::from(6.0))),
+                js::Value::Boolean(found.includes(&js::OptionalNumber::from(4.0))),
+                js::Value::Boolean({
+                    let key = 1.0;
+                    found.has(key)
+                }),
+                found.relative_at(js::ListKey::number(-1.0)).value(),
+            ],
+            "console.log",
+        )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[self::counts_direct(&self::cube_direct(9.0)?, 4.0)?.reverse().join(",")?],
+            "console.log",
+        )?;
     Ok(())
 }

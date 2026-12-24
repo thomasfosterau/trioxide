@@ -138,33 +138,30 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     let primes = self::sieve_direct(50.0)?;
     let found = self::find_direct(&primes, 24.0)?;
-    if !found.clone().is_undefined() {
-        js::evaluate_call(
-            &js::Callee::member(
-                js::get_global(&js::key!("console"))?,
-                js::site!("log"),
-            )?,
+    if !found.is_undefined() {
+        js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+            .call(
+                &[
+                    found.clone(),
+                    js::Value::Number(js::number_operand(&found)? * 2.0),
+                    primes.at(99.0).value(),
+                ],
+                "console.log",
+            )?;
+    }
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
             &[
-                found.clone(),
-                js::Value::Number(js::number_operand(&found)? * 2.0),
-                primes.at(99.0).value(),
+                js::Value::Number(
+                    self::first_direct(
+                        &self::list_new_2([
+                            js::Nullable::Object(primes.clone()),
+                            js::Nullable::Object(self::list_new_3([])),
+                        ]),
+                    )?,
+                ),
             ],
             "console.log",
         )?;
-    }
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Number(
-                self::first_direct(
-                    &self::list_new_2([
-                        js::Nullable::Object(primes.clone()),
-                        js::Nullable::Object(self::list_new_3([])),
-                    ]),
-                )?,
-            ),
-        ],
-        "console.log",
-    )?;
     Ok(())
 }

@@ -56,26 +56,23 @@ pub fn evaluate() -> js::Completion<()> {
             ),
         ),
     );
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
-            js::Value::Number(self::half_direct(3.0)?),
-            js::evaluate_call(
-                &js::Callee::member(
-                    js::Value::Object(
-                        js::create_array_from_list([
-                            js::Value::Number(1.0),
-                            js::Value::Number(2.0),
-                        ]),
-                    ),
-                    js::site!("map"),
-                )?,
-                &[half.clone()],
-                "(intermediate value).map",
-            )?,
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
+                js::Value::Number(self::half_direct(3.0)?),
+                js::Method::member(
+                        &js::Value::Object(
+                            js::create_array_from_list([
+                                js::Value::Number(1.0),
+                                js::Value::Number(2.0),
+                            ]),
+                        ),
+                        js::site!("map"),
+                    )?
+                    .call(js::only(&half), "(intermediate value).map")?,
+            ],
+            "console.log",
+        )?;
     Ok(())
 }

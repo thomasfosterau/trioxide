@@ -345,14 +345,14 @@ pub fn evaluate() -> js::Completion<()> {
         let value = js::Nullable::Object(self::counter_new()?);
         COUNTER_2.with(|it| it.set(value));
     }
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Number(self::increment_direct()?),
-            self::counter_later_direct(&COUNTER_2.with(|it| it.known("counter"))?)?,
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::Number(self::increment_direct()?),
+                self::counter_later_direct(&COUNTER_2.with(|it| it.known("counter"))?)?,
+            ],
+            "console.log",
+        )?;
     let root = self::tree_new_2(5.0)?;
     {
         let object = self::tree_insert_direct(&root, 3.0)?;
@@ -361,30 +361,30 @@ pub fn evaluate() -> js::Completion<()> {
             .set(js::Nullable::Object(self::leaf_new_2(&js::string!("three"))?));
     }
     let three = self::find_direct(&root, 3.0)?;
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Boolean((&three) == (&root.left.get())),
-            'chain1: {
-                self::tree_label_direct(
-                    &{
-                        let base = three.clone();
-                        if base.is_nullish() {
-                            break 'chain1 js::Value::Undefined;
-                        }
-                        base.known()
-                    },
-                )?
-            },
-            js::Value::Boolean(self::find_direct(&root, 4.0)?.is_null()),
-            js::Value::Object(
-                js::create_array_from_list([
-                    self::listed_new(&listed, &js::Value::Number(1.0))?,
-                ]),
-            ),
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::Boolean((&three) == (&root.left.get())),
+                'chain1: {
+                    self::tree_label_direct(
+                        &{
+                            let base = three.clone();
+                            if base.is_nullish() {
+                                break 'chain1 js::Value::Undefined;
+                            }
+                            base.known()
+                        },
+                    )?
+                },
+                js::Value::Boolean(self::find_direct(&root, 4.0)?.is_null()),
+                js::Value::Object(
+                    js::create_array_from_list([
+                        self::listed_new(&listed, &js::Value::Number(1.0))?,
+                    ]),
+                ),
+            ],
+            "console.log",
+        )?;
     let trunk = self::branch_new_2(&js::string!("trunk"))?;
     self::branch_grow_direct(&trunk, &js::string!("left"))?;
     {
@@ -396,14 +396,14 @@ pub fn evaluate() -> js::Completion<()> {
                 js::Nullable::Object(self::branch_new_2(&js::string!("right"))?),
             );
     }
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            self::names_direct(&js::Nullable::Object(trunk.clone()))?,
-            js::Value::Number(trunk.branches.get().known().length()),
-            trunk.branches.get().known().at(0.0).reading("name")?.name.get(),
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                self::names_direct(&js::Nullable::Object(trunk.clone()))?,
+                js::Value::Number(trunk.branches.get().known().length()),
+                trunk.branches.get().known().at(0.0).reading("name")?.name.get(),
+            ],
+            "console.log",
+        )?;
     Ok(())
 }
