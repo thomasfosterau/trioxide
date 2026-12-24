@@ -12,8 +12,9 @@
 //!
 //! Arrays of such instances are followed in the same way, from the array literals that make
 //! them. All literals that end up in the same place are one kind of list. What the module can do
-//! with a list is read and assign elements by number, read `length`, call the [`ListMethod`]s
-//! and go through it with `for`-`of`.
+//! with a list is read and assign elements by number, read `length`, call the [`ListMethod`]s,
+//! ask with `in` for an index, and go through it with `for`-`of`. `new Array(length)` makes a list
+//! like a literal does.
 //!
 //! Objects that literals make are followed like that too. Those that end up in the same place are
 //! one struct, with the properties of all of them. The module can read and assign those.
@@ -127,14 +128,42 @@ pub enum ListMethod {
     Push,
     Pop,
     Shift,
+    At,
+    IndexOf,
+    Includes,
+    Slice,
+    Fill,
+    Reverse,
+    /// Only of Numbers.
+    Join,
 }
 
 impl ListMethod {
+    /// Whether its arguments are indexes.
+    pub fn takes_indexes(self) -> bool {
+        matches!(self, Self::At | Self::Slice)
+    }
+
+    /// Whether its arguments are elements.
+    pub fn takes_elements(self) -> bool {
+        matches!(
+            self,
+            Self::Push | Self::Fill | Self::IndexOf | Self::Includes
+        )
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "push" => Self::Push,
             "pop" => Self::Pop,
             "shift" => Self::Shift,
+            "at" => Self::At,
+            "indexOf" => Self::IndexOf,
+            "includes" => Self::Includes,
+            "slice" => Self::Slice,
+            "fill" => Self::Fill,
+            "reverse" => Self::Reverse,
+            "join" => Self::Join,
             _ => return None,
         })
     }
@@ -833,12 +862,26 @@ impl<'a> Literals<'a> {
     }
 }
 
+/// Whether this can be `new Array(length)`. If `Array` is a variable, then what it holds is no
+/// global, which [`Walker::made`] checks.
+fn is_new_array(it: &NewExpression<'_>) -> bool {
+    matches!(&it.callee, Expression::Identifier(id) if id.name == "Array")
+        && matches!(&it.arguments[..], [length] if length.as_expression().is_some())
+}
+
 impl<'a> Visit<'a> for Literals<'a> {
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
         if it.elements.iter().all(|it| it.as_expression().is_some()) {
             self.add(it.node_id.get(), None);
         }
         walk::walk_array_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        if is_new_array(it) {
+            self.add(it.node_id.get(), None);
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
@@ -1399,6 +1442,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         (!self.dropped[literal]).then(|| self.kind(literal))
     }
 
+    /// The kind of list that `new Array(length)` makes.
+    fn new_list(&self, it: &NewExpression<'a>) -> Option<usize> {
+        let Expression::Identifier(callee) = &it.callee else {
+            return None;
+        };
+        let list = self.made(it.node_id.get())?;
+        let length = self.ty(it.arguments.first()?.as_expression()?);
+        let is_number = length == Ty::NUMBER || length == Ty::default();
+        (self.symbol(callee).is_none() && is_number).then_some(list)
+    }
+
     /// The list whose method a call calls, and that method.
     fn list_call(&self, it: &CallExpression<'a>) -> Option<(usize, ListMethod)> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -1406,9 +1460,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let method = ListMethod::named(&member.property.name)?;
         let list = self.list(&member.object)?;
+        let arguments: Option<Vec<_>> = it.arguments.iter().map(|it| it.as_expression()).collect();
+        let arguments = arguments?;
+        let is_index = |it: &&Expression<'a>| {
+            let ty = self.ty(it);
+            ty.is_number() || ty == Ty::default()
+        };
         let has_right_arguments = match method {
-            ListMethod::Push => it.arguments.iter().all(|it| it.as_expression().is_some()),
-            ListMethod::Pop | ListMethod::Shift => it.arguments.is_empty(),
+            ListMethod::Push => true,
+            ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse => arguments.is_empty(),
+            ListMethod::At => arguments.len() == 1 && arguments.iter().all(is_index),
+            ListMethod::Slice => arguments.len() <= 2 && arguments.iter().all(is_index),
+            ListMethod::Fill | ListMethod::IndexOf | ListMethod::Includes => arguments.len() == 1,
+            ListMethod::Join => {
+                let is_text = |it: &Expression<'a>| matches!(it, Expression::StringLiteral(it) if it.value.as_str().is_some());
+                self.slot(Slot::Element(list)).is_numeric()
+                    && arguments.len() <= 1
+                    && arguments.iter().all(|it| is_text(it))
+            }
         };
         (!it.optional && has_right_arguments).then_some((list, method))
     }
@@ -1772,7 +1841,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
             }
             Expression::CallExpression(it) => self.ty_of_call(it),
-            Expression::NewExpression(it) => self.constructed(it).map_or(Ty::OTHER, Ty::instance),
+            Expression::NewExpression(it) => self
+                .constructed(it)
+                .or_else(|| self.new_list(it))
+                .map_or(Ty::OTHER, Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
                     self.ty_of_member(Some(Self::public(it)))
@@ -1893,10 +1965,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return results.fold(Ty::default(), |all, ty| self.either(all, ty));
         }
         match self.list_call(it) {
-            Some((_, ListMethod::Push)) => return Ty::NUMBER,
-            Some((list, ListMethod::Pop | ListMethod::Shift)) => {
+            Some((_, ListMethod::Push | ListMethod::IndexOf)) => return Ty::NUMBER,
+            Some((list, ListMethod::Pop | ListMethod::Shift | ListMethod::At)) => {
                 return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
             }
+            Some((_, ListMethod::Includes | ListMethod::Join)) => return Ty::OTHER,
+            Some((list, _)) => return Ty::instance(list),
             None => {}
         }
         match self.function(it) {
@@ -1943,6 +2017,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::UnaryExpression(it) => self.walk_unary(it),
             Expression::BinaryExpression(it) if self.is_comparison(it) => {
+                self.walk(&it.left);
+                self.walk(&it.right);
+            }
+            Expression::BinaryExpression(it)
+                if it.operator == BinaryOperator::In
+                    && self.ty(&it.left).is_number()
+                    && self.list(&it.right).is_some() =>
+            {
                 self.walk(&it.left);
                 self.walk(&it.right);
             }
@@ -2069,12 +2151,39 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.flow(element, Slot::Element(list));
         }
         if self.is_checking {
-            self.evaluated.push(list);
-            let element = self.slot(Slot::Element(list));
-            if element.only().is_none() && !element.is_number() {
-                self.drop_class(Some(list));
-            }
+            self.check_list(list);
         }
+    }
+
+    /// Notes that a list is made, and checks what it holds.
+    fn check_list(&mut self, list: usize) {
+        self.evaluated.push(list);
+        let element = self.slot(Slot::Element(list));
+        if element.only().is_none() && !element.is_number() {
+            self.drop_class(Some(list));
+        }
+    }
+
+    /// Goes through `new Array(length)`, or what else isn't a candidate.
+    fn walk_new_list(&mut self, it: &NewExpression<'a>, is_filled: bool) {
+        let list = self.new_list(it);
+        if let Some(list) = list {
+            if !is_filled {
+                self.join(Slot::Element(list), Ty::UNDEFINED);
+            }
+            if self.is_checking {
+                let length = it.arguments.first().and_then(|it| it.as_expression());
+                self.types
+                    .insert((self.module, it.node_id.get()), Ty::instance(list));
+                if length.is_none_or(|length| self.ty(length) != Ty::NUMBER) {
+                    self.drop_class(Some(list));
+                }
+                self.check_list(list);
+            }
+        } else if let Some(list) = self.made(it.node_id.get()) {
+            self.drop_class(Some(list));
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn walk_object(&mut self, it: &ObjectExpression<'a>) {
@@ -2105,12 +2214,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk_super(it);
         } else if let Some(targets) = self.methods(it) {
             self.walk_method_call(it, &targets);
-        } else if let Some((list, _)) = self.list_call(it) {
+        } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
-                self.walk(&member.object);
+                match member.object.get_inner_expression() {
+                    // No hole is left.
+                    Expression::NewExpression(new)
+                        if method == ListMethod::Fill && self.new_list(new).is_some() =>
+                    {
+                        self.walk_new_list(new, true);
+                    }
+                    _ => self.walk(&member.object),
+                }
             }
             for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
-                self.flow(argument, Slot::Element(list));
+                if method.takes_elements() {
+                    self.flow(argument, Slot::Element(list));
+                } else {
+                    self.walk(argument);
+                }
             }
         } else if let Some((function, _)) = self.function(it) {
             self.pass_arguments(function, &it.arguments);
@@ -2242,7 +2363,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_new(&mut self, it: &NewExpression<'a>) {
         let Some(class) = self.constructed(it) else {
-            walk::walk_new_expression(self, it);
+            self.walk_new_list(it, false);
             return;
         };
         if !self.constructed.contains(&class) {

@@ -783,7 +783,11 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
         if let Some(ty) = self.module.analysis.structs.types.get(&it.node_id.get()) {
-            return self.new_instance(it, *ty);
+            let ty = *ty;
+            if let Some(list) = self.new_list(it) {
+                return list;
+            }
+            return self.new_instance(it, ty);
         }
         if let Some(new) = self.direct_new(it) {
             return new;
@@ -1132,6 +1136,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.compare_instances(it) {
+            return result;
+        }
+        if let Some(result) = self.list_has(it) {
             return result;
         }
         if let Some(result) = self.nullish_comparison(it) {

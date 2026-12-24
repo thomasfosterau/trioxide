@@ -100,6 +100,7 @@ fn translated_programs() {
         "structs",
         "extends",
         "numbers",
+        "list-methods",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));

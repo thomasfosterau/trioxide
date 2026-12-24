@@ -30,6 +30,12 @@ struct List {
 }
 impl js::List for List {
     type Element = js::Nullable<Branch>;
+    fn holding(elements: js::Elements<js::Nullable<Branch>>) -> Self {
+        List {
+            header: js::Header::new(),
+            elements,
+        }
+    }
     fn elements(&self) -> &js::Elements<js::Nullable<Branch>> {
         &self.elements
     }
@@ -41,10 +47,7 @@ impl js::List for List {
     }
 }
 fn list_new<const N: usize>(elements: [js::Nullable<Branch>; N]) -> js::Instance<List> {
-    js::Instance::new(List {
-        header: js::Header::new(),
-        elements: js::Elements::new(elements),
-    })
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 impl js::Cyclic for List {
     fn header(&self) -> &js::Header {

@@ -143,8 +143,8 @@ use crate::PassGroup;
 use util::Query;
 
 /// The default groups: the fact-driven foundation and speed passes, then the syntactic
-/// cleanup.
-pub fn default_groups() -> Vec<PassGroup> {
+/// cleanup. `is_native` is [`PassOptions::is_native`](crate::PassOptions::is_native).
+pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
     let imports = Rc::new(RefCell::new(imports::Guard::default()));
     vec![
         PassGroup {
@@ -162,7 +162,7 @@ pub fn default_groups() -> Vec<PassGroup> {
                 Box::new(Licm),
                 Box::new(HiddenClass),
                 Box::new(ForOf),
-                Box::new(Pipelines),
+                Box::new(Pipelines { is_native }),
                 Box::new(PartialEval),
                 Box::new(Scalar),
                 Box::new(ClosureHoist),

@@ -26,14 +26,15 @@ struct List {
 }
 impl js::List for List {
     type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
 fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
-    js::Instance::new(List {
-        elements: js::Elements::new(elements),
-    })
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;

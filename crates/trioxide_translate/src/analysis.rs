@@ -2320,9 +2320,11 @@ impl Analysis {
             },
             Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
             Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
-                match (method, &it.callee) {
-                    (ListMethod::Push, _) => Type::Number,
-                    // Of instances it has a type of its own.
+                match method {
+                    ListMethod::Push | ListMethod::IndexOf => Type::Number,
+                    ListMethod::Includes => Type::Boolean,
+                    ListMethod::Join => Type::Any,
+                    // Instances and lists have a type of their own.
                     _ => Type::OptionalNumber,
                 }
             }

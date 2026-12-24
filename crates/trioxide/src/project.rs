@@ -125,6 +125,7 @@ impl Project {
             passes: PassOptions {
                 enabled: options.passes.clone(),
                 trust_types: options.trust_types,
+                is_native: false,
             },
         };
         let options_hash = ContentHash::of(
@@ -393,6 +394,7 @@ impl Project {
         // Overriding the target can't change how the program's own settings read.
         project.compiler.emit.transform = self.native_transform.clone();
         project.native_transform = self.native_transform.clone();
+        project.compiler.passes.is_native = true;
         for module in self.graph.modules() {
             project
                 .graph

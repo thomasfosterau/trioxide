@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, BinaryExpression, BindingPattern, CallExpression, Class, ClassElement,
-    ComputedMemberExpression, Expression, LogicalExpression, ObjectExpression, PropertyKey,
-    StaticMemberExpression,
+    ComputedMemberExpression, Expression, LogicalExpression, NewExpression, ObjectExpression,
+    PropertyKey, StaticMemberExpression,
 };
 use oxc_syntax::{
     operator::{BinaryOperator, LogicalOperator},
@@ -231,12 +231,15 @@ impl<'a> Lowerer<'_, 'a> {
 
                 impl js::List for {name} {{
                     type Element = {element};
+                    fn holding({elements}: js::Elements<{element}>) -> Self {{
+                        {name} {{ {header_value} {elements} }}
+                    }}
                     fn elements(&self) -> &js::Elements<{element}> {{ &self.{elements} }}
                     {notes}
                 }}
 
                 {public}fn {new}<const N: usize>(elements: [{element}; N]) -> js::Instance<{name}> {{
-                    js::Instance::new({name} {{ {header_value} {elements}: js::Elements::new(elements) }})
+                    js::Instance::new(js::List::holding(js::Elements::new(elements)))
                 }}\n"
             );
             if is_cyclic {
@@ -295,6 +298,65 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The indexes that a method is given.
+    fn list_indexes(&mut self, arguments: &[&Expression<'a>]) -> Vec<String> {
+        let arguments = self.operands(arguments);
+        let indexes = arguments.iter().map(|index| match index.ty {
+            Type::Number => index.code.clone(),
+            _ => index.represented_as(Type::OptionalNumber),
+        });
+        indexes.collect()
+    }
+
+    /// `new Array(length)`, which is a list.
+    pub(super) fn new_list(&mut self, it: &NewExpression<'a>) -> Option<Ex> {
+        let (list, length) = self.new_list_type(it)?;
+        let length = self.expression(length).represented_as(Type::Number);
+        let name = self.type_name(list.of);
+        let code = format!("js::Instance::<{name}>::with_length({length})?");
+        Some(Ex::instance(code, list))
+    }
+
+    /// `new Array(length).fill(value)`.
+    fn filled_list(&mut self, it: &NewExpression<'a>, value: &Expression<'a>) -> Option<Ex> {
+        let (list, length) = self.new_list_type(it)?;
+        let element = self.structure(list.of).0.element()?;
+        let operands = self.operands(&[length, value]);
+        let length = operands[0].represented_as(Type::Number);
+        let value = operands[1].represented_as(stored_element(element));
+        let name = self.type_name(list.of);
+        let code = format!(
+            "{{ let length = js::array_length({length})?; js::Instance::<{name}>::filled(length, {value}) }}"
+        );
+        Some(Ex::instance(code, list))
+    }
+
+    /// The type of a list that `new Array(length)` makes, and the length.
+    fn new_list_type<'e>(
+        &self,
+        it: &'e NewExpression<'a>,
+    ) -> Option<(InstanceType, &'e Expression<'a>)> {
+        let list = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        self.structure(list.of).0.element()?;
+        Some((list, it.arguments.first()?.as_expression()?))
+    }
+
+    /// `index in list`.
+    pub(super) fn list_has(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        if it.operator != BinaryOperator::In {
+            return None;
+        }
+        let (list, _) = self.module.analysis.list(&it.right)?;
+        let index = self.list_index(&it.left);
+        let right = self.expression(&it.right);
+        let check = if list.is_nullable { "?" } else { "" };
+        let code = format!(
+            "{{ let key = {index}; {}.has(key){check} }}",
+            right.operand()
+        );
+        Some(Ex::boolean(code))
+    }
+
     /// `list.length`.
     pub(super) fn list_length(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
         self.module.analysis.list(&it.object)?;
@@ -305,20 +367,60 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// A call of a list's method.
     pub(super) fn list_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let (_, method) = self.module.analysis.list_call(it)?;
+        let (ty, method) = self.module.analysis.list_call(it)?;
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
         let (_, element) = self.module.analysis.list(&member.object)?;
         let arguments = it.arguments.iter();
         let arguments: Vec<_> = arguments.filter_map(|it| it.as_expression()).collect();
+        if method == ListMethod::Fill
+            && let Expression::NewExpression(new) = member.object.get_inner_expression()
+        {
+            return self.filled_list(new, arguments[0]);
+        }
         let mut object = self.object_of(&member.object, member.optional);
         self.keep(&mut object, &arguments);
         let list = method_receiver(&object, &member.property.name);
         let element = stored_element(element);
+        let list_type = InstanceType {
+            is_nullable: false,
+            ..ty
+        };
+        if method.takes_indexes() {
+            let arguments = self.list_indexes(&arguments);
+            let start = arguments.first().map_or("0.0", |it| it);
+            if method == ListMethod::At {
+                let code = format!("{list}.relative_at(js::ListKey::number({start}))");
+                return Some(returned(element, code));
+            }
+            let end = arguments.get(1).map_or_else(
+                || "::std::option::Option::None".to_owned(),
+                |end| format!("js::ListKey::defined({end})"),
+            );
+            let code = format!("{list}.slice(js::ListKey::number({start}), {end})");
+            return Some(Ex::instance(code, list_type));
+        }
+        let values = if method.takes_elements() {
+            self.list_values(&arguments, element)
+        } else {
+            String::new()
+        };
         Some(match method {
+            ListMethod::At | ListMethod::Slice => unreachable!("they are given indexes"),
+            ListMethod::IndexOf => Ex::number(format!("{list}.index_of(&{values})")).simple(),
+            ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
+            ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
+            ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
+            ListMethod::Join => {
+                let separator = match arguments.first() {
+                    Some(Expression::StringLiteral(it)) => it.value.as_str().map(quote),
+                    _ => None,
+                };
+                let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
+                Ex::value(format!("{list}.join({separator})"))
+            }
             ListMethod::Push => {
-                let values = self.list_values(&arguments, element);
                 let push = if arguments.len() == 1 {
                     format!("push({values})")
                 } else {

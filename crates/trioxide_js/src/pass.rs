@@ -17,6 +17,9 @@ pub struct PassOptions {
     pub enabled: BTreeMap<String, bool>,
     /// `trustTypes`: whether `Declared` facts count as proof (PLAN D1).
     pub trust_types: bool,
+    /// Whether the code is compiled to Rust and not run by a JavaScript engine, whose built-in
+    /// methods can be faster than a loop.
+    pub is_native: bool,
 }
 
 impl PassOptions {
@@ -188,8 +191,9 @@ impl PassManager {
     /// passes, run once, then a syntactic cleanup group run to a fixed point (see
     /// [`crate::passes`]).
     pub fn from_options(options: PassOptions) -> Self {
+        let groups = crate::passes::default_groups(options.is_native);
         let mut manager = Self::new(options);
-        for group in crate::passes::default_groups() {
+        for group in groups {
             manager.add_group(group);
         }
         manager
@@ -479,6 +483,7 @@ mod tests {
         let options = PassOptions {
             enabled: [("double".to_string(), false)].into(),
             trust_types: false,
+            ..PassOptions::default()
         };
         let (code, log) = run(options);
         assert_eq!(code, "let x: number = 21;\n");

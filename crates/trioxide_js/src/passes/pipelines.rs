@@ -85,7 +85,12 @@ use super::{
 use crate::{Pass, PassContext};
 
 /// PLAN §4 pass 6 (`"pipelines"`).
-pub struct Pipelines;
+pub struct Pipelines {
+    /// Whether no engine's built-in `map` runs the code (see [`PassOptions::is_native`]).
+    ///
+    /// [`PassOptions::is_native`]: crate::PassOptions::is_native
+    pub is_native: bool,
+}
 
 impl Pass for Pipelines {
     fn name(&self) -> &'static str {
@@ -99,6 +104,7 @@ impl Pass for Pipelines {
         };
         let mut visitor = Visitor {
             query,
+            is_native: self.is_native,
             kept: Kept::new(program, ctx.keep, query),
             names: FunctionNames::new(program),
             position: Position::default(),
@@ -116,6 +122,7 @@ impl Pass for Pipelines {
 
 struct Visitor<'f> {
     query: Query<'f>,
+    is_native: bool,
     kept: Kept,
     names: FunctionNames,
     position: Position,
@@ -435,7 +442,7 @@ impl<'a> Visitor<'_> {
         };
         // Nothing to fuse: V8's own `map` allocates its result at full length up front, which
         // a loop pushing into `[]` doesn't (measured slower on small arrays, `benchmarks/`).
-        if calls.len() == 1 && terminal == Method::Map {
+        if calls.len() == 1 && terminal == Method::Map && !self.is_native {
             self.decisions.skipped(
                 span,
                 "a lone `map` stays (nothing to fuse; V8's builtin is faster)",
