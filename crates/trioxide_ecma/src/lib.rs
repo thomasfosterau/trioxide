@@ -59,7 +59,9 @@ pub use trioxide_rt::math;
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     builtins::{
+        events,
         regexp::{RegExp, regexp_create, regexp_literal},
+        structured_clone::{set_clone_steps, structured_clone},
         typed_array::{from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut},
     },
     class::{
@@ -84,7 +86,10 @@ pub use self::{
         make_method, native_closure, native_function,
     },
     heap::Header,
-    host::{EventSource, flush_output, has_events, queue_event, run, set_event_source},
+    host::{
+        EventSource, flush_output, has_events, keep_running, queue_background_event, queue_closing,
+        queue_event, run, set_event_source,
+    },
     inspect::{format, inspect, inspect_with_options},
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},

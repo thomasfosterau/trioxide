@@ -60,7 +60,7 @@ webpki-roots = { version = "=1.0.12", optional = true }
 x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
 
 [features]
-default = ["asymmetric", "buffer", "crypto", "decode", "digest", "fs", "global", "http", "roots", "tcp", "tls", "url", "util", "websocket", "x509", "zlib"]
+default = ["asymmetric", "buffer", "crypto", "decode", "digest", "fs", "global", "http", "messaging", "roots", "tcp", "tls", "url", "util", "websocket", "x509", "zlib"]
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
     "dep:pkcs8", "dep:rsa", "dep:sec1", "dep:x25519-dalek",
@@ -77,6 +77,7 @@ digest = ["dep:sha2"]
 fs = ["dep:rustix", "reactor"]
 global = []
 http = ["dep:httparse", "dep:jiff"]
+messaging = []
 reactor = ["dep:tokio"]
 roots = ["dep:webpki-root-certs", "tls"]
 tcp = ["dep:socket2", "reactor", "tokio/net", "tokio/sync"]

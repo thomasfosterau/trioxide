@@ -216,6 +216,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/string.rs"),
     ),
     (
+        "builtins/structured_clone.rs",
+        include_str!("../../trioxide_ecma/src/builtins/structured_clone.rs"),
+    ),
+    (
         "builtins/symbol.rs",
         include_str!("../../trioxide_ecma/src/builtins/symbol.rs"),
     ),
@@ -415,6 +419,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
+    (
+        "messaging.rs",
+        include_str!("../../trioxide_host/src/messaging.rs"),
+    ),
     (
         "reactor.rs",
         include_str!("../../trioxide_host/src/reactor.rs"),

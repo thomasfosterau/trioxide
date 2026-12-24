@@ -91,6 +91,9 @@ struct Listener {
     is_passive: bool,
     /// Whether it is the value of an `on…` property.
     is_handler: bool,
+    /// Whether it gets the value an event is about instead of the event, as those of Node's own
+    /// emitters do.
+    takes_value: bool,
 }
 
 /// The internal slots of an `EventTarget`.
@@ -100,6 +103,9 @@ pub(crate) struct EventTarget {
     next_id: Cell<u64>,
     /// Of an `AbortSignal`.
     signal: Option<Signal>,
+    /// A function called with the type of the listeners that came or went, how many there are
+    /// now, and whether one came.
+    observer: RefCell<Option<Value>>,
 }
 
 impl Trace for Listener {
@@ -111,6 +117,7 @@ impl Trace for Listener {
 impl Trace for EventTarget {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         tracer.cell(&self.listeners);
+        tracer.cell(&self.observer);
         if let Some(signal) = &self.signal {
             tracer.cell(&signal.reason);
             tracer.cell(&signal.sources);
@@ -132,6 +139,27 @@ struct Signal {
     observed: RefCell<Vec<Object>>,
     /// The listeners that go away when the signal is aborted.
     removals: RefCell<Vec<(WeakObject, u64)>>,
+}
+
+impl EventTarget {
+    fn count(&self, kind: &JsString) -> usize {
+        let listeners = self.listeners.borrow();
+        listeners.iter().filter(|it| it.kind == *kind).count()
+    }
+
+    fn notify(&self, kind: &JsString, is_added: bool) {
+        let observer = self.observer.borrow().clone();
+        if let Some(observer) = observer {
+            let arguments = [
+                kind.clone().into(),
+                self.count(kind).into(),
+                is_added.into(),
+            ];
+            if let Err(throw) = call_function(&observer, &Value::Undefined, &arguments) {
+                host::throw_later(throw);
+            }
+        }
+    }
 }
 
 impl Signal {
@@ -227,15 +255,31 @@ fn not_options(options: &Value) -> Throw {
 
 /// Calls the listeners of a target, and says whether nothing canceled the event.
 fn dispatch(target: &Object, own: &EventTarget, event_object: &Object, event: &Event) -> bool {
-    *event.target.borrow_mut() = Some(target.clone());
-    event.is_dispatching.set(true);
     let kind = event.kind.borrow().clone();
+    let value = Value::from(event_object);
+    run_listeners(target, own, &kind, &value, Some((event_object, event)));
+    !event.is_default_prevented()
+}
+
+/// Calls the listeners for a type. Those that take a value get `value`, and the others the event,
+/// if there is one.
+fn run_listeners(
+    target: &Object,
+    own: &EventTarget,
+    kind: &JsString,
+    value: &Value,
+    event: Option<(&Object, &Event)>,
+) {
+    if let Some((_, event)) = event {
+        *event.target.borrow_mut() = Some(target.clone());
+        event.is_dispatching.set(true);
+    }
     // Listeners added from here on don't see this event; those removed don't either.
     let listeners: Vec<Listener> = own
         .listeners
         .borrow()
         .iter()
-        .filter(|listener| listener.kind == kind)
+        .filter(|listener| listener.kind == *kind)
         .cloned()
         .collect();
     for listener in listeners {
@@ -257,27 +301,32 @@ fn dispatch(target: &Object, own: &EventTarget, event_object: &Object, event: &E
             .iter()
             .find(|current| current.id == listener.id)
             .map_or(listener.callback, |current| current.callback.clone());
-        event.is_passive.set(listener.is_passive);
-        call_listener(&callback, target, event_object);
-        event.is_passive.set(false);
-        if event.is_stopped_immediately.get() {
+        if listener.takes_value {
+            call_listener(&callback, target, value);
+        } else if let Some((object, event)) = event {
+            event.is_passive.set(listener.is_passive);
+            call_listener(&callback, target, &object.into());
+            event.is_passive.set(false);
+        }
+        if event.is_some_and(|(_, event)| event.is_stopped_immediately.get()) {
             break;
         }
     }
-    event.is_dispatching.set(false);
-    !event.is_default_prevented()
+    if let Some((_, event)) = event {
+        event.is_dispatching.set(false);
+    }
 }
 
-/// Calls one listener. What it throws doesn't reach whoever dispatched the event: it is
+/// Calls one listener with an event or a value. What it throws doesn't reach whoever dispatched the event: it is
 /// reported as uncaught.
-fn call_listener(callback: &Value, target: &Object, event: &Object) {
-    let event = Value::from(event);
+fn call_listener(callback: &Value, target: &Object, value: &Value) {
+    let arguments = std::slice::from_ref(value);
     let result = if callback.as_callable().is_some() {
-        call_function(callback, &target.into(), &[event])
+        call_function(callback, &target.into(), arguments)
     } else {
         get_v(callback, &key!("handleEvent")).and_then(|method| {
             if method.as_callable().is_some() {
-                call_function(&method, callback, &[event])
+                call_function(&method, callback, arguments)
             } else {
                 Ok(Value::Undefined)
             }
@@ -300,6 +349,7 @@ fn add_listener(target: &Object, own: &EventTarget, mut listener: Listener) -> u
     let id = own.next_id.get();
     own.next_id.set(id + 1);
     listener.id = id;
+    let kind = listener.kind.clone();
     own.listeners.borrow_mut().push(listener);
     // A signal someone listens to lives as long as those it follows.
     if let Some(signal) = &own.signal {
@@ -310,6 +360,7 @@ fn add_listener(target: &Object, own: &EventTarget, mut listener: Listener) -> u
             }
         }
     }
+    own.notify(&kind, true);
     id
 }
 
@@ -331,7 +382,10 @@ fn remove_listener(target: &Object, own: &EventTarget, which: impl Fn(&Listener)
             }
         }
     }
-    drop((removed, unobserved));
+    drop(unobserved);
+    if let Some(removed) = removed {
+        own.notify(&removed.kind, false);
+    }
 }
 
 /// The `capture` of the options of `addEventListener` and `removeEventListener`.
@@ -410,6 +464,7 @@ fn add_event_listener(call: &Call<'_>) -> Completion {
         is_once: once,
         is_passive: passive,
         is_handler: false,
+        takes_value: false,
     };
     let id = add_listener(target, own, listener);
     if let Some(signal) = signal {
@@ -460,6 +515,133 @@ fn dispatch_event(call: &Call<'_>) -> Completion {
         ));
     }
     Ok(dispatch(target, own, object, event).into())
+}
+
+/// The target a function for the library is about.
+fn target_argument<'v>(call: &'v Call<'_>) -> Completion<(&'v Object, &'v EventTarget)> {
+    call.arguments
+        .first()
+        .and_then(Value::as_object)
+        .and_then(|object| Some((object, target_of(object)?)))
+        .ok_or_else(|| invalid_this("EventTarget"))
+}
+
+/// `observe_listeners(target, observer)`: calls `observer` with the type of a listener that
+/// comes or goes, how many there are now and whether one came.
+pub fn observe_listeners(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    drop(own.observer.replace(Some(call.argument(1))));
+    Ok(Value::Undefined)
+}
+
+/// `add_value_listener(target, type, listener, once)`: adds a listener that gets the value an
+/// event is about, as `on` of Node's `NodeEventTarget` does.
+pub fn add_value_listener(call: &Call<'_>) -> Completion {
+    let (target, own) = target_argument(call)?;
+    let kind = to_string(&call.argument(1))?;
+    let callback = call.argument(2);
+    match &callback {
+        Value::Object(_) => {}
+        Value::Undefined | Value::Null => return Ok(Value::Undefined),
+        callback => {
+            return Err(invalid_argument(
+                "listener",
+                "argument must be an instance of EventListener",
+                callback,
+            ));
+        }
+    }
+    let is_known = own.listeners.borrow().iter().any(|listener| {
+        !listener.is_handler
+            && listener.kind == kind
+            && !listener.is_capture
+            && crate::is_strictly_equal(&listener.callback, &callback)
+    });
+    if !is_known {
+        let listener = Listener {
+            id: 0,
+            kind,
+            callback,
+            is_capture: false,
+            is_once: to_boolean(&call.argument(3)),
+            is_passive: false,
+            is_handler: false,
+            takes_value: true,
+        };
+        add_listener(target, own, listener);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `listener_count(target, type)`.
+pub fn listener_count(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    Ok(own.count(&to_string(&call.argument(1))?).into())
+}
+
+/// `listener_types(target)`: the types there are listeners for.
+pub fn listener_types(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    let mut kinds: Vec<JsString> = Vec::new();
+    for listener in &*own.listeners.borrow() {
+        if !kinds.contains(&listener.kind) {
+            kinds.push(listener.kind.clone());
+        }
+    }
+    Ok(create_array_from_list(kinds.into_iter().map(Value::from)).into())
+}
+
+/// `remove_listeners(target, type)`: removes every listener for a type, or for all of them. The
+/// observer doesn't hear of it, as in Node.
+pub fn remove_listeners(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    let removed: Vec<Listener> = match call.argument(1) {
+        Value::Undefined => own.listeners.take(),
+        kind => {
+            let kind = to_string(&kind)?;
+            let mut listeners = own.listeners.borrow_mut();
+            listeners.extract_if(.., |it| it.kind == kind).collect()
+        }
+    };
+    drop(removed);
+    Ok(Value::Undefined)
+}
+
+/// `needs_event(target, type)`: whether any listener for the type gets an event.
+pub fn needs_event(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    let kind = to_string(&call.argument(1))?;
+    let listeners = own.listeners.borrow();
+    Ok(listeners
+        .iter()
+        .any(|it| it.kind == kind && !it.takes_value)
+        .into())
+}
+
+/// `dispatch_value(target, type, value, event)`: calls the listeners for a type, with the event
+/// or its value.
+pub fn dispatch_value(call: &Call<'_>) -> Completion {
+    let (target, own) = target_argument(call)?;
+    let kind = to_string(&call.argument(1))?;
+    let event_object = call.argument(3);
+    let event = event_object
+        .as_object()
+        .and_then(|object| Some((object, event_of(object)?)));
+    run_listeners(target, own, &kind, &call.argument(2), event);
+    Ok(Value::Undefined)
+}
+
+/// `event_handler(target, type)`: the value of an `on…` property.
+pub fn event_handler(call: &Call<'_>) -> Completion {
+    let (_, own) = target_argument(call)?;
+    Ok(own.handler(&to_string(&call.argument(1))?))
+}
+
+/// `set_event_handler(target, type, value)`: sets an `on…` property.
+pub fn set_event_handler(call: &Call<'_>) -> Completion {
+    let (target, own) = target_argument(call)?;
+    set_handler(target, own, to_string(&call.argument(1))?, call.argument(2));
+    Ok(Value::Undefined)
 }
 
 /// The method that shows an object as Node does: its class and some of its properties.
@@ -864,44 +1046,57 @@ fn this_controller<'v>(call: &Call<'v>) -> Completion<&'v Object> {
     }
 }
 
-fn on_abort(call: &Call<'_>) -> Completion {
-    let (_, own) = this_target(call)?;
-    let listeners = own.listeners.borrow();
-    let handler = listeners.iter().find(|listener| listener.is_handler);
-    Ok(handler.map_or(Value::Null, |handler| handler.callback.clone()))
+impl EventTarget {
+    /// The value of the `on…` property for a type.
+    fn handler(&self, kind: &JsString) -> Value {
+        let listeners = self.listeners.borrow();
+        let handler = listeners
+            .iter()
+            .find(|it| it.is_handler && it.kind == *kind);
+        handler.map_or(Value::Null, |handler| handler.callback.clone())
+    }
 }
 
-/// Setting `onabort` again keeps its place among the listeners.
-fn set_on_abort(call: &Call<'_>) -> Completion {
-    let (target, own) = this_target(call)?;
-    let callback = call.argument(0);
+/// Sets the `on…` property for a type. Setting it again keeps its place among the listeners.
+fn set_handler(target: &Object, own: &EventTarget, kind: JsString, callback: Value) {
     if !matches!(callback, Value::Object(_)) {
-        remove_listener(target, own, |listener| listener.is_handler);
-        return Ok(Value::Undefined);
+        remove_listener(target, own, |it| it.is_handler && it.kind == kind);
+        return;
     }
     let mut callback = Some(callback);
     if let Some(handler) = own
         .listeners
         .borrow_mut()
         .iter_mut()
-        .find(|listener| listener.is_handler)
+        .find(|it| it.is_handler && it.kind == kind)
     {
         // The old one is dropped after the borrow.
         std::mem::swap(&mut handler.callback, callback.as_mut().expect("just made"));
-        return Ok(Value::Undefined);
+        return;
     }
     if let Some(callback) = callback {
         let listener = Listener {
             id: 0,
-            kind: "abort".into(),
+            kind,
             callback,
             is_capture: false,
             is_once: false,
             is_passive: false,
             is_handler: true,
+            takes_value: false,
         };
         add_listener(target, own, listener);
     }
+}
+
+fn on_abort(call: &Call<'_>) -> Completion {
+    let (_, own) = this_target(call)?;
+    Ok(own.handler(&"abort".into()))
+}
+
+fn set_on_abort(call: &Call<'_>) -> Completion {
+    let (target, own) = this_target(call)?;
+    set_handler(target, own, "abort".into(), call.argument(0));
     Ok(Value::Undefined)
 }
 

@@ -2,12 +2,13 @@
 // use Buffer don't get streams with it.
 
 import { codedError, invalidArgumentType } from 'internal/errors';
-import { custom, defineGlobals, defineInterface, invalidThis, invalidValue } from 'internal/streams/common';
+import { custom, defineClone, defineGlobals, defineInterface, invalidThis, invalidValue } from 'internal/streams/common';
 import { ReadableStream } from 'internal/streams/readable';
 
 const NOT_IN_TYPES = /[^\u{0020}-\u{007E}]/u;
 
 let blobOf;
+let cloneBlob;
 
 export class Blob {
   /** `{ parts, size, type }`: the bytes are in parts, as they were given. */
@@ -15,6 +16,11 @@ export class Blob {
 
   static {
     blobOf = (value) => (value !== null && typeof value === 'object' && #own in value ? value.#own : undefined);
+    // A copy of a file is only a blob, as in Node.
+    cloneBlob = (value) => {
+      const own = blobOf(value);
+      return own === undefined ? {} : Blob.#of(own.parts, own.type);
+    };
   }
 
   constructor(sources = [], options = undefined) {
@@ -133,6 +139,7 @@ export class Blob {
   }
 }
 defineInterface(Blob, ['size', 'type', 'slice', 'stream', 'text', 'arrayBuffer', 'bytes']);
+defineClone(Blob, { clone: cloneBlob });
 
 export class File extends Blob {
   #name;

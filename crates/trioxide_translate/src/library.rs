@@ -35,6 +35,7 @@ const MODULES: &[Source] = sources![
     "http",
     "https",
     "internal/blob",
+    "internal/broadcast",
     "internal/crypto/asymmetric",
     "internal/crypto/cipher",
     "internal/crypto/common",
@@ -74,6 +75,8 @@ const MODULES: &[Source] = sources![
     "internal/http/messages",
     "internal/https/client",
     "internal/https/server",
+    "internal/messaging",
+    "internal/navigator",
     "internal/optional",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -221,6 +224,7 @@ const STREAMS: &[&str] = &[
 /// a module that programs can't import.
 pub const GLOBALS: &[(&str, &str)] = &[
     ("Blob", BLOB),
+    ("BroadcastChannel", "global:internal/broadcast"),
     ("Buffer", "node:buffer"),
     ("ByteLengthQueuingStrategy", "node:stream/web"),
     ("CompressionStream", "node:stream/web"),
@@ -231,7 +235,10 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("File", BLOB),
     ("FormData", "global:internal/fetch"),
     ("Headers", "global:internal/fetch"),
+    ("MessageChannel", "global:internal/messaging"),
     ("MessageEvent", "global:internal/websocket/events"),
+    ("MessagePort", "global:internal/messaging"),
+    ("Navigator", "global:internal/navigator"),
     ("ReadableByteStreamController", "node:stream/web"),
     ("ReadableStream", "node:stream/web"),
     ("ReadableStreamBYOBReader", "node:stream/web"),
@@ -253,6 +260,7 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("WritableStreamDefaultWriter", "node:stream/web"),
     ("crypto", WEB_CRYPTO),
     ("fetch", "global:internal/fetch/fetch"),
+    ("navigator", "global:internal/navigator"),
 ];
 
 /// Which of Node's modules are in the program.

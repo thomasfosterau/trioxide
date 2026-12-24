@@ -3,7 +3,7 @@
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { inspect as show } from 'native:util';
 import {
-  INTERNAL, Queue, custom, defineInterface, enqueueWithSize, extractHighWaterMark, extractSize,
+  INTERNAL, Queue, custom, defineClone, defineInterface, enqueueWithSize, extractHighWaterMark, extractSize,
   illegalConstructor, invalidState, invalidThis, invalidValue, optionalObject, optionsObject,
   promiseCallback, setHandled, showAs, startCallback,
 } from 'internal/streams/common';
@@ -134,6 +134,7 @@ Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {
 });
 Object.defineProperty(ReadableStream, 'from', { enumerable: true });
 defineInterface(ReadableStream, ['locked', 'cancel', 'getReader', 'pipeThrough', 'pipeTo', 'tee', 'values']);
+defineClone(ReadableStream, {});
 
 export { streamOf as readableOf };
 

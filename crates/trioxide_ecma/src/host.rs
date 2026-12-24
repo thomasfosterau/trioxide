@@ -84,7 +84,7 @@ pub trait EventSource {
     /// Whether it may still make something happen, which keeps the program running.
     fn is_active(&self) -> bool;
     /// Lets it work until it has queued an event, or for at most `timeout`. Called without a
-    /// timeout only while it is active.
+    /// timeout only while something keeps the program running.
     fn wait(&self, timeout: Option<Duration>);
 }
 
@@ -95,6 +95,12 @@ struct EventLoop {
     ticks: RefCell<VecDeque<Task>>,
     source: RefCell<Option<Rc<dyn EventSource>>>,
     events: RefCell<VecDeque<Task>>,
+    /// How many of the events in the queue don't keep the program running.
+    background_events: Cell<usize>,
+    /// What runs at the end of a turn, last in first out as in libuv.
+    closing: RefCell<Vec<Task>>,
+    /// How many things keep the program running without anything to wait for.
+    holds: Cell<usize>,
     /// The time this turn of the loop started.
     now: Cell<u64>,
     next_id: Cell<u64>,
@@ -245,13 +251,23 @@ fn run_event_loop() {
         if !wait_for_events() {
             return;
         }
-        while let Some(event) = LOOP.with(|own| own.events.borrow_mut().pop_front()) {
+        // Events that these cause wait for the next turn, so that they can't keep timers from
+        // running.
+        for _ in 0..LOOP.with(|own| own.events.borrow().len()) {
+            let Some(event) = LOOP.with(|own| own.events.borrow_mut().pop_front()) else {
+                break;
+            };
             run_task(event);
             run_microtasks();
         }
         let immediates = LOOP.with(|own| own.immediates.take());
         for (_, immediate) in immediates {
             run_task(immediate);
+            run_microtasks();
+        }
+        let closing = LOOP.with(|own| own.closing.take());
+        for task in closing.into_iter().rev() {
+            run_task(task);
             run_microtasks();
         }
     }
@@ -263,8 +279,11 @@ fn wait_for_events() -> bool {
         let timers = own.timers.borrow();
         let next = timers.next().map(|(due, _)| due);
         let source = own.source.borrow().clone();
-        let is_ready = !own.immediates.borrow().is_empty() || has_events();
-        let is_alive = is_ready
+        let has_tasks = !own.immediates.borrow().is_empty() || !own.closing.borrow().is_empty();
+        let is_ready = has_tasks || has_events();
+        let is_alive = has_tasks
+            || own.events.borrow().len() > own.background_events.get()
+            || own.holds.get() > 0
             || timers.referenced > 0
             || source.as_ref().is_some_and(|source| source.is_active());
         is_alive.then_some((is_ready, next, source))
@@ -283,7 +302,11 @@ fn wait_for_events() -> bool {
     match (source, timeout) {
         (Some(source), timeout) => source.wait(timeout),
         (None, Some(timeout)) if !timeout.is_zero() => std::thread::sleep(timeout),
-        (None, _) => {}
+        (None, Some(_)) => {}
+        // Only something that never happens is left, as for a port nobody closes.
+        (None, None) => loop {
+            std::thread::park();
+        },
     }
     true
 }
@@ -296,6 +319,34 @@ pub fn set_event_source(source: Rc<dyn EventSource>) {
 /// Queues a task for the event loop's next turn. Jobs run after it, as after a timer.
 pub fn queue_event(task: impl FnOnce() -> Completion + 'static) {
     LOOP.with(|own| own.events.borrow_mut().push_back(Box::new(task)));
+}
+
+/// Like [`queue_event`], but the program may end before the task ran.
+pub fn queue_background_event(task: impl FnOnce() -> Completion + 'static) {
+    LOOP.with(|own| own.background_events.update(|count| count + 1));
+    queue_event(move || {
+        LOOP.with(|own| own.background_events.update(|count| count - 1));
+        task()
+    });
+}
+
+/// Queues a task for the end of this turn of the event loop, where things that were closed say
+/// so.
+pub fn queue_closing(task: impl FnOnce() -> Completion + 'static) {
+    LOOP.with(|own| own.closing.borrow_mut().push(Box::new(task)));
+}
+
+/// Keeps the program running, until it is called once with `false` for each time with `true`.
+pub fn keep_running(is_running: bool) {
+    LOOP.with(|own| {
+        own.holds.update(|count| {
+            if is_running {
+                count + 1
+            } else {
+                count.saturating_sub(1)
+            }
+        });
+    });
 }
 
 /// Whether tasks passed to [`queue_event`] are waiting to run.

@@ -3,7 +3,7 @@
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { pathOf } from 'internal/file_url';
 import { define_global } from 'native:global';
-import { inspect as show } from 'native:util';
+import { inspect as show, set_clone_steps } from 'native:util';
 import { parse, parse_query, serialize_query, update } from 'native:url';
 
 const custom = Symbol.for('nodejs.util.inspect.custom');
@@ -351,6 +351,7 @@ export function pathToFileURL(path) {
 
 for (const [name, value] of Object.entries({ URL, URLSearchParams })) {
   define_global(name, value);
+  set_clone_steps(value.prototype, null);
 }
 
 /** The options that `http.request` takes for a URL. */

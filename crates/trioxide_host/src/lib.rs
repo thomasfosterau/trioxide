@@ -24,6 +24,8 @@ pub mod fs;
 pub mod global;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "messaging")]
+pub mod messaging;
 #[cfg(feature = "reactor")]
 mod reactor;
 #[cfg(feature = "roots")]

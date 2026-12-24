@@ -429,19 +429,63 @@ pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
     with_bytes(value, <[u8]>::to_vec)
 }
 
-/// Moves an `ArrayBuffer`'s bytes to a new one, which leaves it detached.
-pub(crate) fn transfer_buffer(value: &Value) -> Option<Object> {
-    let Slots::ArrayBuffer(buffer) = value.as_object()?.slots() else {
-        return None;
-    };
-    if buffer.is_shared {
-        return None;
-    }
-    let bytes = buffer.bytes.take()?;
+/// A buffer like an `ArrayBuffer`, for its bytes to move to. `None` if it is detached.
+pub(crate) fn empty_copy(object: &Object) -> Option<Object> {
+    let own = buffer(object);
+    own.len()?;
     Some(Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::slots(bytes, buffer.max_length),
+        Buffer::slots(Vec::new(), own.max_length),
     ))
+}
+
+/// Moves an `ArrayBuffer`'s bytes to another, which leaves it detached.
+pub(crate) fn move_buffer(object: &Object, target: &Object) {
+    let bytes = buffer(object).bytes.take();
+    buffer(target).bytes.replace(bytes);
+}
+
+/// A copy of an `ArrayBuffer`, unless it is detached.
+pub(crate) fn copy_buffer(object: &Object) -> Option<Object> {
+    let own = buffer(object);
+    let bytes = own.bytes.borrow().clone()?;
+    Some(Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::slots(bytes, own.max_length),
+    ))
+}
+
+/// The buffer of a typed array or a `DataView`.
+pub(crate) fn buffer_of(object: &Object) -> Option<Object> {
+    match object.slots() {
+        Slots::TypedArray(TypedArray { view, .. }) | Slots::DataView(view) => {
+            Some(view.buffer.clone())
+        }
+        _ => None,
+    }
+}
+
+/// A view like another, over another buffer.
+pub(crate) fn view_over(object: &Object, buffer: Object) -> Object {
+    let over = |view: &View| View {
+        buffer,
+        offset: view.offset,
+        length: view.length,
+    };
+    match object.slots() {
+        Slots::TypedArray(array) => Object::with_slots(
+            Some(kind(array.element).0),
+            Slots::TypedArray(TypedArray {
+                element: array.element,
+                view: over(&array.view),
+            }),
+        ),
+        Slots::DataView(view) => Object::with_slots(
+            Some(intrinsics().data_view_prototype.clone()),
+            Slots::DataView(over(view)),
+        ),
+        _ => unreachable!("only views are over buffers"),
+    }
 }
 
 fn detached(method: &str) -> crate::Throw {

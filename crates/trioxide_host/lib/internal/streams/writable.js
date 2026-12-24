@@ -2,7 +2,7 @@
 
 import { invalidArgumentType } from 'internal/errors';
 import {
-  INTERNAL, Queue, custom, defineInterface, enqueueWithSize, extractHighWaterMark, extractSize,
+  INTERNAL, Queue, custom, defineClone, defineInterface, enqueueWithSize, extractHighWaterMark, extractSize,
   illegalConstructor, invalidState, invalidThis, invalidValue, optionalObject, promiseCallback,
   setHandled, showAs, startCallback,
 } from 'internal/streams/common';
@@ -70,6 +70,7 @@ export class WritableStream {
   }
 }
 defineInterface(WritableStream, ['locked', 'abort', 'close', 'getWriter']);
+defineClone(WritableStream, {});
 
 export { streamOf as writableOf };
 

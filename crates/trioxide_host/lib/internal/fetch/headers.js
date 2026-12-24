@@ -4,7 +4,7 @@ import {
   defineIterable, failure, illegalInvocation, isObject, notConvertible, requireArguments,
   toByteString, toSequence,
 } from 'internal/fetch/webidl';
-import { INTERNAL, custom, defineInterface } from 'internal/streams/common';
+import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$/;
 
@@ -164,6 +164,7 @@ export class Headers {
 }
 defineIterable(Headers, (value) => headersOf(value).list.sorted());
 defineInterface(Headers, ['append', 'delete', 'get', 'has', 'set', 'getSetCookie']);
+defineClone(Headers, null);
 
 export { headersOf };
 

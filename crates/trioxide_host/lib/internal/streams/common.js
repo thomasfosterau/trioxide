@@ -7,7 +7,7 @@
 
 import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
 import { define_global } from 'native:global';
-import { inspect as show } from 'native:util';
+import { inspect as show, set_clone_steps } from 'native:util';
 
 export const custom = Symbol.for('nodejs.util.inspect.custom');
 
@@ -154,6 +154,15 @@ export function showAs(name, properties, depth, options, inspect) {
 export function defineInterface(Class, members) {
   for (const name of members) Object.defineProperty(Class.prototype, name, { enumerable: true });
   Object.defineProperty(Class.prototype, Symbol.toStringTag, { value: Class.name, configurable: true });
+}
+
+/**
+ * Says how `structuredClone` treats the objects of a class: `clone` copies one. With an empty object
+ * they can only be transferred, which nothing here can yet unless it says so, and with `null` they
+ * can't be cloned at all.
+ */
+export function defineClone(Class, steps) {
+  set_clone_steps(Class.prototype, steps);
 }
 
 /** Defines globals, as the import of a module does. */
