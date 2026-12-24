@@ -4,7 +4,7 @@
 //! same number of significant figures. The layout is that of `HdrHistogram`, which Node uses, so
 //! that what comes out is the same.
 
-use std::cell::RefCell;
+use std::sync::{Mutex, PoisonError};
 
 use trioxide_ecma::{self as js, BigInt, Call, Completion, Value};
 
@@ -202,13 +202,16 @@ impl Histogram {
 }
 
 /// `histogram(lowest, highest, figures)`: a function of the name of an operation and its arguments.
-/// Integers are returned as `BigInt`s.
+/// Integers are returned as `BigInt`s. Threads can share it.
 pub fn histogram(call: &Call<'_>) -> Completion {
     let figures = js::to_uint32(&call.argument(2))?.clamp(1, 5);
     let (lowest, highest) = (integer(call, 0)?, integer(call, 1)?);
-    let state = RefCell::new(Histogram::new(lowest, highest, figures));
-    Ok(js::native_closure("histogram", move |call| {
-        operate(&mut state.borrow_mut(), call)
+    let state = Mutex::new(Histogram::new(lowest, highest, figures));
+    Ok(js::shared_closure(move |call| {
+        operate(
+            &mut state.lock().unwrap_or_else(PoisonError::into_inner),
+            call,
+        )
     }))
 }
 

@@ -1,6 +1,8 @@
 // Starts workers in the ways that a program can name their module, and talks to them.
 import { once } from 'node:events';
+import { createSecretKey, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createHistogram } from 'node:perf_hooks';
 import {
   BroadcastChannel, MessageChannel, SHARE_ENV, Worker, getEnvironmentData, isMainThread, isMarkedAsUntransferable,
   markAsUncloneable, markAsUntransferable, moveMessagePortToContext, parentPort, postMessageToThread,
@@ -122,6 +124,54 @@ async function ports() {
   await lost;
 }
 
+async function read(stream: ReadableStream) {
+  const all: unknown[] = [];
+  for await (const chunk of stream) all.push(chunk);
+  return all;
+}
+
+async function streams() {
+  const start = (kind: string, data: object, transferList: any[]) =>
+    new Worker(file, { workerData: { kind, ...data }, transferList });
+  // One goes to the worker, which writes all of it to the other.
+  const numbers = ReadableStream.from([1, 2, { three: 3 }]);
+  const pipe = new TransformStream();
+  const piping = ended(start('pipe', { from: numbers, to: pipe.writable }, [numbers, pipe.writable]));
+  console.log(numbers.locked, pipe.writable.locked, await read(pipe.readable), await piping);
+
+  const upper = start('transform', {}, []);
+  const [transform] = await once(upper, 'message');
+  const result = read(transform.readable);
+  const writer = transform.writable.getWriter();
+  await writer.write('some');
+  await writer.write('text');
+  await writer.close();
+  console.log(transform instanceof TransformStream, await result);
+  upper.postMessage('end');
+  await ended(upper);
+
+  // Streams that ended before they left.
+  const { port1, port2 } = new MessageChannel();
+  const closed = new ReadableStream({ start: (controller) => controller.close() });
+  const failed = new ReadableStream({ start: (controller) => controller.error(new RangeError('early')) });
+  port1.postMessage([closed, failed], [closed, failed] as any);
+  await new Promise((done) => setTimeout(done, 20));
+  await run('ended', { port: port2 }, { transferList: [port2] });
+}
+
+async function objects() {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const secret = createSecretKey(Buffer.from('secret'));
+  const algorithm = { name: 'HMAC', hash: 'SHA-256' };
+  const cryptoKey = await crypto.subtle.importKey('raw', Buffer.from('key'), algorithm, true, ['sign', 'verify']);
+  const histogram = createHistogram();
+  histogram.record(5);
+  const blob = new Blob(['some ', new Uint8Array([98, 108, 111, 98])], { type: 'text/plain' });
+  const parts = { blob, file: new File([blob], 'name'), slice: blob.slice(2, 6) };
+  await run('objects', { ...parts, histogram, privateKey, publicKey, secret, cryptoKey });
+  console.log(await blob.text(), histogram.count, histogram.max, secret.export().toString());
+}
+
 async function broadcast() {
   const channel = new BroadcastChannel('chat');
   const seen: unknown[] = [];
@@ -153,9 +203,16 @@ async function endings() {
 
   const waiting = new Worker(file, { workerData: { kind: 'wait' } });
   await once(waiting, 'online');
+  console.log(waiting.performance.eventLoopUtilization().active >= 0);
   waiting.postMessage('hey');
   console.log(await once(waiting, 'message'));
-  console.log(await waiting.terminate(), waiting.threadId);
+  await new Promise((done) => setTimeout(done, 50));
+  const load = waiting.performance.eventLoopUtilization();
+  console.log(load.idle > 20, load.active > 0, load.utilization < 1);
+  await new Promise((done) => setTimeout(done, 20));
+  const since = waiting.performance.eventLoopUtilization(load);
+  console.log(since.idle > 10, waiting.performance.eventLoopUtilization(load, load));
+  console.log(await waiting.terminate(), waiting.threadId, waiting.performance.eventLoopUtilization());
   // Blocked for good, unless something ends it.
   const blocked = new Worker(file, { workerData: { kind: 'block' } });
   await once(blocked, 'message');
@@ -215,7 +272,7 @@ if (process.argv[2] === 'many') {
   await many();
 } else if (isMainThread) {
   console.log(add(1, 2));
-  for (const part of [values, memory, ports, broadcast, endings, rest]) await part();
+  for (const part of [values, memory, ports, streams, objects, broadcast, endings, rest]) await part();
   // One that nothing waits for doesn't keep the program running.
   new Worker(file, { workerData: { kind: 'wait' } }).unref();
   // A module can run itself.

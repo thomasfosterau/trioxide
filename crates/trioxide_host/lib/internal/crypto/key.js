@@ -1,5 +1,6 @@
 // CryptoKey, whose bytes only the library sees.
 
+import { Buffer } from 'buffer';
 import { custom, defineClone, defineInterface, illegalConstructor, invalidThis, showAs } from 'internal/streams/common';
 
 const INTERNAL = Symbol('internal');
@@ -51,7 +52,15 @@ Object.defineProperty(CryptoKey.prototype, custom, { enumerable: false });
 Object.defineProperty(CryptoKey, 'length', { value: 0, configurable: true });
 defineInterface(CryptoKey, ['type', 'extractable', 'algorithm', 'usages']);
 // Keys never change, so nothing can tell a copy from the key.
-defineClone(CryptoKey, { clone: (key) => key });
+defineClone(CryptoKey, {
+  name: 'CryptoKey',
+  clone: (key) => key,
+  send(key) {
+    const own = slotsOf(key);
+    return { ...own, algorithm: structuredClone(own.algorithm), usages: [...own.usages], key: new Uint8Array(own.key) };
+  },
+  receive: (own) => createCryptoKey({ ...own, key: Buffer.from(own.key.buffer) }),
+});
 
 /** The slots of a CryptoKey, or nothing for any other value. */
 export const cryptoKeySlots = (value) => slotsOf(value);

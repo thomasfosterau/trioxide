@@ -2,6 +2,7 @@
 
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { pathOf } from 'internal/file_url';
+import { required } from 'internal/optional';
 import { define_global } from 'native:global';
 import { inspect as show, set_clone_steps } from 'native:util';
 import { parse, parse_query, serialize_query, update } from 'native:url';
@@ -222,6 +223,15 @@ export class URL {
     return URL.canParse(url, base) ? new URL(url, base) : null;
   }
 
+  static createObjectURL(obj) {
+    return required('objectUrls', 'URL.createObjectURL').create(obj);
+  }
+
+  static revokeObjectURL(url) {
+    if (arguments.length === 0) throw missing('url');
+    required('objectUrls', 'URL.revokeObjectURL').revoke(url);
+  }
+
   #update(part, value) {
     this.#parts = update(this.#parts[0], part, `${value}`);
   }
@@ -326,7 +336,7 @@ export class URL {
     return `URL ${inspect(shown, options)}`;
   }
 }
-for (const name of ['canParse', 'parse']) Object.defineProperty(URL, name, { enumerable: true });
+for (const name of ['canParse', 'parse', 'createObjectURL', 'revokeObjectURL']) Object.defineProperty(URL, name, { enumerable: true });
 Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL', configurable: true });
 for (const name of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port',
   'pathname', 'search', 'searchParams', 'hash', 'toString', 'toJSON']) {

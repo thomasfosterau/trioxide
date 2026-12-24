@@ -132,6 +132,16 @@ pub fn stop_worker(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
+/// `worker_load(thread)`: how many milliseconds the event loop of a worker was idle and active, or
+/// nothing while it doesn't run.
+pub fn worker_load(call: &Call<'_>) -> Completion {
+    let worker = js::to_uint32(&call.argument(0))?;
+    let load = WORKERS.with_borrow(|workers| workers.get(&worker)?.inbox.load());
+    Ok(load.map_or(Value::Undefined, |(idle, active)| {
+        js::create_array_from_list([idle.into(), active.into()]).into()
+    }))
+}
+
 /// `take_start_data()`: what the parent of this thread gave it.
 pub fn take_start_data(_: &Call<'_>) -> Completion {
     START.take().map_or(Ok(Value::Undefined), Message::unpack)

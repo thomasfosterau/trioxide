@@ -13,6 +13,8 @@ import {
 import { set_clone_steps } from 'native:util';
 
 const nothing = () => {};
+/** The ports that objects of other classes read or write, which move to another thread with them */
+const portsWithin = new WeakMap();
 
 /** One end of a channel, which can move from port to port. */
 class End {
@@ -263,8 +265,8 @@ class Port extends NodeEventTarget {
     const isLost = transfer.some((it) => isPeer(handleOf(it)?.end));
     const [value, moved] = clone_message(args[0], transfer, this);
     if (!handle.isOpen) return undefined;
-    const ports = moved.filter((it) => handleOf(it) !== undefined);
-    const handles = ports.map(handleOf);
+    const ports = moved.filter(isPort);
+    const handles = moved.flatMap(handlesOf);
     if (isLost) {
       process.stderr.write(
         `(node:${process.pid}) Warning: The target port was posted to itself, and the communication channel was lost\n`,
@@ -374,11 +376,17 @@ set_clone_steps(Port.prototype, {
   receive: ([mailbox, peer]) => createPort(mailbox, peer),
 });
 
-/** The ports among what was transferred, which can be sent to another thread after this. */
+const handlesOf = (it) => (isPort(it) ? [handleOf(it)] : (portsWithin.get(it) ?? []).map(handleOf));
+
+/** Says that an object that can be transferred needs these ports. */
+export function setPortsWithin(object, ports) {
+  portsWithin.set(object, ports);
+}
+
+/** The ports among what was transferred. After this, all of it can be sent to another thread. */
 export function portsToSend(moved) {
-  const ports = moved.filter(isPort);
-  prepareToLeave(ports.map(handleOf));
-  return ports;
+  prepareToLeave(moved.flatMap(handlesOf));
+  return moved.filter(isPort);
 }
 
 /** A port that reads one mailbox and writes to another. */

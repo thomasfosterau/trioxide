@@ -15,6 +15,7 @@ use std::{
     },
     task::Waker,
     thread::{JoinHandle, LocalKey, Thread},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -34,6 +35,15 @@ pub struct Inbox {
     waker: Mutex<Option<Waker>>,
     thread: OnceLock<Thread>,
     is_stopping: AtomicBool,
+    /// How busy the thread's event loop is, once that runs.
+    load: Mutex<Option<Load>>,
+}
+
+struct Load {
+    start: Instant,
+    /// How long it has waited, without what it still waits for.
+    idle: Duration,
+    waits_since: Option<Instant>,
 }
 
 impl std::fmt::Debug for Inbox {
@@ -61,6 +71,20 @@ impl Inbox {
         self.wake();
     }
 
+    /// How many milliseconds the thread's event loop was idle and active, once it runs.
+    pub fn load(&self) -> Option<(f64, f64)> {
+        let load = lock(&self.load);
+        let Load {
+            start,
+            idle,
+            waits_since,
+        } = load.as_ref()?;
+        let total = start.elapsed();
+        let idle = *idle + waits_since.map_or(Duration::ZERO, |since| since.elapsed());
+        let active = total.saturating_sub(idle);
+        Some((idle.as_secs_f64() * 1000.0, active.as_secs_f64() * 1000.0))
+    }
+
     fn wake(&self) {
         if let Some(waker) = lock(&self.waker).take() {
             waker.wake();
@@ -83,6 +107,24 @@ pub fn inbox() -> Arc<Inbox> {
         let _ = inbox.thread.set(std::thread::current());
         inbox.clone()
     })
+}
+
+/// Lets other threads know that this one's event loop started, waits for something or doesn't.
+pub(crate) fn note_waiting(is_waiting: bool) {
+    INBOX.with(|own| {
+        let Some(inbox) = own.get() else { return };
+        let now = Instant::now();
+        let mut load = lock(&inbox.load);
+        let load = load.get_or_insert(Load {
+            start: now,
+            idle: Duration::ZERO,
+            waits_since: None,
+        });
+        if let Some(since) = load.waits_since.take() {
+            load.idle += since.elapsed();
+        }
+        load.waits_since = is_waiting.then_some(now);
+    });
 }
 
 /// Has [`Inbox::post`] wake something that waits with this waker too. The caller looks at
