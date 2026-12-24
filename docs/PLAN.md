@@ -1051,14 +1051,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
-- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
-  `https`, `net`, `path` (without the experimental `matchesGlob`), `perf_hooks`, `stream`,
-  `string_decoder`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a program reaches are translated and linked
-  with it.
+- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
+  `buffer`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
+  `watchFile`, `glob` and `openAsBlob`), `http`, `https`, `net`, `os`, `path` (without the
+  experimental `matchesGlob`), `perf_hooks`, `punycode`, `querystring`, `stream`,
+  `string_decoder`, `sys`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a
+  program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
-  for the client of `node:http`, either side of `node:https` and parts of `node:tls`, takes one of its exports
+  for the client of `node:http`, either side of `node:https` and parts of `node:tls` and `node:util`, takes one of its exports
   (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,

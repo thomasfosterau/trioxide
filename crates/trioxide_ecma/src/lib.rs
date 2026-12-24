@@ -93,7 +93,10 @@ pub use self::{
         EventSource, LoopTimes, flush_output, has_events, keep_running, loop_times, now,
         queue_background_event, queue_closing, queue_event, run, set_event_source,
     },
-    inspect::{format, inspect, inspect_with_options},
+    inspect::{
+        format, format_with_options, inspect, inspect_with_options, object_kind,
+        set_inspect_defaults, set_inspect_function,
+    },
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{

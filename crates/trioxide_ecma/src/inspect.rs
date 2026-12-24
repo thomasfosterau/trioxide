@@ -1,7 +1,9 @@
 //! Showing values the way Node's `util.inspect` and `console.log` do.
 //!
 //! Follows Node's `lib/internal/util/inspect.js`, so that compiled programs print what they
-//! print in Node. Colours and `sorted` aren't supported.
+//! print in Node. The styles of colours can't be changed.
+
+use std::cell::RefCell;
 
 use crate::{
     Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
@@ -9,60 +11,341 @@ use crate::{
     realm::intrinsics,
 };
 
-/// The options of `util.inspect` that are supported.
-#[derive(Debug, Clone, Copy)]
+/// The options of `util.inspect`.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "they are options of `util.inspect`"
+)]
 pub(crate) struct Options {
     /// How deep to look; `None` for no limit.
     pub(crate) depth: Option<i32>,
     pub(crate) break_length: usize,
-    /// How many inner levels may share a line.
-    pub(crate) compact: usize,
+    pub(crate) compact: Compact,
     pub(crate) max_array_length: usize,
+    pub(crate) max_string_length: usize,
     /// Whether to show properties that aren't enumerable.
     pub(crate) show_hidden: bool,
+    pub(crate) show_proxy: bool,
+    pub(crate) colors: bool,
+    pub(crate) custom_inspect: bool,
+    pub(crate) numeric_separator: bool,
+    pub(crate) sorted: Sorted,
+    pub(crate) getters: Getters,
+    /// The options as the program gave them, for its own inspecting methods.
+    pub(crate) user: Option<Object>,
 }
+
+/// The `compact` option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compact {
+    /// `true`: as much on a line as fits.
+    Lines,
+    /// How many inner levels may share a line; 0 for `false`.
+    Levels(usize),
+}
+
+/// The `sorted` option.
+#[derive(Debug, Clone)]
+pub(crate) enum Sorted {
+    No,
+    Yes,
+    By(Value),
+}
+
+/// The `getters` option: which getters are called to show their values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Getters {
+    None,
+    All,
+    WithoutSetter,
+    WithSetter,
+}
+
+thread_local! {
+    /// `util.inspect.defaultOptions`, once a program has asked for it.
+    static DEFAULTS: RefCell<Option<Object>> = const { RefCell::new(None) };
+    /// `util.inspect`, once a program has it.
+    static INSPECT: RefCell<Option<Object>> = const { RefCell::new(None) };
+}
+
+/// Makes an object the options that apply where a program gives none.
+pub fn set_inspect_defaults(options: &Object) {
+    DEFAULTS.with(|defaults| *defaults.borrow_mut() = Some(options.clone()));
+}
+
+/// Makes a function the one that values' own inspecting methods get.
+pub fn set_inspect_function(function: &Object) {
+    INSPECT.with(|inspect| *inspect.borrow_mut() = Some(function.clone()));
+}
+
+const PLAIN: Options = Options {
+    depth: Some(2),
+    break_length: 80,
+    compact: Compact::Levels(3),
+    max_array_length: MAX_ARRAY_LENGTH,
+    max_string_length: MAX_STRING_LENGTH,
+    show_hidden: false,
+    show_proxy: false,
+    colors: false,
+    custom_inspect: true,
+    numeric_separator: false,
+    sorted: Sorted::No,
+    getters: Getters::None,
+    user: None,
+};
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            depth: Some(2),
-            break_length: 80,
-            compact: 3,
-            max_array_length: MAX_ARRAY_LENGTH,
-            show_hidden: false,
-        }
+        let defaults = DEFAULTS.with(|defaults| defaults.borrow().clone());
+        defaults
+            .and_then(|defaults| PLAIN.with(&defaults).ok())
+            .unwrap_or(PLAIN)
     }
 }
 
 impl Options {
-    /// Reads the options a program passes to `console.dir`.
+    /// Reads the options a program passes to `util.inspect` or `console.dir`.
     pub(crate) fn from_object(options: &Value) -> Completion<Self> {
-        let mut result = Self::default();
-        if !matches!(options, Value::Object(_)) {
-            return Ok(result);
+        match options {
+            Value::Object(options) => {
+                let mut result = Self::default().with(options)?;
+                result.user = Some(options.clone());
+                Ok(result)
+            }
+            _ => Ok(Self::default()),
         }
-        let limit = |name: &str| -> Completion<Option<Option<f64>>> {
-            Ok(match get_v(options, &name.into())? {
-                Value::Undefined => None,
-                Value::Null => Some(None),
-                value => Some(Some(crate::to_number(&value)?)),
+    }
+
+    fn with(mut self, options: &Object) -> Completion<Self> {
+        let get = |name: &str| -> Completion<Option<Value>> {
+            let key = PropertyKey::from(name);
+            if options.get_own_property(&key)?.is_some() {
+                Ok(Some(get_v(&options.into(), &key)?))
+            } else {
+                Ok(None)
+            }
+        };
+        let limit = |value: &Value| -> Completion<usize> {
+            Ok(match value {
+                Value::Null | Value::Undefined => usize::MAX,
+                value => crate::number_to_index(crate::to_number(value)?),
             })
         };
         #[expect(clippy::cast_possible_truncation, reason = "it saturates")]
-        if let Some(depth) = limit("depth")? {
-            result.depth = depth
-                .filter(|depth| depth.is_finite())
-                .map(|depth| depth as i32);
+        if let Some(depth) = get("depth")? {
+            self.depth = match depth {
+                Value::Null | Value::Undefined => None,
+                depth => Some(crate::to_number(&depth)?)
+                    .filter(|depth| depth.is_finite())
+                    .map(|depth| depth as i32),
+            };
         }
-        if let Some(length) = limit("breakLength")? {
-            result.break_length = length.map_or(usize::MAX, crate::number_to_index);
+        if let Some(length) = get("breakLength")? {
+            self.break_length = limit(&length)?;
         }
-        if let Some(length) = limit("maxArrayLength")? {
-            result.max_array_length = length.map_or(usize::MAX, crate::number_to_index);
+        if let Some(length) = get("maxArrayLength")? {
+            self.max_array_length = limit(&length)?;
         }
-        result.show_hidden = crate::to_boolean(&get_v(options, &key!("showHidden"))?);
-        Ok(result)
+        if let Some(length) = get("maxStringLength")? {
+            self.max_string_length = limit(&length)?;
+        }
+        if let Some(compact) = get("compact")? {
+            self.compact = match compact {
+                Value::Boolean(true) => Compact::Lines,
+                Value::Number(levels) => Compact::Levels(crate::number_to_index(levels)),
+                _ => Compact::Levels(0),
+            };
+        }
+        for (name, flag) in [
+            ("showHidden", &mut self.show_hidden),
+            ("showProxy", &mut self.show_proxy),
+            ("colors", &mut self.colors),
+            ("customInspect", &mut self.custom_inspect),
+            ("numericSeparator", &mut self.numeric_separator),
+        ] {
+            if let Some(value) = get(name)? {
+                *flag = crate::to_boolean(&value);
+            }
+        }
+        if let Some(sorted) = get("sorted")? {
+            self.sorted = if sorted.as_callable().is_some() {
+                Sorted::By(sorted)
+            } else if crate::to_boolean(&sorted) {
+                Sorted::Yes
+            } else {
+                Sorted::No
+            };
+        }
+        if let Some(getters) = get("getters")? {
+            self.getters = match getters {
+                Value::Boolean(true) => Getters::All,
+                Value::String(kind) if kind.to_string() == "get" => Getters::WithoutSetter,
+                Value::String(kind) if kind.to_string() == "set" => Getters::WithSetter,
+                _ => Getters::None,
+            };
+        }
+        Ok(self)
     }
+
+    /// `getUserOptions`: what a program's own inspecting method is given.
+    fn to_object(&self) -> Object {
+        let options = Object::new();
+        let set = |name: &str, value: Value| {
+            options.define(name, value, Attributes::ALL);
+        };
+        let limit = |limit: usize| match limit {
+            usize::MAX => f64::INFINITY,
+            limit => crate::value::length_to_number(limit),
+        };
+        let stylize = if self.colors {
+            crate::function::builtin("stylize", 2, |call| {
+                let text = crate::to_string(&call.argument(0))?.to_string();
+                Ok(match call.argument(1) {
+                    Value::String(name) if let Some(style) = Style::named(&name.to_string()) => {
+                        style.apply(&text).into()
+                    }
+                    _ => text.into(),
+                })
+            })
+        } else {
+            crate::function::builtin("stylize", 2, |call| {
+                Ok(crate::to_string(&call.argument(0))?.into())
+            })
+        };
+        set("stylize", stylize.into());
+        set("showHidden", self.show_hidden.into());
+        set("depth", self.depth.map_or(f64::INFINITY, f64::from).into());
+        set("colors", self.colors.into());
+        set("customInspect", self.custom_inspect.into());
+        set("showProxy", self.show_proxy.into());
+        set("maxArrayLength", limit(self.max_array_length).into());
+        set("maxStringLength", limit(self.max_string_length).into());
+        set("breakLength", limit(self.break_length).into());
+        set(
+            "compact",
+            match self.compact {
+                Compact::Lines => true.into(),
+                Compact::Levels(0) => false.into(),
+                Compact::Levels(levels) => limit(levels).into(),
+            },
+        );
+        set(
+            "sorted",
+            match &self.sorted {
+                Sorted::No => false.into(),
+                Sorted::Yes => true.into(),
+                Sorted::By(comparator) => comparator.clone(),
+            },
+        );
+        set(
+            "getters",
+            match self.getters {
+                Getters::None => false.into(),
+                Getters::All => true.into(),
+                Getters::WithoutSetter => "get".into(),
+                Getters::WithSetter => "set".into(),
+            },
+        );
+        set("numericSeparator", self.numeric_separator.into());
+        // What the program gave besides, as it gave it.
+        if let Some(user) = &self.user {
+            for key in enumerable_keys(user, true) {
+                let is_known = matches!(options.get_own_property(&key), Ok(Some(_)));
+                if !is_known && let Ok(value) = get_v(&user.into(), &key) {
+                    options.define(key, value, Attributes::ALL);
+                }
+            }
+        }
+        options
+    }
+}
+
+/// `inspect.styles`, with the colours of `inspect.colors`.
+#[derive(Debug, Clone, Copy)]
+enum Style {
+    Special,
+    Number,
+    Undefined,
+    Null,
+    String,
+    Date,
+    RegExp,
+    Module,
+}
+
+impl Style {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "special" => Self::Special,
+            "number" | "bigint" | "boolean" => Self::Number,
+            "undefined" => Self::Undefined,
+            "null" => Self::Null,
+            "string" | "symbol" => Self::String,
+            "date" => Self::Date,
+            "regexp" => Self::RegExp,
+            "module" => Self::Module,
+            _ => return None,
+        })
+    }
+
+    fn apply(self, text: &str) -> String {
+        let (start, end) = match self {
+            Self::Special => (36, 39),
+            Self::Number => (33, 39),
+            Self::Undefined => (90, 39),
+            Self::Null => (1, 22),
+            Self::String => (32, 39),
+            Self::Date => (35, 39),
+            Self::RegExp => (31, 39),
+            Self::Module => (4, 24),
+        };
+        format!("\u{1b}[{start}m{text}\u{1b}[{end}m")
+    }
+}
+
+/// A text without the codes that colour it.
+fn without_colors(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\u{1b}[") {
+        let code = &rest[start + 2..];
+        let end = code.find(|c: char| !c.is_ascii_digit() && c != ';');
+        result += &rest[..start];
+        let Some(end) = end else { return result };
+        if !code[end..].starts_with('m') {
+            result += &rest[start..start + 2 + end];
+        }
+        rest = code[end..].strip_prefix('m').unwrap_or(&code[end..]);
+    }
+    result + rest
+}
+
+/// `addNumericSeparator` for the digits before the point, and `addNumericSeparatorEnd`.
+fn separate_digits(number: &str) -> String {
+    if number.contains(['e', 'N', 'I']) {
+        return number.into();
+    }
+    let (sign, digits) = number
+        .strip_prefix('-')
+        .map_or(("", number), |digits| ("-", digits));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let mut result = String::from(sign);
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index).is_multiple_of(3) {
+            result.push('_');
+        }
+        result.push(digit);
+    }
+    for (index, digit) in fraction.chars().enumerate() {
+        result.push_str(match index {
+            0 => ".",
+            index if index.is_multiple_of(3) => "_",
+            _ => "",
+        });
+        result.push(digit);
+    }
+    result
 }
 
 /// Longer arrays are cut.
@@ -77,10 +360,7 @@ pub fn inspect(value: &Value) -> String {
 
 /// `util.inspect(value, options)`.
 pub fn inspect_with_options(value: &Value, options: &Value) -> Completion<String> {
-    Ok(match options {
-        Value::Object(_) => inspect_with(value, Options::from_object(options)?),
-        _ => inspect(value),
-    })
+    Ok(inspect_with(value, Options::from_object(options)?))
 }
 
 pub(crate) fn inspect_with(value: &Value, options: Options) -> String {
@@ -92,6 +372,69 @@ pub(crate) fn inspect_with(value: &Value, options: Options) -> String {
         current_depth: 0,
     }
     .value(value, 0)
+}
+
+/// What kind of object a value is by its internal slots, which a prototype can't fake.
+pub fn object_kind(value: &Value) -> Option<&'static str> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    Some(match object.slots() {
+        Slots::Arguments => "Arguments",
+        Slots::Array(_) => "Array",
+        Slots::ArrayBuffer(buffer) if buffer.is_shared() => "SharedArrayBuffer",
+        Slots::ArrayBuffer(_) => "ArrayBuffer",
+        Slots::AsyncGenerator(_) | Slots::Generator(_) => "Generator",
+        Slots::BigInt(_) => "BigInt",
+        Slots::Boolean(_) => "Boolean",
+        Slots::DataView(_) => "DataView",
+        Slots::Date(_) => "Date",
+        Slots::Error => "Error",
+        Slots::Function(function) => match function.kind() {
+            Some(FunctionKind::Async) => "AsyncFunction",
+            Some(FunctionKind::Generator) => "GeneratorFunction",
+            Some(FunctionKind::AsyncGenerator) => "AsyncGeneratorFunction",
+            _ => "Function",
+        },
+        Slots::Iterator(iterator) => match iterator.preview() {
+            Some(("Map", ..)) => "Map Iterator",
+            Some(("Set", ..)) => "Set Iterator",
+            _ => "Object",
+        },
+        Slots::Map(_) => "Map",
+        Slots::Namespace(_) => "Module",
+        Slots::Number(_) => "Number",
+        Slots::Promise(_) => "Promise",
+        Slots::Proxy(_) => "Proxy",
+        Slots::RegExp(_) => "RegExp",
+        Slots::Set(_) => "Set",
+        Slots::String(_) => "String",
+        Slots::Symbol(_) => "Symbol",
+        Slots::TypedArray(array) => array.element.name(),
+        Slots::WeakMap(_) => "WeakMap",
+        Slots::WeakSet(_) => "WeakSet",
+        _ => "Object",
+    })
+}
+
+/// Whether an object is the prototype of something the language or its environment defines.
+fn is_builtin_prototype(prototype: &Object) -> bool {
+    let Ok(Some(Property {
+        value: PropertyValue::Data(Value::Object(constructor)),
+        ..
+    })) = prototype.get_own_property(&key!("constructor"))
+    else {
+        return false;
+    };
+    let name = crate::function::function_name(&constructor);
+    constructor.is_callable()
+        && name.starts_with(|c: char| c.is_ascii_uppercase())
+        && matches!(
+            intrinsics()
+                .host_global()
+                .get_own_property(&name.as_str().into()),
+            Ok(Some(_))
+        )
 }
 
 /// The name of the constructor an object was made with, if one can be found.
@@ -255,38 +598,56 @@ fn prefix(constructor: Option<&str>, tag: &str, fallback: &str, size: &str) -> S
 }
 
 impl Inspector {
+    fn stylize(&self, text: impl Into<String>, style: Style) -> String {
+        let text = text.into();
+        if self.options.colors {
+            style.apply(&text)
+        } else {
+            text
+        }
+    }
+
+    fn is_too_deep(&self, level: usize) -> bool {
+        self.options
+            .depth
+            .is_some_and(|depth| i32::try_from(level).is_ok_and(|level| level > depth))
+    }
+
     fn primitive(&self, value: &Value) -> String {
         match value {
             Value::String(text) => self.string(text),
-            Value::Number(number) => format_number(*number),
-            Value::BigInt(value) => format!("{value}n"),
-            Value::Symbol(symbol) => symbol.descriptive_string(),
-            Value::Boolean(value) => value.to_string(),
-            Value::Null => "null".into(),
-            _ => "undefined".into(),
+            Value::Number(_) | Value::BigInt(_) => {
+                self.stylize(plain_number(value, &self.options), Style::Number)
+            }
+            Value::Symbol(symbol) => self.stylize(symbol.descriptive_string(), Style::String),
+            Value::Boolean(value) => self.stylize(value.to_string(), Style::Number),
+            Value::Null => self.stylize("null", Style::Null),
+            _ => self.stylize("undefined", Style::Undefined),
         }
     }
 
     fn string(&self, text: &JsString) -> String {
         let mut units = text.to_units();
         let mut trailer = String::new();
-        if units.len() > MAX_STRING_LENGTH {
-            let remaining = units.len() - MAX_STRING_LENGTH;
+        let limit = self.options.max_string_length;
+        if units.len() > limit {
+            let remaining = units.len() - limit;
             let plural = if remaining > 1 { "s" } else { "" };
             trailer = format!("... {remaining} more character{plural}");
-            units.truncate(MAX_STRING_LENGTH);
+            units.truncate(limit);
         }
-        if units.len() > MIN_LINE_LENGTH
+        if self.options.compact != Compact::Lines
+            && units.len() > MIN_LINE_LENGTH
             && units.len() + self.indentation + 4 > self.options.break_length
         {
             let lines: Vec<String> = units
                 .split_inclusive(|&unit| unit == 10)
-                .map(quote)
+                .map(|line| self.stylize(quote(line), Style::String))
                 .collect();
             let separator = format!(" +\n{}", " ".repeat(self.indentation + 2));
             return lines.join(&separator) + &trailer;
         }
-        quote(&units) + &trailer
+        self.stylize(quote(&units), Style::String) + &trailer
     }
 
     /// `formatValue`.
@@ -297,11 +658,17 @@ impl Inspector {
         let mut object = object.clone();
         while let Slots::Proxy(proxy) = object.slots() {
             let Some(target) = proxy.target() else {
-                return "<Revoked Proxy>".into();
+                return self.stylize("<Revoked Proxy>", Style::Special);
             };
+            if self.options.show_proxy {
+                let handler = proxy.handler();
+                return self.proxy(&target, handler.as_ref(), level);
+            }
             object = target;
         }
-        if let Some(text) = self.custom(&object, value, level) {
+        if self.options.custom_inspect
+            && let Some(text) = self.custom(&object, value, level)
+        {
             return text;
         }
         if self.seen.contains(&object) {
@@ -310,9 +677,29 @@ impl Inspector {
                 self.circular.push(object);
                 self.circular.len() - 1
             });
-            return format!("[Circular *{}]", index + 1);
+            return self.stylize(format!("[Circular *{}]", index + 1), Style::Special);
         }
         self.raw(&object, level)
+    }
+
+    /// `formatProxy`.
+    fn proxy(&mut self, target: &Object, handler: Option<&Object>, level: usize) -> String {
+        if self.is_too_deep(level) {
+            return self.stylize("Proxy [Array]", Style::Special);
+        }
+        let level = level + 1;
+        let output = self.indented(|own| {
+            let handler = handler.map_or(Value::Null, Value::from);
+            vec![own.value(&target.into(), level), own.value(&handler, level)]
+        });
+        let parts = Parts {
+            base: String::new(),
+            open: "Proxy [".into(),
+            close: "]",
+            is_array: true,
+            keys: Vec::new(),
+        };
+        self.single_string(output, &parts, level, None)
     }
 
     /// Calls the object's own `[nodejs.util.inspect.custom]`.
@@ -333,12 +720,13 @@ impl Inspector {
             Some(depth) => f64::from(depth) - crate::value::length_to_number(level),
             None => f64::INFINITY,
         };
-        let options = Object::new();
-        let full = self.options.depth.map_or(f64::INFINITY, f64::from);
-        options.define("depth", full.into(), Attributes::ALL);
-        let inspector = crate::function::builtin("inspect", 2, |call| {
-            let options = Options::from_object(&call.argument(1))?;
-            Ok(inspect_with(&call.argument(0), options).into())
+        let options = self.options.to_object();
+        let own = INSPECT.with(|inspect| inspect.borrow().clone());
+        let inspector = own.unwrap_or_else(|| {
+            crate::function::builtin("inspect", 2, |call| {
+                let options = Options::from_object(&call.argument(1))?;
+                Ok(inspect_with(&call.argument(0), options).into())
+            })
         });
         let shown = crate::call(
             &method,
@@ -361,17 +749,13 @@ impl Inspector {
             return Some(name);
         }
         let first = object.get_prototype_of().ok()??;
-        if self
-            .options
-            .depth
-            .is_some_and(|depth| i32::try_from(level).is_ok_and(|level| level > depth))
-        {
+        if self.is_too_deep(level) {
             return Some("Object <Complex prototype>".into());
         }
         Some(if let Some(name) = self.constructor(&first, level + 1) {
             format!("Object <{name}>")
         } else {
-            let mut options = self.options;
+            let mut options = self.options.clone();
             options.depth = Some(0);
             let shown = Inspector {
                 options,
@@ -395,15 +779,53 @@ impl Inspector {
         enumerable_keys(object, indices)
     }
 
+    /// `addPrototypeProperties`: what `showHidden` shows of up to three prototypes that aren't the
+    /// language's own.
+    fn inherited(&mut self, object: &Object, level: usize) -> Vec<String> {
+        let mut output = Vec::new();
+        let mut shown = object.own_property_keys().unwrap_or_default();
+        shown.push(key!("constructor"));
+        let mut current = object.get_prototype_of().ok().flatten();
+        self.seen.push(object.clone());
+        for _ in 0..3 {
+            let Some(prototype) = current.filter(|prototype| !is_builtin_prototype(prototype))
+            else {
+                break;
+            };
+            let keys = prototype.own_property_keys().unwrap_or_default();
+            for key in keys {
+                if shown.contains(&key) {
+                    continue;
+                }
+                if let Ok(Some(property)) = prototype.get_own_property(&key)
+                    && !matches!(&property.value, PropertyValue::Data(value) if value.as_callable().is_some())
+                {
+                    let text = self.property(object, &key, &property, level);
+                    output.push(if self.options.colors {
+                        format!("\u{1b}[2m{text}\u{1b}[22m")
+                    } else {
+                        text
+                    });
+                }
+                shown.push(key);
+            }
+            current = prototype.get_prototype_of().ok().flatten();
+        }
+        self.seen.pop();
+        output
+    }
+
     /// `formatRaw`.
     fn raw(&mut self, object: &Object, level: usize) -> String {
         let constructor = self.constructor(object, level);
         let constructor = constructor.as_deref();
         let tag = Self::tag(object);
-        let is_deep = self
-            .options
-            .depth
-            .is_some_and(|depth| i32::try_from(level).is_ok_and(|level| level > depth));
+        let is_deep = self.is_too_deep(level);
+        let inherited = if self.options.show_hidden && !is_deep {
+            self.inherited(object, level)
+        } else {
+            Vec::new()
+        };
         let prefixed = |fallback: &str| prefix(constructor, &tag, fallback, "");
         let sized =
             |fallback: &str, size: usize| prefix(constructor, &tag, fallback, &format!("({size})"));
@@ -425,7 +847,7 @@ impl Inspector {
                 } else {
                     format!("{}[", sized("Array", length))
                 };
-                if length == 0 && parts.keys.is_empty() {
+                if length == 0 && parts.keys.is_empty() && inherited.is_empty() {
                     return format!("{}]", parts.open);
                 }
             }
@@ -435,13 +857,13 @@ impl Inspector {
                 parts.is_array = true;
                 parts.close = "]";
                 parts.open = format!("{}[", sized(array.element.name(), length));
-                if length == 0 && parts.keys.is_empty() {
+                if length == 0 && parts.keys.is_empty() && inherited.is_empty() {
                     return format!("{}]", parts.open);
                 }
             }
             slots => {
                 parts.keys = self.keys(object, true);
-                let is_empty = parts.keys.is_empty();
+                let is_empty = parts.keys.is_empty() && inherited.is_empty();
                 match slots {
                     Slots::Set(table) | Slots::Map(table) => {
                         let name = if matches!(slots, Slots::Set(_)) {
@@ -473,7 +895,7 @@ impl Inspector {
                     Slots::Function(_) | Slots::BoundFunction(_) => {
                         parts.base = Self::function(object, constructor, &tag);
                         if is_empty {
-                            return parts.base;
+                            return self.stylize(parts.base, Style::Special);
                         }
                     }
                     Slots::Arguments => {
@@ -501,12 +923,16 @@ impl Inspector {
                             format!("{prefix}{text}")
                         };
                         if is_empty {
-                            return parts.base;
+                            let style = match slots {
+                                Slots::Date(_) => Style::Date,
+                                _ => Style::RegExp,
+                            };
+                            return self.stylize(parts.base, style);
                         }
                     }
                     Slots::Error => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
-                        if parts.keys.is_empty() {
+                        if parts.keys.is_empty() && inherited.is_empty() {
                             return parts.base;
                         }
                     }
@@ -535,8 +961,12 @@ impl Inspector {
                         if let Slots::String(text) = slots {
                             parts.keys.drain(..text.len());
                         }
-                        if parts.keys.is_empty() {
-                            return parts.base;
+                        if parts.keys.is_empty() && inherited.is_empty() {
+                            let style = match slots {
+                                Slots::String(_) | Slots::Symbol(_) => Style::String,
+                                _ => Style::Number,
+                            };
+                            return self.stylize(parts.base, style);
                         }
                     }
                     _ => {
@@ -558,31 +988,58 @@ impl Inspector {
                 fallback
             };
             let name = name.trim_end_matches(' ');
-            return if constructor.is_some() {
+            let name = if constructor.is_some() {
                 format!("[{name}]")
             } else {
                 name.into()
             };
+            return self.stylize(name, Style::Special);
         }
         let level = level + 1;
         self.seen.push(object.clone());
         self.current_depth = level;
         let mut output = self.contents(object, level);
-        for key in std::mem::take(&mut parts.keys) {
+        let keys = std::mem::take(&mut parts.keys);
+        let key_count = keys.len();
+        for key in keys {
             if let Ok(Some(property)) = object.get_own_property(&key) {
-                output.push(self.property(&key, &property, level));
+                output.push(self.property(object, &key, &property, level));
             }
         }
+        output.extend(inherited);
         if let Some(index) = self.circular.iter().position(|own| own == object) {
-            let reference = format!("<ref *{}>", index + 1);
-            parts.base = if parts.base.is_empty() {
-                reference
+            let reference = self.stylize(format!("<ref *{}>", index + 1), Style::Special);
+            if self.options.compact == Compact::Lines {
+                parts.open = format!("{reference} {}", parts.open);
+            } else if parts.base.is_empty() {
+                parts.base = reference;
             } else {
-                format!("{reference} {}", parts.base)
-            };
+                parts.base = format!("{reference} {}", parts.base);
+            }
         }
         self.seen.pop();
+        let sorted_from = if parts.is_array {
+            output.len().saturating_sub(key_count)
+        } else {
+            0
+        };
+        self.sort(&mut output[sorted_from..]);
         self.single_string(output, &parts, level, Some(object))
+    }
+
+    fn sort(&self, output: &mut [String]) {
+        match &self.options.sorted {
+            Sorted::No => {}
+            Sorted::Yes => output.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16())),
+            Sorted::By(comparator) => output.sort_by(|a, b| {
+                let arguments = [a.as_str().into(), b.as_str().into()];
+                crate::call(comparator, &Value::Undefined, &arguments)
+                    .and_then(|order| crate::to_number(&order))
+                    .ok()
+                    .and_then(|order| order.partial_cmp(&0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
     }
 
     fn tag(object: &Object) -> String {
@@ -674,7 +1131,11 @@ impl Inspector {
         if constructor != Some(kind) {
             base += &constructor.map_or(" (null prototype)".into(), |name| format!(" ({name})"));
         }
-        base += &format!(": {}]", self.primitive(&value));
+        let shown = match &value {
+            Value::Number(_) | Value::BigInt(_) => plain_number(&value, &self.options),
+            value => without_colors(&self.primitive(value)),
+        };
+        base += &format!(": {shown}]");
         if !tag.is_empty() && Some(tag) != constructor {
             base += &format!(" [{tag}]");
         }
@@ -706,12 +1167,14 @@ impl Inspector {
                 }
             }
         };
+        let show_hidden = self.options.show_hidden;
         keys.retain(|key| {
             let hidden =
                 |text: &Option<String>| text.as_ref().is_none_or(|text| stack.contains(text));
-            !(*key == key!("stack")
-                || *key == key!("message") && hidden(&message)
-                || *key == key!("name") && hidden(&name))
+            show_hidden
+                || !(*key == key!("stack")
+                    || *key == key!("message") && hidden(&message)
+                    || *key == key!("name") && hidden(&name))
         });
         for key in [key!("cause"), key!("errors")] {
             let own = matches!(object.get_own_property(&key), Ok(Some(_)));
@@ -768,6 +1231,16 @@ impl Inspector {
                 if length > shown {
                     output.push(remaining_text(length - shown));
                 }
+                if self.options.show_hidden {
+                    for name in ["BYTES_PER_ELEMENT", "length", "byteLength", "byteOffset"] {
+                        output.push(self.extra(object, name, level));
+                    }
+                    let name = self.stylize("[buffer]", Style::String);
+                    let buffer = get_v(&object.into(), &key!("buffer")).unwrap_or_default();
+                    let length = get_v(&buffer, &key!("byteLength")).unwrap_or_default();
+                    let length = self.primitive(&length);
+                    output.push(format!("{name}: ArrayBuffer {{ [byteLength]: {length} }}"));
+                }
                 output
             }
             Slots::Set(table) => self.indented(|own| {
@@ -783,23 +1256,27 @@ impl Inspector {
                 self.indented(|own| own.items(values, |own, value| own.value(&value, level)))
             }
             Slots::Promise(promise) => vec![match &*promise.state.borrow() {
-                State::Pending(_) => "<pending>".into(),
+                State::Pending(_) => self.stylize("<pending>", Style::Special),
                 State::Fulfilled(value) => self.indented(|own| own.value(value, level)),
                 State::Rejected(reason) => {
-                    format!(
-                        "<rejected> {}",
-                        self.indented(|own| own.value(reason, level))
-                    )
+                    let rejected = self.stylize("<rejected>", Style::Special);
+                    let reason = self.indented(|own| own.value(reason, level));
+                    format!("{rejected} {reason}")
                 }
             }],
-            Slots::WeakSet(_) | Slots::WeakMap(_) => vec!["<items unknown>".into()],
+            Slots::WeakSet(_) | Slots::WeakMap(_) => {
+                vec![self.stylize("<items unknown>", Style::Special)]
+            }
             Slots::WeakRef(target) => {
                 let target = target.get();
                 vec![self.indented(|own| own.value(&target, level))]
             }
             Slots::ArrayBuffer(buffer) => {
                 let Some(length) = buffer.len() else {
-                    return vec!["(detached)".into(), "[byteLength]: 0".into()];
+                    return vec![
+                        self.stylize("(detached)", Style::Special),
+                        self.extra(object, "byteLength", level),
+                    ];
                 };
                 let shown = length.min(self.options.max_array_length);
                 let bytes: Vec<_> = buffer.to_vec()[..shown]
@@ -813,21 +1290,28 @@ impl Inspector {
                     bytes += &format!(" ... {remaining} more byte{plural}");
                 }
                 vec![
-                    format!("[Uint8Contents]: <{bytes}>"),
-                    format!("[byteLength]: {length}"),
+                    format!(
+                        "{}: <{bytes}>",
+                        self.stylize("[Uint8Contents]", Style::Special)
+                    ),
+                    self.extra(object, "byteLength", level),
                 ]
             }
             Slots::DataView(_) => ["byteLength", "byteOffset", "buffer"]
-                .map(|name| {
-                    let value = get_v(&object.into(), &name.into()).unwrap_or_default();
-                    format!(
-                        "[{name}]: {}",
-                        self.indented(|own| own.value(&value, level))
-                    )
-                })
+                .map(|name| self.extra(object, name, level))
                 .into(),
             _ => Vec::new(),
         }
+    }
+
+    /// `formatExtraProperties`: a getter of the prototype that is worth showing.
+    fn extra(&mut self, object: &Object, name: &str, level: usize) -> String {
+        let value = get_v(&object.into(), &name.into()).unwrap_or_default();
+        let value = self.indented(|own| own.value(&value, level));
+        format!(
+            "{}: {value}",
+            self.stylize(format!("[{name}]"), Style::String)
+        )
     }
 
     fn indented<T>(&mut self, format: impl FnOnce(&mut Self) -> T) -> T {
@@ -860,11 +1344,11 @@ impl Inspector {
         let mut index = 0;
         while index < length && output.len() < self.options.max_array_length {
             if let Ok(Some(property)) = object.get_own_property(&PropertyKey::from_index(index)) {
-                output.push(self.property_value(&property, level));
+                output.push(self.property_value(object, &property, level));
                 index += 1;
             } else {
                 let next = next_element(object, index, length);
-                output.push(empty_items(next - index));
+                output.push(self.stylize(empty_items(next - index), Style::Undefined));
                 index = next;
             }
         }
@@ -874,23 +1358,70 @@ impl Inspector {
         output
     }
 
-    fn property_value(&mut self, property: &Property, level: usize) -> String {
-        match &property.value {
-            PropertyValue::Data(value) => self.indented(|own| own.value(value, level)),
-            PropertyValue::Accessor(Value::Undefined, Value::Undefined) => "undefined".into(),
-            PropertyValue::Accessor(_, Value::Undefined) => "[Getter]".into(),
-            PropertyValue::Accessor(Value::Undefined, _) => "[Setter]".into(),
-            PropertyValue::Accessor(..) => "[Getter/Setter]".into(),
+    fn property_value(&mut self, object: &Object, property: &Property, level: usize) -> String {
+        let (getter, label) = match &property.value {
+            PropertyValue::Data(value) => return self.indented(|own| own.value(value, level)),
+            PropertyValue::Accessor(Value::Undefined, Value::Undefined) => {
+                return self.stylize("undefined", Style::Undefined);
+            }
+            PropertyValue::Accessor(Value::Undefined, _) => {
+                return self.stylize("[Setter]", Style::Special);
+            }
+            PropertyValue::Accessor(getter, Value::Undefined) => (getter, "Getter"),
+            PropertyValue::Accessor(getter, _) => (getter, "Getter/Setter"),
+        };
+        let is_called = match self.options.getters {
+            Getters::None => false,
+            Getters::All => true,
+            Getters::WithoutSetter => label == "Getter",
+            Getters::WithSetter => label != "Getter",
+        };
+        if !is_called {
+            return self.stylize(format!("[{label}]"), Style::Special);
         }
+        let shown = match crate::call(getter, &object.into(), &[]) {
+            Ok(value @ Value::Object(_)) => {
+                let label = self.stylize(format!("[{label}]"), Style::Special);
+                let value = self.indented(|own| own.value(&value, level));
+                return format!("{label} {value}");
+            }
+            Ok(value) => self.indented(|own| own.primitive(&value)),
+            Err(error) => {
+                let message = get_v(&error.0, &key!("message")).unwrap_or_default();
+                let message = crate::to_string(&message).map(|text| text.to_string());
+                let message = message.unwrap_or_default();
+                format!("<Inspection threw ({message})>")
+            }
+        };
+        let open = self.stylize(format!("[{label}:"), Style::Special);
+        format!("{open} {shown}{}", self.stylize("]", Style::Special))
     }
 
     /// `formatProperty`.
-    fn property(&mut self, key: &PropertyKey, property: &Property, level: usize) -> String {
-        let value = self.property_value(property, level);
+    fn property(
+        &mut self,
+        object: &Object,
+        key: &PropertyKey,
+        property: &Property,
+        level: usize,
+    ) -> String {
+        // In the most compact form a long value starts on a line of its own.
+        let is_compact = self.options.compact == Compact::Lines
+            && !matches!(object.slots(), Slots::Array(_) | Slots::TypedArray(_))
+            && matches!(property.value, PropertyValue::Data(_));
+        self.indentation += usize::from(is_compact);
+        let mut value = self.property_value(object, property, level);
+        self.indentation -= usize::from(is_compact);
+        if is_compact && self.options.break_length < width(&without_colors(&value)) {
+            value = format!("\n{}{value}", " ".repeat(self.indentation + 3));
+        } else {
+            value.insert(0, ' ');
+        }
         let name = match key {
             PropertyKey::Symbol(symbol) => {
                 let text = JsString::from(symbol.descriptive_string());
-                format!("[{}]", escape(&text.to_units(), true))
+                let text = escape(&text.to_units(), true);
+                format!("[{}]", self.stylize(text, Style::String))
             }
             key => {
                 let text = key.to_js_string();
@@ -904,11 +1435,11 @@ impl Inspector {
                 } else if is_identifier {
                     shown
                 } else {
-                    quote(&text.to_units())
+                    self.stylize(quote(&text.to_units()), Style::String)
                 }
             }
         };
-        format!("{name}: {value}")
+        format!("{name}:{value}")
     }
 
     /// `reduceToSingleString`.
@@ -919,9 +1450,12 @@ impl Inspector {
         level: usize,
         value: Option<&Object>,
     ) -> String {
+        let Compact::Levels(levels) = self.options.compact else {
+            return self.compact_string(&output, parts);
+        };
         let entries = output.len();
-        let output = if parts.is_array && entries > 6 {
-            self.group(output, value)
+        let output = if levels > 0 && parts.is_array && entries > 6 {
+            self.group(output, value, levels)
         } else {
             output
         };
@@ -930,14 +1464,10 @@ impl Inspector {
         } else {
             format!("{} ", parts.base)
         };
-        if self.current_depth - level < self.options.compact && entries == output.len() {
+        if self.current_depth - level < levels && entries == output.len() {
             let start =
                 output.len() + self.indentation + length(&parts.open) + length(&parts.base) + 10;
-            let total =
-                output.iter().map(|entry| length(entry)).sum::<usize>() + output.len() + start;
-            if total <= self.options.break_length
-                && start + 2 * output.len() <= self.options.break_length
-                && !parts.base.contains('\n')
+            if self.is_below_break_length(&output, start, &parts.base)
                 && !output.iter().any(|entry| entry.contains('\n'))
             {
                 return format!("{base}{} {} {}", parts.open, output.join(", "), parts.close);
@@ -952,6 +1482,41 @@ impl Inspector {
         )
     }
 
+    fn is_below_break_length(&self, output: &[String], start: usize, base: &str) -> bool {
+        let shown_length = |entry: &String| {
+            if self.options.colors {
+                length(&without_colors(entry))
+            } else {
+                length(entry)
+            }
+        };
+        let limit = self.options.break_length;
+        let start = start + output.len();
+        start + output.len() <= limit
+            && start + output.iter().map(shown_length).sum::<usize>() <= limit
+            && !base.contains('\n')
+    }
+
+    /// The end of `reduceToSingleString`, for `compact: true`.
+    fn compact_string(&self, output: &[String], parts: &Parts) -> String {
+        let (open, close) = (&parts.open, parts.close);
+        let base = match parts.base.as_str() {
+            "" => String::new(),
+            base => format!(" {base}"),
+        };
+        if self.is_below_break_length(output, 0, &parts.base) {
+            return format!("{open}{base} {} {close}", output.join(", "));
+        }
+        let line = format!("\n{}  ", " ".repeat(self.indentation));
+        let start = if base.is_empty() && open.len() == 1 {
+            " "
+        } else {
+            &line
+        };
+        let entries = output.join(&format!(",{line}"));
+        format!("{open}{base}{start}{entries} {close}")
+    }
+
     /// `groupArrayElements`: arranges short entries in columns.
     #[expect(
         clippy::cast_precision_loss,
@@ -959,12 +1524,21 @@ impl Inspector {
         clippy::cast_sign_loss,
         reason = "small numbers"
     )]
-    fn group(&self, mut output: Vec<String>, value: Option<&Object>) -> Vec<String> {
+    fn group(&self, mut output: Vec<String>, value: Option<&Object>, levels: usize) -> Vec<String> {
         let extra = (output.len() > self.options.max_array_length)
             .then(|| output.pop())
             .flatten();
         let total_entries = output.len() + usize::from(extra.is_some());
-        let widths: Vec<usize> = output.iter().map(|entry| width(entry)).collect();
+        let widths: Vec<usize> = output
+            .iter()
+            .map(|entry| {
+                if self.options.colors {
+                    width(&without_colors(entry))
+                } else {
+                    width(entry)
+                }
+            })
+            .collect();
         let max_width = widths.iter().copied().max().unwrap_or(0);
         let total: usize = widths.iter().map(|width| width + 2).sum();
         let actual_max = max_width + 2;
@@ -984,7 +1558,7 @@ impl Inspector {
             ((2.5 * biased_max * output.len() as f64).sqrt() / biased_max + 0.5).floor() as usize;
         let columns = columns
             .min((break_length - self.indentation) / actual_max)
-            .min(self.options.compact * 4)
+            .min(levels.saturating_mul(4))
             .min(15);
         if columns <= 1 {
             return restore(output, extra);
@@ -1049,6 +1623,33 @@ fn next_element(object: &Object, index: usize, length: usize) -> usize {
 
 /// `util.format`, as `console.log` uses it.
 pub fn format(arguments: &[Value]) -> Completion<String> {
+    format_with(&Options::default(), arguments)
+}
+
+/// `util.formatWithOptions`.
+pub fn format_with_options(options: &Value, arguments: &[Value]) -> Completion<String> {
+    format_with(&Options::from_object(options)?, arguments)
+}
+
+/// A number or bigint without its colour.
+fn plain_number(value: &Value, options: &Options) -> String {
+    let text = match value {
+        Value::Number(number) => format_number(*number),
+        Value::BigInt(value) => value.to_string(),
+        _ => return String::new(),
+    };
+    let text = if options.numeric_separator {
+        separate_digits(&text)
+    } else {
+        text
+    };
+    match value {
+        Value::BigInt(_) => text + "n",
+        _ => text,
+    }
+}
+
+fn format_with(options: &Options, arguments: &[Value]) -> Completion<String> {
     let mut text = String::new();
     let mut rest = arguments;
     if let [Value::String(first), others @ ..] = arguments {
@@ -1073,21 +1674,23 @@ pub fn format(arguments: &[Value]) -> Completion<String> {
                 continue;
             };
             let formatted = match directive {
-                's' => format_string(argument)?,
-                'd' => format_as_number(argument, crate::to_number)?,
-                'i' => format_as_number(argument, |value| parse_number("parseInt", value))?,
-                'f' => format_as_number(argument, |value| parse_number("parseFloat", value))?,
-                'j' => {
-                    let json = crate::builtins::json_stringify(argument)?;
-                    crate::to_string(&json)?.to_string()
+                's' => format_string(argument, options)?,
+                'd' => format_as_number(argument, options, crate::to_number)?,
+                'i' => {
+                    format_as_number(argument, options, |value| parse_number("parseInt", value))?
                 }
-                'O' => inspect(argument),
+                'f' => {
+                    format_as_number(argument, options, |value| parse_number("parseFloat", value))?
+                }
+                'j' => format_json(argument)?,
+                'O' => inspect_with(argument, options.clone()),
                 'o' => inspect_with(
                     argument,
                     Options {
                         depth: Some(4),
                         show_hidden: true,
-                        ..Options::default()
+                        show_proxy: true,
+                        ..options.clone()
                     },
                 ),
                 'c' => String::new(),
@@ -1108,7 +1711,7 @@ pub fn format(arguments: &[Value]) -> Completion<String> {
         .iter()
         .map(|value| match value {
             Value::String(text) => text.to_string(),
-            value => inspect(value),
+            value => inspect_with(value, options.clone()),
         })
         .collect();
     Ok(text + &shown.join(" "))
@@ -1126,27 +1729,46 @@ fn parse_number(name: &str, value: &Value) -> Completion<f64> {
 
 fn format_as_number(
     value: &Value,
+    options: &Options,
     convert: impl Fn(&Value) -> Completion<f64>,
 ) -> Completion<String> {
     Ok(match value {
-        Value::BigInt(value) => format!("{value}n"),
+        Value::BigInt(_) => plain_number(value, options),
         Value::Symbol(_) => "NaN".into(),
-        value => format_number(convert(value)?),
+        value => plain_number(&convert(value)?.into(), options),
     })
 }
 
+/// `%j`.
+fn format_json(value: &Value) -> Completion<String> {
+    match crate::builtins::json_stringify(value) {
+        Ok(json) => Ok(crate::to_string(&json)?.to_string()),
+        Err(error) => match get_v(&error.0, &key!("message")) {
+            Ok(Value::String(message))
+                if message
+                    .to_string()
+                    .starts_with("Converting circular structure to JSON") =>
+            {
+                Ok("[Circular]".into())
+            }
+            _ => Err(error),
+        },
+    }
+}
+
 /// `%s`.
-fn format_string(value: &Value) -> Completion<String> {
+fn format_string(value: &Value, options: &Options) -> Completion<String> {
     Ok(match value {
-        Value::Number(number) => format_number(*number),
-        Value::BigInt(value) => format!("{value}n"),
+        Value::Number(_) | Value::BigInt(_) => plain_number(value, options),
         Value::Symbol(symbol) => symbol.descriptive_string(),
         Value::Object(object) if !object.is_callable() && has_builtin_to_string(object) => {
             inspect_with(
                 value,
                 Options {
                     depth: Some(0),
-                    ..Options::default()
+                    compact: Compact::Levels(3),
+                    colors: false,
+                    ..options.clone()
                 },
             )
         }
