@@ -21,7 +21,7 @@ pub(crate) fn create(bytes: Vec<u8>) -> Value {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Encoding {
+pub(crate) enum Encoding {
     Utf8,
     Utf16,
     Latin1,
@@ -58,7 +58,7 @@ impl Encoding {
     }
 
     /// An argument's encoding, which `node:buffer` has checked. UTF-8 if there is none.
-    fn of(call: &Call<'_>, index: usize) -> Self {
+    pub(crate) fn of(call: &Call<'_>, index: usize) -> Self {
         match call.argument(index) {
             Value::String(name) => {
                 Self::from_label(name.as_ascii().unwrap_or_default()).unwrap_or(Self::Utf8)
@@ -150,7 +150,7 @@ pub(crate) fn latin1(bytes: &[u8]) -> JsString {
     }
 }
 
-fn decode(bytes: &[u8], encoding: Encoding) -> JsString {
+pub(crate) fn decode(bytes: &[u8], encoding: Encoding) -> JsString {
     match encoding {
         Encoding::Utf8 => match std::str::from_utf8(bytes) {
             Ok(text) => text.into(),

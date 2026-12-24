@@ -1,6 +1,7 @@
 // node:url, and the globals URL and URLSearchParams.
 
 import { codedError, invalidArgumentType } from 'internal/errors';
+import { pathOf } from 'internal/file_url';
 import { define_global } from 'native:global';
 import { inspect as show } from 'native:util';
 import { parse, parse_query, serialize_query, update } from 'native:url';
@@ -338,17 +339,7 @@ for (const name of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', '
 
 export function fileURLToPath(value) {
   const url = typeof value === 'string' ? new URL(value) : value;
-  if (url.protocol !== 'file:') {
-    throw codedError(TypeError, 'ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file');
-  }
-  if (/%2f/i.test(url.pathname)) {
-    throw codedError(
-      TypeError,
-      'ERR_INVALID_FILE_URL_PATH',
-      'File URL path must not include encoded / characters',
-    );
-  }
-  return decodeURIComponent(url.pathname);
+  return pathOf(url);
 }
 
 export function pathToFileURL(path) {

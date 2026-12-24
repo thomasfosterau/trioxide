@@ -28,6 +28,8 @@ macro_rules! sources {
 const MODULES: &[Source] = sources![
     "buffer",
     "events",
+    "fs",
+    "fs/promises",
     "http",
     "internal/blob",
     "internal/errors",
@@ -41,6 +43,14 @@ const MODULES: &[Source] = sources![
     "internal/fetch/request",
     "internal/fetch/response",
     "internal/fetch/webidl",
+    "internal/file_url",
+    "internal/fs/cp",
+    "internal/fs/dir",
+    "internal/fs/handle",
+    "internal/fs/operations",
+    "internal/fs/optional",
+    "internal/fs/stats",
+    "internal/fs/streams",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
@@ -64,6 +74,26 @@ const MODULES: &[Source] = sources![
 /// The module that `node:buffer` has too, but only if the program asks it for these.
 const BLOB: &str = "global:internal/blob";
 const BLOB_NAMES: &[&str] = &["Blob", "File"];
+
+/// Modules that another one only needs if the program names something of theirs anywhere, since
+/// they take long to compile. What isn't there says so when it's called.
+const OPTIONAL: &[(&str, &str, &[&str])] = &[
+    ("fs", "fs/promises", &["promises"]),
+    ("fs", "internal/fs/cp", &["cp", "cpSync"]),
+    ("fs", "internal/fs/streams", STREAMS),
+    ("fs/promises", "internal/fs/cp", &["cp"]),
+    ("fs/promises", "internal/fs/streams", STREAMS),
+    ("fs/promises", "stream/web", &["readableWebStream"]),
+];
+const STREAMS: &[&str] = &[
+    "FileReadStream",
+    "FileWriteStream",
+    "ReadStream",
+    "WriteStream",
+    "createReadStream",
+    "createWriteStream",
+    "readLines",
+];
 
 /// The globals that a module of Node's defines, once something imports it. `global:` stands for
 /// a module that programs can't import.
@@ -245,6 +275,13 @@ pub fn add<'a, 'm>(
     let mut wanted = Vec::new();
     let mut next = 0;
     let has_blobs = parsed.values().any(imports_blobs);
+    let optional: Vec<_> = OPTIONAL
+        .iter()
+        .filter(|(.., names)| {
+            let mut sources = parsed.values().map(|module| module.module.source);
+            sources.any(|source| mentions(source, names))
+        })
+        .collect();
     for module in parsed.values_mut() {
         next = next.max(module.module.id.index() + 1);
         library.request_globals(module);
@@ -270,11 +307,23 @@ pub fn add<'a, 'm>(
             if name == "buffer" && has_blobs {
                 module.specifiers.insert(0, BLOB.to_owned());
             }
+            for (own, part, _) in &optional {
+                if *own == name {
+                    module.specifiers.insert(0, (*part).to_owned());
+                }
+            }
             wanted.extend(library.requested(&module));
             parsed.insert(id, module);
         }
     }
     library
+}
+
+/// Whether any of these names is a word of the source.
+fn mentions(source: &str, names: &[&str]) -> bool {
+    source
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+        .any(|word| names.contains(&word))
 }
 
 /// Whether a module takes `Blob` or `File`, or everything, from `node:buffer`.
