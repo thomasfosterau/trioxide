@@ -22,10 +22,10 @@ use oxc_ast::ast::{
     BinaryExpression, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
     ComputedMemberExpression, DoWhileStatement, Expression, ExpressionStatement, ForInStatement,
     ForOfStatement, ForStatement, ForStatementLeft, Function, IdentifierReference, IfStatement,
-    LogicalExpression, NewExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, TaggedTemplateExpression,
-    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement,
+    LogicalExpression, NewExpression, PrivateFieldExpression, Program, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, Statement, StaticMemberExpression,
+    TaggedTemplateExpression, ThisExpression, TryStatement, UnaryExpression, UpdateExpression,
+    VariableDeclaration, VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -150,6 +150,7 @@ pub struct Context<'c, 'a> {
     pub is_shared: &'c dyn Fn(SymbolId) -> bool,
     /// Whether they share the `this` of a function or field definition.
     pub shares_this: &'c dyn Fn(NodeId) -> bool,
+    pub private_id: PrivateIds<'c>,
     /// Whether an expression always evaluates to a Number.
     pub is_number: &'c dyn Fn(&Expression<'a>) -> bool,
     /// Whether the program may change what arrays inherit.
@@ -163,11 +164,30 @@ pub struct Candidate<'a> {
     class: &'a Class<'a>,
     fields: Vec<FieldSource<'a>>,
     pub constructor: Option<&'a Function<'a>>,
-    pub methods: Vec<(&'a str, &'a Function<'a>)>,
+    methods: Vec<(Key<'a>, &'a Function<'a>)>,
 }
+
+/// The name of a property, or the number of a private name, which is unique in the module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key<'k> {
+    Public(&'k str),
+    Private(usize),
+}
+
+/// A property that an expression names: `object.key` or `object.#key`.
+#[derive(Clone, Copy)]
+struct Property<'e, 'a> {
+    object: &'e Expression<'a>,
+    key: Key<'e>,
+}
+
+/// Finds the numbers of private names, by the node of the identifier.
+type PrivateIds<'c> = &'c dyn Fn(NodeId) -> Option<usize>;
 
 #[derive(Debug, Clone)]
 struct FieldSource<'a> {
+    key: Key<'a>,
+    /// Its name, without the `#` of a private one.
     name: &'a str,
     /// Its definition and initialiser.
     initializer: Option<(NodeId, &'a Expression<'a>)>,
@@ -279,13 +299,16 @@ impl<'a> Candidate<'a> {
         program: &'a Program<'a>,
         exported: &FxHashSet<SymbolId>,
         scoping: &Scoping,
+        private_id: PrivateIds<'_>,
         is_simple_frame: impl Fn(NodeId) -> bool,
     ) -> Vec<Self> {
         program
             .body
             .iter()
             .filter_map(|statement| match statement {
-                Statement::ClassDeclaration(class) if !is_decorated(class) => Self::new(class),
+                Statement::ClassDeclaration(class) if !is_decorated(class) => {
+                    Self::new(class, private_id)
+                }
                 _ => None,
             })
             .filter(|it| {
@@ -314,7 +337,7 @@ impl<'a> Candidate<'a> {
         })
     }
 
-    fn new(class: &'a Class<'a>) -> Option<Self> {
+    fn new(class: &'a Class<'a>, private_id: PrivateIds<'_>) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
         if class.heritage.is_some() {
             return None;
@@ -332,11 +355,13 @@ impl<'a> Candidate<'a> {
                     candidate.constructor = Some(&it.value);
                 }
                 ClassElement::MethodDefinition(it) if it.kind.is_method() && !it.r#static => {
-                    candidate.methods.push((static_name(&it.key)?, &it.value));
+                    let (key, _) = static_key(&it.key, private_id)?;
+                    candidate.methods.push((key, &it.value));
                 }
                 ClassElement::PropertyDefinition(it) if !it.r#static => {
-                    let name = static_name(&it.key)?;
+                    let (key, name) = static_key(&it.key, private_id)?;
                     candidate.fields.push(FieldSource {
+                        key,
                         name,
                         initializer: it.value.as_ref().map(|value| (it.node_id.get(), value)),
                         is_definite: false,
@@ -346,98 +371,149 @@ impl<'a> Candidate<'a> {
                 _ => return None,
             }
         }
-        candidate.find_definite();
-        let mut names = FxHashSet::default();
-        let methods = candidate.methods.iter().map(|(name, _)| *name);
-        let all = candidate.fields.iter().map(|field| field.name);
+        if !candidate.find_definite(private_id) {
+            return None;
+        }
+        let mut keys = FxHashSet::default();
+        let methods = candidate.methods.iter().map(|(key, _)| *key);
+        let all = candidate.fields.iter().map(|field| field.key);
         methods
             .chain(all)
-            .all(|name| !matches!(name, "constructor" | "__proto__") && names.insert(name))
+            .all(|key| !matches!(key, Key::Public("constructor" | "__proto__")) && keys.insert(key))
             .then_some(candidate)
     }
 
     /// Finds the fields that are assigned before anything else can see the instance, and those
-    /// the class doesn't declare.
-    fn find_definite(&mut self) {
-        let mut definite: Vec<&'a str> = Vec::new();
-        let mut is_private = true;
+    /// the class doesn't declare. Returns whether nothing can read a private field before the
+    /// instance has it, which throws.
+    fn find_definite(&mut self, private_id: PrivateIds<'_>) -> bool {
+        let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
+        let mut is_hidden = true;
         for field in &self.fields {
             if let Some((_, initializer)) = field.initializer {
-                is_private = is_private && initialize(initializer, &mut definite);
-                if is_private {
-                    definite.push(field.name);
+                is_hidden = is_hidden && initialize(initializer, private_id, &mut definite);
+                if is_hidden {
+                    definite.push((field.key, field.name));
                 }
+            }
+            if !is_hidden && matches!(field.key, Key::Private(_)) {
+                return false;
             }
         }
         let body = self.constructor.and_then(|it| it.body.as_ref());
         for statement in body.map_or(&[][..], |body| &body.statements) {
-            if !is_private {
+            if !is_hidden {
                 break;
             }
-            is_private = matches!(statement, Statement::ExpressionStatement(it)
-                if initialize(&it.expression, &mut definite));
+            is_hidden = matches!(statement, Statement::ExpressionStatement(it)
+                if initialize(&it.expression, private_id, &mut definite));
         }
-        for name in definite {
-            match self.fields.iter_mut().find(|field| field.name == name) {
+        for (key, name) in definite {
+            match self.fields.iter_mut().find(|field| field.key == key) {
                 Some(field) => field.is_definite = true,
+                // Assigning an undeclared private name, like that of a method, throws.
+                None if matches!(key, Key::Private(_)) => return false,
                 None => self.fields.push(FieldSource {
+                    key,
                     name,
                     initializer: None,
                     is_definite: true,
                 }),
             }
         }
+        true
     }
 
-    fn field(&self, name: &str) -> Option<usize> {
-        self.fields.iter().position(|field| field.name == name)
+    fn field(&self, key: Key<'_>) -> Option<usize> {
+        self.fields.iter().position(|field| field.key == key)
     }
 
-    fn method(&self, name: &str) -> Option<&'a Function<'a>> {
+    fn method(&self, key: Key<'_>) -> Option<&'a Function<'a>> {
         self.methods
             .iter()
-            .find_map(|(method, function)| (*method == name).then_some(*function))
+            .find_map(|(method, function)| (*method == key).then_some(*function))
     }
 }
 
 /// Whether an expression that runs while an instance is made only uses `this` to assign fields,
 /// which are added to `definite`, and to read those.
-fn initialize<'a>(expression: &'a Expression<'a>, definite: &mut Vec<&'a str>) -> bool {
-    struct Uses<'d, 'a>(&'d [&'a str], bool);
+fn initialize<'a>(
+    expression: &'a Expression<'a>,
+    private_id: PrivateIds<'_>,
+    definite: &mut Vec<(Key<'a>, &'a str)>,
+) -> bool {
+    struct Uses<'d, 'a> {
+        definite: &'d [(Key<'a>, &'a str)],
+        private_id: PrivateIds<'d>,
+        found: bool,
+    }
+    impl Uses<'_, '_> {
+        fn is_definite(&self, object: &Expression<'_>, key: Key<'_>) -> bool {
+            matches!(object, Expression::ThisExpression(_))
+                && self.definite.iter().any(|(other, _)| *other == key)
+        }
+    }
     impl<'a> Visit<'a> for Uses<'_, 'a> {
         fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-            let is_definite = matches!(it.object, Expression::ThisExpression(_))
-                && self.0.contains(&it.property.name.as_str());
-            if !is_definite {
+            if !self.is_definite(&it.object, Key::Public(&it.property.name)) {
                 walk::walk_static_member_expression(self, it);
             }
         }
 
+        fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+            let key = (self.private_id)(it.field.node_id.get()).map(Key::Private);
+            if !key.is_some_and(|key| self.is_definite(&it.object, key)) {
+                walk::walk_private_field_expression(self, it);
+            }
+        }
+
         fn visit_this_expression(&mut self, _: &ThisExpression) {
-            self.1 = true;
+            self.found = true;
         }
 
         fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
     }
     if let Expression::AssignmentExpression(it) = expression
         && it.operator == AssignmentOperator::Assign
-        && let AssignmentTarget::StaticMemberExpression(member) = &it.left
-        && matches!(member.object, Expression::ThisExpression(_))
     {
-        let is_private = initialize(&it.right, definite);
-        if is_private {
-            definite.push(member.property.name.as_str());
+        let target = match &it.left {
+            AssignmentTarget::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                Some((&member.object, Key::Public(name), name))
+            }
+            AssignmentTarget::PrivateFieldExpression(member) => {
+                let id = private_id(member.field.node_id.get());
+                id.map(|id| (&member.object, Key::Private(id), member.field.name.as_str()))
+            }
+            _ => None,
+        };
+        if let Some((Expression::ThisExpression(_), key, name)) = target {
+            let is_hidden = initialize(&it.right, private_id, definite);
+            if is_hidden {
+                definite.push((key, name));
+            }
+            return is_hidden;
         }
-        return is_private;
     }
-    let mut uses = Uses(definite, false);
+    let mut uses = Uses {
+        definite,
+        private_id,
+        found: false,
+    };
     uses.visit_expression(expression);
-    !uses.1
+    !uses.found
 }
 
-fn static_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
+/// The key that a class element's name is, and its text.
+fn static_key<'a>(
+    key: &'a PropertyKey<'a>,
+    private_id: PrivateIds<'_>,
+) -> Option<(Key<'a>, &'a str)> {
     match key {
-        PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+        PropertyKey::StaticIdentifier(id) => Some((Key::Public(&id.name), &id.name)),
+        PropertyKey::PrivateIdentifier(id) => {
+            Some((Key::Private(private_id(id.node_id.get())?), &id.name))
+        }
         _ => None,
     }
 }
@@ -685,7 +761,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let fields = candidate.fields.iter().enumerate().map(|(index, field)| {
                 let ty = self.slots.get(&Slot::Field(class, index)).copied();
                 Field {
-                    name: field.name.to_owned(),
+                    name: match field.key {
+                        Key::Public(name) => name.to_owned(),
+                        Key::Private(_) => format!("#{}", field.name),
+                    },
                     ty: ty.and_then(instance).map_or(Type::Unknown, Type::Instance),
                     is_link: false,
                 }
@@ -871,28 +950,59 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    fn public<'e>(it: &'e StaticMemberExpression<'a>) -> Property<'e, 'a> {
+        Property {
+            object: &it.object,
+            key: Key::Public(&it.property.name),
+        }
+    }
+
+    fn private<'e>(&self, it: &'e PrivateFieldExpression<'a>) -> Option<Property<'e, 'a>> {
+        Some(Property {
+            object: &it.object,
+            key: Key::Private((self.context.private_id)(it.field.node_id.get())?),
+        })
+    }
+
+    /// The property that a member expression reads.
+    fn property<'e>(&self, it: &'e Expression<'a>) -> Option<Property<'e, 'a>> {
+        match it {
+            Expression::StaticMemberExpression(it) => Some(Self::public(it)),
+            Expression::PrivateFieldExpression(it) => self.private(it),
+            _ => None,
+        }
+    }
+
+    /// The property that an assignment assigns.
+    fn target<'e>(&self, it: &'e AssignmentTarget<'a>) -> Option<Property<'e, 'a>> {
+        match it {
+            AssignmentTarget::StaticMemberExpression(it) => Some(Self::public(it)),
+            AssignmentTarget::PrivateFieldExpression(it) => self.private(it),
+            _ => None,
+        }
+    }
+
+    /// The property that `++` or `--` updates.
+    fn updated<'e>(&self, it: &'e SimpleAssignmentTarget<'a>) -> Option<Property<'e, 'a>> {
+        match it {
+            SimpleAssignmentTarget::StaticMemberExpression(it) => Some(Self::public(it)),
+            SimpleAssignmentTarget::PrivateFieldExpression(it) => self.private(it),
+            _ => None,
+        }
+    }
+
     /// A field of a candidate, or `None` for other properties.
-    fn field(&self, it: &StaticMemberExpression<'a>) -> Option<(usize, usize)> {
-        let class = self.ty(&it.object).only()?;
-        let field = self
-            .context
-            .candidates
-            .get(class)?
-            .field(&it.property.name)?;
+    fn field(&self, it: Property<'_, 'a>) -> Option<(usize, usize)> {
+        let class = self.ty(it.object).only()?;
+        let field = self.context.candidates.get(class)?.field(it.key)?;
         Some((class, field))
     }
 
     /// The method of a candidate that a call runs.
     fn method(&self, it: &CallExpression<'a>) -> Option<(usize, &'a Function<'a>)> {
-        let Expression::StaticMemberExpression(member) = &it.callee else {
-            return None;
-        };
-        let class = self.ty(&member.object).only()?;
-        let method = self
-            .context
-            .candidates
-            .get(class)?
-            .method(&member.property.name)?;
+        let property = self.property(&it.callee)?;
+        let class = self.ty(property.object).only()?;
+        let method = self.context.candidates.get(class)?.method(property.key)?;
         (!it.optional && self.can_pass(method, it.arguments.len(), &it.arguments))
             .then_some((class, method))
     }
@@ -957,16 +1067,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(operator) => self.ty_of_logical_assignment(it, operator),
                 None => Ty::OTHER,
             },
-            Expression::StaticMemberExpression(it) => self.ty_of_member(it),
+            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_) => {
+                self.ty_of_member(self.property(expression))
+            }
             Expression::ComputedMemberExpression(it) => self.ty_of_element(it),
             Expression::ArrayExpression(it) => self.made(it).map_or(Ty::OTHER, Ty::instance),
             Expression::CallExpression(it) => self.ty_of_call(it),
             Expression::NewExpression(it) => self.constructed(it).map_or(Ty::OTHER, Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
-                ChainElement::StaticMemberExpression(it) => self.ty_of_member(it),
+                ChainElement::StaticMemberExpression(it) => {
+                    self.ty_of_member(Some(Self::public(it)))
+                }
+                ChainElement::PrivateFieldExpression(it) => self.ty_of_member(self.private(it)),
                 ChainElement::ComputedMemberExpression(it) => self.ty_of_element(it),
                 ChainElement::CallExpression(it) => self.ty_of_call(it),
-                _ => Ty::OTHER,
+                ChainElement::TSNonNullExpression(_) => Ty::OTHER,
             }
             .join(Ty::UNDEFINED),
             _ => Ty::OTHER,
@@ -1000,8 +1115,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(symbol) if (self.context.tracked)(symbol) => self.slot(Slot::Variable(symbol)),
                 _ => Ty::OTHER,
             },
-            AssignmentTarget::StaticMemberExpression(member) => self.ty_of_member(member),
-            _ => Ty::OTHER,
+            target => self.ty_of_member(self.target(target)),
         };
         let left = match operator {
             _ if left.other => left,
@@ -1011,10 +1125,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.either(left, self.ty(&it.right))
     }
 
-    fn ty_of_member(&self, it: &StaticMemberExpression<'a>) -> Ty {
-        match self.field(it) {
+    fn ty_of_member(&self, property: Option<Property<'_, 'a>>) -> Ty {
+        let Some(property) = property else {
+            return Ty::OTHER;
+        };
+        match self.field(property) {
             Some((class, field)) => self.slot(Slot::Field(class, field)),
-            None => self.ty_of_unknown(&it.object),
+            None => self.ty_of_unknown(property.object),
         }
     }
 
@@ -1045,10 +1162,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
-            None => match &it.callee {
-                Expression::StaticMemberExpression(member) => self.ty_of_unknown(&member.object),
-                _ => Ty::OTHER,
-            },
+            None => self
+                .property(&it.callee)
+                .map_or(Ty::OTHER, |property| self.ty_of_unknown(property.object)),
         }
     }
 
@@ -1093,16 +1209,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
             Expression::UpdateExpression(it) => self.walk_update(it),
-            Expression::StaticMemberExpression(it) => self.walk_member(it),
+            Expression::StaticMemberExpression(it) => {
+                if !self.walk_member(Self::public(it)) {
+                    walk::walk_static_member_expression(self, it);
+                }
+            }
+            Expression::PrivateFieldExpression(it) => self.walk_private(it),
             Expression::ComputedMemberExpression(it) => self.walk_element(it),
             Expression::ArrayExpression(it) => self.walk_array(it),
             Expression::CallExpression(it) => self.walk_call(it),
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
-                ChainElement::StaticMemberExpression(it) => self.walk_member(it),
+                ChainElement::StaticMemberExpression(it) => {
+                    if !self.walk_member(Self::public(it)) {
+                        walk::walk_static_member_expression(self, it);
+                    }
+                }
+                ChainElement::PrivateFieldExpression(it) => self.walk_private(it),
                 ChainElement::ComputedMemberExpression(it) => self.walk_element(it),
                 ChainElement::CallExpression(it) => self.walk_call(it),
-                _ => walk::walk_expression(self, expression),
+                ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
             },
             _ => walk::walk_expression(self, expression),
         }
@@ -1142,16 +1268,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.either(left, right).only().is_some()
     }
 
-    fn walk_member(&mut self, it: &StaticMemberExpression<'a>) {
-        let class = self.ty(&it.object).only();
+    /// Goes through a property of a candidate or list, and returns whether it is one.
+    fn walk_member(&mut self, it: Property<'_, 'a>) -> bool {
+        let class = self.ty(it.object).only();
         if class.is_none() {
-            walk::walk_static_member_expression(self, it);
-            return;
+            return false;
         }
-        self.walk(&it.object);
-        let is_length = it.property.name == "length" && self.list(&it.object).is_some();
+        self.walk(it.object);
+        let is_length = it.key == Key::Public("length") && self.list(it.object).is_some();
         if self.is_checking && !is_length && self.field(it).is_none() {
             self.drop_class(class);
+        }
+        true
+    }
+
+    fn walk_private(&mut self, it: &PrivateFieldExpression<'a>) {
+        let is_known = self.private(it).is_some_and(|it| self.walk_member(it));
+        if !is_known {
+            walk::walk_private_field_expression(self, it);
         }
     }
 
@@ -1182,8 +1316,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_call(&mut self, it: &CallExpression<'a>) {
         if let Some((class, method)) = self.method(it) {
-            if let Expression::StaticMemberExpression(member) = &it.callee {
-                self.walk(&member.object);
+            if let Some(property) = self.property(&it.callee) {
+                self.walk(property.object);
             }
             let id = method.node_id.get();
             if !self.called.iter().any(|(_, it)| it.node_id.get() == id) {
@@ -1213,11 +1347,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => &it.object,
                 ChainElement::ComputedMemberExpression(it) => &it.object,
+                ChainElement::PrivateFieldExpression(it) => &it.object,
                 _ => return,
             },
             Expression::StaticMemberExpression(it) => &it.object,
             Expression::ComputedMemberExpression(it) => &it.object,
-            // The object of others is a value.
+            Expression::PrivateFieldExpression(it) => &it.object,
             _ => return,
         };
         if self.is_checking {
@@ -1260,6 +1395,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_assignment(&mut self, it: &AssignmentExpression<'a>) {
         // The logical ones assign the right side or nothing.
         let is_plain = it.operator == AssignmentOperator::Assign || it.operator.is_logical();
+        if let Some(member) = self.target(&it.left)
+            && self.walk_member(member)
+        {
+            match self.field(member) {
+                Some((class, field)) if is_plain => {
+                    self.flow(&it.right, Slot::Field(class, field));
+                }
+                Some((class, field)) => {
+                    self.join(Slot::Field(class, field), Ty::OTHER);
+                    self.visit_expression(&it.right);
+                    let assignment = self.alloc(it);
+                    self.value(class, field, Assigned::Compound(assignment));
+                }
+                None => {
+                    self.assigns_other(member);
+                    self.visit_expression(&it.right);
+                }
+            }
+            return;
+        }
         match &it.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => match self.symbol(id) {
                 Some(symbol) if is_plain => self.flow(&it.right, Slot::Variable(symbol)),
@@ -1270,26 +1425,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.visit_expression(&it.right);
                 }
             },
-            AssignmentTarget::StaticMemberExpression(member)
-                if self.ty(&member.object).only().is_some() =>
-            {
-                self.walk_member(member);
-                match self.field(member) {
-                    Some((class, field)) if is_plain => {
-                        self.flow(&it.right, Slot::Field(class, field));
-                    }
-                    Some((class, field)) => {
-                        self.join(Slot::Field(class, field), Ty::OTHER);
-                        self.visit_expression(&it.right);
-                        let assignment = self.alloc(it);
-                        self.value(class, field, Assigned::Compound(assignment));
-                    }
-                    None => {
-                        self.assigns_other(member);
-                        self.visit_expression(&it.right);
-                    }
-                }
-            }
             AssignmentTarget::ComputedMemberExpression(member)
                 if it.operator == AssignmentOperator::Assign && self.element(member).is_some() =>
             {
@@ -1305,31 +1440,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Something assigns a property that isn't a field, like `length`.
-    fn assigns_other(&mut self, it: &StaticMemberExpression<'a>) {
+    fn assigns_other(&mut self, it: Property<'_, 'a>) {
         if self.is_checking {
-            self.drop_class(self.ty(&it.object).class);
+            self.drop_class(self.ty(it.object).class);
         }
     }
 
     fn walk_update(&mut self, it: &UpdateExpression<'a>) {
-        match &it.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-                if let Some(symbol) = self.symbol(id) {
-                    self.join(Slot::Variable(symbol), Ty::OTHER);
-                }
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &it.argument {
+            if let Some(symbol) = self.symbol(id) {
+                self.join(Slot::Variable(symbol), Ty::OTHER);
             }
-            SimpleAssignmentTarget::StaticMemberExpression(member)
-                if self.ty(&member.object).only().is_some() =>
-            {
-                self.walk_member(member);
-                if let Some((class, field)) = self.field(member) {
-                    self.join(Slot::Field(class, field), Ty::OTHER);
-                    self.value(class, field, Assigned::Update);
-                } else {
-                    self.assigns_other(member);
-                }
+        } else if let Some(member) = self.updated(&it.argument)
+            && self.walk_member(member)
+        {
+            if let Some((class, field)) = self.field(member) {
+                self.join(Slot::Field(class, field), Ty::OTHER);
+                self.value(class, field, Assigned::Update);
+            } else {
+                self.assigns_other(member);
             }
-            _ => walk::walk_update_expression(self, it),
+        } else {
+            walk::walk_update_expression(self, it);
         }
     }
 

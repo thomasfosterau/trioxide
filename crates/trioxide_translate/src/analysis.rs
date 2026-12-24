@@ -273,6 +273,10 @@ struct Collector<'s, 'a> {
     direct: FxHashMap<NodeId, (FrameId, Direct)>,
     /// The constructors of classes that have one.
     constructors: FxHashMap<NodeId, NodeId>,
+    /// The functions of private methods, which are only called directly for structs.
+    private_methods: Vec<NodeId>,
+    /// The ordinals before and after each top-level statement that calls nothing.
+    quiet: Vec<(u32, u32)>,
 }
 
 impl<'a> Collector<'_, 'a> {
@@ -489,6 +493,22 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             ordinal,
             is_ordered,
         });
+    }
+
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        let start = self.ordinal;
+        walk::walk_statement(self, it);
+        if self.current != FrameId(0)
+            || !matches!(self.nodes.parent_kind(it.node_id()), AstKind::Program(_))
+        {
+            return;
+        }
+        if is_quiet(self.scoping, it) {
+            self.quiet.push((start, self.ordinal));
+        } else {
+            // Keeps the statements around it apart, even if it has no references.
+            self.ordinal += 1;
+        }
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
@@ -775,10 +795,18 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 let ClassElement::MethodDefinition(method) = element else {
                     continue;
                 };
+                let name = match &method.key {
+                    oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(&name.name),
+                    oxc_ast::ast::PropertyKey::PrivateIdentifier(name) => {
+                        self.private_methods.push(method.value.node_id.get());
+                        Some(&name.name)
+                    }
+                    _ => None,
+                };
                 if method.kind.is_method()
-                    && let oxc_ast::ast::PropertyKey::StaticIdentifier(name) = &method.key
+                    && let Some(name) = name
                 {
-                    let name = format!("{class} {}", name.name);
+                    let name = format!("{class} {name}");
                     self.may_be_direct(&method.value, name, None);
                 }
                 // One of a derived class makes its object itself.
@@ -1027,6 +1055,8 @@ pub fn analyse<'a>(
         calls: Vec::new(),
         direct: FxHashMap::default(),
         constructors: FxHashMap::default(),
+        private_methods: Vec::new(),
+        quiet: Vec::new(),
     };
     collector.visit_program(program);
     resolve(
@@ -1102,6 +1132,21 @@ fn resolve<'a>(
             (*symbol, ordinal)
         })
         .collect();
+    // A function can run no earlier than the first statement after it that calls anything.
+    // Other modules can call those of a cyclic one before. Only for top-level variables.
+    let quiet = if is_cyclic {
+        Vec::new()
+    } else {
+        collector.quiet
+    };
+    let first_run = |created: u32| {
+        quiet.iter().fold(
+            created,
+            |runs, &(start, end)| {
+                if start <= runs { runs.max(end) } else { runs }
+            },
+        )
+    };
     loop {
         let mut changed = false;
         for reference in &references {
@@ -1115,6 +1160,7 @@ fn resolve<'a>(
                 let function = &frames[outermost(&frames, reference.frame, home).0];
                 match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
                     Some(&first) => first,
+                    None if home == PROGRAM => first_run(function.created),
                     None => function.created,
                 }
             };
@@ -1186,7 +1232,11 @@ fn resolve<'a>(
             first
         } else {
             variable.is_early |= function.created < variable.declared;
-            function.created
+            if variable.frame == PROGRAM {
+                first_run(function.created)
+            } else {
+                function.created
+            }
         };
         if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
             variable.is_checked = true;
@@ -1200,6 +1250,7 @@ fn resolve<'a>(
     }
 
     let (structs, field_values) = {
+        let private_id = |node| collector.private_references.get(&node).copied();
         let context = structs::Context {
             scoping,
             tracked: &tracked(
@@ -1223,7 +1274,8 @@ fn resolve<'a>(
                     || known.node(expression.node_id()) == Type::Number
             },
             can_change_arrays,
-            candidates: Candidate::all(program, exported, scoping, |function| {
+            private_id: &private_id,
+            candidates: Candidate::all(program, exported, scoping, &private_id, |function| {
                 let frame = &frames[collector.frame_of[&function].0];
                 !frame.uses_call
             })
@@ -1244,6 +1296,11 @@ fn resolve<'a>(
         &mut direct_calls,
         &mut assigned,
     );
+    for function in &collector.private_methods {
+        if !structs.calls.iter().any(|(_, callee)| callee == function) {
+            direct.remove(function);
+        }
+    }
 
     let mut analysis = Analysis {
         structs,
@@ -1490,6 +1547,54 @@ fn direct_calls(
     (direct, direct_calls)
 }
 
+/// Whether running a top-level statement calls nothing, not even implicitly.
+fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
+    let is_class = |expression: &Expression<'_>| {
+        matches!(expression, Expression::Identifier(id)
+        if id.reference_id.get().is_some_and(|reference| {
+            let symbol = scoping.get_reference(reference).symbol_id();
+            symbol.is_some_and(|symbol| {
+                scoping.symbol_flags(symbol).is_class() && !scoping.symbol_is_mutated(symbol)
+            })
+        }))
+    };
+    let is_quiet_class = |class: &Class<'_>| {
+        !is_decorated(class)
+            && class
+                .heritage
+                .as_ref()
+                .is_none_or(|it| is_class(&it.expression))
+            && class.body.body.iter().all(|element| match element {
+                ClassElement::MethodDefinition(it) => !it.key.is_computed(),
+                ClassElement::PropertyDefinition(it) => !it.key.is_computed() && !it.r#static,
+                ClassElement::TSIndexSignature(_) => true,
+                ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => false,
+            })
+    };
+    let is_quiet_variable = |it: &oxc_ast::ast::VariableDeclaration<'_>| {
+        !it.kind.is_using()
+            && it.declarations.iter().all(|it| {
+                matches!(it.id, BindingPattern::BindingIdentifier(_))
+                    && it
+                        .init
+                        .as_ref()
+                        .is_none_or(|init| init.is_literal() || init.is_function())
+            })
+    };
+    match statement {
+        Statement::EmptyStatement(_) | Statement::FunctionDeclaration(_) => true,
+        Statement::ClassDeclaration(it) => is_quiet_class(it),
+        Statement::VariableDeclaration(it) => is_quiet_variable(it),
+        Statement::ExportDeclaration(it) => match &it.declaration {
+            oxc_ast::ast::Declaration::FunctionDeclaration(_) => true,
+            oxc_ast::ast::Declaration::ClassDeclaration(it) => is_quiet_class(it),
+            oxc_ast::ast::Declaration::VariableDeclaration(it) => is_quiet_variable(it),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// The parameters of a function whose parameters are all just names.
 fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     if params.rest.is_some() {
@@ -1524,6 +1629,11 @@ impl Direct {
     /// Whether it is a method or constructor, which takes the value of `this` first.
     pub fn is_method(&self) -> bool {
         self.symbol.is_none()
+    }
+
+    /// The class of a method.
+    pub fn class_name(&self) -> &str {
+        self.name.split(' ').next().unwrap_or_default()
     }
 
     /// The variables of its parameters.
@@ -1904,7 +2014,10 @@ impl Analysis {
                 Type::Number
             }
             Expression::StaticMemberExpression(it) => self
-                .struct_field(it)
+                .struct_field(&it.object, &it.property.name)
+                .map_or(Type::Any, |(_, field)| field.ty),
+            Expression::PrivateFieldExpression(it) => self
+                .struct_field(&it.object, &format!("#{}", it.field.name))
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
@@ -1925,16 +2038,16 @@ impl Analysis {
         Some((list, ListMethod::named(&member.property.name)?))
     }
 
-    /// The field of a struct that a member expression names, and the type of the object.
+    /// The field called `name`, with its `#` if it is private, of a struct that `object`
+    /// evaluates to, and the type of the object.
     pub fn struct_field(
         &self,
-        it: &StaticMemberExpression<'_>,
+        object: &Expression<'_>,
+        name: &str,
     ) -> Option<(InstanceType, &structs::Field)> {
-        let object = *self.structs.types.get(&it.object.node_id())?;
+        let object = *self.structs.types.get(&object.node_id())?;
         let fields = &self.structs.all[object.of.0].fields;
-        let field = fields
-            .iter()
-            .find(|field| *field.name == *it.property.name)?;
+        let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
     }
 

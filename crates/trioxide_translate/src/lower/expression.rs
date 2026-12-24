@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
-    StaticMemberExpression, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
+    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PrivateFieldExpression,
+    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
     YieldExpression,
 };
 use oxc_span::GetSpan as _;
@@ -108,8 +108,8 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
-                if let Some(field) = self.instance_field(it) {
-                    return self.field_of(it, field);
+                if let Some(field) = self.instance_field(&it.object, &it.property.name) {
+                    return self.field_of(&it.object, it.optional, field);
                 }
                 if let Some(length) = self.list_length(it) {
                     return length;
@@ -132,6 +132,9 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             Expression::PrivateFieldExpression(it) => {
+                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                    return self.field_of(&it.object, it.optional, field);
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());
                 Ex::value(format!("js::private_get({object}, &{name})?"))
@@ -373,23 +376,20 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
-    fn field_of(&mut self, it: &StaticMemberExpression<'a>, mut field: FieldAccess) -> Ex {
-        let object = self.object_of(&it.object, it.optional);
-        field.object.is_nullable &= !it.optional;
+    fn field_of(
+        &mut self,
+        object: &Expression<'a>,
+        is_optional: bool,
+        mut field: FieldAccess,
+    ) -> Ex {
+        let object = self.object_of(object, is_optional);
+        field.object.is_nullable &= !is_optional;
         field.get(&object.operand())
     }
 
     fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {
         let chain = self.in_chain(otherwise, |this| match &it.expression {
             ChainElement::CallExpression(call) => this.call(call).represented_as(ty),
-            ChainElement::StaticMemberExpression(member)
-                if this.instance_field(member).is_some() =>
-            {
-                let field = this
-                    .instance_field(member)
-                    .map(|field| this.field_of(member, field));
-                field.map_or_else(String::new, |field| field.represented_as(ty))
-            }
             ChainElement::TSNonNullExpression(it) => this.expression(&it.expression).owned(),
             element => match element.as_member_expression() {
                 Some(member) => {
@@ -418,6 +418,9 @@ impl<'a> Lowerer<'_, 'a> {
         use oxc_ast::ast::MemberExpression;
         match member {
             MemberExpression::StaticMemberExpression(it) => {
+                if let Some(field) = self.instance_field(&it.object, &it.property.name) {
+                    return self.field_of(&it.object, it.optional, field);
+                }
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
@@ -437,6 +440,9 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             MemberExpression::PrivateFieldExpression(it) => {
+                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                    return self.field_of(&it.object, it.optional, field);
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());
                 Ex::value(format!("js::private_get({object}, &{name})?"))
@@ -596,7 +602,15 @@ impl<'a> Lowerer<'_, 'a> {
         let (id, function) = analysis.direct_call(it)?;
         let name = self.direct_names.get(&id)?.clone();
         let receiver = match &it.callee {
-            Expression::StaticMemberExpression(member) if function.is_method() => Some(&**member),
+            Expression::StaticMemberExpression(member) if function.is_method() => Some((
+                &member.object,
+                member.optional,
+                member.property.name.as_str(),
+            )),
+            // V8 finds private methods by a property called like the class.
+            Expression::PrivateFieldExpression(member) => {
+                Some((&member.object, member.optional, function.class_name()))
+            }
             _ => None,
         };
         let expressions: Vec<&Expression<'a>> = it
@@ -605,24 +619,24 @@ impl<'a> Lowerer<'_, 'a> {
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
         let mut arguments = Vec::new();
-        if let Some(member) = receiver {
-            let is_super = matches!(member.object, Expression::Super(_));
+        if let Some((of, is_optional, key)) = receiver {
+            let is_super = matches!(of, Expression::Super(_));
             let mut object = if is_super {
                 self.this()
             } else {
-                self.object_of(&member.object, member.optional)
+                self.object_of(of, is_optional)
             };
             self.keep(&mut object, &expressions);
-            let instance = matches!(object.ty, Type::Instance(_))
-                .then(|| structs::receiver(&object, &member.property.name));
+            let instance =
+                matches!(object.ty, Type::Instance(_)).then(|| structs::receiver(&object, key));
             let object = object.by_ref();
-            let is_object = analysis.known.is_object(member.object.node_id());
+            let is_object = analysis.known.is_object(of.node_id());
             arguments.push(if let Some(instance) = instance {
                 instance
             } else if is_super || is_object {
                 object
             } else {
-                let site = super::site(&member.property.name);
+                let site = super::site(key);
                 format!("js::receiver({object}, {site})?")
             });
         }
@@ -1370,4 +1384,9 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
         _ => Ex::number(format!("f64::from({} ^ {})", int32(left), int32(right))).simple(),
     };
     if is_pure { result.pure() } else { result }
+}
+
+/// The name of a private member with its `#`, as structs' fields have it.
+pub(super) fn private_key(it: &PrivateFieldExpression<'_>) -> String {
+    format!("#{}", it.field.name)
 }

@@ -36,13 +36,63 @@ struct Element {
 }
 
 impl<'a> Lowerer<'_, 'a> {
+    /// The value that stands for a private name of a class.
+    fn private_name_value(&self, it: &Class<'a>, id: usize) -> String {
+        let info = &self.module.analysis.private_names[id];
+        let text = if info.name.starts_with("accessor ") {
+            "#accessor storage".to_owned()
+        } else {
+            format!("#{}", info.name)
+        };
+        let method = it.body.body.iter().find_map(|element| match element {
+            ClassElement::MethodDefinition(method)
+                if method.key.is_private_identifier()
+                    && method
+                        .key
+                        .private_name()
+                        .is_some_and(|name| *name == *info.name) =>
+            {
+                Some(method)
+            }
+            _ => None,
+        });
+        match method {
+            Some(method) => {
+                let class = it.id.as_ref().map_or("anonymous", |id| id.name.as_str());
+                let receiver = if method.r#static {
+                    format!("class {class}")
+                } else {
+                    format!("an instance of class {class}")
+                };
+                format!(
+                    "js::PrivateName::method({}, {}).to_value()",
+                    quote(&text),
+                    quote(&receiver)
+                )
+            }
+            None => format!("js::PrivateName::new({}).to_value()", quote(&text)),
+        }
+    }
+
+    /// Notes the private names of a class that has no object, in case code uses them on what
+    /// isn't an instance of it.
+    fn note_private_names(&mut self, it: &Class<'a>) {
+        let names = &self.module.analysis.class_private_names;
+        for &id in names.get(&it.node_id.get()).into_iter().flatten() {
+            let value = self.private_name_value(it, id);
+            self.unused_private_names.push((id, value));
+        }
+    }
+
     pub(super) fn class_declaration(&mut self, it: &Class<'a>, out: &mut String) {
         let structs = &self.module.analysis.structs;
         if let Some(id) = structs.by_class.get(&it.node_id.get()) {
+            self.note_private_names(it);
             self.struct_class(it, *id);
             return;
         }
         if structs.unused.contains_key(&it.node_id.get()) {
+            self.note_private_names(it);
             return;
         }
         let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) else {
@@ -102,39 +152,7 @@ impl<'a> Lowerer<'_, 'a> {
         for &id in private_names.into_iter().flatten() {
             let info = &self.module.analysis.private_names[id];
             let name = self.name(Capture::Private(id));
-            let text = if info.name.starts_with("accessor ") {
-                "#accessor storage".to_owned()
-            } else {
-                format!("#{}", info.name)
-            };
-            let method = it.body.body.iter().find_map(|element| match element {
-                ClassElement::MethodDefinition(method)
-                    if method.key.is_private_identifier()
-                        && method
-                            .key
-                            .private_name()
-                            .is_some_and(|name| *name == *info.name) =>
-                {
-                    Some(method)
-                }
-                _ => None,
-            });
-            let value = match method {
-                Some(method) => {
-                    let class = it.id.as_ref().map_or("anonymous", |id| id.name.as_str());
-                    let receiver = if method.r#static {
-                        format!("class {class}")
-                    } else {
-                        format!("an instance of class {class}")
-                    };
-                    format!(
-                        "js::PrivateName::method({}, {}).to_value()",
-                        quote(&text),
-                        quote(&receiver)
-                    )
-                }
-                None => format!("js::PrivateName::new({}).to_value()", quote(&text)),
-            };
+            let value = self.private_name_value(it, id);
             let _ = if info.is_static {
                 writeln!(out, "{name}.initialize({value});")
             } else {

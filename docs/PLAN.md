@@ -939,6 +939,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
+- A function made at the top level can run no earlier than the next statement that calls
+  anything. So classes that use each other in their methods, in any order, need no check that
+  they are declared already.
 - `new C(x)` of a top-level class without `extends` calls the constructor as such a function too,
   after `js::construct_with` made the instance. The analysis has to prove that only `C` gets
   there, and the constructor may not return an object.
@@ -951,8 +954,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables, those of closures and the top level included, in parameters and results of
   functions that are called directly, and in fields of other such classes, and the module may
   only read and assign their declared fields, call their methods, and compare them. Any other use, one that isn't recognised included, keeps the class's
-  objects. So does a class that is exported, extends another, or has static, private or computed
-  members, accessors or decorators. The fields are `f64`s, `bool`s and references to other
+  objects. So does a class that is exported, extends another, or has static or computed members,
+  accessors or decorators, or whose private fields could be read before they exist. Private names
+  need no checks at run time then: only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to other
   structs where all that is assigned to them is. The collector looks only at classes that can
   lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
