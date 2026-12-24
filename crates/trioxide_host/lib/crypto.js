@@ -193,6 +193,15 @@ const {
   verify,
 } = asymmetric;
 
+/** The class of certificates, or one that says why there is none. */
+const X509Certificate =
+  provided('X509Certificate') ??
+  class X509Certificate {
+    constructor() {
+      required('X509Certificate', 'X509Certificate of node:crypto');
+    }
+  };
+
 const getFips = () => 0;
 
 export {
@@ -204,6 +213,7 @@ export {
   KeyObject,
   Sign,
   Verify,
+  X509Certificate,
   constants,
   createCipheriv,
   createDecipheriv,
@@ -258,6 +268,7 @@ export default {
   KeyObject,
   Sign,
   Verify,
+  X509Certificate,
   constants,
   createCipheriv,
   createDecipheriv,

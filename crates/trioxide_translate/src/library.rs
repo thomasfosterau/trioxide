@@ -50,6 +50,7 @@ const MODULES: &[Source] = sources![
     "internal/crypto/web",
     "internal/crypto/web_keys",
     "internal/crypto/webidl",
+    "internal/crypto/x509",
     "internal/errors",
     "internal/fetch",
     "internal/fetch/body",
@@ -84,6 +85,7 @@ const MODULES: &[Source] = sources![
     "internal/tls/options",
     "internal/tls/server",
     "internal/tls/socket",
+    "internal/x509",
     "net",
     "path",
     "path/posix",
@@ -109,6 +111,7 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),
+    ("crypto", "internal/crypto/x509", &["X509Certificate"]),
     ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
     (
         "internal/crypto/subtle",

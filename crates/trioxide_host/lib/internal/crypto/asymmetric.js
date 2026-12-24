@@ -15,6 +15,7 @@ import {
   invalidArgumentValue,
 } from 'internal/errors';
 import { provide } from 'internal/optional';
+import { read } from 'internal/x509';
 import {
   curve_name,
   decrypt_key,
@@ -131,6 +132,7 @@ const LABELS = {
   'EC PRIVATE KEY': ['sec1', true],
   'PUBLIC KEY': ['spki', false],
   'RSA PUBLIC KEY': ['pkcs1', false],
+  CERTIFICATE: ['certificate', false],
 };
 
 function labelOf(type, isPrivate) {
@@ -188,7 +190,11 @@ function fromPem(data, passphrase, wantsPrivate) {
       bytes = decrypt(bytes, passphrase);
       encoding = 'pkcs8';
     }
-    const key = import_key(encoding, isPrivate, bytes);
+    if (encoding === 'certificate') {
+      bytes = read(bytes)?.publicKey;
+      encoding = 'spki';
+    }
+    const key = bytes && import_key(encoding, isPrivate, bytes);
     if (key === undefined) throw unsupported();
     return [isPrivate, key];
   }
