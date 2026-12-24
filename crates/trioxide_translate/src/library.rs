@@ -28,6 +28,7 @@ macro_rules! sources {
 
 /// Each module: its name, its specifier and its source.
 const MODULES: &[Source] = sources![
+    "async_hooks",
     "buffer",
     "crypto",
     "events",
@@ -99,6 +100,7 @@ const MODULES: &[Source] = sources![
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
+    "internal/url_format",
     "internal/websocket",
     "internal/websocket/events",
     "internal/worker/errors",
@@ -109,6 +111,7 @@ const MODULES: &[Source] = sources![
     "path/posix",
     "path/win32",
     "perf_hooks",
+    "process",
     "stream",
     "stream/promises",
     "stream/web",
@@ -291,6 +294,14 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("fetch", "global:internal/fetch/fetch"),
     ("navigator", "global:internal/navigator"),
     ("performance", PERFORMANCE),
+    ("process", "node:process"),
+];
+
+/// The members of globals that the runtime has without the module.
+const OWN_MEMBERS: &[(&str, &[&str])] = &[("performance", &["now"]), ("process", PROCESS)];
+const PROCESS: &[&str] = &[
+    "argv", "cwd", "env", "exit", "exitCode", "hrtime", "nextTick", "pid", "platform", "stderr",
+    "stdout", "uptime",
 ];
 
 /// Which of Node's modules are in the program.
@@ -338,12 +349,13 @@ impl Library<'_> {
             if !module.is_library && self.missing.has_global(global) {
                 continue;
             }
+            let own = OWN_MEMBERS.iter().find(|(name, _)| name == global);
             let is_used = unresolved.iter().any(|(name, references)| {
                 *name == **global
-                    && (*global != "performance"
-                        || references
-                            .iter()
-                            .any(|&reference| !reads_now(module, reference)))
+                    && own.is_none_or(|(_, members)| {
+                        let mut references = references.iter();
+                        references.any(|&reference| !takes_only(module, reference, members))
+                    })
             });
             let is_itself = module.module.path == Path::new(specifier)
                 || specifier.strip_prefix("global:").is_some_and(|name| {
@@ -375,13 +387,14 @@ impl Library<'_> {
     }
 }
 
-/// Whether a reference to `performance` is only for its `now`.
-fn reads_now(module: &Parsed<'_>, reference: ReferenceId) -> bool {
+/// Whether a reference to a global is only for one of these members, or for its type.
+fn takes_only(module: &Parsed<'_>, reference: ReferenceId, members: &[&str]) -> bool {
     let node = module.scoping.get_reference(reference).node_id();
-    matches!(
-        module.nodes.parent_kind(node),
-        AstKind::StaticMemberExpression(member) if member.property.name == "now"
-    )
+    match module.nodes.parent_kind(node) {
+        AstKind::StaticMemberExpression(member) => members.contains(&&*member.property.name),
+        AstKind::UnaryExpression(unary) => unary.operator.is_typeof(),
+        _ => false,
+    }
 }
 
 type Source = (&'static str, &'static str, &'static str);

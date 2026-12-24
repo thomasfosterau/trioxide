@@ -24,6 +24,7 @@ mod builtins;
 mod class;
 mod completion;
 mod console;
+mod context;
 mod coroutine;
 mod decorators;
 mod disposable;
@@ -76,6 +77,7 @@ pub use self::{
         super_call, template_object,
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
+    context::{async_context, bind_async_context, set_async_context},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
@@ -92,6 +94,7 @@ pub use self::{
     host::{
         EventSource, LoopTimes, flush_output, has_events, keep_running, loop_times, now,
         queue_background_event, queue_closing, queue_event, run, set_event_source,
+        set_process_events,
     },
     inspect::{format, inspect, inspect_with_options},
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},

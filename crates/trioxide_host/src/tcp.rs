@@ -201,7 +201,7 @@ pub fn listen(call: &Call<'_>) -> Completion {
         Ok(bound) => bound,
         Err(error) => return Ok(failure(&error)),
     };
-    let connected = call.argument(3);
+    let connected = js::bind_async_context(call.argument(3));
     let task = reactor.tasks.spawn_local(accept(listener, connected));
     let kind = Kind::Listener {
         address,
@@ -229,7 +229,7 @@ async fn accept(listener: TcpListener, connected: Value) {
 /// stream.
 pub fn connect(call: &Call<'_>) -> Completion {
     let at = socket_address(call)?;
-    let connected = call.argument(2);
+    let connected = js::bind_async_context(call.argument(2));
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     reactor.tasks.spawn_local(async move {
@@ -252,7 +252,7 @@ pub fn connect(call: &Call<'_>) -> Completion {
 /// none.
 pub fn lookup(call: &Call<'_>) -> Completion {
     let host = crate::text(call, 0)?.to_string();
-    let found = call.argument(1);
+    let found = js::bind_async_context(call.argument(1));
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     reactor.tasks.spawn_local(async move {
@@ -293,7 +293,7 @@ pub fn read_start(call: &Call<'_>) -> Completion {
             stream.reader.set(Some(reader));
             stream.reading_changed.notify_one();
         } else {
-            let task = read(stream.clone(), call.argument(1));
+            let task = read(stream.clone(), js::bind_async_context(call.argument(1)));
             let task = reactor.tasks.spawn_local(task).abort_handle();
             stream.reader.set(Some(task));
         }
@@ -390,7 +390,7 @@ pub fn shutdown(call: &Call<'_>) -> Completion {
 
 fn submit(call: &Call<'_>, bytes: Vec<u8>, is_end: bool) -> bool {
     let reactor = reactor();
-    let callback = call.argument(if is_end { 1 } else { 2 });
+    let callback = js::bind_async_context(call.argument(if is_end { 1 } else { 2 }));
     let Some(stream) = sockets().stream(&call.argument(0)) else {
         reactor.emit(&callback, || vec![failure(&ErrorKind::BrokenPipe.into())]);
         return false;
@@ -490,7 +490,7 @@ pub fn close(call: &Call<'_>) -> Completion {
         }
         None => {}
     }
-    let closed = call.argument(1);
+    let closed = js::bind_async_context(call.argument(1));
     if closed.as_callable().is_some() {
         reactor.pending.update(|count| count + 1);
         // The tasks it stopped are dropped before this one runs, and their sockets with them.

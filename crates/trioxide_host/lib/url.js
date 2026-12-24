@@ -2,6 +2,7 @@
 
 import { codedError, invalidArgumentType } from 'internal/errors';
 import { pathOf } from 'internal/file_url';
+import { format } from 'internal/url_format';
 import { define_global } from 'native:global';
 import { inspect as show, set_clone_steps } from 'native:util';
 import { parse, parse_query, serialize_query, update } from 'native:url';
@@ -375,4 +376,5 @@ export function urlToHttpOptions(url) {
   return options;
 }
 
-export default { URL, URLSearchParams, fileURLToPath, pathToFileURL, urlToHttpOptions };
+export { format };
+export default { URL, URLSearchParams, fileURLToPath, format, pathToFileURL, urlToHttpOptions };

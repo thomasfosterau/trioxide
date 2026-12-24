@@ -43,6 +43,8 @@ Also useful:
   `build-wasm` (experimental; `--emit=rust` prints the Rust).
   `pnpm --filter trioxide-example-sveltekit test` compares such apps with SvelteKit's own build in
   Chromium; `node --test --test-update-snapshots test/compiler.test.js` there updates snapshots.
+- `pnpm --filter trioxide-example-sveltekit-node test` compiles what SvelteKit's Node adapter builds
+  with `trioxide native` (a few minutes) and compares it with Node; `bench` there compares speed.
 - `cargo run -p trioxide_cli -- check-toolchain` reports what WASM islands need.
 - `trioxide explain [file[:fn]] [--entry <file>] [--json]` prints the partitioner's verdicts
   (with failed eligibility rules and cost-model numbers) and the passes' decisions.
