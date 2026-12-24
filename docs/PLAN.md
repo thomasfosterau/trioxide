@@ -1044,11 +1044,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and
-  `openAsBlob`), `http` (servers), `net`, `path` (without the experimental `matchesGlob`), `stream`,
-  `string_decoder`, `timers`, `url` and `util`, and only those a program reaches are translated and
-  linked with it. What takes long to compile and few programs need, such as the streams of `node:fs`
-  or `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`),
+  `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
+  `https` (its client), `net`, `path` (without the experimental `matchesGlob`), `stream`,
+  `string_decoder`, `timers`, `url` and `util`, and only those a program reaches are translated
+  and linked with it. What takes long to compile and few programs need, such as the streams of
+  `node:fs` or `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in
+  `library.rs`) or, for the client of `node:http`, takes one of its exports (`OPTIONAL_EXPORTS`),
   and throws an error that says so otherwise. They import the few functions that have to be Rust
   (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a module of the
   `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`, `Response` and the
@@ -1099,7 +1100,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, HTTP clients, Unix sockets,
+  to. Not supported yet: `eval` and `new Function`, `with`, HTTPS servers, Unix sockets,
   Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks

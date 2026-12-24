@@ -1,4 +1,5 @@
-//! `native:http`: parsing HTTP/1.1 requests, for `node:http`, and responses, for `fetch`.
+//! `native:http`: parsing HTTP/1.1 requests, for `node:http`'s servers, and responses, for its
+//! client and `fetch`.
 //!
 //! As strict as Node's parser where a server and a proxy in front of it could disagree on where
 //! a message ends.
@@ -14,7 +15,8 @@ use crate::buffer;
 enum Event {
     /// Then the method, the URL, the minor version, the raw headers, whether the connection
     /// stays open and whether it switches to another protocol. For a response the status, its
-    /// text, the raw headers and whether the connection stays open.
+    /// text, the raw headers and whether the connection stays open, and for `node:http` also the
+    /// minor version and whether it switches to another protocol.
     Head,
     /// Then the bytes.
     Body,
@@ -48,6 +50,17 @@ enum Kind {
     Response {
         /// Whether the request was `HEAD`, whose response has no body.
         is_head: bool,
+        reader: Reader,
+    },
+}
+
+/// Who reads the responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    Fetch,
+    Http {
+        /// Whether the request was `CONNECT`, after which the connection is the program's.
+        is_connect: bool,
     },
 }
 
@@ -106,7 +119,10 @@ pub fn parser(call: &Call<'_>) -> Completion {
 /// connection. Its second argument is whether the request was `HEAD`.
 pub fn response_parser(call: &Call<'_>) -> Completion {
     let parser = RefCell::new(Parser {
-        kind: Kind::Response { is_head: false },
+        kind: Kind::Response {
+            is_head: false,
+            reader: Reader::Fetch,
+        },
         state: State::Head,
         input: Vec::new(),
         max_header_size: crate::size(call, 0, 16 << 10)?,
@@ -116,6 +132,7 @@ pub fn response_parser(call: &Call<'_>) -> Completion {
         let mut parser = parser.borrow_mut();
         parser.kind = Kind::Response {
             is_head: js::to_boolean(&call.argument(1)),
+            reader: Reader::Fetch,
         };
         let mut events = Vec::new();
         let is_end = js::with_bytes(&call.argument(0), |bytes| {
@@ -143,6 +160,40 @@ pub fn response_parser(call: &Call<'_>) -> Completion {
         if let Some((code, message)) = problem {
             parser.state = State::Failed;
             events.extend([kind(Event::Error), code.into(), message.into()]);
+        }
+        Ok(js::create_array_from_list(events).into())
+    }))
+}
+
+/// `client_parser(maxHeaderSize, method)`: a function like that of [`parser`], for the response
+/// to a request with this method.
+pub fn client_parser(call: &Call<'_>) -> Completion {
+    let method = crate::text(call, 1)?.to_string();
+    let parser = RefCell::new(Parser {
+        kind: Kind::Response {
+            is_head: method == "HEAD",
+            reader: Reader::Http {
+                is_connect: method == "CONNECT",
+            },
+        },
+        state: State::Head,
+        input: Vec::new(),
+        max_header_size: crate::size(call, 0, 16 << 10)?,
+        accepts_upgrade: true,
+    });
+    Ok(js::native_closure("parse", move |call| {
+        let mut parser = parser.borrow_mut();
+        let mut events = Vec::new();
+        let is_end = js::with_bytes(&call.argument(0), |bytes| {
+            parser.input.extend_from_slice(bytes);
+        })
+        .is_none();
+        if let Err((code, message)) = parser.run(&mut events) {
+            parser.state = State::Failed;
+            events.extend([kind(Event::Error), code.into(), message.into()]);
+        } else if is_end && parser.state == State::Unsized {
+            parser.end(&mut events, Vec::new());
+            parser.state = State::Failed;
         }
         Ok(js::create_array_from_list(events).into())
     }))
@@ -194,7 +245,9 @@ impl Parser {
                 }
                 match self.kind {
                     Kind::Request => self.head(at + skipped, events),
-                    Kind::Response { is_head } => self.response_head(at + skipped, is_head, events),
+                    Kind::Response { is_head, reader } => {
+                        self.response_head(at + skipped, is_head, reader, events)
+                    }
                 }
             }
             State::Sized(left) | State::Chunk(left) => {
@@ -270,7 +323,11 @@ impl Parser {
     /// A part of a body: a `Buffer`, or a plain `Uint8Array` for `fetch`.
     fn bytes(&self, bytes: &[u8]) -> Value {
         match self.kind {
-            Kind::Request => buffer::create(bytes.to_vec()),
+            Kind::Request
+            | Kind::Response {
+                reader: Reader::Http { .. },
+                ..
+            } => buffer::create(bytes.to_vec()),
             Kind::Response { .. } => js::create_uint8_array(bytes.to_vec()).into(),
         }
     }
@@ -349,18 +406,18 @@ impl Parser {
         &mut self,
         at: usize,
         is_head: bool,
+        reader: Reader,
         events: &mut Vec<Value>,
     ) -> Result<Option<usize>, Problem> {
         let input = &self.input[at..];
         let mut count = 64;
-        let (length, values, body) = loop {
+        let (length, head) = loop {
             let mut headers = vec![httparse::EMPTY_HEADER; count];
             let mut response = httparse::Response::new(&mut headers);
             match response.parse(input) {
                 Ok(httparse::Status::Complete(length)) => {
                     check_lines(&input[..length])?;
-                    let (values, body) = read_response(&response, is_head)?;
-                    break (length, values, body);
+                    break (length, ResponseHead::read(&response, is_head, reader)?);
                 }
                 Ok(httparse::Status::Partial) if input.len() <= self.max_header_size => {
                     return Ok(None);
@@ -368,7 +425,11 @@ impl Parser {
                 Ok(httparse::Status::Partial) => return Err(OVERFLOW),
                 Err(httparse::Error::TooManyHeaders) if count < 1 << 14 => count *= 4,
                 Err(httparse::Error::Version | httparse::Error::Token) => {
-                    return Err(("HPE_INVALID_CONSTANT", "Expected HTTP/"));
+                    let message = match reader {
+                        Reader::Fetch => "Expected HTTP/",
+                        Reader::Http { .. } => "Expected HTTP/, RTSP/ or ICE/",
+                    };
+                    return Err(("HPE_INVALID_CONSTANT", message));
                 }
                 Err(httparse::Error::Status) => {
                     return Err(("HPE_INVALID_STATUS", "Invalid status code"));
@@ -380,43 +441,77 @@ impl Parser {
             return Err(OVERFLOW);
         }
         events.push(kind(Event::Head));
-        events.extend(values);
-        match body {
+        events.extend(head.values);
+        if reader != Reader::Fetch {
+            events.extend([u32::from(head.minor).into(), head.is_upgrade.into()]);
+        }
+        let next = at + length;
+        if head.is_upgrade {
+            events.extend([
+                kind(Event::Upgrade),
+                buffer::create(self.input[next..].to_vec()),
+            ]);
+            self.state = State::Failed;
+            return Ok(Some(self.input.len()));
+        }
+        match head.body {
             Some(body) => self.start_body(body, events),
             // Another response follows.
             None => self.state = State::Head,
         }
-        Ok(Some(at + length))
+        Ok(Some(next))
     }
 }
 
-/// What a response says of itself, and its body. No body if the response isn't the last one.
-fn read_response(
-    response: &httparse::Response<'_, '_>,
-    is_head: bool,
-) -> Result<([Value; 4], Option<Body>), Problem> {
-    let status = response.code.unwrap_or_default();
-    let framing = Framing::read(response.headers)?;
-    let body = if status < 200 {
-        None
-    } else if is_head || matches!(status, 204 | 304) {
-        Some(Body::Sized(0))
-    } else {
-        Some(match (framing.is_chunked, framing.length) {
-            (Some(true), _) => Body::Chunked,
-            (None, Some(length)) => Body::Sized(length),
-            _ => Body::Unsized,
+/// What a response says of itself.
+struct ResponseHead {
+    /// The status, its text, the raw headers and whether the connection stays open.
+    values: [Value; 4],
+    minor: u8,
+    is_upgrade: bool,
+    /// None if the response isn't the last one.
+    body: Option<Body>,
+}
+
+impl ResponseHead {
+    fn read(
+        response: &httparse::Response<'_, '_>,
+        is_head: bool,
+        reader: Reader,
+    ) -> Result<Self, Problem> {
+        let status = response.code.unwrap_or_default();
+        let minor = response.version.unwrap_or(1);
+        let framing = Framing::read(response.headers)?;
+        let is_upgrade = match reader {
+            Reader::Fetch => false,
+            Reader::Http { is_connect } => is_connect || status == 101 && framing.is_upgrade,
+        };
+        let is_last = status >= 200 || status == 101 && reader != Reader::Fetch;
+        let body = if !is_last {
+            None
+        } else if is_head || matches!(status, 101 | 204 | 304) {
+            Some(Body::Sized(0))
+        } else {
+            Some(match (framing.is_chunked, framing.length) {
+                (Some(true), _) => Body::Chunked,
+                (None, Some(length)) => Body::Sized(length),
+                _ => Body::Unsized,
+            })
+        };
+        let stays_open = framing.stays_open(minor) && !matches!(body, Some(Body::Unsized));
+        let values = [
+            u32::from(status).into(),
+            response.reason.unwrap_or_default().into(),
+            js::create_array_from_list(raw_headers(response.headers)).into(),
+            stays_open.into(),
+        ];
+        Ok(Self {
+            values,
+            minor,
+            is_upgrade,
+            body,
         })
-    };
-    let stays_open =
-        framing.stays_open(response.version.unwrap_or(1)) && !matches!(body, Some(Body::Unsized));
-    let values = [
-        u32::from(status).into(),
-        response.reason.unwrap_or_default().into(),
-        js::create_array_from_list(raw_headers(response.headers)).into(),
-        stays_open.into(),
-    ];
-    Ok((values, body))
+    }
 }
 
 const OVERFLOW: Problem = ("HPE_HEADER_OVERFLOW", "Header overflow");

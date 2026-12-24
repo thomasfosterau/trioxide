@@ -1,16 +1,17 @@
-// `fetch` of `https:` URLs: a program compiled by `trioxide native` against Node, with servers
-// whose certificates are right and wrong.
+// `fetch` of `https:` URLs and `node:https`: programs compiled by `trioxide native` against Node,
+// with servers whose certificates are right and wrong.
 //
 // Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { createServer as createTcpServer } from 'node:net';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const here = import.meta.dirname;
@@ -65,9 +66,11 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  const source = path.join(here, 'client.ts');
-  writeFileSync(path.join(out, 'client.js'), execFileSync(trioxide, ['strip', '--root', here, source]));
-  execFileSync(trioxide, ['native', source, '--root', here, '-o', path.join(out, 'client')], { stdio: 'inherit' });
+  await Promise.all(['client', 'request'].map(async (name) => {
+    const source = path.join(here, `${name}.ts`);
+    writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
+    await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
+  }));
 
   certify('ca', 'Test CA', false);
   certify('localhost', 'localhost', true);
@@ -91,11 +94,11 @@ after(() => servers.forEach((server) => {
   server.close();
 }));
 
-async function compare(ca) {
-  const env = { ...process.env, URLS: urls.join(' '), NODE_EXTRA_CA_CERTS: ca, NODE_NO_WARNINGS: '1' };
+async function compare(ca, name = 'client', own = {}) {
+  const env = { ...process.env, URLS: urls.join(' '), NODE_EXTRA_CA_CERTS: ca, NODE_NO_WARNINGS: '1', ...own };
   const [node, native] = await Promise.all([
-    run(process.execPath, [path.join(out, 'client.js')], { env }),
-    run(path.join(out, 'client'), { env }),
+    run(process.execPath, [path.join(out, `${name}.js`)], { env }),
+    run(path.join(out, name), { env }),
   ]);
   assert.equal(native.stdout, node.stdout);
   return node.stdout.split('\n');
@@ -111,4 +114,28 @@ test('certificates of an authority that the user trusts', async () => {
 test('certificates of an unknown authority', async () => {
   const lines = await compare('');
   assert.match(lines[0], /UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
+});
+
+test('node:https', async () => {
+  certify('person', 'someone', true);
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const asking = createServer(
+    {
+      key: read('localhost.key'), cert: read('localhost.pem'), ca: read('ca.pem'),
+      requestCert: true, rejectUnauthorized: false,
+    },
+    ({ socket }, response) => response.end(`${socket.getPeerCertificate().subject?.CN} ${socket.authorized}`),
+  );
+  // Its last second is the one in which it's made.
+  openssl('x509', '-in', 'self.pem', '-signkey', 'self.key', '-days', '0', '-out', 'expired.pem');
+  copyFileSync(path.join(out, 'self.key'), path.join(out, 'expired.key'));
+  const env = {
+    EXPIRED: await serve('expired'), EXPIRED_CA: read('expired.pem'), ASKING: await listen(asking), CA: read('ca.pem'), SELF: read('self.pem'), CERT: read('person.pem'),
+    KEY: read('person.key'),
+  };
+  await setTimeout(1100);
+  const lines = await compare('', 'request', env);
+  assert.match(lines[0], /^200 /);
+  assert.ok(lines.includes('someone true'));
+  await compare('', 'request', { ...env, NODE_TLS_REJECT_UNAUTHORIZED: '0' });
 });

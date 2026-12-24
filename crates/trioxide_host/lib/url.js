@@ -353,4 +353,25 @@ for (const [name, value] of Object.entries({ URL, URLSearchParams })) {
   define_global(name, value);
 }
 
-export default { URL, URLSearchParams, fileURLToPath, pathToFileURL };
+/** The options that `http.request` takes for a URL. */
+export function urlToHttpOptions(url) {
+  const { hostname, pathname, port, username, password, search } = url;
+  const options = {
+    __proto__: null,
+    ...url,
+    protocol: url.protocol,
+    hostname: hostname?.startsWith('[') ? hostname.slice(1, -1) : hostname,
+    hash: url.hash,
+    search,
+    pathname,
+    path: `${pathname || ''}${search || ''}`,
+    href: url.href,
+  };
+  if (port !== '') options.port = Number(port);
+  if (username || password) {
+    options.auth = `${decodeURIComponent(username)}:${decodeURIComponent(password)}`;
+  }
+  return options;
+}
+
+export default { URL, URLSearchParams, fileURLToPath, pathToFileURL, urlToHttpOptions };
