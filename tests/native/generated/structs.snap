@@ -1,0 +1,205 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod structs;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        structs::instantiate();
+        structs::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- structs.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn find_direct(
+    tree: &js::Instance<Tree>,
+    key: f64,
+) -> js::Completion<js::Nullable<Tree>> {
+    let _depth = js::Depth::enter()?;
+    let mut node = js::Nullable::Object(tree.clone());
+    while ((node.is_object()) && (node.reading("key")?.key.get() != key)) {
+        node = if key < node.reading("key")?.key.get() {
+            node.reading("left")?.left.get()
+        } else {
+            node.reading("right")?.right.get()
+        };
+    }
+    return Ok(node.clone());
+}
+struct Leaf {
+    name: js::Field<js::Value>,
+    weight: ::std::cell::Cell<f64>,
+}
+fn leaf_constructor_direct(
+    this: &js::Instance<Leaf>,
+    name: &js::Value,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    (this).name.set(name.clone());
+    Ok(js::Value::Undefined)
+}
+fn leaf_new_2(argument_0: &js::Value) -> js::Completion<js::Instance<Leaf>> {
+    let this = js::Instance::new(Leaf {
+        name: ::std::default::Default::default(),
+        weight: ::std::default::Default::default(),
+    });
+    this.weight.set(1.0);
+    self::leaf_constructor_direct(&this, argument_0)?;
+    Ok(this)
+}
+struct Tree {
+    header: js::Header,
+    key: ::std::cell::Cell<f64>,
+    left: js::Link<Tree>,
+    right: js::Link<Tree>,
+    leaf: js::Field<js::Nullable<Leaf>>,
+}
+impl js::Cyclic for Tree {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.link(&self.left);
+        links.link(&self.right);
+    }
+}
+fn tree_constructor_direct(this: &js::Instance<Tree>, key: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    (this).key.set(key);
+    Ok(js::Value::Undefined)
+}
+fn tree_insert_direct(
+    this: &js::Instance<Tree>,
+    key: f64,
+) -> js::Completion<js::Instance<Tree>> {
+    let _depth = js::Depth::enter()?;
+    if key < this.key.get() {
+        return Ok(
+            if this.left.get().is_object() {
+                self::tree_insert_direct(this.left.get().reading("insert")?, key)?
+            } else {
+                {
+                    let assigned = self::tree_new_2(key)?;
+                    (this).link(|it| &it.left, js::Nullable::Object(assigned.clone()));
+                    assigned
+                }
+            },
+        );
+    }
+    {
+        let current = (this).right.get();
+        if !current.is_object() {
+            let assigned = self::tree_new_2(key)?;
+            (this).link(|it| &it.right, js::Nullable::Object(assigned.clone()));
+        }
+    }
+    return Ok(
+        if key == this.key.get() {
+            this.clone()
+        } else {
+            self::tree_insert_direct(this.right.get().reading("insert")?, key)?
+        },
+    );
+}
+fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let left = 'chain1: {
+            ({
+                let base = this.leaf.get();
+                if base.is_nullish() {
+                    break 'chain1 js::Value::Undefined;
+                }
+                base.known()
+            })
+                .name
+                .get()
+        };
+        if left.is_nullish() { js::string!("none") } else { left }
+    });
+}
+fn tree_new_2(argument_0: f64) -> js::Completion<js::Instance<Tree>> {
+    let this = js::Instance::new(Tree {
+        header: js::Header::new(),
+        key: ::std::default::Default::default(),
+        left: ::std::default::Default::default(),
+        right: ::std::default::Default::default(),
+        leaf: ::std::default::Default::default(),
+    });
+    this.link(|it| &it.left, js::Nullable::Null);
+    this.link(|it| &it.right, js::Nullable::Null);
+    self::tree_constructor_direct(&this, argument_0)?;
+    Ok(this)
+}
+fn listed_constructor_direct(this: &js::Value, x: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    js::put_value_at(this, js::site!("x"), x.clone())?;
+    Ok(js::Value::Undefined)
+}
+fn listed_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
+    js::construct_with(class, |this| self::listed_constructor_direct(this, argument_0))
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let listed = {
+        let (constructor, prototype) = js::class_create(
+            &js::key!("Listed"),
+            None,
+            1,
+            [],
+            |call| js::Depth::replace(|| self::listed_constructor_direct(
+                call.this,
+                &call.argument(0),
+            )),
+        )?;
+        let mut fields = ::std::vec::Vec::new();
+        fields.push(js::FieldDefinition::new(js::key!("x"), None));
+        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
+        js::Value::Object(constructor)
+    };
+    let root = self::tree_new_2(5.0)?;
+    {
+        let object = self::tree_insert_direct(&root, 3.0)?;
+        (&object)
+            .leaf
+            .set(js::Nullable::Object(self::leaf_new_2(&js::string!("three"))?));
+    }
+    let three = self::find_direct(&root, 3.0)?;
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[
+            js::Value::Boolean((&three) == (&root.left.get())),
+            'chain1: {
+                self::tree_label_direct(
+                    &{
+                        let base = three.clone();
+                        if base.is_nullish() {
+                            break 'chain1 js::Value::Undefined;
+                        }
+                        base.known()
+                    },
+                )?
+            },
+            js::Value::Boolean(self::find_direct(&root, 4.0)?.is_null()),
+            js::Value::Object(
+                js::create_array_from_list([
+                    self::listed_new(&listed, &js::Value::Number(1.0))?,
+                ]),
+            ),
+        ],
+        "console.log",
+    )?;
+    Ok(())
+}

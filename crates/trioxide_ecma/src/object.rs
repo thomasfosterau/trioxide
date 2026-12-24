@@ -47,12 +47,12 @@ impl Drop for Data {
     #[inline]
     fn drop(&mut self) {
         if heap::is_stack_deep() {
-            heap::free_later(Contents {
+            heap::free_later(heap::Freed::Contents(Contents {
                 _prototype: self.prototype.take(),
                 _properties: self.properties.take(),
                 _rare: self.rare.take(),
                 _slots: std::mem::replace(&mut self.slots, Slots::Ordinary),
-            });
+            }));
         }
     }
 }

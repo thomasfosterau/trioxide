@@ -1,0 +1,374 @@
+//! Instances of classes that the compiler makes Rust structs of.
+//!
+//! The compiler does this for classes whose instances it follows everywhere: they are only ever
+//! in variables, parameters, results and fields whose types it knows. Such an instance has no
+//! shape and no prototype, and its class no object. Values never hold one.
+//!
+//! An instance is counted like an object. A class whose instances can refer to each other in a
+//! cycle has a [`Header`] among its fields, and [`Link`]s for those that can be part of one, for
+//! the collector (`heap.rs`).
+
+use std::{any::Any, cell::Cell, ops::Deref, rc::Rc};
+
+use crate::{
+    Completion, Throw, Value,
+    heap::{self, Freed, Header},
+    operations::{get_v, put_value},
+    trace::{Reference, Tracer},
+};
+
+/// A reference to an instance with the fields `T`.
+pub struct Instance<T>(Rc<T>);
+
+impl<T> Instance<T> {
+    /// A new instance.
+    pub fn new(fields: T) -> Self {
+        Self(Rc::new(fields))
+    }
+}
+
+impl<T> Clone for Instance<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Deref for Instance<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// `IsStrictlyEqual`.
+impl<T> PartialEq for Instance<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// An instance, `null` or `undefined`.
+#[derive(Default)]
+pub enum Nullable<T> {
+    /// `undefined`.
+    #[default]
+    Undefined,
+    /// `null`.
+    Null,
+    /// An instance.
+    Object(Instance<T>),
+}
+
+impl<T> Clone for Nullable<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Undefined => Self::Undefined,
+            Self::Null => Self::Null,
+            Self::Object(instance) => Self::Object(instance.clone()),
+        }
+    }
+}
+
+/// `IsStrictlyEqual`.
+impl<T> PartialEq for Nullable<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
+            (Self::Object(a), Self::Object(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl<T> Nullable<T> {
+    /// Whether it is neither `null` nor `undefined`, which is also `ToBoolean`.
+    #[inline]
+    pub fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+
+    /// Whether it is `null` or `undefined`.
+    #[inline]
+    pub fn is_nullish(&self) -> bool {
+        !self.is_object()
+    }
+
+    /// Whether it is `undefined`.
+    #[inline]
+    pub fn is_undefined(&self) -> bool {
+        matches!(self, Self::Undefined)
+    }
+
+    /// Whether it is `null`.
+    #[inline]
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// `IsLooselyEqual`: `null` and `undefined` are equal.
+    #[inline]
+    pub fn is_loosely_equal(&self, other: &Self) -> bool {
+        self == other || self.is_nullish() && other.is_nullish()
+    }
+
+    /// The instance, for reading its property `key` or calling that method. Throws as `GetV`
+    /// does.
+    #[inline]
+    pub fn reading(&self, key: &str) -> Completion<&Instance<T>> {
+        match self {
+            Self::Object(instance) => Ok(instance),
+            _ => Err(self.no_property(key, false)),
+        }
+    }
+
+    /// The instance, for assigning its property `key`. Throws as `PutValue` does.
+    #[inline]
+    pub fn assigning(&self, key: &str) -> Completion<&Instance<T>> {
+        match self {
+            Self::Object(instance) => Ok(instance),
+            _ => Err(self.no_property(key, true)),
+        }
+    }
+
+    /// The instance in a variable or field that the compiler knows holds one.
+    #[inline]
+    pub fn known(self) -> Instance<T> {
+        match self {
+            Self::Object(instance) => instance,
+            _ => unreachable!("the compiler proved this to be an instance"),
+        }
+    }
+
+    /// The value of one that isn't an instance.
+    pub fn nullish(&self) -> Value {
+        match self {
+            Self::Undefined => Value::Undefined,
+            Self::Null => Value::Null,
+            Self::Object(_) => unreachable!("the compiler keeps instances out of values"),
+        }
+    }
+
+    /// One that is `null` or `undefined`, as `value` is.
+    pub fn from_nullish(value: &Value) -> Self {
+        match value {
+            Value::Undefined => Self::Undefined,
+            Value::Null => Self::Null,
+            _ => unreachable!("the compiler proved this to be null or undefined"),
+        }
+    }
+
+    #[cold]
+    fn no_property(&self, key: &str, is_assigned: bool) -> Throw {
+        let value = self.nullish();
+        let result = if is_assigned {
+            put_value(&value, &key.into(), Value::Undefined)
+        } else {
+            get_v(&value, &key.into()).map(|_| ())
+        };
+        result.expect_err("null and undefined have no properties")
+    }
+}
+
+/// A field that can hold more than a Number or Boolean.
+#[derive(Default)]
+pub struct Field<T: Default>(Cell<T>);
+
+impl<T: Default + Clone> Field<T> {
+    /// A field with a value.
+    pub fn new(value: T) -> Self {
+        Self(Cell::new(value))
+    }
+
+    /// Its value.
+    #[inline]
+    pub fn get(&self) -> T {
+        let value = self.0.take();
+        let copy = value.clone();
+        self.0.set(value);
+        copy
+    }
+
+    /// Changes its value.
+    #[inline]
+    pub fn set(&self, value: T) {
+        self.0.set(value);
+    }
+}
+
+/// A field for an instance that can lead back to the one the field is in.
+pub struct Link<T: 'static>(Cell<Nullable<T>>);
+
+impl<T> Default for Link<T> {
+    fn default() -> Self {
+        Self(Cell::new(Nullable::Undefined))
+    }
+}
+
+impl<T> Link<T> {
+    /// Its value.
+    #[inline]
+    pub fn get(&self) -> Nullable<T> {
+        let value = self.0.take();
+        let copy = value.clone();
+        self.0.set(value);
+        copy
+    }
+}
+
+impl<T> Drop for Link<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // A long chain would overflow the stack.
+        if heap::is_stack_deep()
+            && let Nullable::Object(instance) = self.0.take()
+        {
+            heap::free_later(Freed::Instance(instance.0 as Rc<dyn Any>));
+        }
+    }
+}
+
+/// The fields of a class whose instances can be part of a cycle.
+pub trait Cyclic: 'static {
+    /// What the collector keeps in the instance.
+    fn header(&self) -> &Header;
+
+    /// Passes each of the class's [`Link`]s to `links`.
+    fn trace(&self, links: &mut Links<'_, '_>);
+}
+
+/// Goes through an instance's [`Link`]s for the collector.
+pub struct Links<'a, 't>(&'a mut Tracer<'t>);
+
+impl Links<'_, '_> {
+    /// Reports what a field refers to, or clears it.
+    pub fn link<T: Cyclic>(&mut self, link: &Link<T>) {
+        let value = link.0.take();
+        if let Tracer::Visit(visit) = &mut *self.0 {
+            if let Nullable::Object(instance) = &value {
+                visit(Reference::Instance(&instance.0));
+            }
+            link.0.set(value);
+        }
+    }
+}
+
+impl<T: Cyclic> Instance<T> {
+    /// Assigns one of the instance's own fields.
+    #[inline]
+    pub fn link<U: Cyclic>(&self, field: impl FnOnce(&T) -> &Link<U>, value: Nullable<U>) {
+        let is_newer = matches!(&value, Nullable::Object(other)
+            if self.header().is_older_than_node(other.header()));
+        // Dropped once the field has its new value.
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            heap::add_candidate(Reference::Instance(&self.0));
+        }
+    }
+}
+
+/// A counted reference to a [`Cyclic`] instance of any class.
+pub(crate) trait Counted {
+    fn header(&self) -> &Header;
+    fn strong_count(&self) -> usize;
+    fn share(&self) -> Rc<dyn Cyclic>;
+}
+
+impl<T: Cyclic> Counted for Rc<T> {
+    fn header(&self) -> &Header {
+        (**self).header()
+    }
+
+    fn strong_count(&self) -> usize {
+        Self::strong_count(self)
+    }
+
+    fn share(&self) -> Rc<dyn Cyclic> {
+        self.clone()
+    }
+}
+
+impl Counted for Rc<dyn Cyclic> {
+    fn header(&self) -> &Header {
+        (**self).header()
+    }
+
+    fn strong_count(&self) -> usize {
+        Self::strong_count(self)
+    }
+
+    fn share(&self) -> Rc<dyn Cyclic> {
+        self.clone()
+    }
+}
+
+/// [`Cyclic::trace`] for the collector.
+pub(crate) fn trace_contents(instance: &dyn Cyclic, tracer: &mut Tracer<'_>) {
+    instance.trace(&mut Links(tracer));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cyclic, Header, Instance, Link, Links, Nullable};
+    use crate::heap::collect;
+
+    struct Node {
+        header: Header,
+        next: Link<Node>,
+    }
+
+    impl Cyclic for Node {
+        fn header(&self) -> &Header {
+            &self.header
+        }
+
+        fn trace(&self, links: &mut Links<'_, '_>) {
+            links.link(&self.next);
+        }
+    }
+
+    fn node(next: Nullable<Node>) -> Instance<Node> {
+        let node = Instance::new(Node {
+            header: Header::new(),
+            next: Link::default(),
+        });
+        node.link(|it| &it.next, next);
+        node
+    }
+
+    #[test]
+    fn cycles_are_freed_once_nothing_else_refers_to_them() {
+        crate::heap::start();
+        let last = node(Nullable::Null);
+        let first = node(Nullable::Object(node(Nullable::Object(last.clone()))));
+        last.link(|it| &it.next, Nullable::Object(first.clone()));
+        let weak = std::rc::Rc::downgrade(&last.0);
+        drop(last);
+        collect(true);
+        assert!(weak.upgrade().is_some(), "still in use");
+        assert!(first.next.get().known().next.get().known().next.get() == Nullable::Object(first));
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_long_chain_is_freed_without_overflow() {
+        std::thread::Builder::new()
+            .stack_size(1 << 25)
+            .spawn(|| {
+                crate::heap::set_stack_start();
+                let mut head = Nullable::Null;
+                for _ in 0..1_000_000 {
+                    head = Nullable::Object(node(head));
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

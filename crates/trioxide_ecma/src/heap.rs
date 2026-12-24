@@ -15,11 +15,16 @@
 //! Collections are generational: what survived one is left out of the next ones, until there are
 //! twice as many candidates as the last full collection left.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
 
 use crate::{
     Binding, Object, Value,
     environment::WeakBinding,
+    instance::{self, Cyclic},
     object::{Contents, WeakObject},
     trace::{Reference, Tracer},
 };
@@ -36,7 +41,7 @@ const DEEP: usize = 1 << 24;
 
 /// What the collector keeps in each node.
 #[derive(Debug)]
-pub(crate) struct Header {
+pub struct Header {
     /// When the node was created. 0 for those of the realm, which live as long as the program.
     birth: Cell<u64>,
     candidate: Cell<bool>,
@@ -46,8 +51,15 @@ pub(crate) struct Header {
     place: Cell<u32>,
 }
 
+impl Default for Header {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Header {
-    pub(crate) fn new() -> Self {
+    /// For a node that is created now.
+    pub fn new() -> Self {
         Self {
             birth: Cell::new(next_birth()),
             candidate: Cell::new(false),
@@ -64,7 +76,14 @@ impl Header {
     /// Whether `value` is newer than the node, so that storing it makes the node a candidate.
     #[inline]
     pub(crate) fn is_older_than(&self, value: &Value) -> bool {
-        matches!(value, Value::Object(object) if self.birth.get() <= object.header().birth.get())
+        matches!(value, Value::Object(object) if self.is_older_than_node(object.header()))
+    }
+
+    /// Whether storing a reference to the node with the header `other` makes this node a
+    /// candidate.
+    #[inline]
+    pub(crate) fn is_older_than_node(&self, other: &Self) -> bool {
+        self.birth.get() <= other.birth.get()
     }
 
     /// Whether [`add_candidate`] has nothing to do.
@@ -89,16 +108,18 @@ impl Drop for Header {
     }
 }
 
-/// An object or a shared binding.
+/// An object, a shared binding or an instance of a class that is a Rust struct.
 #[derive(Clone)]
 enum Node {
     Object(Object),
     Binding(Binding),
+    Instance(Rc<dyn Cyclic>),
 }
 
 enum WeakNode {
     Object(WeakObject),
     Binding(WeakBinding),
+    Instance(Weak<dyn Cyclic>),
 }
 
 impl From<Reference<'_>> for Node {
@@ -106,6 +127,7 @@ impl From<Reference<'_>> for Node {
         match reference {
             Reference::Object(object) => Self::Object(object.clone()),
             Reference::Binding(binding) => Self::Binding(binding.clone()),
+            Reference::Instance(instance) => Self::Instance(instance.share()),
         }
     }
 }
@@ -115,6 +137,7 @@ impl Reference<'_> {
         match self {
             Self::Object(object) => object.header(),
             Self::Binding(binding) => binding.header(),
+            Self::Instance(instance) => instance.header(),
         }
     }
 
@@ -122,6 +145,7 @@ impl Reference<'_> {
         match self {
             Self::Object(object) => object.strong_count(),
             Self::Binding(binding) => binding.strong_count(),
+            Self::Instance(instance) => instance.strong_count(),
         }
     }
 
@@ -129,6 +153,7 @@ impl Reference<'_> {
         match self {
             Self::Object(object) => WeakNode::Object(object.downgrade()),
             Self::Binding(binding) => WeakNode::Binding(binding.downgrade()),
+            Self::Instance(instance) => WeakNode::Instance(Rc::downgrade(&instance.share())),
         }
     }
 }
@@ -138,6 +163,7 @@ impl Node {
         match self {
             Self::Object(object) => Reference::Object(object),
             Self::Binding(binding) => Reference::Binding(binding),
+            Self::Instance(instance) => Reference::Instance(instance),
         }
     }
 
@@ -145,6 +171,7 @@ impl Node {
         match self {
             Self::Object(object) => object.trace_contents(tracer),
             Self::Binding(binding) => binding.trace_contents(tracer),
+            Self::Instance(instance) => instance::trace_contents(&**instance, tracer),
         }
     }
 }
@@ -154,6 +181,7 @@ impl WeakNode {
         match self {
             Self::Object(object) => object.upgrade().map(Node::Object),
             Self::Binding(binding) => binding.upgrade().map(Node::Binding),
+            Self::Instance(instance) => instance.upgrade().map(Node::Instance),
         }
     }
 }
@@ -172,7 +200,7 @@ thread_local! {
     /// Stack addresses below this are deep. 0 where the stack's start isn't known.
     static DEEP_BELOW: Cell<usize> = const { Cell::new(0) };
     /// What is left to free, while something frees it.
-    static FREEING: RefCell<Option<Vec<Contents>>> = const { RefCell::new(None) };
+    static FREEING: RefCell<Option<Vec<Freed>>> = const { RefCell::new(None) };
     static BIRTHS: Cell<u64> = const { Cell::new(0) };
     static HEAP: Heap = const {
         Heap {
@@ -284,10 +312,18 @@ pub(crate) fn is_stack_deep() -> bool {
     stack_address() < DEEP_BELOW.get()
 }
 
-/// Frees what an object referred to: here, or where this is already happening further up the
+/// What [`free_later`] frees.
+pub(crate) enum Freed {
+    /// What an object referred to.
+    Contents(#[expect(dead_code, reason = "it is only dropped")] Contents),
+    /// A reference to an instance.
+    Instance(#[expect(dead_code, reason = "it is only dropped")] Rc<dyn Any>),
+}
+
+/// Frees what an object or instance referred to: here, or where this is already happening further up the
 /// stack.
 #[cold]
-pub(crate) fn free_later(contents: Contents) {
+pub(crate) fn free_later(contents: Freed) {
     let mut next = FREEING.with_borrow_mut(|freeing| {
         if let Some(rest) = freeing {
             rest.push(contents);

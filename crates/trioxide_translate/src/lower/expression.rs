@@ -6,16 +6,20 @@ use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
     ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
-    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
+    StaticMemberExpression, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
+    YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
-use super::{Chain, Ex, Kind, Lowerer, js_string, number_literal, quote};
+use super::{
+    Chain, Ex, Kind, Lowerer, js_string, number_literal, quote,
+    structs::{self, FieldAccess},
+};
 use crate::analysis::{
     Capture, FrameKind, MathFunction, PROGRAM, Type, binary_type, math_constant,
 };
-use crate::module::constant_specifier;
+use crate::{module::constant_specifier, structs::InstanceType};
 
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
@@ -74,9 +78,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::UnaryExpression(it) => self.unary(it),
             Expression::BinaryExpression(it) => self.binary(it),
-            Expression::LogicalExpression(it) => self.logical(it),
+            Expression::LogicalExpression(it) => self.logical(it, self.type_of(expression)),
             Expression::ConditionalExpression(it) => {
-                let test = self.expression(&it.test).condition();
+                let test = self.condition(&it.test);
                 let ty = self.type_of(expression);
                 let consequent = self.expression(&it.consequent).represented_as(ty);
                 let alternate = self.expression(&it.alternate).represented_as(ty);
@@ -104,6 +108,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
+                if let Some(field) = self.instance_field(it) {
+                    return self.field_of(it, field);
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
                 Ex::property(&object, &site, self.type_of(expression))
@@ -130,7 +137,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
-            Expression::ChainExpression(it) => self.chain(it, "js::Value::Undefined"),
+            Expression::ChainExpression(it) => match self.type_of(expression) {
+                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::Undefined"),
+                _ => self.chain(it, Type::Any, "js::Value::Undefined"),
+            },
             Expression::AwaitExpression(it) => {
                 let value = self.expression(&it.argument).owned();
                 Ex::value(format!("coroutine.await_value({value}).await?"))
@@ -195,10 +205,10 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
-                let left = self.expression(&it.left);
+                let left = self.condition(&it.left);
                 let test = match it.operator {
-                    LogicalOperator::And => left.condition(),
-                    _ => format!("!({})", left.condition()),
+                    LogicalOperator::And => left,
+                    _ => format!("!({left})"),
                 };
                 let _ = write!(out, "if {test} {{");
                 self.discard(&it.right, out);
@@ -206,7 +216,7 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::ConditionalExpression(it) => {
-                let test = self.expression(&it.test).condition();
+                let test = self.condition(&it.test);
                 let _ = write!(out, "if {test} {{");
                 self.discard(&it.consequent, out);
                 out.push_str("} else {");
@@ -291,11 +301,13 @@ impl<'a> Lowerer<'_, 'a> {
         if self.is_shared(Capture::This) {
             return Ex::value("this.value()");
         }
-        Ex::reference(if self.body.has_receiver {
-            "this"
-        } else {
-            "call.this"
-        })
+        match self.body.receiver {
+            Some(ty) => Ex {
+                ty,
+                ..Ex::reference("this")
+            },
+            None => Ex::reference("call.this"),
+        }
     }
 
     /// `ns.name` where `ns` is an imported namespace: the export itself.
@@ -322,6 +334,22 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let base = self.temporary("base");
         let stop = self.stop_chain();
+        if let Type::Instance(ty) = value.ty {
+            if !ty.is_nullable {
+                return value;
+            }
+            let ty = InstanceType {
+                is_nullable: false,
+                ..ty
+            };
+            return Ex::instance(
+                format!(
+                    "{{ let {base} = {}; if {base}.is_nullish() {{ {stop} }} {base}.known() }}",
+                    value.owned()
+                ),
+                ty,
+            );
+        }
         Ex::value(format!(
             "{{ let {base} = {}; if {base}.is_nullish() {{ {stop} }} {base} }}",
             value.owned()
@@ -335,9 +363,24 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    fn chain(&mut self, it: &ChainExpression<'a>, otherwise: &'static str) -> Ex {
-        self.in_chain(otherwise, |this| match &it.expression {
-            ChainElement::CallExpression(call) => this.call(call).owned(),
+    /// The field of an instance, whose object ends an optional chain if `?.` follows it.
+    fn field_of(&mut self, it: &StaticMemberExpression<'a>, mut field: FieldAccess) -> Ex {
+        let object = self.object_of(&it.object, it.optional);
+        field.object.is_nullable &= !it.optional;
+        field.get(&object.operand())
+    }
+
+    fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {
+        let chain = self.in_chain(otherwise, |this| match &it.expression {
+            ChainElement::CallExpression(call) => this.call(call).represented_as(ty),
+            ChainElement::StaticMemberExpression(member)
+                if this.instance_field(member).is_some() =>
+            {
+                let field = this
+                    .instance_field(member)
+                    .map(|field| this.field_of(member, field));
+                field.map_or_else(String::new, |field| field.represented_as(ty))
+            }
             ChainElement::TSNonNullExpression(it) => this.expression(&it.expression).owned(),
             element => match element.as_member_expression() {
                 Some(member) => {
@@ -346,7 +389,8 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 None => Ex::undefined().code,
             },
-        })
+        });
+        Ex { ty, ..chain }
     }
 
     fn in_chain(&mut self, otherwise: &'static str, lower: impl FnOnce(&mut Self) -> String) -> Ex {
@@ -548,12 +592,16 @@ impl<'a> Lowerer<'_, 'a> {
             let mut object = if is_super {
                 self.this()
             } else {
-                self.expression(&member.object)
+                self.object_of(&member.object, member.optional)
             };
             self.keep(&mut object, &expressions);
+            let instance = matches!(object.ty, Type::Instance(_))
+                .then(|| structs::receiver(&object, &member.property.name));
             let object = object.by_ref();
             let is_object = analysis.known.is_object(member.object.node_id());
-            arguments.push(if is_super || is_object {
+            arguments.push(if let Some(instance) = instance {
+                instance
+            } else if is_super || is_object {
                 object
             } else {
                 let site = super::site(&member.property.name);
@@ -570,6 +618,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(match function.returns {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
+            Type::Instance(ty) => Ex::instance(code, ty),
             _ => Ex::value(code),
         })
     }
@@ -665,7 +714,30 @@ impl<'a> Lowerer<'_, 'a> {
         )))
     }
 
+    /// `new` of a class that is a struct.
+    fn new_instance(&mut self, it: &NewExpression<'a>, ty: InstanceType) -> Ex {
+        let expressions: Vec<&Expression<'a>> = it
+            .arguments
+            .iter()
+            .filter_map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let operands = self.operands(&expressions);
+        let mut arguments = Vec::new();
+        if let Some((_, function)) = self.module.analysis.direct_new(it) {
+            for index in 0..function.count() {
+                let argument = operands.get(index).cloned();
+                let argument = argument.unwrap_or_else(Ex::undefined);
+                arguments.push(self.passed(function, index, &argument));
+            }
+        }
+        let new = &self.struct_names[ty.of.0].new;
+        Ex::instance(format!("self::{new}({})?", arguments.join(", ")), ty)
+    }
+
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
+        if let Some(ty) = self.module.analysis.structs.types.get(&it.node_id.get()) {
+            return self.new_instance(it, *ty);
+        }
         if let Some(new) = self.direct_new(it) {
             return new;
         }
@@ -877,6 +949,9 @@ impl<'a> Lowerer<'_, 'a> {
     fn unary(&mut self, it: &UnaryExpression<'a>) -> Ex {
         match it.operator {
             UnaryOperator::LogicalNot => {
+                if self.has_instance_operand(&it.argument) {
+                    return Ex::boolean(format!("!{}", self.condition(&it.argument))).simple();
+                }
                 let value = self.expression(&it.argument);
                 let condition = value.condition();
                 // A call or a name binds tighter than `!`.
@@ -1000,6 +1075,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn binary(&mut self, it: &BinaryExpression<'a>) -> Ex {
+        if let Some(result) = self.compare_instances(it) {
+            return result;
+        }
         if let Some(result) = self.nullish_comparison(it) {
             return result;
         }
@@ -1141,7 +1219,10 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
-    fn logical(&mut self, it: &LogicalExpression<'a>) -> Ex {
+    fn logical(&mut self, it: &LogicalExpression<'a>, whole: Type) -> Ex {
+        if let Some(result) = self.logical_instance(it, whole) {
+            return result;
+        }
         let left = self.expression(&it.left);
         let right = self.expression(&it.right);
         if left.ty == Type::Boolean && right.ty == Type::Boolean {

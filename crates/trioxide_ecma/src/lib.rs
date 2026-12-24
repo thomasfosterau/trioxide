@@ -33,6 +33,7 @@ mod function;
 mod heap;
 mod host;
 mod inspect;
+mod instance;
 mod key;
 mod literal;
 mod module;
@@ -81,8 +82,10 @@ pub use self::{
         Call, Code, Depth, FunctionKind, OwnedCall, derived_constructor_result, function_create,
         make_method, native_closure, native_function,
     },
+    heap::Header,
     host::{EventSource, has_events, queue_event, run, set_event_source},
     inspect::{format, inspect, inspect_with_options},
+    instance::{Cyclic, Field, Instance, Link, Links, Nullable},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     literal::{Literal, object_literal},
     module::{

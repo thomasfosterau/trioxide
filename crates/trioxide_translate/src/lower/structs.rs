@@ -1,0 +1,448 @@
+//! Classes that are Rust structs, and their instances.
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    BinaryExpression, Class, ClassElement, Expression, LogicalExpression, PropertyKey,
+    StaticMemberExpression,
+};
+use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
+
+use super::{Body, Ex, Lowerer, quote};
+use crate::{
+    analysis::Type,
+    names::Names,
+    structs::{InstanceType, Struct, StructId},
+};
+
+/// Names that generated code or Rust's prelude gives a meaning.
+const TAKEN: &[&str] = &["Self", "Box", "Option", "Result", "String", "Vec"];
+
+/// The Rust names of a struct and what belongs to it.
+#[derive(Debug)]
+pub(super) struct StructNames {
+    pub name: String,
+    pub fields: Vec<String>,
+    /// The function that makes an instance.
+    pub new: String,
+}
+
+/// How a member expression reads an instance's field.
+pub(super) struct FieldAccess {
+    /// The Rust name.
+    pub name: String,
+    /// The property, as a Rust string.
+    pub key: String,
+    pub object: InstanceType,
+    pub ty: Type,
+    pub is_link: bool,
+}
+
+impl FieldAccess {
+    /// Reads the field of `object`, code that can be the receiver of a method.
+    pub fn get(&self, object: &str) -> Ex {
+        let receiver = if self.object.is_nullable {
+            format!("{object}.reading({})?", self.key)
+        } else {
+            object.to_owned()
+        };
+        let code = format!("{receiver}.{}.get()", self.name);
+        match self.ty {
+            Type::Number => Ex::number(code).simple(),
+            Type::Boolean => Ex::boolean(code).simple(),
+            Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
+            Type::Instance(ty) => Ex::instance(code, ty),
+            _ => Ex::value(code),
+        }
+    }
+
+    /// Assigns the field of `object`, code that can be used twice, as a statement.
+    pub fn set(&self, object: &str, value: &Ex) -> String {
+        let code = value.represented_as(self.stored());
+        let assign = |receiver: &str, value: &str| {
+            if self.is_link {
+                format!("{receiver}.link(|it| &it.{}, {value});", self.name)
+            } else {
+                format!("{receiver}.{}.set({value});", self.name)
+            }
+        };
+        if !self.object.is_nullable {
+            return assign(object, &code);
+        }
+        // The value is evaluated before the object is checked.
+        let receiver = format!("{object}.assigning({})?", self.key);
+        format!("{{ let value = {code}; {} }}", assign(&receiver, "value"))
+    }
+
+    /// The type of what the field stores. It starts without an instance.
+    fn stored(&self) -> Type {
+        stored(self.ty)
+    }
+}
+
+fn stored(ty: Type) -> Type {
+    match ty {
+        Type::Instance(ty) => Type::Instance(InstanceType {
+            is_nullable: true,
+            ..ty
+        }),
+        ty => ty,
+    }
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Chooses the names of the module's structs.
+    pub(super) fn name_structs(&mut self) {
+        for it in &self.module.analysis.structs.all {
+            let name: String = it
+                .name
+                .chars()
+                .filter(|character| character.is_alphanumeric())
+                .collect();
+            let starts_well = name.starts_with(char::is_alphabetic);
+            let name = if !starts_well || TAKEN.contains(&&*name) {
+                format!("Class{name}")
+            } else {
+                name
+            };
+            let mut fields = Names::default();
+            // The collector's.
+            fields.unique("header".to_owned());
+            let names = StructNames {
+                name: self.item_names.unique(name),
+                fields: it
+                    .fields
+                    .iter()
+                    .map(|field| fields.variable(&field.name))
+                    .collect(),
+                new: self.item_names.variable(&format!("{}_new", it.name)),
+            };
+            self.struct_names.push(names);
+        }
+    }
+
+    fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
+        (
+            &self.module.analysis.structs.all[id.0],
+            &self.struct_names[id.0],
+        )
+    }
+
+    /// The Rust type of values of type `ty`.
+    pub(super) fn representation(&self, ty: Type) -> String {
+        match ty {
+            Type::Number => "f64".to_owned(),
+            Type::Boolean => "bool".to_owned(),
+            Type::Instance(ty) => {
+                let wrapper = if ty.is_nullable {
+                    "Nullable"
+                } else {
+                    "Instance"
+                };
+                format!("js::{wrapper}<{}>", self.structure(ty.of).1.name)
+            }
+            Type::Any | Type::Unknown => "js::Value".to_owned(),
+        }
+    }
+
+    /// The field of an instance that a member expression names.
+    pub(super) fn instance_field(&self, it: &StaticMemberExpression<'a>) -> Option<FieldAccess> {
+        let (object, field) = self.module.analysis.struct_field(it)?;
+        let (structure, names) = self.structure(object.of);
+        let index = structure
+            .fields
+            .iter()
+            .position(|other| std::ptr::eq(other, field))?;
+        Some(FieldAccess {
+            name: names.fields[index].clone(),
+            key: quote(&field.name),
+            object,
+            ty: field.ty,
+            is_link: field.is_link,
+        })
+    }
+
+    /// Lowers a class to a struct with functions for what the module calls of it. Nothing needs
+    /// an object for the class.
+    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId) {
+        let analysis = &self.module.analysis;
+        let structure = &analysis.structs.all[id.0];
+        let names = &self.struct_names[id.0];
+        let (name, new) = (names.name.clone(), names.new.clone());
+        let mut fields = String::new();
+        let mut initial = String::new();
+        let mut links = String::new();
+        if structure.is_cyclic {
+            fields.push_str("header: js::Header,");
+            initial.push_str("header: js::Header::new(),");
+        }
+        for (field, rust) in structure.fields.iter().zip(&names.fields) {
+            let ty = match field.ty {
+                Type::Number | Type::Boolean => {
+                    format!("::std::cell::Cell<{}>", self.representation(field.ty))
+                }
+                Type::Instance(ty) if field.is_link => {
+                    let _ = write!(links, "links.link(&self.{rust});");
+                    format!("js::Link<{}>", self.struct_names[ty.of.0].name)
+                }
+                ty => format!("js::Field<{}>", self.representation(stored(ty))),
+            };
+            let _ = write!(fields, "{rust}: {ty},");
+            let _ = write!(initial, "{rust}: ::std::default::Default::default(),");
+        }
+        let _ = write!(self.items, "\nstruct {name} {{ {fields} }}\n");
+        if structure.is_cyclic {
+            let _ = write!(
+                self.items,
+                "\nimpl js::Cyclic for {name} {{
+                    fn header(&self) -> &js::Header {{ &self.header }}
+                    fn trace(&self, links: &mut js::Links<'_, '_>) {{ {links} }}
+                }}\n"
+            );
+        }
+
+        let this = InstanceType {
+            of: id,
+            is_nullable: false,
+        };
+        let mut start = String::new();
+        for element in &it.body.body {
+            if let ClassElement::PropertyDefinition(property) = element
+                && let PropertyKey::StaticIdentifier(key) = &property.key
+                && let Some(initializer) = &property.value
+                && let Some(index) = structure
+                    .fields
+                    .iter()
+                    .position(|field| *field.name == *key.name)
+            {
+                let field = &structure.fields[index];
+                let access = FieldAccess {
+                    name: self.struct_names[id.0].fields[index].clone(),
+                    key: quote(&field.name),
+                    object: this,
+                    ty: field.ty,
+                    is_link: field.is_link,
+                };
+                let frame = analysis.frame_of[&property.node_id.get()];
+                let body = Body {
+                    receiver: Some(Type::Instance(this)),
+                    ..Body::PLAIN
+                };
+                let key = format!("js::key!({})", quote(&key.name));
+                let value = self.in_function(frame, body, |this| this.named(initializer, &key));
+                let _ = writeln!(start, "{}", access.set("this", &value));
+            }
+        }
+        let mut signature = Vec::new();
+        for element in &it.body.body {
+            let ClassElement::MethodDefinition(method) = element else {
+                continue;
+            };
+            let function = method.value.node_id.get();
+            let is_constructor = structure.constructor == Some(function);
+            let Some(direct) = analysis.direct.get(&function) else {
+                continue;
+            };
+            if !is_constructor && !structure.methods.contains(&function) {
+                continue;
+            }
+            self.direct_function(&method.value, direct, Type::Instance(this));
+            if is_constructor {
+                let mut arguments = vec!["&this".to_owned()];
+                for (index, parameter) in self.parameter_types(direct).into_iter().enumerate() {
+                    signature.push(format!("argument_{index}: {parameter}"));
+                    arguments.push(format!("argument_{index}"));
+                }
+                let _ = writeln!(
+                    start,
+                    "self::{}({})?;",
+                    self.direct_names[&function],
+                    arguments.join(", ")
+                );
+            }
+        }
+        let _ = write!(
+            self.items,
+            "\nfn {new}({}) -> js::Completion<js::Instance<{name}>> {{
+                let this = js::Instance::new({name} {{ {initial} }}); {start} Ok(this)
+            }}\n",
+            signature.join(", ")
+        );
+    }
+
+    /// Whether `ToBoolean` of an expression has to be lowered in parts, because operands of
+    /// `&&` and `||` in it are instances.
+    pub(super) fn has_instance_operand(&self, expression: &Expression<'a>) -> bool {
+        match expression {
+            Expression::ParenthesizedExpression(it) => self.has_instance_operand(&it.expression),
+            Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
+                [&it.left, &it.right].into_iter().any(|operand| {
+                    matches!(self.type_of(operand), Type::Instance(_))
+                        || self.has_instance_operand(operand)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// `ToBoolean` of an expression's value.
+    pub(super) fn condition(&mut self, expression: &Expression<'a>) -> String {
+        if !self.has_instance_operand(expression) {
+            return self.expression(expression).condition();
+        }
+        match expression {
+            Expression::ParenthesizedExpression(it) => self.condition(&it.expression),
+            Expression::LogicalExpression(it) => {
+                let left = self.condition(&it.left);
+                let right = self.condition(&it.right);
+                let operator = match it.operator {
+                    LogicalOperator::And => "&&",
+                    _ => "||",
+                };
+                format!("(({left}) {operator} ({right}))")
+            }
+            expression => self.expression(expression).condition(),
+        }
+    }
+
+    /// `&&`, `||` and `??` whose left operand is an instance.
+    pub(super) fn logical_instance(
+        &mut self,
+        it: &LogicalExpression<'a>,
+        whole: Type,
+    ) -> Option<Ex> {
+        let Type::Instance(left_ty) = self.type_of(&it.left) else {
+            return None;
+        };
+        let nullable = InstanceType {
+            is_nullable: true,
+            ..left_ty
+        };
+        let left = self.expression(&it.left);
+        let left = left.represented_as(Type::Instance(nullable));
+        let right = self.expression(&it.right);
+        // What only one side can be is `whole`, unless the other has no part in it.
+        let ty = match whole {
+            Type::Instance(_) => whole,
+            _ => Type::Any,
+        };
+        let name = self.temporary("left");
+        let right = right.represented_as(ty);
+        let bound = Ex::instance(name.clone(), nullable);
+        let code = if it.operator == LogicalOperator::And {
+            let nullish = match ty {
+                Type::Instance(ty) if !ty.is_nullable => "unreachable!()".to_owned(),
+                Type::Instance(_) => name.clone(),
+                _ => format!("{name}.nullish()"),
+            };
+            format!("if {name}.is_object() {{ {right} }} else {{ {nullish} }}")
+        } else {
+            let object = match ty {
+                Type::Instance(ty) if !ty.is_nullable => format!("{name}.known()"),
+                _ => bound.owned(),
+            };
+            format!("if {name}.is_object() {{ {object} }} else {{ {right} }}")
+        };
+        Some(Ex {
+            ty,
+            ..Ex::value(format!("{{ let {name} = {left}; {code} }}"))
+        })
+    }
+
+    /// `===` and the like between instances, or of one with `null` or `undefined`.
+    pub(super) fn compare_instances(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let types = [self.type_of(&it.left), self.type_of(&it.right)];
+        let of = types.iter().find_map(|ty| match ty {
+            Type::Instance(ty) => Some(ty.of),
+            _ => None,
+        })?;
+        let (is_strict, is_negated) = match it.operator {
+            BinaryOperator::StrictEquality => (true, false),
+            BinaryOperator::StrictInequality => (true, true),
+            BinaryOperator::Equality => (false, false),
+            BinaryOperator::Inequality => (false, true),
+            _ => return None,
+        };
+        let not = if is_negated { "!" } else { "" };
+        let operands = self.operands(&[&it.left, &it.right]);
+        let [left, right] = &operands[..] else {
+            return None;
+        };
+        if let Type::Instance(ty) = left.ty
+            && ty.is_nullable
+        {
+            let test = match (&*right.code, is_strict) {
+                ("js::Value::Undefined", true) => Some("is_undefined"),
+                ("js::Value::Null", true) => Some("is_null"),
+                ("js::Value::Undefined" | "js::Value::Null", false) => Some("is_nullish"),
+                _ => None,
+            };
+            if let Some(test) = test {
+                return Some(Ex::boolean(format!("{not}{}.{test}()", left.operand())));
+            }
+        }
+        let nullable = Type::Instance(InstanceType {
+            of,
+            is_nullable: true,
+        });
+        // Instances are compared by reference where neither can be nullish.
+        let (ty, is_plain) = match (left.ty, right.ty) {
+            (Type::Instance(a), Type::Instance(b)) if a.is_nullable == b.is_nullable => {
+                (left.ty, true)
+            }
+            _ => (nullable, false),
+        };
+        let reference = |operand: &Ex| {
+            if is_plain {
+                operand.by_ref()
+            } else {
+                format!("&{}", operand.represented_as(ty))
+            }
+        };
+        let (left, right) = (reference(left), reference(right));
+        let is_nullable = !matches!(ty, Type::Instance(ty) if !ty.is_nullable);
+        Some(if is_strict || !is_nullable {
+            let operator = if is_negated { "!=" } else { "==" };
+            Ex::boolean(format!("({left}) {operator} ({right})"))
+        } else {
+            Ex::boolean(format!("{not}({left}).is_loosely_equal({right})"))
+        })
+    }
+}
+
+/// The object of a method call on an instance, as a reference to it.
+pub(super) fn receiver(object: &Ex, name: &str) -> String {
+    match object.ty {
+        Type::Instance(ty) if ty.is_nullable => {
+            format!("{}.reading({})?", object.operand(), quote(name))
+        }
+        _ => object.by_ref(),
+    }
+}
+
+impl Ex {
+    /// An owned instance.
+    pub(super) fn instance(code: impl Into<String>, ty: InstanceType) -> Self {
+        Self {
+            ty: Type::Instance(ty),
+            ..Self::value(code)
+        }
+    }
+
+    /// As an owned instance of type `ty`.
+    pub(super) fn as_instance(&self, ty: InstanceType) -> String {
+        match self.ty {
+            Type::Instance(own) if own.is_nullable == ty.is_nullable => self.owned(),
+            Type::Instance(own) if ty.is_nullable => {
+                debug_assert!(!own.is_nullable);
+                format!("js::Nullable::Object({})", self.owned())
+            }
+            Type::Instance(_) => format!("{}.known()", self.owned()),
+            _ => match &*self.code {
+                "js::Value::Undefined" => "js::Nullable::Undefined".to_owned(),
+                "js::Value::Null" => "js::Nullable::Null".to_owned(),
+                _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
+            },
+        }
+    }
+}
