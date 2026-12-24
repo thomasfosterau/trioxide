@@ -45,6 +45,19 @@ struct Ex {
     boxed: Option<Box<Ex>>,
     /// The Rust literal of a String literal of only ASCII characters.
     text: Option<String>,
+    /// The 32-bit integer that a Number is made of, which needs no parentheses.
+    integer: Option<Integer>,
+}
+
+/// A Rust expression for an integer.
+#[derive(Debug, Clone)]
+enum Integer {
+    /// An `i32`.
+    Signed(String),
+    /// A `u32`.
+    Unsigned(String),
+    /// A literal.
+    Literal(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +81,7 @@ impl Ex {
             is_pure: false,
             boxed: None,
             text: None,
+            integer: None,
         }
     }
 
@@ -88,6 +102,42 @@ impl Ex {
             ty: Type::Number,
             is_simple: false,
             ..Self::value(code)
+        }
+    }
+
+    /// The Number that a 32-bit integer is.
+    fn integer(integer: Integer) -> Self {
+        let code = match &integer {
+            Integer::Signed(code) | Integer::Unsigned(code) => format!("f64::from({code})"),
+            Integer::Literal(value) => number_literal(*value),
+        };
+        Self {
+            integer: Some(integer),
+            ..Self::number(code).simple()
+        }
+    }
+
+    /// `ToInt32` of a Number, as an `i32`.
+    fn to_int32(&self) -> String {
+        match &self.integer {
+            Some(Integer::Signed(code)) => format!("({code})"),
+            Some(Integer::Unsigned(code)) => format!("({code}).cast_signed()"),
+            Some(Integer::Literal(value)) => {
+                format!("({}_i32)", literal_to_uint32(*value).cast_signed())
+            }
+            None => format!("js::number_to_int32({})", self.code),
+        }
+    }
+
+    /// `ToUint32` of a Number, as a `u32`.
+    fn to_uint32(&self) -> String {
+        match &self.integer {
+            Some(Integer::Signed(code)) => format!("({code}).cast_unsigned()"),
+            Some(Integer::Unsigned(code)) => format!("({code})"),
+            Some(Integer::Literal(value)) => {
+                format!("{}_u32", literal_to_uint32(*value))
+            }
+            None => format!("js::number_to_uint32({})", self.code),
         }
     }
 
@@ -665,6 +715,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     || !self.module.scoping.symbol_is_mutated(symbol),
                 boxed: None,
                 text: None,
+                integer: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
@@ -1188,5 +1239,19 @@ fn number_literal(value: f64) -> String {
         "f64::INFINITY".to_owned()
     } else {
         format!("{value:?}")
+    }
+}
+
+/// `ToUint32` of a literal.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the remainder is in range"
+)]
+fn literal_to_uint32(value: f64) -> u32 {
+    if value.is_finite() {
+        value.trunc().rem_euclid(4_294_967_296.0) as u32
+    } else {
+        0
     }
 }

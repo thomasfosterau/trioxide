@@ -120,6 +120,22 @@ export function main() {
   ];
   for (const number of numbers) console.log(number | 0, number >>> 0, ~number, number << 3, number >> 1, 1 << number);
 
+  // Integers stay integers from one bitwise operation to the next.
+  const mix = (hash: number, word: number) => {
+    const scrambled = Math.imul(Math.imul(word, 0xcc9e2d51) << 15 | word >>> 17, 0x1b873593);
+    return (Math.imul((hash ^ scrambled) >>> 0, 5) + 0xe6546b64) | 0;
+  };
+  let hash = 0;
+  for (const number of numbers) {
+    hash = mix(hash, number);
+    const large = number | 2 ** 40;
+    console.log(
+      hash, ~~number, ~(number >>> 0), (number >>> 0) >> 1, (number | 0) >>> 1, large & 0xffffffff, number ^ 1e10,
+      (number >>> 0) % 7, (number | 0) / 2, -(number | 0), Math.clz32(number >>> 3), Math.clz32(number | 0), 1 << 33,
+      5 >>> 32, (number & 0) * -1, Math.imul(number >>> 0, 3), Math.imul(hash, Number('0x10')), number >> (number >>> 1),
+    );
+  }
+
   // Elements of typed arrays, in and out of range.
   const bytes = new Uint8Array(4);
   const view = new DataView(bytes.buffer);
