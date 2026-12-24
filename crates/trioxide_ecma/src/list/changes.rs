@@ -1,0 +1,194 @@
+//! `splice`, `unshift`, `concat` and spread of lists.
+
+use std::collections::VecDeque;
+
+use super::{Contents, Elements, List, ListElement, OptionalNumber, relative_index};
+use crate::{
+    Completion, error,
+    instance::{Instance, Nullable},
+    operations::spread_arguments,
+};
+
+/// An argument of `concat`.
+pub enum ListPart<L: List> {
+    /// A value that isn't an array.
+    Element(L::Element),
+    /// A list, whose elements are added.
+    List(Instance<L>),
+}
+
+impl<T: ListElement> Contents<T> {
+    /// Replaces `count` elements from `start` by `items`, and returns them. Both are in the list.
+    fn splice(&mut self, start: u32, count: u32, items: Vec<T>, length: u32) -> Self {
+        let (first, removed) = (start as usize, count as usize);
+        if self.sparse.is_none() {
+            let dense = self.dense.drain(first..first + removed).collect();
+            if first == 0 {
+                for item in items.into_iter().rev() {
+                    self.dense.push_front(item);
+                }
+            } else if items.len() <= 1 {
+                for item in items {
+                    self.dense.insert(first, item);
+                }
+            } else {
+                let mut rest = self.dense.split_off(first);
+                self.dense.extend(items);
+                self.dense.append(&mut rest);
+            }
+            return Self {
+                dense,
+                sparse: None,
+            };
+        }
+        let end = start + count;
+        let after = length - (self.length() - end);
+        let mut deleted = Self::with_length(count);
+        let mut changed = Self::with_length(length);
+        for (index, value) in self.present() {
+            let value = value.clone();
+            if index < start {
+                changed.set(f64::from(index), value);
+            } else if index < end {
+                deleted.set(f64::from(index - start), value);
+            } else {
+                changed.set(f64::from(index - end + after), value);
+            }
+        }
+        for (index, item) in (start..).zip(items) {
+            changed.set(f64::from(index), item);
+        }
+        changed.take_names(self);
+        *self = changed;
+        deleted
+    }
+}
+
+impl<L: List> From<Nullable<L>> for ListPart<L> {
+    fn from(list: Nullable<L>) -> Self {
+        match list {
+            Nullable::Object(list) => Self::List(list),
+            _ => Self::Element(L::Element::default()),
+        }
+    }
+}
+
+impl<L: List> Nullable<L> {
+    /// The list that `name` evaluates to, whose elements are the arguments of a call.
+    pub fn spread(self, name: &str) -> Completion<Instance<L>> {
+        match self {
+            Self::Object(list) => Ok(list),
+            nullish => match spread_arguments(&nullish.nullish(), name) {
+                Err(error) => Err(error),
+                Ok(_) => unreachable!("null and undefined aren't iterable"),
+            },
+        }
+    }
+}
+
+fn invalid_length() -> crate::Throw {
+    error::range_error("Invalid array length")
+}
+
+/// What the module does with a list.
+impl<L: List> Instance<L> {
+    /// An array literal with spread elements.
+    pub fn collected(values: Vec<L::Element>) -> Self {
+        Self::new(L::holding(Elements::of(Contents {
+            dense: values.into(),
+            sparse: None,
+        })))
+    }
+
+    /// `list.splice(start, count, …items)`.
+    pub fn splice(&self, start: f64, count: f64, items: Vec<L::Element>) -> Completion<Self> {
+        let is_newer = items.iter().any(|item| self.is_newer(item));
+        let mut contents = self.elements().0.borrow_mut();
+        let length = contents.length();
+        let start = relative_index(start, length);
+        let count = relative_index(count.max(0.0), length - start);
+        let new_length = u32::try_from(items.len())
+            .ok()
+            .and_then(|added| (length - count).checked_add(added))
+            .ok_or_else(invalid_length)?;
+        let deleted = contents.splice(start, count, items, new_length);
+        drop(contents);
+        L::added(self, is_newer);
+        Ok(Self::new(L::holding(Elements::of(deleted))))
+    }
+
+    /// `list.unshift(…items)`.
+    pub fn unshift(&self, items: Vec<L::Element>) -> Completion<f64> {
+        self.splice(0.0, 0.0, items)?;
+        Ok(self.length())
+    }
+
+    /// `list.push(…items)`.
+    pub fn push_items(&self, items: Vec<L::Element>) -> Completion<f64> {
+        for item in items {
+            self.push(item)?;
+        }
+        Ok(self.length())
+    }
+
+    /// `list.concat(…parts)`.
+    pub fn concat<const N: usize>(&self, parts: [ListPart<L>; N]) -> Completion<Self> {
+        let first = ListPart::List(self.clone());
+        let mut length = 0_u32;
+        let mut is_dense = true;
+        for part in std::iter::once(&first).chain(&parts) {
+            let added = match part {
+                ListPart::Element(_) => 1,
+                ListPart::List(list) => {
+                    let contents = list.elements().0.borrow();
+                    is_dense &= contents.sparse.is_none();
+                    contents.length()
+                }
+            };
+            length = length.checked_add(added).ok_or_else(invalid_length)?;
+        }
+        let parts = std::iter::once(first).chain(parts);
+        let contents = if is_dense {
+            let mut dense = VecDeque::with_capacity(length as usize);
+            for part in parts {
+                match part {
+                    ListPart::Element(value) => dense.push_back(value),
+                    ListPart::List(list) => {
+                        dense.extend(list.elements().0.borrow().dense.iter().cloned());
+                    }
+                }
+            }
+            Contents {
+                dense,
+                sparse: None,
+            }
+        } else {
+            let mut contents = Contents::with_length(length);
+            let mut start = 0;
+            for part in parts {
+                match part {
+                    ListPart::Element(value) => {
+                        contents.set(f64::from(start), value);
+                        start += 1;
+                    }
+                    ListPart::List(list) => {
+                        let list = list.elements().0.borrow();
+                        for (index, value) in list.present() {
+                            contents.set(f64::from(start + index), value.clone());
+                        }
+                        start += list.length();
+                    }
+                }
+            }
+            contents
+        };
+        Ok(Self::new(L::holding(Elements::of(contents))))
+    }
+}
+
+impl<L: List<Element = OptionalNumber>> Instance<L> {
+    /// The elements as Numbers, for a function of `Math` that they are spread into.
+    pub fn numbers(&self) -> Vec<f64> {
+        self.clone().iterate().map(OptionalNumber::number).collect()
+    }
+}

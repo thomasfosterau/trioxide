@@ -1,0 +1,113 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod spread;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        spread::instantiate();
+        spread::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- spread.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::Nullable<List>>,
+}
+impl js::List for List_2 {
+    type Element = js::Nullable<List>;
+    fn holding(elements: js::Elements<js::Nullable<List>>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<List>> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::Nullable<List>; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn spread_direct(count: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let numbers = self::list_new([
+        js::OptionalNumber::from(1.0),
+        js::OptionalNumber::from(2.0),
+        js::OptionalNumber::from(3.0),
+    ]);
+    let copy = js::Instance::<
+        List,
+    >::collected({
+        let mut values = ::std::vec::Vec::new();
+        values.push(js::OptionalNumber::from(0.0));
+        values.extend(numbers.clone().iterate());
+        values.push(js::OptionalNumber::from(js::to_number(count)?));
+        values
+    });
+    copy.push_items({
+        let mut values = ::std::vec::Vec::new();
+        values.extend(numbers.clone().iterate());
+        values.push(js::OptionalNumber::from(4.0));
+        values
+    })?;
+    copy.unshift({
+        let mut values = ::std::vec::Vec::new();
+        values.push(js::OptionalNumber::from(-1.0));
+        values
+    })?;
+    let removed = copy
+        .splice(
+            js::ListKey::number(1.0),
+            js::ListKey::number(2.0),
+            {
+                let mut values = ::std::vec::Vec::new();
+                values.push(js::OptionalNumber::from(7.0));
+                values.extend(numbers.clone().iterate());
+                values
+            },
+        )?;
+    let rows = self::list_new_2([
+        js::Nullable::Object(numbers.clone()),
+        js::Nullable::Object(removed.clone()),
+    ]);
+    return Ok(
+        (copy
+            .concat([
+                js::ListPart::from(rows.at(1.0)),
+                js::ListPart::Element(js::OptionalNumber::from(5.0)),
+            ])?
+            .length() + js::math::max_of(&copy.clone().numbers()))
+            + js::math::min_of(&rows.at(0.0).spread("rows[0]")?.numbers()),
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}
