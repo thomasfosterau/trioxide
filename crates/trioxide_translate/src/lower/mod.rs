@@ -286,6 +286,8 @@ struct Body {
     is_derived_constructor: bool,
     /// How it represents what it returns. `Any` unless it is called directly.
     returns: Type,
+    /// Whether it is called directly, with what it captures as parameters.
+    is_direct: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -298,6 +300,7 @@ impl Body {
         is_generator: false,
         is_derived_constructor: false,
         returns: Type::Any,
+        is_direct: false,
         results: crate::structs::Results::Value,
         receiver: None,
     };
@@ -595,8 +598,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.read_import(symbol);
         };
         let name = self.name(Capture::Symbol(symbol));
-        if variable.storage == Storage::Local && self.module.analysis.by_reference.contains(&symbol)
-        {
+        let is_reference = self.module.analysis.by_reference.contains(&symbol)
+            || variable.frame != self.frame && !variable.ty.is_copied();
+        if variable.storage == Storage::Local && is_reference {
             return Ex {
                 ty: variable.ty,
                 ..Ex::reference(name)
@@ -612,6 +616,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 is_pure: variable.storage == Storage::Constant
                     || !self.module.scoping.symbol_is_mutated(symbol),
                 boxed: None,
+            },
+            Storage::Cell => Ex {
+                ty: variable.ty,
+                ..Ex::value(format!("{name}.get()"))
             },
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.read_instance(&name, self.js_name(symbol), variable.storage, ty)

@@ -937,6 +937,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   calls of it by name call directly. What it takes and returns are `f64`s and `bool`s where every
   call and `return` agrees, and otherwise `js::Value`s, borrowed where the function doesn't assign
   the parameter. It has a function object only if something uses it as a value.
+- So is a function declared inside another one, and an arrow function or function expression in a
+  `const`, if the program only calls it. What it uses of the functions around it is passed before
+  its arguments: a variable that never changes by reference or as a number, another one as its
+  `Binding`. A variable that only such functions use stays on the stack if it never changes, or if
+  it is always a Number or a Boolean, which is then in a `Cell`.
+  A call counts as a use of all that the function captures, so a call that could come before the
+  declaration of one of those still finds that out, and one that could come before the function's
+  own `const` keeps it an object. So do `this`, `arguments`, `async`, generators, patterns and
+  default values.
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.

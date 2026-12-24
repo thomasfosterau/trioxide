@@ -245,6 +245,13 @@ impl<'a> Lowerer<'_, 'a> {
                 BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
                 _ => None,
             };
+            if declarator
+                .init
+                .as_ref()
+                .is_some_and(|it| self.local_function(it))
+            {
+                continue;
+            }
             let Some(init) = &declarator.init else {
                 if let Some(symbol) = id
                     && it.kind != VariableDeclarationKind::Var

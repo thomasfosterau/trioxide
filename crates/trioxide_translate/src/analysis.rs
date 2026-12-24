@@ -96,6 +96,9 @@ pub struct Frame {
     /// Whether it is a closure that only a list's method calls, whose code uses variables like
     /// that around it. Those of its own belong to the frame around it.
     is_inlined: bool,
+    /// Whether it is a function inside another one, or in a constant, that is only called
+    /// directly. What it captures is passed with the arguments.
+    is_called: bool,
     /// Its `return` statements.
     returns: Vec<NodeId>,
     /// Rust names of what it declares and captures.
@@ -117,6 +120,28 @@ fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
     frames[frame.0].parent.map(|parent| home(frames, parent))
 }
 
+impl Type {
+    /// Whether values of this type are passed as copies.
+    pub fn is_copied(self) -> bool {
+        matches!(self, Self::Number | Self::Boolean | Self::OptionalNumber)
+    }
+}
+
+/// Whether all functions between one frame and another one around it are only called directly.
+fn is_through_calls(frames: &[Frame], from: FrameId, to: FrameId) -> bool {
+    let mut frame = from;
+    while frame != to {
+        if !frames[frame.0].is_called {
+            return false;
+        }
+        let Some(parent) = parent(frames, frame) else {
+            break;
+        };
+        frame = parent;
+    }
+    true
+}
+
 /// Where a variable lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
@@ -124,6 +149,8 @@ pub enum Storage {
     Constant,
     /// On the stack.
     Local,
+    /// On the stack, in a `Cell`: a Number or Boolean that functions which are only called change.
+    Cell,
     /// In a counted binding closures share.
     Shared,
     /// In a static: a top-level variable that functions or other modules use.
@@ -260,6 +287,7 @@ pub struct Analysis {
     pub structs: Structs,
 }
 
+#[derive(Clone, Copy)]
 struct Reference {
     symbol: SymbolId,
     frame: FrameId,
@@ -331,6 +359,8 @@ struct Collector<'s, 'a> {
     direct: FxHashMap<NodeId, (FrameId, Direct)>,
     /// The functions that could be closures.
     callbacks: FxHashMap<NodeId, (FrameId, Direct)>,
+    /// The functions inside others, and those in constants, that could be called directly.
+    locals: FxHashMap<NodeId, (FrameId, Direct)>,
     /// What code uses of the function it is in, with its frame.
     own_uses: Vec<(Capture, FrameId)>,
     /// The constructors of classes that have one.
@@ -397,6 +427,7 @@ impl<'a> Collector<'_, 'a> {
             uses_call: false,
             uses_super: false,
             is_inlined: false,
+            is_called: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
@@ -432,6 +463,26 @@ impl<'a> Collector<'_, 'a> {
         if what == Capture::Arguments {
             self.frames[frame.0].uses_arguments = true;
         }
+    }
+
+    /// The arrow functions that use the `this`, `arguments` and so on of the function around
+    /// them, and the functions that use private names of classes inside functions.
+    fn uses_of_others(&self) -> FxHashSet<FrameId> {
+        let mut found = FxHashSet::default();
+        for &(_, mut frame) in &self.own_uses {
+            while self.frames[frame.0].kind == FrameKind::Arrow {
+                found.insert(frame);
+                frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
+            }
+        }
+        for &(name, from) in &self.private_uses {
+            let mut frame = (!self.private_names[name].is_static).then_some(from);
+            while let Some(next) = frame {
+                found.insert(next);
+                frame = self.frames[next.0].parent;
+            }
+        }
+        found
     }
 
     /// Finds which `this`, `arguments` and so on closures share.
@@ -634,6 +685,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         }
         self.visit_binding_pattern(&it.id);
         self.nodes_open.pop();
+        self.constant_may_be_local(it);
         if let BindingPattern::BindingIdentifier(id) = &it.id
             && let Some(symbol) = id.symbol_id.get()
         {
@@ -797,6 +849,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 self.scoping.symbol_name(symbol).to_owned(),
                 Some(symbol),
             );
+        } else if let Some(symbol) = hoisted
+            && !is_top_level
+            && let Some(body) = &it.body
+        {
+            let is_plain = !it.r#async && !it.generator && self.uses_no_caller(it.node_id.get());
+            if is_plain {
+                self.may_be_local(it.node_id.get(), symbol, &it.params, Some(&body.statements));
+            }
         }
     }
 
@@ -1073,44 +1133,51 @@ impl<'a> Collector<'_, 'a> {
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
 
-    /// Notes a function that could be a closure, if it is passed to a method of a list.
-    fn may_be_callback(&mut self, call: NodeId, callback: Callback<'_, 'a>) {
-        let Callback {
-            method, function, ..
-        } = callback;
-        let id = function.node_id();
-        let (is_plain, params, body) = match function {
-            Expression::ArrowFunctionExpression(it) => {
+    /// Whether a function uses nothing that its caller passes besides arguments.
+    fn uses_no_caller(&self, function: NodeId) -> bool {
+        let frame = &self.frames[self.frame_of[&function].0];
+        !(frame.uses_this || frame.uses_call || frame.uses_super)
+    }
+
+    /// The parameters and statements of a function that needs no object of its own. An arrow
+    /// function can be an expression instead.
+    fn code_of<'e>(
+        &self,
+        function: &'e Expression<'a>,
+    ) -> Option<(&'e FormalParameters<'a>, Option<&'e [Statement<'a>]>)> {
+        match function {
+            Expression::ArrowFunctionExpression(it) if !it.r#async => {
                 let body = match &it.body {
-                    ArrowFunctionBody::FunctionBody(body) => Some(&body.statements),
+                    ArrowFunctionBody::FunctionBody(body) => Some(&body.statements[..]),
                     _ => None,
                 };
-                (!it.r#async, &it.params, body)
+                Some((&it.params, body))
             }
-            Expression::FunctionExpression(it) => {
+            Expression::FunctionExpression(it) if !it.r#async && !it.generator => {
                 let name = it.id.as_ref().and_then(|id| id.symbol_id.get());
                 let is_named = name.is_some_and(|name| !self.scoping.symbol_is_unused(name));
-                let frame = &self.frames[self.frame_of[&id].0];
-                let uses_own = frame.uses_this || frame.uses_call || frame.uses_super;
-                let is_plain = !it.r#async && !it.generator && !is_named && !uses_own;
-                (
-                    is_plain,
-                    &it.params,
-                    it.body.as_ref().map(|it| &it.statements),
-                )
+                let body = &it.body.as_ref()?.statements[..];
+                let is_plain = !is_named && self.uses_no_caller(it.node_id.get());
+                is_plain.then_some((&it.params, Some(body)))
             }
-            _ => return,
-        };
-        let most = method.callback().map_or(0, |(count, _)| count);
-        let parameters = plain_parameters(params).filter(|it| it.len() <= most);
-        let Some(parameters) = parameters.filter(|_| is_plain) else {
-            return;
-        };
-        let frame = self.frame_of[&id];
+            _ => None,
+        }
+    }
+
+    /// What is known of a function with these parameters and statements.
+    fn describe(
+        &mut self,
+        function: NodeId,
+        params: &FormalParameters<'a>,
+        body: Option<&[Statement<'a>]>,
+    ) -> Option<(FrameId, Direct)> {
+        let parameters = plain_parameters(params)?;
+        let frame = self.frame_of[&function];
         let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
+        return_statements.sort_unstable();
         if body.is_none() {
             // The value of an arrow function.
-            return_statements.push(id);
+            return_statements.push(function);
         }
         let can_complete = body.is_some_and(|body| !always_leaves(body));
         let direct = Direct {
@@ -1119,6 +1186,7 @@ impl<'a> Collector<'_, 'a> {
             parameters,
             needs_object: false,
             returns: if can_complete {
+                // It can return `undefined`.
                 Type::Any
             } else {
                 Type::Unknown
@@ -1126,7 +1194,83 @@ impl<'a> Collector<'_, 'a> {
             return_statements,
             can_complete,
             is_constructor: false,
+            callback: None,
+        };
+        Some((frame, direct))
+    }
+
+    /// Notes the function of a constant that could be called directly.
+    fn constant_may_be_local(&mut self, it: &VariableDeclarator<'a>) {
+        let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init) else {
+            return;
+        };
+        let Some(symbol) = id.symbol_id.get() else {
+            return;
+        };
+        let mut parents = self.nodes.ancestor_kinds(it.node_id.get());
+        let is_lexical = matches!(
+            parents.next(),
+            Some(AstKind::VariableDeclaration(it)) if !it.kind.is_var() && !it.kind.is_using()
+        );
+        let is_statement = matches!(
+            parents.next(),
+            Some(
+                AstKind::Program(_)
+                    | AstKind::FunctionBody(_)
+                    | AstKind::BlockStatement(_)
+                    | AstKind::SwitchCase(_)
+            )
+        );
+        if is_lexical
+            && is_statement
+            && let Some((params, body)) = self.code_of(init)
+        {
+            self.may_be_local(init.node_id(), symbol, params, body);
+        }
+    }
+
+    /// Notes a function that is the only value of a variable.
+    fn may_be_local(
+        &mut self,
+        function: NodeId,
+        symbol: SymbolId,
+        params: &FormalParameters<'a>,
+        body: Option<&[Statement<'a>]>,
+    ) {
+        if self.scoping.symbol_is_mutated(symbol)
+            || !self.scoping.symbol_redeclarations(symbol).is_empty()
+        {
+            return;
+        }
+        if let Some((frame, direct)) = self.describe(function, params, body) {
+            let direct = Direct {
+                name: self.scoping.symbol_name(symbol).to_owned(),
+                symbol: Some(symbol),
+                ..direct
+            };
+            self.locals.insert(function, (frame, direct));
+        }
+    }
+
+    /// Notes a function that could be a closure, if it is passed to a method of a list.
+    fn may_be_callback(&mut self, call: NodeId, callback: Callback<'_, 'a>) {
+        let Callback {
+            method, function, ..
+        } = callback;
+        let id = function.node_id();
+        let Some((params, body)) = self.code_of(function) else {
+            return;
+        };
+        let most = method.callback().map_or(0, |(count, _)| count);
+        if params.items.len() > most {
+            return;
+        }
+        let Some((frame, direct)) = self.describe(id, params, body) else {
+            return;
+        };
+        let direct = Direct {
             callback: Some((method, call)),
+            ..direct
         };
         self.callbacks.insert(id, (frame, direct));
     }
@@ -1183,6 +1327,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             uses_call: false,
             uses_super: false,
             is_inlined: false,
+            is_called: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
@@ -1210,6 +1355,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         calls: Vec::new(),
         direct: FxHashMap::default(),
         callbacks: FxHashMap::default(),
+        locals: FxHashMap::default(),
         own_uses: Vec::new(),
         constructors: FxHashMap::default(),
         only_for_structs: Vec::new(),
@@ -1236,11 +1382,16 @@ pub fn analyse(
         .collect();
     call_directly(&mut drafts);
     for draft in &mut drafts {
+        draft.drop_locals(|it| it.needs_object);
         draft.inline_callbacks();
     }
     let (structs, found) = loop {
         for draft in &mut drafts {
             draft.find_variables();
+            // A call before the declaration of a constant throws.
+            while draft.drop_early_locals() {
+                draft.find_variables();
+            }
         }
         let (structs, found) = find_structs(graph, &drafts, can_change_prototypes);
         // Those that something else than a list's method calls need objects after all.
@@ -1279,11 +1430,15 @@ struct Draft<'s, 'a> {
     /// The calls of other modules' functions.
     imported_calls: FxHashMap<NodeId, FunctionPlace>,
     variables: FxHashMap<SymbolId, Variable>,
+    /// The uses of variables that calls of functions inside others imply.
+    passed: Vec<Reference>,
 }
 
 /// What types are inferred from, and what is only needed after that.
 struct Parts<'s, 'a> {
     collector: Collector<'s, 'a>,
+    /// See [`Draft::passed`].
+    passed: Vec<Reference>,
     /// The variables whose types are inferred.
     candidates: Vec<SymbolId>,
     field_values: FieldValues<'a>,
@@ -1291,7 +1446,15 @@ struct Parts<'s, 'a> {
 
 impl<'s, 'a> Draft<'s, 'a> {
     fn new(mut collector: Collector<'s, 'a>, links: &'s Links, known: Known) -> Self {
-        let (uses, direct) = direct_functions(&mut collector);
+        let (uses, mut direct) = direct_functions(&mut collector);
+        let own = collector.uses_of_others();
+        for (function, (frame, it)) in std::mem::take(&mut collector.locals) {
+            let is_exported = it.symbol.is_some_and(|it| links.exported.contains(&it));
+            if !own.contains(&frame) && !is_exported {
+                collector.frames[frame.0].is_called = true;
+                direct.insert(function, it);
+            }
+        }
         Self {
             collector,
             links,
@@ -1301,6 +1464,87 @@ impl<'s, 'a> Draft<'s, 'a> {
             direct_calls: FxHashMap::default(),
             imported_calls: FxHashMap::default(),
             variables: FxHashMap::default(),
+            passed: Vec::new(),
+        }
+    }
+
+    /// Has those functions inside others that need an object not be called directly.
+    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> bool {
+        let frame_of = &self.collector.frame_of;
+        let frames = &self.collector.frames;
+        let dropped: Vec<NodeId> = self
+            .direct
+            .iter()
+            .filter(|(id, it)| frames[frame_of[*id].0].is_called && needs_object(it))
+            .map(|(id, _)| *id)
+            .collect();
+        for function in &dropped {
+            let frame = self.collector.frame_of[function];
+            self.collector.frames[frame.0].is_called = false;
+            if let Some(direct) = self.direct.remove(function) {
+                direct.note_first(&mut self.collector.assigned, |_| Assigned::Anything);
+            }
+            self.direct_calls.retain(|_, called| called != function);
+        }
+        !dropped.is_empty()
+    }
+
+    fn drop_early_locals(&mut self) -> bool {
+        let checked = self.variables.iter().filter(|(_, it)| it.is_checked);
+        let checked: FxHashSet<SymbolId> = checked.map(|(symbol, _)| *symbol).collect();
+        self.drop_locals(|it| it.symbol.is_some_and(|symbol| checked.contains(&symbol)))
+    }
+
+    /// Finds the uses of variables that calls of functions inside others imply, as those are
+    /// passed what they capture.
+    fn find_passed(&mut self) {
+        let collector = &self.collector;
+        let (scoping, frames) = (collector.scoping, &collector.frames);
+        let functions = self.direct.iter();
+        let functions = functions.filter_map(|(id, it)| Some((it.symbol?, collector.frame_of[id])));
+        let functions: FxHashMap<SymbolId, FrameId> = functions
+            .filter(|(_, frame)| frames[frame.0].is_called)
+            .collect();
+        let mut calls: FxHashMap<FrameId, Vec<Reference>> = FxHashMap::default();
+        for reference in &collector.references {
+            if let Some(function) = functions.get(&reference.symbol) {
+                calls.entry(*function).or_default().push(*reference);
+            }
+        }
+        self.passed.clear();
+        if functions.is_empty() {
+            return;
+        }
+        let mut captured: FxHashSet<(FrameId, SymbolId)> = FxHashSet::default();
+        let mut next = 0;
+        while let Some(&reference) = collector
+            .references
+            .get(next)
+            .or_else(|| self.passed.get(next - collector.references.len()))
+        {
+            next += 1;
+            let symbol = reference.symbol;
+            let scope = scoping.symbol_scope_id(symbol);
+            if scope == scoping.root_scope_id() {
+                continue;
+            }
+            let to = collector.scope_frames.get(&scope).copied();
+            let to = home(frames, to.unwrap_or(PROGRAM));
+            let mut frame = home(frames, reference.frame);
+            while frame != to {
+                if frames[frame.0].is_called && captured.insert((frame, symbol)) {
+                    let calls = calls.get(&frame).into_iter().flatten();
+                    self.passed.extend(calls.map(|call| Reference {
+                        symbol,
+                        is_ordered: call.is_ordered && !collector.case_of.contains_key(&symbol),
+                        ..*call
+                    }));
+                }
+                let Some(parent) = parent(frames, frame) else {
+                    break;
+                };
+                frame = parent;
+            }
         }
     }
 
@@ -1346,6 +1590,7 @@ impl<'s, 'a> Draft<'s, 'a> {
     /// Finds where each variable lives, and which need checks that they are initialised.
     fn find_variables(&mut self) {
         self.collector.share_own();
+        self.find_passed();
         let Links {
             exported,
             is_cyclic,
@@ -1457,7 +1702,10 @@ impl<'s, 'a> Draft<'s, 'a> {
             })
             .collect();
 
-        for reference in references {
+        let functions = self.direct.iter();
+        let functions = functions.filter_map(|(id, it)| Some((it.symbol?, collector.frame_of[id])));
+        let functions: FxHashMap<SymbolId, FrameId> = functions.collect();
+        for reference in references.iter().chain(&self.passed) {
             let Some(variable) = variables.get_mut(&reference.symbol) else {
                 continue;
             };
@@ -1477,14 +1725,41 @@ impl<'s, 'a> Draft<'s, 'a> {
                 continue;
             }
             let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
-            if variable.storage != Storage::Static {
+            let function = &frames[outermost(frames, from, variable.frame).0];
+            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
+                && !flags.is_function()
+                && !collector.parameters.contains(&reference.symbol);
+            let is_passed =
+                !is_top_level && !is_variable && is_through_calls(frames, from, variable.frame);
+            if is_passed
+                && variable.storage == Storage::Local
+                && scoping.symbol_is_mutated(reference.symbol)
+            {
+                variable.storage = if flags.intersects(SymbolFlags::Class | SymbolFlags::Function) {
+                    Storage::Shared
+                } else {
+                    Storage::Cell
+                };
+            }
+            if variable.storage != Storage::Static && !is_passed {
                 variable.storage = if is_top_level {
                     Storage::Static
                 } else {
                     Storage::Shared
                 };
             }
-            let function = &frames[outermost(frames, from, variable.frame).0];
+            let is_recursive = |function: &FrameId| {
+                let mut frame = Some(from);
+                while let Some(next) = frame.filter(|next| next != function) {
+                    frame = parent(frames, next);
+                }
+                frame.is_some()
+            };
+            let own = functions.get(&reference.symbol);
+            if own.is_some_and(is_recursive) || function.is_called && !is_top_level {
+                // It is the calls that have to come later.
+                continue;
+            }
             let runs = if reference.ordinal == u32::MAX {
                 u32::MAX
             } else if let Some(&first) = function.hoisted.and_then(|symbol| first_use.get(&symbol))
@@ -1505,7 +1780,9 @@ impl<'s, 'a> Draft<'s, 'a> {
             }
         }
         for variable in variables.values_mut() {
-            if variable.is_checked && variable.storage == Storage::Local {
+            if variable.is_checked && variable.storage == Storage::Local
+                || variable.is_early && variable.storage == Storage::Cell
+            {
                 variable.storage = Storage::Shared;
             }
         }
@@ -1565,6 +1842,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         let candidates = analysis.untyped(&collector);
         let parts = Parts {
             collector,
+            passed: self.passed,
             candidates,
             field_values,
         };
@@ -1577,6 +1855,11 @@ impl Analysis {
     fn finish(&mut self, parts: Parts<'_, '_>) {
         let collector = parts.collector;
         let scoping = collector.scoping;
+        for variable in self.variables.values_mut() {
+            if variable.storage == Storage::Cell && !variable.ty.is_copied() {
+                variable.storage = Storage::Shared;
+            }
+        }
         let functions = self.direct.values().filter(|it| it.callback.is_none());
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(self.variables[symbol].ty, Type::Any | Type::Instance(_))
@@ -1591,14 +1874,25 @@ impl Analysis {
             name.frame = home(&frames, name.frame);
         }
 
-        // What each function captures.
+        // What each function captures. Those that are only called have no object to capture.
+        let functions = self.direct.iter();
+        let called = functions.filter(|(id, _)| frames[self.frame_of[*id].0].is_called);
+        let called: FxHashSet<_> = called.filter_map(|(_, it)| it.symbol).collect();
         let captured = collector
             .references
             .iter()
+            .chain(&parts.passed)
+            .filter(|reference| !called.contains(&reference.symbol))
             .filter(|reference| {
                 self.variables
                     .get(&reference.symbol)
-                    .is_some_and(|variable| variable.storage == Storage::Shared)
+                    .is_some_and(|variable| match variable.storage {
+                        Storage::Shared => true,
+                        Storage::Local | Storage::Cell => {
+                            variable.frame != home(&frames, reference.frame)
+                        }
+                        Storage::Static | Storage::Constant => false,
+                    })
             })
             .map(|reference| {
                 let home = self.variables[&reference.symbol].frame;
@@ -1678,7 +1972,9 @@ fn find_structs<'a>(
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
-            is_shared: Box::new(|symbol| variables[&symbol].storage == Storage::Shared),
+            is_shared: Box::new(|symbol| {
+                matches!(variables[&symbol].storage, Storage::Shared | Storage::Cell)
+            }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
             is_number: Box::new(|expression| {
                 let is_intrinsic = collector.math_is_intrinsic;
@@ -1741,7 +2037,7 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         variables
             .get(&symbol)
             .is_some_and(|variable| match variable.storage {
-                Storage::Local => true,
+                Storage::Local | Storage::Cell => true,
                 Storage::Shared => !variable.is_checked,
                 Storage::Static => !variable.is_checked && !exported.contains(&symbol),
                 Storage::Constant => false,
@@ -2156,7 +2452,7 @@ impl Analysis {
     pub fn needs_object(&self, symbol: SymbolId) -> bool {
         self.direct
             .values()
-            .find(|function| function.symbol == Some(symbol))
+            .find(|function| !function.is_callback() && function.symbol == Some(symbol))
             .is_none_or(|function| function.needs_object)
     }
 
@@ -2174,6 +2470,24 @@ impl Analysis {
             assigned,
             ..
         } = collector;
+        // Functions that are only called are outside the function around them in Rust, so they are
+        // passed its constants.
+        let mut is_passed: FxHashSet<SymbolId> = FxHashSet::default();
+        for reference in &collector.references {
+            let Some(variable) = self.variables.get(&reference.symbol) else {
+                continue;
+            };
+            let mut frame = home(&collector.frames, reference.frame);
+            while frame != variable.frame && variable.frame != PROGRAM {
+                if collector.frames[frame.0].is_called {
+                    is_passed.insert(reference.symbol);
+                }
+                let Some(parent) = parent(&collector.frames, frame) else {
+                    break;
+                };
+                frame = parent;
+            }
+        }
         loop {
             let mut found = Vec::new();
             for (symbol, assignments) in assigned {
@@ -2185,6 +2499,7 @@ impl Analysis {
                 };
                 if variable.is_checked
                     || variable.storage == Storage::Constant
+                    || is_passed.contains(symbol)
                     || exported.contains(symbol)
                     || !scoping
                         .symbol_flags(*symbol)
@@ -2260,7 +2575,8 @@ impl Analysis {
             .iter()
             .filter(|(symbol, assignments)| {
                 self.variables.get(*symbol).is_some_and(|variable| {
-                    variable.storage == Storage::Local && !matches!(variable.ty, Type::Instance(_))
+                    matches!(variable.storage, Storage::Local | Storage::Cell)
+                        && !matches!(variable.ty, Type::Instance(_))
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || !assignments
                         .iter()
@@ -2274,7 +2590,11 @@ impl Analysis {
             if self
                 .variables
                 .get(&reference.symbol)
-                .is_some_and(|variable| reference.ordinal < variable.declared)
+                .is_some_and(|variable| {
+                    // Functions that use it are called later.
+                    let is_same = home(&collector.frames, reference.frame) == variable.frame;
+                    is_same && reference.ordinal < variable.declared
+                })
             {
                 candidates.retain(|symbol| *symbol != reference.symbol);
             }
@@ -2708,7 +3028,7 @@ impl Analysis {
             let captures = self.frames[index].captures.clone();
             let own = statics.iter().filter(|(_, variable)| {
                 variable.frame.0 == index
-                    && matches!(variable.storage, Storage::Local | Storage::Shared)
+                    && !matches!(variable.storage, Storage::Static | Storage::Constant)
             });
             let private = self
                 .private_names

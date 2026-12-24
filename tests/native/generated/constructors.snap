@@ -75,6 +75,10 @@ fn box_new(
         |this| self::box_constructor_direct(this, argument_0, argument_1),
     )
 }
+fn pick_direct(first: bool) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    Ok(if first { POINT.value() } else { BOX.value() })
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -193,18 +197,6 @@ pub fn evaluate() -> js::Completion<()> {
         js::set_class_elements(&constructor_5, fields_5, ::std::vec::Vec::new());
         js::Value::Object(constructor_5)
     };
-    let pick = js::Value::Object(
-        js::function_create(
-            js::FunctionKind::Method,
-            &js::key!("pick"),
-            1,
-            [],
-            |call| {
-                let first = js::to_boolean(&call.argument(0));
-                Ok(if first { POINT.value() } else { BOX.value() })
-            },
-        ),
-    );
     let mut x = 1.0;
     let shapes = js::Value::Object(
         js::create_array_from_list([
@@ -229,7 +221,7 @@ pub fn evaluate() -> js::Completion<()> {
             js::evaluate_new(&child, &[], "Child")?,
             js::evaluate_new(&counts, &[], "Counts")?,
             js::evaluate_new(
-                &js::call_function(&pick, &[js::Value::Boolean(x > 1.0)], "pick")?,
+                &self::pick_direct(x > 1.0)?,
                 &[js::Value::Number(1.0), js::Value::Number(2.0)],
                 "pick(...)",
             )?,
