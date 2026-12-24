@@ -278,6 +278,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 continue;
             }
+            if !it.kind.is_using() && self.take_apart(&declarator.id, init, out) {
+                continue;
+            }
             let mut value = match &declarator.id {
                 BindingPattern::BindingIdentifier(id) => {
                     self.named(init, &format!("js::key!({})", quote(&id.name)))

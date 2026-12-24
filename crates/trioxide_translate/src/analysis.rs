@@ -225,6 +225,8 @@ enum Assigned {
     Undefined,
     /// A `for`-`of` loop's `let` or `const`, which is given the elements.
     Element,
+    /// A property of what this declarator takes apart.
+    Property(NodeId),
     Anything,
 }
 
@@ -554,6 +556,13 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 Assigned::Anything
             };
             self.assigned.entry(symbol).or_default().push(how);
+        } else if it.init.is_some()
+            && let Some(taken) = structs::taken_apart(&it.id)
+        {
+            for taken in taken {
+                let how = Assigned::Property(it.node_id.get());
+                self.assigned.entry(taken.symbol).or_default().push(how);
+            }
         } else {
             for id in it.id.get_binding_identifiers() {
                 if let Some(symbol) = id.symbol_id.get() {
@@ -1830,6 +1839,12 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
+                        Assigned::Property(node) => match nodes.kind(*node) {
+                            AstKind::VariableDeclarator(declarator) => {
+                                self.type_of_taken(scoping, declarator, *symbol)
+                            }
+                            _ => Type::Any,
+                        },
                         Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
                             current
                         }
@@ -2049,6 +2064,28 @@ impl Analysis {
         let fields = &self.structs.all[object.of.0].fields;
         let field = fields.iter().find(|field| field.name == name)?;
         Some((object, field))
+    }
+
+    /// The type of what a declarator's pattern gives a variable.
+    fn type_of_taken(
+        &self,
+        scoping: &Scoping,
+        it: &VariableDeclarator<'_>,
+        symbol: SymbolId,
+    ) -> Type {
+        let taken = structs::taken_apart(&it.id).unwrap_or_default();
+        let taken = taken.iter().find(|taken| taken.symbol == symbol);
+        let (Some(taken), Some(init)) = (taken, &it.init) else {
+            return Type::Any;
+        };
+        let ty = match self.struct_field(init, taken.name) {
+            Some((_, field)) => field.ty,
+            None => return Type::Any,
+        };
+        match taken.default {
+            Some(default) => ty.join(self.type_of(scoping, default)),
+            None => ty,
+        }
     }
 
     fn type_of_binary(&self, scoping: &Scoping, it: &BinaryExpression<'_>) -> Type {

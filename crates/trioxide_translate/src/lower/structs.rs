@@ -3,17 +3,20 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    ArrayExpression, BinaryExpression, CallExpression, Class, ClassElement,
+    ArrayExpression, BinaryExpression, BindingPattern, CallExpression, Class, ClassElement,
     ComputedMemberExpression, Expression, LogicalExpression, ObjectExpression, PropertyKey,
     StaticMemberExpression,
 };
-use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
+use oxc_syntax::{
+    operator::{BinaryOperator, LogicalOperator},
+    symbol::SymbolId,
+};
 
 use super::{Body, Ex, Lowerer, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
-    structs::{InstanceType, ListMethod, Struct, StructId, properties},
+    structs::{InstanceType, ListMethod, Struct, StructId, properties, taken_apart},
 };
 
 /// Names that generated code or Rust's prelude gives a meaning.
@@ -501,6 +504,83 @@ impl<'a> Lowerer<'_, 'a> {
             },
             ty: field.ty,
             is_link: field.is_link,
+        }
+    }
+
+    /// Declares the variables that a pattern gives fields of an instance, if `object` is one.
+    pub(super) fn take_apart(
+        &mut self,
+        pattern: &BindingPattern<'a>,
+        object: &Expression<'a>,
+        out: &mut String,
+    ) -> bool {
+        let Type::Instance(ty) = self.type_of(object) else {
+            return false;
+        };
+        let Some(taken) = taken_apart(pattern) else {
+            return false;
+        };
+        let value = self.expression(object);
+        let source = self.unique("source");
+        let _ = writeln!(
+            out,
+            "let {source} = {};",
+            value.represented_as(Type::Instance(ty))
+        );
+        if ty.is_nullable {
+            let _ = writeln!(
+                out,
+                "if {source}.is_nullish() {{
+                    js::require_object_coercible(&{source}.nullish(), {}, {})?;
+                }}
+                let {source} = {source}.known();",
+                quote(&self.describe(object)),
+                quote(taken[0].name)
+            );
+        }
+        for it in taken {
+            let fields = &self.structure(ty.of).0.fields;
+            let Some(index) = fields.iter().position(|field| field.name == it.name) else {
+                continue;
+            };
+            let access = self.field_access(ty.of, index);
+            let mut value = access.get(&source);
+            if let Some(default) = it.default {
+                let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
+                value = match access.ty {
+                    // Never `undefined`.
+                    Type::Number | Type::Boolean => value,
+                    Type::Instance(field) if !field.is_nullable => value,
+                    Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+                    _ => self.with_default(&value, default, &key),
+                };
+            }
+            self.declare(it.symbol, &value, out);
+        }
+        true
+    }
+
+    /// An instance, or `default` if it is `undefined`, for a variable.
+    fn instance_or(
+        &mut self,
+        value: &Ex,
+        default: &Expression<'a>,
+        key: &str,
+        symbol: SymbolId,
+    ) -> Ex {
+        let variable = self.variable(symbol);
+        let ty = match variable.map(|variable| variable.ty) {
+            Some(ty @ Type::Instance(_)) => stored(ty),
+            _ => return value.clone(),
+        };
+        let name = self.temporary("value");
+        let default = self.named(default, key).represented_as(ty);
+        Ex {
+            ty,
+            ..Ex::value(format!(
+                "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
+                value.represented_as(ty)
+            ))
         }
     }
 
