@@ -958,13 +958,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   those of closures and the top level included, in parameters and results of functions that are
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that extends another, or has
-  static or computed members, accessors or decorators, or whose private fields could be read
-  before they exist. Private names need no checks at run time then:
+  recognised included, keeps the class's objects. So does a class that has static or computed
+  members, accessors or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
+  has the fields of all of them, and a number that says which class an instance is of, so a
+  variable for instances of the parent can hold those of its children as they are. A call of a
+  method is direct where every class that the program makes instances of has the same one, and
+  otherwise a `match` on that number. So is `instanceof`. `super(…)` and `super.m()` are direct
+  calls. One use that keeps the objects of one of the classes keeps those of all, and so does a
+  constructor that doesn't start with `super(…)`, `super` in an arrow function, or a child that
+  makes a field of a method. A class that extends anything else, such as `Error`, has objects.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.

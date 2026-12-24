@@ -383,7 +383,11 @@ pub fn program(
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
     let calls = graph.0.iter();
-    let calls = calls.flat_map(|module| module.analysis.imported_calls.values());
+    let calls = calls.flat_map(|module| {
+        let dispatches = module.analysis.dispatches.values().flatten();
+        let imported = module.analysis.imported_calls.values();
+        imported.chain(dispatches.map(|(_, it)| it))
+    });
     let mut names = ProgramNames {
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
@@ -400,7 +404,14 @@ pub fn program(
     if let Some(module) = graph.0.first() {
         for it in module.analysis.structs.all.iter() {
             let items = &mut own_names[it.module].0;
-            names.structs.push(structs::StructNames::new(it, items));
+            let mut found = structs::StructNames::new(it, items);
+            if it.is_family() {
+                for class in &it.classes {
+                    let items = &mut own_names[class.module].0;
+                    found.classes.push(structs::ClassNames::new(class, items));
+                }
+            }
+            names.structs.push(found);
         }
     }
     for ((place, module), (item_names, new_names)) in graph.0.iter().enumerate().zip(own_names) {

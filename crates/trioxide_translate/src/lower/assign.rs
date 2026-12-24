@@ -99,11 +99,16 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     ""
                 };
-                writeln!(
-                    out,
-                    "let {mutable}{name} = {};",
-                    value.represented_as(variable.ty)
-                )
+                let value = value.represented_as(variable.ty);
+                // Rust can't tell of what a `null` is.
+                let is_nullish = value.starts_with("js::Nullable::")
+                    && !value.starts_with("js::Nullable::Object");
+                let ty = if is_nullish {
+                    format!(": {}", self.representation(variable.ty))
+                } else {
+                    String::new()
+                };
+                writeln!(out, "let {mutable}{name}{ty} = {value};")
             }
             Storage::Shared
                 if let Type::Instance(ty) = variable.ty

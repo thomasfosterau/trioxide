@@ -18,6 +18,8 @@
 //! Objects that literals make are followed like that too. Those that end up in the same place are
 //! one struct, with the properties of all of them. The module can read and assign those.
 
+mod families;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -30,7 +32,7 @@ use oxc_ast::ast::{
     ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
     IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
     ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, TaggedTemplateExpression,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
     ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
     VariableDeclarator, WhileStatement,
 };
@@ -38,12 +40,14 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_syntax::{
     node::NodeId,
-    operator::{AssignmentOperator, LogicalOperator, UnaryOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
     scope::ScopeFlags,
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use self::families::Families;
+use self::families::{Target, super_call};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
     module::Variable,
@@ -68,25 +72,49 @@ pub struct Struct {
     pub module: usize,
     /// Whether other modules use it.
     pub is_shared: bool,
-    /// The variable of its class, which has no object, or `None` for a list or literals.
-    pub symbol: Option<SymbolId>,
+    /// Its class and those that extend it, which have no objects, or none for a list or
+    /// literals. An instance has the number of its class in here, if there are several.
+    pub classes: Vec<StructClass>,
     /// Whether it is a list.
     pub is_list: bool,
-    /// Those of the class, or for a list one for all elements.
+    /// Those of the classes, or for a list one for all elements.
     pub fields: Vec<Field>,
-    /// The function of its constructor, if it has one.
-    pub constructor: Option<NodeId>,
-    /// The functions of the methods that are called.
-    pub methods: Vec<NodeId>,
     /// Whether its instances can be part of a cycle.
     pub is_cyclic: bool,
     /// Whether closures can hold its instances.
     pub is_captured: bool,
+}
+
+/// A class whose instances are of a struct.
+#[derive(Debug, Clone)]
+pub struct StructClass {
+    pub name: String,
+    /// Where its module is in the graph.
+    pub module: usize,
+    /// The one it extends, by its number.
+    pub parent: Option<usize>,
+    /// Whether anything makes instances of it, or of one that extends it.
+    pub is_used: bool,
+    /// Whether anything makes instances of exactly this class.
+    pub is_constructed: bool,
+    /// The function of its constructor, if it has one.
+    pub constructor: Option<NodeId>,
+    /// That of the closest class it extends otherwise.
+    pub runs: Option<FunctionPlace>,
+    /// The functions of the methods that are called.
+    pub methods: Vec<NodeId>,
+    /// Whether any of its fields has an initialiser.
+    pub has_initializers: bool,
     /// The functions and field definitions in which `this` is an instance.
     pub frames: Vec<NodeId>,
 }
 
 impl Struct {
+    /// Whether its instances can be of several classes.
+    pub fn is_family(&self) -> bool {
+        self.classes.len() > 1
+    }
+
     /// The type of the elements, for a list.
     pub fn element(&self) -> Option<InstanceType> {
         match self.fields.first()?.ty {
@@ -151,7 +179,18 @@ pub struct Structs {
     pub all: Rc<Vec<Struct>>,
     /// The variables of the module's classes that are structs.
     pub classes: FxHashSet<SymbolId>,
-    pub by_class: FxHashMap<NodeId, StructId>,
+    /// For each class that is one the struct, and its number among the struct's classes.
+    pub by_class: FxHashMap<NodeId, (StructId, usize)>,
+    /// What each `new` makes an instance of, by the class's number.
+    pub made: FxHashMap<NodeId, usize>,
+    /// The `super(…)`s, with the struct and the number of the class they are in.
+    pub super_calls: FxHashMap<NodeId, (StructId, usize)>,
+    /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
+    /// instance's class makes a difference.
+    pub tests: FxHashMap<NodeId, InstanceTest>,
+    /// The calls that can run several methods, with the numbers of the classes for which they
+    /// run each.
+    pub dispatches: FxHashMap<NodeId, Dispatch>,
     /// The classes, with their variables, that nothing uses.
     pub unused: FxHashMap<NodeId, SymbolId>,
     /// The expressions that evaluate to instances.
@@ -164,6 +203,18 @@ pub struct Structs {
     pub calls: Vec<(NodeId, FunctionPlace)>,
 }
 
+/// The functions that a call can run, each with the classes of the instances for which it does.
+pub type Dispatch = Vec<(Vec<usize>, FunctionPlace)>;
+
+/// What `instanceof` a class is for the instances of a struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstanceTest {
+    Always,
+    Never,
+    /// Only for the classes with these numbers.
+    Classes(Vec<usize>),
+}
+
 /// What code of a module gives each field of the structs that isn't an instance, by the struct
 /// and its index.
 pub type FieldValues<'a> = Vec<(StructId, usize, Assigned<'a>)>;
@@ -173,6 +224,8 @@ pub struct Context<'c, 'a> {
     /// In the order of the graph.
     pub modules: Vec<ModuleContext<'c, 'a>>,
     pub candidates: Vec<Candidate<'a>>,
+    /// What [`find`] finds out about those that extend each other.
+    pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
     pub can_change_prototypes: bool,
 }
@@ -205,6 +258,10 @@ pub struct Candidate<'a> {
     module: usize,
     pub symbol: SymbolId,
     class: &'a Class<'a>,
+    /// The variable of the class it extends.
+    extends: Option<Variable>,
+    /// Whether nothing else sees an instance until the constructor is done.
+    is_hidden: bool,
     fields: Vec<FieldSource<'a>>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
@@ -232,6 +289,8 @@ struct FieldSource<'a> {
     key: Key<'a>,
     /// Its name, without the `#` of a private one.
     name: &'a str,
+    /// Whether the class declares it, instead of only assigning it.
+    is_declared: bool,
     /// Its definition and initialiser.
     initializer: Option<(NodeId, &'a Expression<'a>)>,
     /// Whether nothing can read it before it is assigned.
@@ -344,6 +403,7 @@ impl<'a> Candidate<'a> {
         program: &'a Program<'a>,
         opaque: &FxHashSet<SymbolId>,
         scoping: &Scoping,
+        imports: &FxHashMap<SymbolId, Variable>,
         private_id: PrivateIds<'_>,
         is_simple_frame: impl Fn(NodeId) -> bool,
     ) -> Vec<Self> {
@@ -359,7 +419,21 @@ impl<'a> Candidate<'a> {
                 _ => None,
             })
             .filter(|class| !is_decorated(class))
-            .filter_map(|class| Self::new(place, class, private_id))
+            .filter_map(|class| {
+                let extends = match &class.heritage {
+                    None => None,
+                    Some(heritage) => {
+                        let Expression::Identifier(id) = &heritage.expression else {
+                            return None;
+                        };
+                        let reference = scoping.get_reference(id.reference_id.get()?);
+                        let symbol = reference.symbol_id()?;
+                        let imported = imports.get(&symbol).copied();
+                        Some(imported.unwrap_or((place, symbol)))
+                    }
+                };
+                Self::new(place, class, extends, private_id)
+            })
             .filter(|it| {
                 !opaque.contains(&it.symbol)
                     && !scoping.symbol_is_mutated(it.symbol)
@@ -386,21 +460,27 @@ impl<'a> Candidate<'a> {
         })
     }
 
-    fn new(module: usize, class: &'a Class<'a>, private_id: PrivateIds<'_>) -> Option<Self> {
+    fn new(
+        module: usize,
+        class: &'a Class<'a>,
+        extends: Option<Variable>,
+        private_id: PrivateIds<'_>,
+    ) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
-        if class.heritage.is_some() {
-            return None;
-        }
         let mut candidate = Self {
             module,
             symbol,
             class,
+            extends,
+            is_hidden: false,
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
         };
         for element in &class.body.body {
             match element {
+                // Only a type.
+                ClassElement::MethodDefinition(it) if it.value.body.is_none() => {}
                 ClassElement::MethodDefinition(it) if it.kind.is_constructor() => {
                     candidate.constructor = Some(&it.value);
                 }
@@ -413,6 +493,7 @@ impl<'a> Candidate<'a> {
                     candidate.fields.push(FieldSource {
                         key,
                         name,
+                        is_declared: true,
                         initializer: it.value.as_ref().map(|value| (it.node_id.get(), value)),
                         is_definite: false,
                     });
@@ -421,24 +502,44 @@ impl<'a> Candidate<'a> {
                 _ => return None,
             }
         }
-        if !candidate.find_definite(private_id) {
-            return None;
-        }
+        Some(candidate)
+    }
+
+    /// Whether its properties have different names that aren't special.
+    fn has_plain_keys(&self) -> bool {
         let mut keys = FxHashSet::default();
-        let methods = candidate.methods.iter().map(|(key, _)| *key);
-        let all = candidate.fields.iter().map(|field| field.key);
-        methods
-            .chain(all)
+        let methods = self.methods.iter().map(|(key, _)| *key);
+        let all = methods.chain(self.fields.iter().map(|field| field.key));
+        all.into_iter()
             .all(|key| !matches!(key, Key::Public("constructor" | "__proto__")) && keys.insert(key))
-            .then_some(candidate)
     }
 
     /// Finds the fields that are assigned before anything else can see the instance, and those
-    /// the class doesn't declare. Returns whether nothing can read a private field before the
-    /// instance has it, which throws.
-    fn find_definite(&mut self, private_id: PrivateIds<'_>) -> bool {
+    /// the class doesn't declare. `parent` is the class it extends. Returns whether nothing can
+    /// read a private field before the instance has it, which throws, and a constructor calls
+    /// that of `parent` first.
+    fn find_definite(&mut self, parent: Option<&Self>, private_id: PrivateIds<'_>) -> bool {
+        let body = self.constructor.and_then(|it| it.body.as_ref());
+        let mut statements = body.map_or(&[][..], |body| &body.statements);
+        if parent.is_some()
+            && let Some(constructor) = self.constructor
+        {
+            let Some((_, arguments)) = super_call(constructor) else {
+                return false;
+            };
+            // `this` doesn't exist yet there.
+            let mut arguments = arguments.iter();
+            let has_no_this = arguments.all(|argument| {
+                let argument = argument.as_expression();
+                argument.is_some_and(|it| initialize(it, private_id, &mut Vec::new()))
+            });
+            if !has_no_this {
+                return false;
+            }
+            statements = &statements[1..];
+        }
         let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
-        let mut is_hidden = true;
+        let mut is_hidden = parent.is_none_or(|it| it.is_hidden);
         for field in &self.fields {
             if let Some((_, initializer)) = field.initializer {
                 is_hidden = is_hidden && initialize(initializer, private_id, &mut definite);
@@ -450,14 +551,14 @@ impl<'a> Candidate<'a> {
                 return false;
             }
         }
-        let body = self.constructor.and_then(|it| it.body.as_ref());
-        for statement in body.map_or(&[][..], |body| &body.statements) {
+        for statement in statements {
             if !is_hidden {
                 break;
             }
             is_hidden = matches!(statement, Statement::ExpressionStatement(it)
                 if initialize(&it.expression, private_id, &mut definite));
         }
+        self.is_hidden = is_hidden;
         for (key, name) in definite {
             match self.fields.iter_mut().find(|field| field.key == key) {
                 Some(field) => field.is_definite = true,
@@ -466,12 +567,18 @@ impl<'a> Candidate<'a> {
                 None => self.fields.push(FieldSource {
                     key,
                     name,
+                    is_declared: false,
                     initializer: None,
                     is_definite: true,
                 }),
             }
         }
         true
+    }
+
+    fn name(&self) -> String {
+        let id = self.class.id.as_ref();
+        id.map_or_else(String::new, |id| id.name.to_string())
     }
 
     fn field(&self, key: Key<'_>) -> Option<usize> {
@@ -569,7 +676,10 @@ fn static_key<'a>(
 }
 
 /// Finds the structs of the program, and what each module has of them.
-pub fn find<'a>(context: &Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
+    let candidates = std::mem::take(&mut context.candidates);
+    (context.candidates, context.families) = families::find(candidates, &context.modules);
+    let context = &context;
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -765,8 +875,10 @@ struct Walker<'w, 'c, 'a> {
     has_dropped: bool,
     by_symbol: FxHashMap<Variable, usize>,
     slots: FxHashMap<Slot, Ty>,
-    /// The candidates that are constructed, and their methods that are called, in order.
+    /// The candidates that are constructed, those that they extend too, and their methods that
+    /// are called, in order.
     constructed: Vec<usize>,
+    used: Vec<usize>,
     called: Vec<(usize, &'a Function<'a>)>,
     has_changed: bool,
     /// Whether the types are final, and what uses them is checked.
@@ -783,6 +895,14 @@ struct Walker<'w, 'c, 'a> {
     calls: Vec<(usize, NodeId, FunctionPlace)>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
+    /// In each module, the classes that `new` makes instances of, and the ones `super(…)` is in.
+    made: Vec<(usize, NodeId, usize)>,
+    super_calls: Vec<(usize, NodeId, usize)>,
+    /// The `instanceof`s in each module, with the class on the left, if any, and that on the
+    /// right.
+    tests: Vec<(usize, NodeId, Option<usize>, usize)>,
+    /// The calls in each module that can run several methods.
+    dispatches: Vec<(usize, NodeId, Dispatch)>,
 }
 
 impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
@@ -812,6 +932,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             by_symbol,
             slots: FxHashMap::default(),
             constructed: Vec::new(),
+            used: Vec::new(),
             called: Vec::new(),
             has_changed: false,
             is_checking: false,
@@ -821,6 +942,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             types: FxHashMap::default(),
             calls: Vec::new(),
             values: Vec::new(),
+            made: Vec::new(),
+            super_calls: Vec::new(),
+            tests: Vec::new(),
+            dispatches: Vec::new(),
         }
     }
 
@@ -862,10 +987,26 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Whether what has the type `value` stays an instance where only what has type `holds` is.
+    fn fits(&self, value: Ty, holds: Ty) -> bool {
+        let root = |class| self.context.families.root(class);
+        value.class.map(root) == holds.only().map(root)
+    }
+
     /// The type of what is of one of two types. Lists are of the same kind then, and objects.
+    /// Of two classes in a family it is the closest that they both extend.
     fn either(&self, a: Ty, b: Ty) -> Ty {
         let (a, b) = (self.canonical(a), self.canonical(b));
         let count = self.context.candidates.len();
+        if let (Some(one), Some(other)) = (a.class, b.class)
+            && one != other
+            && one < count
+            && other < count
+            && let Some(class) = self.context.families.shared(one, other)
+        {
+            let class = Some(class);
+            return Ty { class, ..a }.join(Ty { class, ..b });
+        }
         if let (Some(from), Some(to)) = (a.class, b.class)
             && from != to
             && from >= count
@@ -921,19 +1062,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_program(self.here().program);
         }
         let mut index = 0;
-        while let Some(&class) = self.constructed.get(index) {
+        while let Some(&class) = self.used.get(index) {
             index += 1;
             let candidate = &self.context.candidates[class];
+            let root = self.context.families.root(class);
             self.module = candidate.module;
             self.this = Some(class);
-            for (index, field) in candidate.fields.iter().enumerate() {
+            for field in &candidate.fields {
+                let Some(slot) = self.context.families.slot(root, field.key) else {
+                    continue;
+                };
                 if !field.is_definite {
-                    self.join(Slot::Field(class, index), Ty::UNDEFINED);
-                    self.value(class, index, Assigned::Undefined);
+                    self.join(Slot::Field(root, slot), Ty::UNDEFINED);
+                    self.value(root, slot, Assigned::Undefined);
                 }
-            }
-            for (field, _, initializer) in candidate.initializers() {
-                self.flow(initializer, Slot::Field(class, field));
+                if let Some((_, initializer)) = field.initializer {
+                    self.flow(initializer, Slot::Field(root, slot));
+                }
             }
             self.this = None;
             if let Some(constructor) = candidate.constructor {
@@ -987,30 +1132,72 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut ids: FxHashMap<usize, StructId> = FxHashMap::default();
         self.evaluated.sort_unstable();
         self.evaluated.dedup();
-        for &class in self.constructed.iter().chain(&self.evaluated) {
+        let families = &self.context.families;
+        let mut roots = Vec::new();
+        for class in &self.constructed {
+            let root = families.root(*class);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        for &class in roots.iter().chain(&self.evaluated) {
             ids.insert(class, StructId(all.len() + ids.len()));
         }
         // One that is never constructed has no instances.
         let instance = |ty: Ty| {
             Some(InstanceType {
-                of: *ids.get(&ty.only()?)?,
+                of: *ids.get(&families.root(ty.only()?))?,
                 is_nullable: ty.undefined || ty.null,
             })
         };
-        for &class in &self.constructed {
-            let candidate = &self.context.candidates[class];
-            let structs = &mut found[candidate.module].0;
-            structs
-                .by_class
-                .insert(candidate.class.node_id.get(), ids[&class]);
-            structs.classes.insert(candidate.symbol);
-            all.push(self.class_struct(class, instance));
+        // The number of a class among those of its struct.
+        let number = |class: usize| {
+            let mut members = families.members(families.root(class)).iter();
+            members.position(|it| *it == class).unwrap_or_default()
+        };
+        for &root in &roots {
+            for &class in families.members(root) {
+                let candidate = &self.context.candidates[class];
+                let structs = &mut found[candidate.module].0;
+                let node = candidate.class.node_id.get();
+                structs.by_class.insert(node, (ids[&root], number(class)));
+                structs.classes.insert(candidate.symbol);
+            }
+            all.push(self.class_struct(root, instance));
+        }
+        for &(module, node, class) in &self.made {
+            found[module].0.made.insert(node, number(class));
+        }
+        for &(module, node, class) in &self.super_calls {
+            let of = (ids[&families.root(class)], number(class));
+            found[module].0.super_calls.insert(node, of);
+        }
+        for &(module, node, left, right) in &self.tests {
+            let is_known = |left: &usize| families.root(*left) == families.root(right);
+            let test = if let Some(left) = left.filter(is_known) {
+                let mut all = families.below(left);
+                if all.all(|it| families.line(it).any(|it| it == right)) {
+                    InstanceTest::Always
+                } else {
+                    InstanceTest::Classes(families.below(right).map(number).collect())
+                }
+            } else {
+                InstanceTest::Never
+            };
+            found[module].0.tests.insert(node, test);
+        }
+        for (module, node, targets) in std::mem::take(&mut self.dispatches) {
+            let targets = targets.into_iter().map(|(classes, function)| {
+                let classes = classes.into_iter().map(number).collect();
+                (classes, function)
+            });
+            found[module].0.dispatches.insert(node, targets.collect());
         }
         for &kind in &self.evaluated {
             all.push(self.literal_struct(kind, instance));
         }
         for &class in self.by_symbol.values() {
-            if !ids.contains_key(&class) {
+            if !ids.contains_key(&families.root(class)) {
                 let candidate = &self.context.candidates[class];
                 let node = candidate.class.node_id.get();
                 let structs = &mut found[candidate.module].0;
@@ -1055,35 +1242,54 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// The struct for a class. `instance` gives the types of instances.
-    fn class_struct(&self, class: usize, instance: impl Fn(Ty) -> Option<InstanceType>) -> Struct {
-        let candidate = &self.context.candidates[class];
-        let fields = candidate.fields.iter().enumerate().map(|(index, field)| {
-            let ty = self.slots.get(&Slot::Field(class, index)).copied();
+    /// The struct for a class and all that extend it. `instance` gives the types of instances.
+    fn class_struct(&self, root: usize, instance: impl Fn(Ty) -> Option<InstanceType>) -> Struct {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let fields = families.fields(root).iter().enumerate();
+        let fields = fields.map(|(index, (key, name))| {
+            let ty = self.slots.get(&Slot::Field(root, index)).copied();
             Field {
-                name: match field.key {
-                    Key::Public(name) => name.to_owned(),
-                    Key::Private(_) => format!("#{}", field.name),
+                name: match key {
+                    Key::Public(name) => (*name).to_owned(),
+                    Key::Private(_) => format!("#{name}"),
                 },
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
             }
         });
-        let name = candidate.class.id.as_ref();
-        let methods = self.called.iter().filter(|(of, _)| *of == class);
-        let shares_this = &self.context.modules[candidate.module].shares_this;
+        let members = families.members(root);
+        let classes = members.iter().map(|&class| {
+            let candidate = &candidates[class];
+            let methods = self.called.iter().filter(|(of, _)| *of == class);
+            let parent = families.parent(class);
+            let runs = families.constructor(candidates, class);
+            StructClass {
+                name: candidate.name(),
+                module: candidate.module,
+                parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
+                is_used: self.used.contains(&class),
+                is_constructed: self.constructed.contains(&class),
+                constructor: candidate.constructor.map(|it| it.node_id.get()),
+                runs: runs.map(|(owner, function)| self.place(owner, function)),
+                methods: methods.map(|(_, method)| method.node_id.get()).collect(),
+                has_initializers: candidate.initializers().next().is_some(),
+                frames: candidate.frames().collect(),
+            }
+        });
+        let module = candidates[root].module;
+        let mut all = members.iter().map(|class| &candidates[*class]);
         Struct {
-            name: name.map_or_else(String::new, |id| id.name.to_string()),
-            module: candidate.module,
-            is_shared: false,
-            symbol: Some(candidate.symbol),
+            name: candidates[root].name(),
+            module,
+            is_shared: all.clone().any(|it| it.module != module),
+            classes: classes.collect(),
             is_list: false,
             fields: fields.collect(),
-            constructor: candidate.constructor.map(|it| it.node_id.get()),
-            methods: methods.map(|(_, method)| method.node_id.get()).collect(),
             is_cyclic: false,
-            is_captured: candidate.frames().any(shares_this),
-            frames: candidate.frames().collect(),
+            is_captured: all.any(|it| {
+                let shares_this = &self.context.modules[it.module].shares_this;
+                it.frames().any(shares_this)
+            }),
         }
     }
 
@@ -1109,14 +1315,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             name: if names.is_some() { "Object" } else { "List" }.to_owned(),
             module: self.literals.modules[kind - self.context.candidates.len()],
             is_shared: false,
-            symbol: None,
+            classes: Vec::new(),
             is_list: names.is_none(),
             fields,
-            constructor: None,
-            methods: Vec::new(),
             is_cyclic: false,
             is_captured: false,
-            frames: Vec::new(),
         }
     }
 
@@ -1127,8 +1330,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.known.borrow_mut().clear();
         let count = self.context.candidates.len();
         if class < count {
-            self.has_dropped |= !self.dropped[class];
-            self.dropped[class] = true;
+            for &class in self
+                .context
+                .families
+                .members(self.context.families.root(class))
+            {
+                self.has_dropped |= !self.dropped[class];
+                self.dropped[class] = true;
+            }
             return;
         }
         for literal in count..self.dropped.len() {
@@ -1223,7 +1432,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.walk(expression);
         if self.is_checking {
             let holds = self.slot(slot);
-            if ty.class.is_some() && holds.only() != ty.class {
+            if ty.class.is_some() && !self.fits(ty, holds) {
                 self.drop_class(ty.class);
             }
             // Something this knows nothing of, as nothing calls what it depends on.
@@ -1241,7 +1450,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn part(&mut self, expression: &Expression<'a>, whole: Ty) {
         self.walk(expression);
         let ty = self.ty(expression);
-        if self.is_checking && ty.class.is_some() && whole.only() != ty.class {
+        if self.is_checking && ty.class.is_some() && !self.fits(ty, whole) {
             self.drop_class(ty.class);
         }
     }
@@ -1297,16 +1506,94 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let name = *self.literals.by_name.get(name)?;
             return names.contains(&name).then_some((class, name));
         }
-        let field = self.context.candidates.get(class)?.field(it.key)?;
-        Some((class, field))
+        let families = &self.context.families;
+        self.context.candidates.get(class)?;
+        let (field, _) = families.field(&self.context.candidates, class, it.key)?;
+        Some((families.root(class), field))
     }
 
-    /// The method of a candidate that a call runs.
-    fn method(&self, it: &CallExpression<'a>) -> Option<(usize, &'a Function<'a>)> {
+    /// Notes that a property is `undefined` if only some of the classes that `it.object` can be
+    /// an instance of have it.
+    fn may_lack(&mut self, it: Property<'_, 'a>) {
+        let candidates = &self.context.candidates;
+        if let Some(class) = self.ty(it.object).only()
+            && class < candidates.len()
+            && let Some((field, true)) = self.context.families.field(candidates, class, it.key)
+        {
+            let root = self.context.families.root(class);
+            self.join(Slot::Field(root, field), Ty::UNDEFINED);
+            self.value(root, field, Assigned::Undefined);
+        }
+    }
+
+    /// The methods of candidates that a call can run, by the class of the instance. Classes that
+    /// nothing makes instances of aren't among them.
+    fn methods(&self, it: &CallExpression<'a>) -> Option<Vec<Target<'a>>> {
+        if it.optional {
+            return None;
+        }
         let property = self.property(&it.callee)?;
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        if matches!(property.object, Expression::Super(_)) {
+            let parent = families.parent(self.this?)?;
+            let (owner, function) = families.method(candidates, parent, property.key)?;
+            let target = Target {
+                classes: vec![parent],
+                owner,
+                function,
+            };
+            return self
+                .can_pass(owner, function, &it.arguments)
+                .then(|| vec![target]);
+        }
         let class = self.ty(property.object).only()?;
-        let method = self.context.candidates.get(class)?.method(property.key)?;
-        (!it.optional && self.can_pass(class, method, &it.arguments)).then_some((class, method))
+        candidates.get(class)?;
+        let mut targets: Vec<Target<'a>> = Vec::new();
+        let mut is_method = false;
+        let count = it.arguments.len();
+        let has_spread = it.arguments.iter().any(|it| it.as_expression().is_none());
+        for member in families.below(class) {
+            let Some((owner, function)) = families.method(candidates, member, property.key) else {
+                // A field could be called too, and lacking a private method is another error.
+                let is_field = candidates[member].field(property.key).is_some();
+                if is_field || matches!(property.key, Key::Private(_)) {
+                    return None;
+                }
+                continue;
+            };
+            is_method = true;
+            // A class on its own can only have instances that something makes.
+            let is_alone = families.members(families.root(class)).len() == 1;
+            if !is_alone && !self.constructed.contains(&member) {
+                continue;
+            }
+            // One can have fewer parameters than what it overrides.
+            let passed = match self.direct(self.place(owner, function)) {
+                Some(it) if !is_alone => it.count().min(count),
+                _ => count,
+            };
+            if !self.can_pass(owner, function, &it.arguments[..passed]) || has_spread {
+                return None;
+            }
+            match targets.iter_mut().find(|target| target.owner == owner) {
+                Some(target) => target.classes.push(member),
+                None => targets.push(Target {
+                    classes: vec![member],
+                    owner,
+                    function,
+                }),
+            }
+        }
+        is_method.then_some(targets)
+    }
+
+    /// Whether some instances of `class` have no method `key`, so that calling it throws.
+    fn may_lack_method(&self, class: usize, key: Key<'_>) -> bool {
+        let families = &self.context.families;
+        let mut made = families
+            .below(class)
+            .filter(|it| self.constructed.contains(it));
+        made.any(|it| families.method(&self.context.candidates, it, key).is_none())
     }
 
     /// Whether a method or constructor of a candidate can be passed these arguments directly.
@@ -1336,17 +1623,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         (!direct.needs_object).then_some((function, direct))
     }
 
+    /// Whether the constructor of a candidate can be passed these arguments directly.
+    fn can_construct(&self, class: usize, arguments: &[oxc_ast::ast::Argument<'a>]) -> bool {
+        let families = &self.context.families;
+        match families.constructor(&self.context.candidates, class) {
+            Some((owner, constructor)) => self.can_pass(owner, constructor, arguments),
+            None => arguments.is_empty(),
+        }
+    }
+
     /// What a `new` constructs.
     fn constructed(&self, it: &NewExpression<'a>) -> Option<usize> {
         let Expression::Identifier(id) = &it.callee else {
             return None;
         };
         let class = *self.by_symbol.get(&self.symbol(id)?)?;
-        match self.context.candidates[class].constructor {
-            Some(constructor) => self.can_pass(class, constructor, &it.arguments),
-            None => it.arguments.is_empty(),
-        }
-        .then_some(class)
+        self.can_construct(class, &it.arguments).then_some(class)
     }
 
     fn ty(&self, expression: &Expression<'a>) -> Ty {
@@ -1502,8 +1794,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
-        if let Some((class, method)) = self.method(it) {
-            return self.slot(Slot::Result(self.place(class, method)));
+        if let Some(targets) = self.methods(it) {
+            let results = targets.iter();
+            let results =
+                results.map(|it| self.slot(Slot::Result(self.place(it.owner, it.function))));
+            return results.fold(Ty::default(), |all, ty| self.either(all, ty));
         }
         if let Some((list, ListMethod::Pop | ListMethod::Shift)) = self.list_call(it) {
             return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
@@ -1554,6 +1849,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::BinaryExpression(it) if self.is_comparison(it) => {
                 self.walk(&it.left);
                 self.walk(&it.right);
+            }
+            Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
+                self.walk(&it.left);
+                if self.is_checking {
+                    let test = (self.module, it.node_id.get(), left, right);
+                    self.tests.push(test);
+                }
             }
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
             Expression::UpdateExpression(it) => self.walk_update(it),
@@ -1617,6 +1919,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.either(left, right).only().is_some()
     }
 
+    /// The classes of the operands of an `instanceof` a candidate. Other values than instances
+    /// have none, and can't be instances of it.
+    fn test(&self, it: &BinaryExpression<'a>) -> Option<(Option<usize>, usize)> {
+        if it.operator != BinaryOperator::Instanceof {
+            return None;
+        }
+        let Expression::Identifier(right) = &it.right else {
+            return None;
+        };
+        let right = *self.by_symbol.get(&self.symbol(right)?)?;
+        let left = self.ty(&it.left);
+        (left.class.is_none() || left.only().is_some()).then_some((left.class, right))
+    }
+
     /// Goes through a property of a candidate, list or object, and returns whether it is one.
     fn walk_member(&mut self, it: Property<'_, 'a>) -> bool {
         let class = self.ty(it.object).only();
@@ -1624,6 +1940,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return false;
         }
         self.walk(it.object);
+        self.may_lack(it);
         let is_length = it.key == Key::Public("length") && self.list(it.object).is_some();
         if self.is_checking && !is_length && self.field(it).is_none() {
             self.drop_class(class);
@@ -1687,18 +2004,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_call(&mut self, it: &CallExpression<'a>) {
-        if let Some((class, method)) = self.method(it) {
-            if let Some(property) = self.property(&it.callee) {
-                self.walk(property.object);
-            }
-            let place = self.place(class, method);
-            let mut called = self.called.iter();
-            if !called.any(|(class, it)| self.place(*class, it) == place) {
-                self.called.push((class, method));
-                self.has_changed = true;
-            }
-            self.pass_arguments(place, &it.arguments);
-            self.note_call(it.node_id.get(), place);
+        if matches!(it.callee, Expression::Super(_)) {
+            self.walk_super(it);
+        } else if let Some(targets) = self.methods(it) {
+            self.walk_method_call(it, &targets);
         } else if let Some((list, _)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 self.walk(&member.object);
@@ -1711,6 +2020,107 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } else {
             self.uses_receiver(&it.callee);
             walk::walk_call_expression(self, it);
+        }
+    }
+
+    /// Goes through a call that runs one of several methods of candidates.
+    fn walk_method_call(&mut self, it: &CallExpression<'a>, targets: &[Target<'a>]) {
+        let ty = self.ty_of_call(it);
+        // Calling them directly isn't enough then.
+        let mut is_dispatched = targets.len() > 1;
+        if let Some(property) = self.property(&it.callee)
+            && !matches!(property.object, Expression::Super(_))
+        {
+            self.walk(property.object);
+            if self.is_checking {
+                let class = self.ty(property.object).only();
+                is_dispatched |= class.is_some_and(|it| self.may_lack_method(it, property.key));
+                if targets.is_empty() {
+                    self.drop_class(class);
+                }
+            }
+        }
+        let call = it.node_id.get();
+        for target in targets {
+            let place = self.place(target.owner, target.function);
+            let mut called = self.called.iter();
+            if !called.any(|(class, it)| self.place(*class, it) == place) {
+                self.called.push((target.owner, target.function));
+                self.has_changed = true;
+            }
+            self.pass_arguments(place, &it.arguments);
+            let count = self.direct(place).map_or(0, Direct::count);
+            for argument in it.arguments.iter().skip(count) {
+                is_dispatched = true;
+                if let Some(argument) = argument.as_expression() {
+                    self.walk(argument);
+                }
+            }
+            self.note_call(call, place);
+            let result = self.slot(Slot::Result(place));
+            if self.is_checking && result.class.is_some() && !self.fits(result, ty) {
+                self.drop_class(result.class);
+            }
+        }
+        if targets.is_empty() {
+            for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
+                self.visit_expression(argument);
+            }
+        }
+        if self.is_checking && is_dispatched {
+            let targets = targets.iter();
+            let targets = targets
+                .map(|it| (it.classes.clone(), self.place(it.owner, it.function)))
+                .collect();
+            self.dispatches.push((self.module, call, targets));
+        }
+    }
+
+    /// Goes through a `super(…)`, which only a constructor's first statement can be.
+    fn walk_super(&mut self, it: &CallExpression<'a>) {
+        let families = &self.context.families;
+        let class = self.this.filter(|class| {
+            let constructor = self.context.candidates[*class].constructor;
+            let call = constructor.and_then(super_call);
+            call.is_some_and(|(call, _)| call == it.node_id.get())
+        });
+        let parent = class.and_then(|class| families.parent(class));
+        let (Some(class), Some(parent)) = (class, parent) else {
+            if self.is_checking {
+                self.drop_class(self.this);
+            }
+            walk::walk_arguments(self, &it.arguments);
+            return;
+        };
+        if !self.can_construct(parent, &it.arguments) {
+            if self.is_checking {
+                self.drop_class(Some(class));
+            }
+            walk::walk_arguments(self, &it.arguments);
+            return;
+        }
+        self.run_constructor(it.node_id.get(), parent, &it.arguments);
+        if self.is_checking {
+            let call = (self.module, it.node_id.get(), class);
+            self.super_calls.push(call);
+        }
+    }
+
+    /// Goes through the arguments that a `new` or `super(…)` passes to a class.
+    fn run_constructor(
+        &mut self,
+        call: NodeId,
+        class: usize,
+        arguments: &[oxc_ast::ast::Argument<'a>],
+    ) {
+        let constructor = self
+            .context
+            .families
+            .constructor(&self.context.candidates, class);
+        if let Some((owner, constructor)) = constructor {
+            let place = self.place(owner, constructor);
+            self.pass_arguments(place, arguments);
+            self.note_call(call, place);
         }
     }
 
@@ -1741,12 +2151,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if !self.constructed.contains(&class) {
             self.constructed.push(class);
             self.has_changed = true;
+            self.known.borrow_mut().clear();
+            for class in self.context.families.line(class) {
+                if !self.used.contains(&class) {
+                    self.used.push(class);
+                }
+            }
         }
-        if let Some(constructor) = self.context.candidates[class].constructor {
-            let place = self.place(class, constructor);
-            self.pass_arguments(place, &it.arguments);
-            self.note_call(it.node_id.get(), place);
+        if self.is_checking {
+            self.made.push((self.module, it.node_id.get(), class));
         }
+        self.run_constructor(it.node_id.get(), class, &it.arguments);
     }
 
     fn note_call(&mut self, call: NodeId, function: FunctionPlace) {
@@ -1867,7 +2282,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if is_tracked {
                     self.join(slot, value);
                 }
-                if self.is_checking && (!is_tracked || self.slot(slot).only() != value.class) {
+                self.may_lack(property);
+                if self.is_checking && !(is_tracked && self.fits(value, self.slot(slot))) {
                     self.drop_class(value.class);
                 }
             } else if class.is_some() {
@@ -1908,6 +2324,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         {
             // Its class is used as an object.
             self.drop_class(self.by_symbol.get(&symbol).copied());
+        }
+    }
+
+    fn visit_super(&mut self, _: &Super) {
+        if self.is_checking {
+            self.drop_class(self.this);
         }
     }
 
@@ -2043,7 +2465,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             if self.is_tracked(symbol) {
                 self.join(slot, element);
             }
-            if self.is_checking && self.slot(slot).only() != element.class {
+            if self.is_checking && !self.fits(element, self.slot(slot)) {
                 self.drop_class(element.class);
             }
             self.visit_statement(&it.body);

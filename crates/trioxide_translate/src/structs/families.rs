@@ -1,0 +1,212 @@
+//! Classes that extend each other.
+//!
+//! A class and all that extend it, directly or not, are one struct: it has the fields of all of
+//! them, and says which class an instance is of. A variable that holds instances of several of
+//! them has the type of the closest class that they all extend.
+
+use oxc_ast::ast::{Argument, Expression, Function, Statement};
+use oxc_syntax::node::NodeId;
+use rustc_hash::FxHashMap;
+
+use super::{Candidate, Key, ModuleContext};
+
+/// Which candidates extend which.
+#[derive(Default)]
+pub struct Families<'a> {
+    parents: Vec<Option<usize>>,
+    /// For each candidate the one it extends, directly or not, that extends nothing.
+    roots: Vec<usize>,
+    /// For each such one itself and all that extend it, each after the one it extends.
+    members: Vec<Vec<usize>>,
+    /// For each such one the fields of them all.
+    fields: Vec<Vec<(Key<'a>, &'a str)>>,
+}
+
+/// A method that a call may run, for instances of `classes`.
+pub struct Target<'a> {
+    pub classes: Vec<usize>,
+    /// The class that has it.
+    pub owner: usize,
+    pub function: &'a Function<'a>,
+}
+
+/// Leaves out the candidates that extend something else than a candidate or don't fit the one
+/// they extend, and finds the families of the others.
+pub fn find<'a>(
+    found: Vec<Candidate<'a>>,
+    modules: &[ModuleContext<'_, 'a>],
+) -> (Vec<Candidate<'a>>, Families<'a>) {
+    let mut open = found;
+    let mut candidates: Vec<Candidate<'a>> = Vec::new();
+    let mut families = Families::default();
+    let mut by_symbol = FxHashMap::default();
+    loop {
+        let count = open.len();
+        let mut waiting = Vec::new();
+        for mut candidate in open {
+            let parent = match candidate.extends {
+                None => None,
+                Some(symbol) => {
+                    let Some(&parent) = by_symbol.get(&symbol) else {
+                        waiting.push(candidate);
+                        continue;
+                    };
+                    Some(parent)
+                }
+            };
+            let private_id = &modules[candidate.module].private_id;
+            if candidate.find_definite(parent.map(|it| &candidates[it]), private_id)
+                && candidate.has_plain_keys()
+                && parent.is_none_or(|it| families.fits(&candidates, it, &candidate))
+            {
+                let index = candidates.len();
+                by_symbol.insert((candidate.module, candidate.symbol), index);
+                families.add(index, parent, &candidate);
+                candidates.push(candidate);
+            }
+        }
+        open = waiting;
+        if open.len() == count {
+            return (candidates, families);
+        }
+    }
+}
+
+impl<'a> Families<'a> {
+    fn add(&mut self, index: usize, parent: Option<usize>, candidate: &Candidate<'a>) {
+        let root = parent.map_or(index, |parent| self.roots[parent]);
+        self.parents.push(parent);
+        self.roots.push(root);
+        self.members.push(Vec::new());
+        self.fields.push(Vec::new());
+        self.members[root].push(index);
+        for field in &candidate.fields {
+            if self.slot(root, field.key).is_none() {
+                self.fields[root].push((field.key, field.name));
+            }
+        }
+    }
+
+    /// Whether a class can extend `parent`: a property is a field in both or a method in both.
+    fn fits(&self, all: &[Candidate<'a>], parent: usize, candidate: &Candidate<'a>) -> bool {
+        let inherited = self.line(parent).all(|ancestor| {
+            let ancestor = &all[ancestor];
+            let own = candidate.fields.iter();
+            let has_own_fields = own.clone().all(|field| {
+                // One without a value would become `undefined` again.
+                let is_reset = field.is_declared && field.initializer.is_none();
+                ancestor.method(field.key).is_none()
+                    && !(is_reset && ancestor.field(field.key).is_some())
+            });
+            let mut methods = candidate.methods.iter();
+            has_own_fields && methods.all(|(key, _)| ancestor.field(*key).is_none())
+        });
+        // The struct's fields go by their names.
+        let mut own = candidate.fields.iter();
+        let has_own_names = own.all(|field| {
+            let mut others = self.fields[self.roots[parent]].iter();
+            !matches!(field.key, Key::Private(_))
+                || !others.any(|(key, name)| matches!(key, Key::Private(_)) && *name == field.name)
+        });
+        inherited && has_own_names
+    }
+
+    /// The class that extends nothing, of the family of `class`. Kinds of literals have none.
+    pub fn root(&self, class: usize) -> usize {
+        self.roots.get(class).copied().unwrap_or(class)
+    }
+
+    pub fn parent(&self, class: usize) -> Option<usize> {
+        self.parents.get(class).copied().flatten()
+    }
+
+    /// The classes of the family that `root` stands for.
+    pub fn members(&self, root: usize) -> &[usize] {
+        &self.members[root]
+    }
+
+    /// The fields of the family that `root` stands for.
+    pub(super) fn fields(&self, root: usize) -> &[(Key<'a>, &'a str)] {
+        &self.fields[root]
+    }
+
+    /// A class and those it extends, the closest first.
+    pub fn line(&self, class: usize) -> impl Iterator<Item = usize> {
+        std::iter::successors(Some(class), |class| self.parent(*class))
+    }
+
+    /// The members of the family that are `class` or extend it.
+    pub fn below(&self, class: usize) -> impl Iterator<Item = usize> {
+        let members = self.members[self.root(class)].iter().copied();
+        members.filter(move |member| self.line(*member).any(|it| it == class))
+    }
+
+    /// The closest class that both of two extend, or are.
+    pub fn shared(&self, a: usize, b: usize) -> Option<usize> {
+        self.line(a).find(|a| self.line(b).any(|b| *a == b))
+    }
+
+    /// Where a field is among those of its family.
+    pub(super) fn slot(&self, root: usize, key: Key<'_>) -> Option<usize> {
+        self.fields[root]
+            .iter()
+            .position(|(other, _)| *other == key)
+    }
+
+    /// Where the field `key` of the instances of `class` is, and whether some of them may lack
+    /// it.
+    pub(super) fn field(
+        &self,
+        all: &[Candidate<'a>],
+        class: usize,
+        key: Key<'_>,
+    ) -> Option<(usize, bool)> {
+        let slot = self.slot(self.root(class), key)?;
+        let has_field = |class: usize| all[class].field(key).is_some();
+        if self.line(class).any(has_field) {
+            return Some((slot, false));
+        }
+        // Reading a private one that isn't there throws.
+        let is_field = !matches!(key, Key::Private(_))
+            && self.below(class).any(has_field)
+            && self.line(class).all(|it| all[it].method(key).is_none())
+            && self.below(class).all(|it| all[it].method(key).is_none());
+        is_field.then_some((slot, true))
+    }
+
+    /// The method `key` of an instance of exactly `class`.
+    pub(super) fn method(
+        &self,
+        all: &[Candidate<'a>],
+        class: usize,
+        key: Key<'_>,
+    ) -> Option<(usize, &'a Function<'a>)> {
+        self.line(class)
+            .find_map(|owner| Some((owner, all[owner].method(key)?)))
+    }
+
+    /// The constructor that `new` of a class runs with its arguments.
+    pub fn constructor(
+        &self,
+        all: &[Candidate<'a>],
+        class: usize,
+    ) -> Option<(usize, &'a Function<'a>)> {
+        self.line(class)
+            .find_map(|owner| Some((owner, all[owner].constructor?)))
+    }
+}
+
+/// The `super(…)` that a constructor starts with.
+pub fn super_call<'a>(constructor: &'a Function<'a>) -> Option<(NodeId, &'a [Argument<'a>])> {
+    let Statement::ExpressionStatement(statement) =
+        constructor.body.as_ref()?.statements.first()?
+    else {
+        return None;
+    };
+    match &statement.expression {
+        Expression::CallExpression(it) if matches!(it.callee, Expression::Super(_)) => {
+            Some((it.node_id.get(), &it.arguments))
+        }
+        _ => None,
+    }
+}

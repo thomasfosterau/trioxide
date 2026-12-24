@@ -95,6 +95,15 @@ impl<T> Nullable<T> {
         matches!(self, Self::Object(_))
     }
 
+    /// The instance, if it is one.
+    #[inline]
+    pub fn object(&self) -> Option<&Instance<T>> {
+        match self {
+            Self::Object(instance) => Some(instance),
+            _ => None,
+        }
+    }
+
     /// Whether it is `null` or `undefined`.
     #[inline]
     pub fn is_nullish(&self) -> bool {

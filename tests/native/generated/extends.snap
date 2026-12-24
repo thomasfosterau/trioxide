@@ -1,0 +1,168 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod extends;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        extends::instantiate();
+        extends::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- extends.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn run_direct(count: f64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let mut last: js::Nullable<Shape> = js::Nullable::Null;
+    {
+        let mut index = 0.0;
+        while index < count {
+            {
+                let shape = if js::number_to_boolean(js::number_remainder(index, 2.0)) {
+                    self::square_new_2(index, 2.0)?
+                } else {
+                    self::tile_new(index, 3.0)?
+                };
+                (&shape).link(|it| &it.next, last.clone());
+                last = js::Nullable::Object(shape.clone());
+            }
+            index += 1.0;
+        }
+    }
+    let mut total = 0.0;
+    {
+        let mut shape_2 = last.clone();
+        while shape_2.is_object() {
+            {
+                total
+                    += (match (shape_2.reading("area")?) {
+                        (receiver) => {
+                            match receiver.class {
+                                1 => self::square_area_direct(receiver)?,
+                                2 => self::tile_area_direct(receiver)?,
+                                _ => unreachable!(),
+                            }
+                        }
+                    }) + self::shape_move_direct(shape_2.reading("move")?, 1.0)?;
+                if shape_2.object().is_some_and(|it| matches!(it.class, 2)) {
+                    total += shape_2.reading("side")?.side.get();
+                }
+            }
+            shape_2 = shape_2.reading("next")?.next.get();
+        }
+    }
+    return Ok(total);
+}
+struct Shape {
+    header: js::Header,
+    class: u32,
+    x: ::std::cell::Cell<f64>,
+    next: js::Link<Shape>,
+    side: ::std::cell::Cell<f64>,
+}
+impl js::Cyclic for Shape {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.link(&self.next);
+    }
+}
+fn shape_constructor_direct(this: &js::Instance<Shape>, x: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    (this).x.set(x);
+    Ok(js::Value::Undefined)
+}
+fn shape_move_direct(this: &js::Instance<Shape>, by: f64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    (this).x.set((this).x.get() + by);
+    return Ok(this.x.get());
+}
+fn shape_init(this: &js::Instance<Shape>, argument_0: f64) -> js::Completion<()> {
+    this.link(|it| &it.next, js::Nullable::Null);
+    self::shape_constructor_direct(this, argument_0)?;
+    Ok(())
+}
+fn square_constructor_direct(
+    this: &js::Instance<Shape>,
+    x: f64,
+    side: f64,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let _ = {
+        self::shape_init(this, x)?;
+        js::Value::Undefined
+    };
+    (this).side.set(side);
+    Ok(js::Value::Undefined)
+}
+pub fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(this.side.get() * this.side.get());
+}
+fn square_init(
+    this: &js::Instance<Shape>,
+    argument_0: f64,
+    argument_1: f64,
+) -> js::Completion<()> {
+    self::square_constructor_direct(this, argument_0, argument_1)?;
+    Ok(())
+}
+fn square_new_2(
+    argument_0: f64,
+    argument_1: f64,
+) -> js::Completion<js::Instance<Shape>> {
+    let this = js::Instance::new(Shape {
+        class: 1,
+        header: js::Header::new(),
+        x: ::std::default::Default::default(),
+        next: ::std::default::Default::default(),
+        side: ::std::default::Default::default(),
+    });
+    self::square_init(&this, argument_0, argument_1)?;
+    Ok(this)
+}
+pub fn tile_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(self::square_area_direct(this)? + 1.0);
+}
+fn tile_init(
+    this: &js::Instance<Shape>,
+    argument_0: f64,
+    argument_1: f64,
+) -> js::Completion<()> {
+    self::square_init(this, argument_0, argument_1)?;
+    Ok(())
+}
+fn tile_new(argument_0: f64, argument_1: f64) -> js::Completion<js::Instance<Shape>> {
+    let this = js::Instance::new(Shape {
+        class: 2,
+        header: js::Header::new(),
+        x: ::std::default::Default::default(),
+        next: ::std::default::Default::default(),
+        side: ::std::default::Default::default(),
+    });
+    self::tile_init(&this, argument_0, argument_1)?;
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[js::Value::Number(self::run_direct(10.0)?)],
+        "console.log",
+    )?;
+    Ok(())
+}

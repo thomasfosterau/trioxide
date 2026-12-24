@@ -86,9 +86,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     pub(super) fn class_declaration(&mut self, it: &Class<'a>, out: &mut String) {
         let structs = &self.module.analysis.structs;
-        if let Some(id) = structs.by_class.get(&it.node_id.get()) {
+        if let Some(&(id, class)) = structs.by_class.get(&it.node_id.get()) {
             self.note_private_names(it);
-            self.struct_class(it, *id);
+            self.struct_class(it, id, class);
             return;
         }
         if structs.unused.contains_key(&it.node_id.get()) {
