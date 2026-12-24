@@ -99,6 +99,7 @@ const MODULES: &[Source] = sources![
     "internal/tls/client",
     "internal/tls/options",
     "internal/tls/passphrase",
+    "internal/tls/pfx",
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
@@ -164,6 +165,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/tls/passphrase",
         &["passphrase"],
     ),
+    ("internal/tls/options", "internal/tls/pfx", &["pfx"]),
     (
         "internal/tls/socket",
         "internal/tls/certificates",

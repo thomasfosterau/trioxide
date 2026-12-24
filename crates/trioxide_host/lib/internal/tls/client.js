@@ -1,7 +1,7 @@
 // `tls.connect`.
 
 import { _normalize } from 'net';
-import { checkFunction } from 'internal/errors';
+import { checkFunction, codedError } from 'internal/errors';
 import { provided } from 'internal/optional';
 import { contextOf, checked, protocolsOf } from 'internal/tls/options';
 import { TLSSocket, factories } from 'internal/tls/socket';
@@ -9,12 +9,19 @@ import { client_socket } from 'native:tls';
 
 const hostOf = ({ servername, host, socket }) => servername || host || socket?._host || 'localhost';
 
+function sessionOf(session) {
+  if (session == null || ArrayBuffer.isView(session)) return session ?? undefined;
+  if (typeof session === 'string') return Buffer.from(session, 'latin1');
+  throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', 'Session must be a buffer');
+}
+
 /** The functions of a connection to a server. */
 function openSession(options, checksName) {
-  const { ca, identities: [cert, key], suites, versions } = contextOf(options);
+  const { ca, crl, groups, identities: [cert, key], more, schemes, suites, versions } = contextOf(options);
   const protocols = protocolsOf(options.ALPNProtocols);
   return checked(client_socket(
     hostOf(options), ca, protocols, cert, key, ...versions, checksName, suites, Boolean(options.servername),
+    crl, schemes, groups, more, sessionOf(options.session),
   ));
 }
 factories.client = (options) => openSession(options, true);
@@ -28,8 +35,8 @@ export function connect(...args) {
   const isOwnCheck =
     checkServerIdentity !== undefined && checkServerIdentity !== provided('certificates')?.checkServerIdentity;
   const rejects = options.rejectUnauthorized !== false && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
-  const session = openSession(options, !isOwnCheck);
-  const socket = new TLSSocket(options.socket, { allowHalfOpen, highWaterMark, signal, session, ca: options.ca });
+  const open = (changes) => openSession({ ...options, ...changes }, !isOwnCheck);
+  const socket = new TLSSocket(options.socket, { allowHalfOpen, highWaterMark, signal, open, ca: options.ca });
   socket._rejectUnauthorized = rejects;
   if (callback !== null) socket.once('secureConnect', callback);
   // The server gets the end of the handshake only if this side agrees to the connection.
@@ -50,7 +57,11 @@ export function connect(...args) {
     }
     return !socket.destroyed;
   };
-  socket.once('secure', () => socket.emit('secureConnect'));
+  socket.once('secure', () => {
+    socket.emit('secureConnect');
+    socket._tellsSessions = true;
+    if (socket._session !== undefined) socket.emit('session', socket._session);
+  });
   socket.prependListener('end', () => {
     if (!socket.secureConnecting || socket._hadError) return;
     socket._hadError = true;

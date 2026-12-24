@@ -467,6 +467,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/tls/server.rs"),
     ),
     (
+        "tls/sessions.rs",
+        include_str!("../../trioxide_host/src/tls/sessions.rs"),
+    ),
+    (
         "threads.rs",
         include_str!("../../trioxide_host/src/threads.rs"),
     ),

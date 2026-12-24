@@ -7,21 +7,26 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     io::{Read, Write},
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 
 use rustls::{
     AlertDescription, CertificateError, ClientConfig, ClientConnection, Connection,
-    DigitallySignedStruct, Error, HandshakeKind, OtherError, PeerIncompatible, ProtocolVersion,
-    RootCertStore, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion,
+    DigitallySignedStruct, Error, HandshakeKind, NamedGroup, OtherError, PeerIncompatible,
+    PeerMisbehaved, ProtocolVersion, RootCertStore, SignatureAlgorithm, SignatureScheme,
+    SupportedCipherSuite, SupportedProtocolVersion,
     client::{
-        WebPkiServerVerifier,
+        ResolvesClientCert, Resumption, WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         verify_server_name,
     },
     crypto::CryptoProvider,
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+    pki_types::{
+        CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName, UnixTime,
+        pem::PemObject,
+    },
     server::ParsedCertificate,
+    sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey},
     version::{TLS12, TLS13},
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
@@ -29,6 +34,7 @@ use trioxide_ecma::{self as js, Call, Completion, Value};
 use crate::buffer;
 
 mod server;
+mod sessions;
 
 pub use server::{client_hello, server_context};
 
@@ -40,9 +46,32 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// The provider with only these cipher suites, the preferred ones first.
-fn provider_with(suites: &Value) -> Completion<Arc<CryptoProvider>> {
+/// The numbers in a list, or `None` for `undefined`.
+fn numbers<T: From<u16>>(list: &Value) -> Completion<Option<Vec<T>>> {
+    if list.is_undefined() {
+        return Ok(None);
+    }
+    let mut numbers = Vec::new();
+    for number in js::create_list_from_array_like(list)? {
+        numbers.push(T::from(
+            u16::try_from(js::to_uint32(&number)?).unwrap_or_default(),
+        ));
+    }
+    Ok(Some(numbers))
+}
+
+/// The provider with only these cipher suites, by name, and these groups for exchanging keys, by
+/// number, the preferred ones first.
+fn provider_with(suites: &Value, groups: &Value) -> Completion<Arc<CryptoProvider>> {
     let mut own = provider();
+    if let Some(groups) = numbers::<NamedGroup>(groups)? {
+        let own = Arc::make_mut(&mut own);
+        let all = std::mem::take(&mut own.kx_groups);
+        for group in groups {
+            own.kx_groups
+                .extend(all.iter().find(|it| it.name() == group));
+        }
+    }
     if suites.is_undefined() {
         return Ok(own);
     }
@@ -62,41 +91,111 @@ fn suite_name(suite: SupportedCipherSuite) -> String {
     name.replacen("TLS13_", "TLS_", 1)
 }
 
-/// Checks a server's certificate as OpenSSL does where webpki is stricter.
-#[derive(Debug)]
-struct Verifier {
-    webpki: Arc<WebPkiServerVerifier>,
-    /// What the program or the user trusts besides Mozilla's authorities.
-    trusted: Vec<CertificateDer<'static>>,
-    /// Where a problem goes if the program connects in spite of it.
-    ignored: Option<Arc<Mutex<Option<Error>>>>,
+/// Whose certificates a client believes, and what it checks of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Trust {
+    /// The authorities instead of Mozilla's and the user's.
+    authorities: Option<Vec<CertificateDer<'static>>>,
+    /// Authorities besides those.
+    more: Vec<CertificateDer<'static>>,
+    /// Lists of certificates that were revoked. If there are any, all certificates need one.
+    revoked: Vec<CertificateRevocationListDer<'static>>,
+    /// The only algorithms for the signatures of a handshake.
+    schemes: Option<Vec<SignatureScheme>>,
     /// Whether the certificate has to be the host's. The program may check that itself.
     checks_name: bool,
 }
 
+thread_local! {
+    /// What was found out about the certificate that this thread checked last, until its connection
+    /// takes it.
+    static VERDICT: Cell<Option<Result<(), Error>>> = const { Cell::new(None) };
+}
+
+/// Checks a server's certificate as OpenSSL does where webpki is stricter.
+#[derive(Debug)]
+struct Verifier {
+    webpki: Arc<WebPkiServerVerifier>,
+    trust: Trust,
+    /// What the program or the user trusts besides Mozilla's authorities.
+    trusted: Vec<CertificateDer<'static>>,
+    /// Whether a problem only becomes the [`VERDICT`] and the connection goes on.
+    is_lenient: bool,
+}
+
 impl Verifier {
-    /// Trusts Mozilla's authorities, or only these.
-    fn new(
-        own: Option<Vec<CertificateDer<'static>>>,
-        ignored: Option<Arc<Mutex<Option<Error>>>>,
-        checks_name: bool,
-    ) -> Result<Arc<Self>, Error> {
+    fn new(trust: Trust, is_lenient: bool) -> Result<Arc<Self>, Error> {
         let mut roots = RootCertStore::empty();
-        let trusted = own.unwrap_or_else(|| {
+        let mut trusted = trust.authorities.clone().unwrap_or_else(|| {
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             extra_authorities()
         });
+        trusted.extend(trust.more.iter().cloned());
         roots.add_parsable_certificates(trusted.iter().cloned());
         let webpki = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+            .with_crls(trust.revoked.iter().cloned())
+            .enforce_revocation_expiration()
             .build()
             .map_err(|error| Error::General(error.to_string()))?;
         Ok(Arc::new(Self {
             webpki,
+            trust,
             trusted,
-            ignored,
-            checks_name,
+            is_lenient,
         }))
     }
+}
+
+/// Fails if a handshake is signed with an algorithm that isn't among these.
+fn check_scheme(schemes: Option<&[SignatureScheme]>, own: SignatureScheme) -> Result<(), Error> {
+    match schemes {
+        Some(schemes) if !schemes.contains(&own) => {
+            Err(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Those of the algorithms that are among these.
+fn limit(mut all: Vec<SignatureScheme>, own: Option<&[SignatureScheme]>) -> Vec<SignatureScheme> {
+    if let Some(own) = own {
+        all.retain(|scheme| own.contains(scheme));
+    }
+    all
+}
+
+/// A key that signs only with some algorithms.
+#[derive(Debug)]
+struct LimitedKey {
+    key: Arc<dyn SigningKey>,
+    schemes: Vec<SignatureScheme>,
+}
+
+impl SigningKey for LimitedKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        self.key
+            .choose_scheme(&limit(offered.to_vec(), Some(&self.schemes)))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        self.key.algorithm()
+    }
+}
+
+/// Certificates with their key, which signs only with these algorithms if there are any.
+fn certified(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    schemes: Option<&[SignatureScheme]>,
+) -> Result<CertifiedKey, Error> {
+    let mut identity = CertifiedKey::from_der(chain, key, &provider())?;
+    if let Some(schemes) = schemes {
+        identity.key = Arc::new(LimitedKey {
+            key: identity.key,
+            schemes: schemes.to_vec(),
+        });
+    }
+    Ok(identity)
 }
 
 /// The certificates that `NODE_EXTRA_CA_CERTS` adds.
@@ -144,7 +243,11 @@ fn is_own_issuer(certificate: &CertificateDer<'_>) -> bool {
 
 /// Adds the issuers to a certificate that comes without any, as OpenSSL does, if they are among
 /// the authorities of the program or, without those, the user's.
-fn complete(chain: &mut Vec<CertificateDer<'static>>, own: Option<&[CertificateDer<'static>]>) {
+fn complete(
+    chain: &mut Vec<CertificateDer<'static>>,
+    own: Option<&[CertificateDer<'static>]>,
+    more: &[CertificateDer<'static>],
+) {
     if chain.len() != 1 {
         return;
     }
@@ -152,7 +255,7 @@ fn complete(chain: &mut Vec<CertificateDer<'static>>, own: Option<&[CertificateD
     let known = own.or(extra.as_deref()).unwrap_or_default();
     while let Some(last) = chain.last().filter(|it| !is_own_issuer(it)) {
         let issuer = names(last).and_then(|(issuer, _)| {
-            let mut known = known.iter();
+            let mut known = known.iter().chain(more);
             known.find(|it| names(it).is_some_and(|(_, subject)| subject == issuer))
         });
         match issuer {
@@ -194,22 +297,23 @@ impl ServerCertVerifier for Verifier {
                 .verify_server_cert(certificate, intermediates, name, ocsp_response, now);
         // A certificate that is its own authority can be trusted itself. webpki has checked by
         // now that it's valid at this time, but not whose it is.
-        if result.as_ref().is_err_and(is_authority) && self.trusted.contains(certificate) {
+        if result.as_ref().is_err_and(is_authority)
+            && self.trusted.contains(certificate)
+            && self.trust.revoked.is_empty()
+        {
             result = ParsedCertificate::try_from(certificate)
                 .and_then(|certificate| verify_server_name(&certificate, name))
                 .map(|()| ServerCertVerified::assertion());
         }
         // webpki looks at the name last, once everything else is right.
-        if !self.checks_name && result.as_ref().is_err_and(is_mismatch) {
+        if !self.trust.checks_name && result.as_ref().is_err_and(is_mismatch) {
             result = Ok(ServerCertVerified::assertion());
         }
-        match (result, &self.ignored) {
-            (Err(error), Some(ignored)) => {
-                *ignored.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
-                Ok(ServerCertVerified::assertion())
-            }
-            (result, _) => result,
+        if !self.is_lenient {
+            return result;
         }
+        VERDICT.set(Some(result.map(|_| ())));
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -218,6 +322,7 @@ impl ServerCertVerifier for Verifier {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
+        check_scheme(self.trust.schemes.as_deref(), signed.scheme)?;
         self.webpki
             .verify_tls12_signature(message, certificate, signed)
     }
@@ -228,12 +333,14 @@ impl ServerCertVerifier for Verifier {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
+        check_scheme(self.trust.schemes.as_deref(), signed.scheme)?;
         self.webpki
             .verify_tls13_signature(message, certificate, signed)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.webpki.supported_verify_schemes()
+        let all = self.webpki.supported_verify_schemes();
+        limit(all, self.trust.schemes.as_deref())
     }
 }
 
@@ -256,26 +363,23 @@ fn is_authority(error: &Error) -> bool {
     )
 }
 
-/// The certificates and the key that a client shows, if the server asks for them.
-type Identity = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
-
 fn configure(
     provider: Arc<CryptoProvider>,
-    verifier: Arc<Verifier>,
+    verifier: Arc<dyn ServerCertVerifier>,
     versions: &[&'static SupportedProtocolVersion],
     protocols: Vec<Vec<u8>>,
-    identity: Option<Identity>,
-) -> Result<Arc<ClientConfig>, Error> {
+    resolver: Option<Arc<dyn ResolvesClientCert>>,
+) -> Result<ClientConfig, Error> {
     let builder = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .dangerous()
         .with_custom_certificate_verifier(verifier);
-    let mut config = match identity {
-        Some((certificates, key)) => builder.with_client_auth_cert(certificates, key)?,
+    let mut config = match resolver {
+        Some(resolver) => builder.with_client_cert_resolver(resolver),
         None => builder.with_no_client_auth(),
     };
     config.alpn_protocols = protocols;
-    Ok(Arc::new(config))
+    Ok(config)
 }
 
 /// The configuration of `fetch`.
@@ -284,13 +388,21 @@ fn default_config() -> Result<Arc<ClientConfig>, Error> {
     CONFIG.with(|config| {
         config
             .get_or_init(|| {
-                configure(
+                let trust = Trust {
+                    authorities: None,
+                    more: Vec::new(),
+                    revoked: Vec::new(),
+                    schemes: None,
+                    checks_name: true,
+                };
+                let config = configure(
                     provider(),
-                    Verifier::new(None, None, true)?,
+                    Verifier::new(trust, false)?,
                     &[&TLS13, &TLS12],
                     vec![b"http/1.1".to_vec()],
                     None,
-                )
+                )?;
+                Ok(Arc::new(config))
             })
             .clone()
     })
@@ -300,7 +412,8 @@ fn default_config() -> Result<Arc<ClientConfig>, Error> {
 /// socket and what the program sends, data and encodings in turn, each of them or `undefined`,
 /// and returns what to send to the socket, what the program gets, whether the connection is
 /// secure by now, the code and the message of a problem, and whether the other side sends nothing
-/// more. When the connection becomes secure, the version of TLS, the chosen protocol, the code of
+/// more. The name of the session follows if it became possible to resume it, or `undefined`. When the
+/// connection becomes secure, the version of TLS, the chosen protocol, the code of
 /// what is wrong with the other side's certificate if that didn't end the handshake, the name that a
 /// client asked for, and the message of that code follow. The third argument is whether the program sends nothing more.
 pub fn client(call: &Call<'_>) -> Completion {
@@ -316,6 +429,10 @@ struct Session {
     connection: RefCell<Result<Connection, Error>>,
     /// The certificates that this side has.
     own: RefCell<Vec<CertificateDer<'static>>>,
+    /// What is wrong with a server's certificate if that doesn't end the handshake.
+    problem: RefCell<Option<Error>>,
+    /// Where the sessions go that a client can resume.
+    store: Option<Arc<sessions::Store>>,
 }
 
 impl Session {
@@ -324,6 +441,8 @@ impl Session {
             host,
             connection: RefCell::new(connection),
             own: RefCell::default(),
+            problem: RefCell::default(),
+            store: None,
         })
     }
 }
@@ -335,70 +454,150 @@ fn connect(host: &str, config: Result<Arc<ClientConfig>, Error>) -> Result<Conne
 }
 
 /// `client_socket(host, authorities, protocols, certificates, key, hasTls12, hasTls13, checksName,
-/// suites, sendsName)`, for `node:tls`: like [`client`], but a problem with the server's certificate
-/// doesn't end the handshake. The authorities to trust, the certificates and the key are PEM or
-/// `undefined`, and so can the names of cipher suites be. Returns that function and the one of
-/// [`about`], or the code and the message of a problem with the arguments. `sendsName` is whether the
-/// server learns which host is meant.
+/// suites, sendsName, revoked, schemes, groups, more, session)`, for `node:tls`: like [`client`], but a
+/// problem with the server's certificate doesn't end the handshake. The authorities to trust, `more`
+/// that are trusted besides those or the usual ones, the lists of revoked certificates, the
+/// certificates and the key are PEM or `undefined`. So can the names of cipher suites be, and the
+/// numbers of signature algorithms and of groups for exchanging keys. Returns that function and the
+/// one of [`about`], or the code and the message of a problem with the arguments. `sendsName` is
+/// whether the server learns which host is meant, and `session` the name of one to resume.
 pub fn client_socket(call: &Call<'_>) -> Completion {
     let host = crate::text(call, 0)?.to_string();
-    let pem = |index: usize| -> Completion<Option<String>> {
-        if call.argument(index).is_undefined() {
-            return Ok(None);
-        }
-        Ok(Some(crate::text(call, index)?.to_string()))
-    };
-    let own = pem(1)?.map(|pem| certificates(&pem));
+    let own = pem(call, 1)?.map(|pem| certificates(&pem));
     if own.as_ref().is_some_and(Vec::is_empty) {
         return Ok(no_pem());
     }
-    let identity = match (pem(3)?, pem(4)?) {
-        (Some(chain), Some(key)) => {
-            let mut chain = certificates(&chain);
-            complete(&mut chain, own.as_deref());
-            match PrivateKeyDer::from_pem_slice(key.as_bytes()) {
-                Ok(key) if !chain.is_empty() => Some((chain, key)),
-                _ => return Ok(no_pem()),
-            }
-        }
-        _ => None,
+    let trust = Trust {
+        authorities: own,
+        more: certificates(&pem(call, 13)?.unwrap_or_default()),
+        revoked: revoked(&pem(call, 10)?.unwrap_or_default()),
+        schemes: numbers(&call.argument(11))?,
+        checks_name: js::to_boolean(&call.argument(7)),
     };
-    let ignored = Arc::new(Mutex::new(None));
+    let mut shown = Vec::new();
+    let mut identity = None;
+    if let (Some(chain), Some(key)) = (pem(call, 3)?, pem(call, 4)?) {
+        shown = certificates(&chain);
+        complete(&mut shown, trust.authorities.as_deref(), &trust.more);
+        let Some(key) = private_key(&key).filter(|_| !shown.is_empty()) else {
+            return Ok(no_pem());
+        };
+        match certified(shown.clone(), key, trust.schemes.as_deref()) {
+            Ok(own) => identity = Some(own),
+            Err(error) => return Ok(mismatched(&error)),
+        }
+    }
     let protocols = protocols(&call.argument(2))?;
     let versions = versions(&call.argument(5), &call.argument(6));
-    let checks_name = js::to_boolean(&call.argument(7));
-    let provider = provider_with(&call.argument(8))?;
-    let shown = identity.as_ref().map(|(chain, _)| chain.clone());
-    let config = Verifier::new(own, Some(ignored.clone()), checks_name)
-        .and_then(|verifier| configure(provider, verifier, &versions, protocols, identity));
-    match config {
-        Ok(mut config) => {
-            Arc::make_mut(&mut config).enable_sni = js::to_boolean(&call.argument(9));
-            let connection = connect(&host, Ok(config));
-            let session = Session::new(host, connection);
-            session.own.replace(shown.unwrap_or_default());
-            Ok(functions(&session, false, move |_| {
-                ignored
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-            }))
+    let provider = provider_with(&call.argument(8), &call.argument(12))?;
+    let old = js::with_bytes(&call.argument(14), |name| {
+        sessions::find(name, &trust, &shown)
+    });
+    let old = old.flatten();
+    let configured = || {
+        let common = match &old {
+            Some(old) => old.common.clone(),
+            None => sessions::Common {
+                verifier: Verifier::new(trust.clone(), true)?,
+                resolver: match identity {
+                    Some(identity) => Arc::new(SingleCertAndKey::from(identity)),
+                    None => Arc::new(NoIdentity),
+                },
+                trust,
+                shown: shown.clone(),
+            },
+        };
+        let (verifier, resolver) = (common.verifier.clone(), common.resolver.clone());
+        let mut config = configure(provider, verifier, &versions, protocols, Some(resolver))?;
+        let store = sessions::Store::new(common, old.as_deref());
+        config.resumption = Resumption::store(store.clone());
+        config.enable_sni = js::to_boolean(&call.argument(9));
+        Ok((config, store))
+    };
+    match configured() {
+        Ok((config, store)) => {
+            let connection = connect(&host, Ok(Arc::new(config)));
+            let problem = old.as_ref().and_then(|old| old.problem.clone());
+            let session = Rc::new(Session {
+                host,
+                connection: RefCell::new(connection),
+                own: RefCell::new(shown),
+                problem: RefCell::new(problem),
+                store: Some(store),
+            });
+            Ok(functions(&session, false, |_| None))
         }
         Err(error) => Ok(mismatched(&error)),
     }
 }
 
-/// `check(identities, authorities)`: the code and the message of what is wrong with certificates and
+/// A client that has no certificate.
+#[derive(Debug)]
+struct NoIdentity;
+
+impl ResolvesClientCert for NoIdentity {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _schemes: &[SignatureScheme],
+    ) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        false
+    }
+}
+
+/// PEM in an argument, unless it's `undefined`.
+fn pem(call: &Call<'_>, index: usize) -> Completion<Option<String>> {
+    if call.argument(index).is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(crate::text(call, index)?.to_string()))
+}
+
+fn private_key(pem: &str) -> Option<PrivateKeyDer<'static>> {
+    PrivateKeyDer::from_pem_slice(pem.as_bytes()).ok()
+}
+
+/// Lists of revoked certificates.
+fn revoked(pem: &str) -> Vec<CertificateRevocationListDer<'static>> {
+    CertificateRevocationListDer::pem_slice_iter(pem.as_bytes())
+        .flatten()
+        .collect()
+}
+
+/// `check(identities, authorities, revoked)`: the code and the message of what is wrong with certificates and
 /// keys, as [`server_context`] takes them, or `undefined`.
 pub fn check(call: &Call<'_>) -> Completion {
-    if let Err(failure) = server::identities(&call.argument(0), None)? {
+    if let Err(failure) = server::identities(&call.argument(0), &server::Extras::default())? {
         return Ok(failure);
     }
     let authorities = &call.argument(1);
     if !authorities.is_undefined() && certificates(&crate::text(call, 1)?.to_string()).is_empty() {
         return Ok(no_pem());
     }
+    if let Some(pem) = pem(call, 2)? {
+        let lists = revoked(&pem);
+        // Building a verifier reads them.
+        let verifier = WebPkiServerVerifier::builder_with_provider(any_root(), provider())
+            .with_crls(lists.iter().cloned())
+            .build();
+        if lists.is_empty() || verifier.is_err() {
+            return Ok(failure(
+                "ERR_CRYPTO_OPERATION_FAILED",
+                "Failed to parse CRL",
+            ));
+        }
+    }
     Ok(Value::Undefined)
+}
+
+fn any_root() -> Arc<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().take(1).cloned());
+    Arc::new(roots)
 }
 
 fn certificates(pem: &str) -> Vec<CertificateDer<'static>> {
@@ -531,6 +730,13 @@ fn exchange(
         let received = js::with_bytes(&call.argument(0), |bytes| {
             receive(connection, bytes, &mut plain)
         });
+        if let Some(verdict) = VERDICT.take() {
+            session.problem.replace(verdict.err());
+        }
+        let resumable = session.store.as_ref().and_then(|store| {
+            let name = store.take_new(session.problem.borrow().as_ref())?;
+            Some(buffer::create(name.to_vec()))
+        });
         if let Some(shown) = server::take_shown() {
             session.own.replace(shown);
         }
@@ -551,7 +757,7 @@ fn exchange(
                 _ => "TLSv1.3",
             });
             let protocol = connection.alpn_protocol().map(String::from_utf8_lossy);
-            let verdict = judge(connection);
+            let verdict = judge(connection).or_else(|| session.problem.borrow().clone());
             is_refused.set(refuses && verdict.is_some());
             let name = match &*connection {
                 Connection::Server(connection) => connection.server_name(),
@@ -586,6 +792,7 @@ fn exchange(
             code.map_or(Value::Undefined, Value::from),
             message.map_or(Value::Undefined, |message| message.as_str().into()),
             has_ended.into(),
+            resumable.unwrap_or(Value::Undefined),
         ];
         result.append(&mut details);
         Ok(js::create_array_from_list(result).into())
@@ -636,6 +843,13 @@ fn problem(error: &Error, host: &str, chain: &[CertificateDer<'_>]) -> (&'static
             CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
                 ("CERT_NOT_YET_VALID", "certificate is not yet valid")
             }
+            CertificateError::UnknownRevocationStatus => {
+                ("UNABLE_TO_GET_CRL", "unable to get certificate CRL")
+            }
+            CertificateError::ExpiredRevocationList
+            | CertificateError::ExpiredRevocationListContext { .. } => {
+                ("CRL_HAS_EXPIRED", "CRL has expired")
+            }
             CertificateError::Revoked => ("CERT_REVOKED", "certificate revoked"),
             CertificateError::UnknownIssuer => unknown_issuer(chain),
             CertificateError::BadSignature => {
@@ -678,6 +892,9 @@ fn problem(error: &Error, host: &str, chain: &[CertificateDer<'_>]) -> (&'static
         ),
         Error::PeerIncompatible(PeerIncompatible::NoCipherSuitesInCommon) => {
             ("ERR_SSL_NO_SHARED_CIPHER", "no shared cipher")
+        }
+        Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon) => {
+            ("ERR_SSL_NO_SUITABLE_KEY_SHARE", "no suitable key share")
         }
         Error::NoCertificatesPresented => (
             "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE",

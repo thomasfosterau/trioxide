@@ -93,7 +93,9 @@ function chain(certificate: PeerCertificate): unknown[] {
 
 function aboutConnection(socket: TLSSocket): void {
   const kind = socket.getEphemeralKeyInfo() as { type?: string } | null;
-  show(socket.getProtocol(), socket.getCipher(), kind && kind.type, socket.isSessionReused());
+  // Node's newest way to exchange keys has no name there.
+  const type = socket.getProtocol() === 'TLSv1.3' ? undefined : kind && kind.type;
+  show(socket.getProtocol(), socket.getCipher(), type, socket.isSessionReused());
   show(chain(socket.getPeerCertificate(true) as PeerCertificate), Object.keys(socket.getPeerCertificate()));
   show((socket.getCertificate() as PeerCertificate).subject);
   show(socket.getPeerX509Certificate()?.subject, socket.getX509Certificate()?.subject);
