@@ -24,8 +24,8 @@ function openssl(...args) {
 }
 
 /** A certificate for a host, by our own authority or by itself. */
-function certify(name, host, isSigned) {
-  const key = ['-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-subj', `/CN=${host}`];
+function certify(name, host, isSigned, algorithm = ['rsa:2048']) {
+  const key = ['-newkey', ...algorithm, '-nodes', '-keyout', `${name}.key`, '-subj', `/CN=${host}`];
   if (isSigned) {
     openssl('req', ...key, '-out', `${name}.csr`);
     writeFileSync(path.join(out, `${name}.ext`), `subjectAltName=DNS:${host}`);
@@ -73,6 +73,7 @@ before(async () => {
   certify('localhost', 'localhost', true);
   certify('other', 'other.example', true);
   certify('self', 'localhost', false);
+  certify('elliptic', 'localhost', true, ['ec', '-pkeyopt', 'ec_paramgen_curve:P-384']);
   const right = await serve('localhost');
   urls = [
     `${right}/`, `${right}/big`, `${right}/redirect`, right.replace('localhost', '127.0.0.1'),
@@ -82,6 +83,7 @@ before(async () => {
     await serve('self'),
     await listen(createTcpServer((socket) => socket.on('error', () => {}).end('plain text\r\n'))),
     await listen(createTcpServer((socket) => socket.on('error', () => {}).end())),
+    await serve('elliptic', { ciphers: 'TLS_CHACHA20_POLY1305_SHA256', ecdhCurve: 'P-256' }),
   ];
 });
 after(() => servers.forEach((server) => {
@@ -103,6 +105,7 @@ test('certificates of an authority that the user trusts', async () => {
   const lines = await compare(path.join(out, 'ca.pem'));
   assert.match(lines[0], /^200 1\.1,TLSv1\.3,http\/1\.1,localhost /);
   assert.match(lines[4], /TLSv1\.2/);
+  assert.match(lines[10], /^200 1\.1,TLSv1\.3/);
 });
 
 test('certificates of an unknown authority', async () => {
