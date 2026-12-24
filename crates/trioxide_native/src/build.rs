@@ -34,6 +34,10 @@ const NODE_SOURCES: &[(&str, &str)] = &[
 
 /// `trioxide_ecma`'s sources. A test checks the list matches `crates/trioxide_ecma/src`.
 const ECMA_SOURCES: &[(&str, &str)] = &[
+    (
+        "allocator.rs",
+        include_str!("../../trioxide_ecma/src/allocator.rs"),
+    ),
     ("array.rs", include_str!("../../trioxide_ecma/src/array.rs")),
     (
         "builtins/array.rs",

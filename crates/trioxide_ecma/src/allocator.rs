@@ -1,0 +1,780 @@
+//! The memory of compiled programs, in Rust alone.
+//!
+//! Programs create and free small objects all the time. Blocks of up to [`LARGEST`] bytes come
+//! from pages of blocks of one size, and everything else from the system. The design is
+//! mimalloc's, made smaller:
+//!
+//! - Each thread has a [`Heap`] of [`Page`]s, so allocating takes no lock. It allocates from one
+//!   page of a size until that is full, so that objects made one after another are close together
+//!   even when their memory has been used before.
+//! - A page is aligned to its size, so a block's address leads to it. Each page has its own list
+//!   of free blocks. A page whose blocks are all free can become one of another size.
+//! - A block that another thread frees goes to a second list of its page, and the page to a list
+//!   of the heap, which the heap's thread looks at when it needs memory.
+//! - When a thread ends, its heap waits for the next thread that starts.
+//!
+//! Pages are never returned to the system, only used again.
+
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::{Cell, UnsafeCell},
+    hint, ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    thread,
+};
+
+/// Sizes are rounded up to multiples of this, which is also how blocks are aligned.
+const GRANULE: usize = 16;
+/// The size of the largest block that comes from a page.
+const LARGEST: usize = 1024;
+const CLASSES: usize = LARGEST / GRANULE;
+const PAGE: usize = 64 * 1024;
+/// How much of a page is made into free blocks at a time, so that the rest isn't touched.
+const EXTENT: usize = 4096;
+/// The memory taken from the system at a time.
+const CHUNK: usize = 1024 * 1024;
+/// How many empty pages a heap keeps for itself.
+const KEPT_PAGES: usize = 16;
+
+const fn size_of_class(class: usize) -> usize {
+    (class + 1) * GRANULE
+}
+
+/// The class of blocks that fit a layout, unless it is the system's.
+#[inline]
+const fn class_of(layout: Layout) -> Option<usize> {
+    if layout.size() <= LARGEST && layout.align() <= GRANULE {
+        // Layouts of nothing aren't allocated.
+        Some(layout.size().saturating_sub(1) / GRANULE)
+    } else {
+        None
+    }
+}
+
+/// A free block.
+struct Block {
+    next: *mut Block,
+}
+
+/// The start of a page. Its blocks follow.
+///
+/// Only the thread of its heap uses it, except for what is said to be shared.
+struct Page {
+    free: Cell<*mut Block>,
+    /// Blocks that are allocated, or that other threads have freed and `free` doesn't have yet.
+    used: Cell<usize>,
+    /// The offset of the part that hasn't been made into blocks.
+    unused: Cell<usize>,
+    class: Cell<usize>,
+    /// Shared, and constant while any block is allocated.
+    heap: Cell<*const Heap>,
+    /// Whether it is on its heap's list of pages to allocate from.
+    is_listed: Cell<bool>,
+    next: Cell<*mut Page>,
+    previous: Cell<*mut Page>,
+    /// Shared: the blocks that other threads have freed.
+    freed_elsewhere: AtomicPtr<Block>,
+    /// Shared: the next of the heap's `pages_freed_elsewhere`.
+    next_freed_elsewhere: Cell<*mut Page>,
+}
+
+/// Where a page's blocks start.
+const HEADER: usize = size_of::<Page>().next_multiple_of(GRANULE);
+
+const _: () = assert!(size_of::<Block>() <= GRANULE);
+
+/// A list of pages with a free block, of one class.
+struct PageList {
+    /// The one to allocate from, or [`NO_PAGE`].
+    first: Cell<*mut Page>,
+    last: Cell<*mut Page>,
+}
+
+/// What a thread allocates from. Heaps are never freed, but outlive their threads.
+struct Heap {
+    lists: [PageList; CLASSES],
+    /// Pages without blocks, up to [`KEPT_PAGES`].
+    empty: Cell<*mut Page>,
+    empty_len: Cell<usize>,
+    /// Shared: pages where another thread has freed a block since this heap last looked.
+    pages_freed_elsewhere: AtomicPtr<Page>,
+    /// The next heap without a thread.
+    next: Cell<*mut Heap>,
+}
+
+/// A page that is always full, which spares lists without a page a check.
+struct NoPage(Page);
+
+// SAFETY: nothing writes to it, as nothing is allocated from it.
+unsafe impl Sync for NoPage {}
+
+static NO_PAGE: NoPage = NoPage(Page::new());
+
+const fn no_page() -> *mut Page {
+    (&raw const NO_PAGE.0).cast_mut()
+}
+
+/// What threads share. `std`'s mutexes may allocate, so this has a lock of its own.
+struct Shared {
+    is_locked: AtomicBool,
+    pool: UnsafeCell<Pool>,
+}
+
+struct Pool {
+    /// Empty pages.
+    pages: *mut Page,
+    /// The part of the last chunk that hasn't been made into pages.
+    chunk: *mut u8,
+    chunk_len: usize,
+    /// Heaps without a thread.
+    heaps: *mut Heap,
+}
+
+// SAFETY: `with` gives one thread at a time the pool, and what it leads to is no one else's.
+unsafe impl Sync for Shared {}
+
+static SHARED: Shared = Shared {
+    is_locked: AtomicBool::new(false),
+    pool: UnsafeCell::new(Pool {
+        pages: ptr::null_mut(),
+        chunk: ptr::null_mut(),
+        chunk_len: 0,
+        heaps: ptr::null_mut(),
+    }),
+};
+
+thread_local! {
+    // Without a destructor, so it can be used for as long as the thread runs.
+    static HEAP: Cell<*const Heap> = const { Cell::new(ptr::null()) };
+    static AT_EXIT: AtExit = const { AtExit };
+}
+
+/// Gives up a thread's heap when it ends.
+struct AtExit;
+
+impl Drop for AtExit {
+    fn drop(&mut self) {
+        let heap = HEAP.replace(ptr::null());
+        // SAFETY: heaps are never freed.
+        if let Some(heap) = unsafe { heap.as_ref() } {
+            heap.give_up();
+        }
+    }
+}
+
+impl Shared {
+    /// Runs `change` while no other thread uses the pool. It must not allocate or panic.
+    fn with<R>(&self, change: impl FnOnce(&mut Pool) -> R) -> R {
+        let mut attempts = 0_u32;
+        while self
+            .is_locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            attempts += 1;
+            if attempts.is_multiple_of(64) {
+                thread::yield_now();
+            } else {
+                hint::spin_loop();
+            }
+        }
+        // SAFETY: only the thread with the lock gets here.
+        let result = change(unsafe { &mut *self.pool.get() });
+        self.is_locked.store(false, Ordering::Release);
+        result
+    }
+}
+
+impl Pool {
+    /// Memory for a page, or null if the system has none.
+    fn take_page(&mut self) -> *mut Page {
+        if !self.pages.is_null() {
+            let page = self.pages;
+            // SAFETY: pages in the pool are no one else's.
+            self.pages = unsafe { (*page).next.get() };
+            return page;
+        }
+        if self.chunk_len == 0 {
+            let Ok(layout) = Layout::from_size_align(CHUNK, PAGE) else {
+                return ptr::null_mut();
+            };
+            // SAFETY: the size isn't zero.
+            self.chunk = unsafe { System.alloc(layout) };
+            if self.chunk.is_null() {
+                return ptr::null_mut();
+            }
+            self.chunk_len = CHUNK;
+        }
+        let page = self.chunk;
+        // SAFETY: a chunk is a multiple of `PAGE`, and at least one is left.
+        self.chunk = unsafe { page.add(PAGE) };
+        self.chunk_len -= PAGE;
+        let page = page.cast();
+        // SAFETY: the memory is no one else's, large enough, and aligned to `PAGE`.
+        unsafe { ptr::write(page, Page::new()) };
+        page
+    }
+}
+
+impl Page {
+    const fn new() -> Self {
+        Self {
+            free: Cell::new(ptr::null_mut()),
+            used: Cell::new(0),
+            unused: Cell::new(PAGE),
+            class: Cell::new(0),
+            heap: Cell::new(ptr::null()),
+            is_listed: Cell::new(false),
+            next: Cell::new(ptr::null_mut()),
+            previous: Cell::new(ptr::null_mut()),
+            freed_elsewhere: AtomicPtr::new(ptr::null_mut()),
+            next_freed_elsewhere: Cell::new(ptr::null_mut()),
+        }
+    }
+
+    /// The page of a block.
+    ///
+    /// # Safety
+    ///
+    /// The block came from a page, and is allocated for as long as the result is used, or the
+    /// page is the calling thread's.
+    #[inline]
+    unsafe fn of<'a>(block: *mut Block) -> &'a Self {
+        // SAFETY: pages are aligned to their size, and never freed.
+        unsafe { &*block.map_addr(|address| address & !(PAGE - 1)).cast() }
+    }
+
+    /// Makes more free blocks, if there is room for any.
+    fn extend(&self) {
+        let size = size_of_class(self.class.get());
+        let start = self.unused.get();
+        let count = ((PAGE - start) / size).min((EXTENT / size).max(1));
+        let page = ptr::from_ref(self).cast_mut().cast::<Block>();
+        let mut next = self.free.get();
+        for index in (0..count).rev() {
+            // SAFETY: the page has room for `count` blocks here, which nothing refers to.
+            unsafe {
+                let block = page.byte_add(start + index * size);
+                (*block).next = next;
+                next = block;
+            }
+        }
+        self.free.set(next);
+        self.unused.set(start + count * size);
+    }
+
+    /// Adds the blocks other threads have freed to the page's own.
+    fn collect(&self) {
+        let mut block = self
+            .freed_elsewhere
+            .swap(ptr::null_mut(), Ordering::Acquire);
+        while !block.is_null() {
+            // SAFETY: the threads that freed the blocks gave them to this list.
+            unsafe {
+                let next = (*block).next;
+                (*block).next = self.free.get();
+                self.free.set(block);
+                block = next;
+            }
+            self.used.set(self.used.get() - 1);
+        }
+    }
+
+    /// Frees a block of a page whose heap isn't the thread's.
+    ///
+    /// # Safety
+    ///
+    /// `block` is a block of this page that nothing refers to.
+    #[cold]
+    unsafe fn free_elsewhere(&self, block: *mut Block) {
+        // Read first: once the block is on the list, the page may be used for something else.
+        let heap = self.heap.get();
+        let mut first = self.freed_elsewhere.load(Ordering::Relaxed);
+        loop {
+            // SAFETY: the caller gives this the block.
+            unsafe { (*block).next = first };
+            match self.freed_elsewhere.compare_exchange_weak(
+                first,
+                block,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => first = now,
+            }
+        }
+        if !first.is_null() {
+            return;
+        }
+        // The heap only looks at pages on its list, so until this is there the page stays.
+        // SAFETY: a page with an allocated block has a heap, and heaps are never freed.
+        let pages = unsafe { &(*heap).pages_freed_elsewhere };
+        let page = ptr::from_ref(self).cast_mut();
+        let mut next = pages.load(Ordering::Relaxed);
+        loop {
+            self.next_freed_elsewhere.set(next);
+            match pages.compare_exchange_weak(next, page, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(now) => next = now,
+            }
+        }
+    }
+}
+
+// Every page a heap leads to is its own, and never freed.
+impl Heap {
+    const fn new() -> Self {
+        Self {
+            lists: [const {
+                PageList {
+                    first: Cell::new(no_page()),
+                    last: Cell::new(ptr::null_mut()),
+                }
+            }; CLASSES],
+            empty: Cell::new(ptr::null_mut()),
+            empty_len: Cell::new(0),
+            pages_freed_elsewhere: AtomicPtr::new(ptr::null_mut()),
+            next: Cell::new(ptr::null_mut()),
+        }
+    }
+
+    /// Takes a heap no thread has, or makes one, unless the system has no memory.
+    fn take<'a>() -> Option<&'a Self> {
+        SHARED.with(|pool| {
+            let mut heap = pool.heaps;
+            // SAFETY: heaps in the pool are no one else's, and never freed. A new one is
+            // written before it is used.
+            unsafe {
+                if heap.is_null() {
+                    heap = System.alloc(Layout::new::<Self>()).cast();
+                    if heap.is_null() {
+                        return None;
+                    }
+                    ptr::write(heap, Self::new());
+                } else {
+                    pool.heaps = (*heap).next.get();
+                }
+                Some(&*heap)
+            }
+        })
+    }
+
+    #[inline]
+    fn allocate(&self, class: usize) -> *mut u8 {
+        // SAFETY: the list has a page of this heap, or `NO_PAGE`.
+        let page = unsafe { &*self.lists[class].first.get() };
+        let block = page.free.get();
+        if block.is_null() {
+            return self.allocate_slowly(class);
+        }
+        // SAFETY: the block is free.
+        page.free.set(unsafe { (*block).next });
+        page.used.set(page.used.get() + 1);
+        block.cast()
+    }
+
+    /// # Safety
+    ///
+    /// `block` is a block of `page`, one of this heap's, that nothing refers to.
+    #[inline]
+    unsafe fn free(&self, page: &Page, block: *mut Block) {
+        // SAFETY: the caller gives this the block.
+        unsafe { (*block).next = page.free.get() };
+        page.free.set(block);
+        let used = page.used.get() - 1;
+        page.used.set(used);
+        if used == 0 || !page.is_listed.get() {
+            self.put(page);
+        }
+    }
+
+    /// Allocates a block when the first page of the class has none.
+    #[cold]
+    #[inline(never)]
+    fn allocate_slowly(&self, class: usize) -> *mut u8 {
+        let list = &self.lists[class];
+        let mut has_collected = false;
+        loop {
+            let first = list.first.get();
+            if first == no_page() {
+                if !has_collected {
+                    has_collected = true;
+                    self.collect();
+                } else if !self.add_page(class) {
+                    return ptr::null_mut();
+                }
+                continue;
+            }
+            // SAFETY: as in `allocate`.
+            let page = unsafe { &*first };
+            if page.free.get().is_null() {
+                page.extend();
+            }
+            if !page.free.get().is_null() {
+                return self.allocate(class);
+            }
+            self.unlist(page);
+        }
+    }
+
+    /// Takes in the blocks other threads have freed.
+    fn collect(&self) {
+        let mut page = self
+            .pages_freed_elsewhere
+            .swap(ptr::null_mut(), Ordering::Acquire);
+        // SAFETY: the list has pages of this heap.
+        while let Some(current) = unsafe { page.as_ref() } {
+            // Read first: once the blocks are taken, the page can be added to the list again.
+            page = current.next_freed_elsewhere.get();
+            current.collect();
+            self.put(current);
+        }
+    }
+
+    /// Puts a page where it belongs after blocks of it were freed.
+    #[cold]
+    #[inline(never)]
+    fn put(&self, page: &Page) {
+        let list = &self.lists[page.class.get()];
+        if page.used.get() > 0 {
+            if !page.is_listed.get() {
+                self.list(page);
+            }
+        } else if list.first.get().cast_const() != page {
+            // The first one stays, as a program that frees its last object may make another.
+            if page.is_listed.get() {
+                self.unlist(page);
+            }
+            self.keep(page);
+        }
+    }
+
+    /// Adds a page to the end of its list, so that more of its blocks are free when it is used.
+    fn list(&self, page: &Page) {
+        let list = &self.lists[page.class.get()];
+        let this = ptr::from_ref(page).cast_mut();
+        let last = list.last.replace(this);
+        page.previous.set(last);
+        page.next.set(ptr::null_mut());
+        page.is_listed.set(true);
+        // SAFETY: the list has pages of this heap.
+        match unsafe { last.as_ref() } {
+            Some(last) => last.next.set(this),
+            None => list.first.set(this),
+        }
+    }
+
+    fn unlist(&self, page: &Page) {
+        let list = &self.lists[page.class.get()];
+        let (previous, next) = (page.previous.get(), page.next.get());
+        page.is_listed.set(false);
+        // SAFETY: the list has pages of this heap.
+        unsafe {
+            match previous.as_ref() {
+                Some(previous) => previous.next.set(next),
+                None if next.is_null() => list.first.set(no_page()),
+                None => list.first.set(next),
+            }
+            match next.as_ref() {
+                Some(next) => next.previous.set(previous),
+                None => list.last.set(previous),
+            }
+        }
+    }
+
+    /// Keeps an empty page, or gives it to every thread.
+    fn keep(&self, page: &Page) {
+        let this = ptr::from_ref(page).cast_mut();
+        if self.empty_len.get() < KEPT_PAGES {
+            page.next.set(self.empty.replace(this));
+            self.empty_len.set(self.empty_len.get() + 1);
+        } else {
+            SHARED.with(|pool| {
+                page.next.set(pool.pages);
+                pool.pages = this;
+            });
+        }
+    }
+
+    /// Adds an empty page to a list that has none, unless the system has no memory.
+    fn add_page(&self, class: usize) -> bool {
+        let mut page = self.empty.get();
+        if page.is_null() {
+            page = SHARED.with(Pool::take_page);
+        } else {
+            // SAFETY: the list has pages of this heap.
+            self.empty.set(unsafe { (*page).next.get() });
+            self.empty_len.set(self.empty_len.get() - 1);
+        }
+        // SAFETY: the page is this heap's now.
+        let Some(page) = (unsafe { page.as_ref() }) else {
+            return false;
+        };
+        page.class.set(class);
+        page.heap.set(self);
+        page.free.set(ptr::null_mut());
+        page.unused.set(HEADER);
+        self.list(page);
+        true
+    }
+
+    /// Leaves the heap to another thread, and its empty pages to all.
+    fn give_up(&self) {
+        self.collect();
+        for list in &self.lists {
+            // SAFETY: the list has a page of this heap, or `NO_PAGE`.
+            let page = unsafe { &*list.first.get() };
+            if page.is_listed.get() && page.used.get() == 0 {
+                self.unlist(page);
+                self.keep(page);
+            }
+        }
+        self.empty_len.set(0);
+        let mut page = self.empty.replace(ptr::null_mut());
+        SHARED.with(|pool| {
+            // SAFETY: the pages are this heap's.
+            while let Some(current) = unsafe { page.as_ref() } {
+                let next = current.next.replace(pool.pages);
+                pool.pages = page;
+                page = next;
+            }
+            self.next.set(pool.heaps);
+            pool.heaps = ptr::from_ref(self).cast_mut();
+        });
+    }
+}
+
+/// Allocates on a thread that has no heap: it is starting or ending.
+#[cold]
+#[inline(never)]
+fn allocate_without_heap(class: usize) -> *mut u8 {
+    let Some(heap) = Heap::take() else {
+        return ptr::null_mut();
+    };
+    // `HEAP` has no destructor, so another variable's gives the heap up.
+    if AT_EXIT.try_with(|_| ()).is_ok() {
+        HEAP.set(heap);
+        return heap.allocate(class);
+    }
+    let block = heap.allocate(class);
+    heap.give_up();
+    block
+}
+
+/// The allocator of compiled programs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Allocator;
+
+// SAFETY: a small block is `size_of_class` bytes, at least as many as its layout asks for,
+// aligned to `GRANULE`, and on no list between `alloc` and `dealloc`. Whether a block is small
+// depends only on its layout, which is the same for both. Other blocks are the system's.
+unsafe impl GlobalAlloc for Allocator {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        match class_of(layout) {
+            Some(class) => {
+                // SAFETY: heaps are never freed, and this one is the thread's.
+                match unsafe { HEAP.get().as_ref() } {
+                    Some(heap) => heap.allocate(class),
+                    None => allocate_without_heap(class),
+                }
+            }
+            // SAFETY: as the caller says.
+            None => unsafe { System.alloc(layout) },
+        }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        match class_of(layout) {
+            // SAFETY: the caller got the block with this layout, so from a page, and is done with
+            // it. The page is this thread's if its heap is.
+            Some(_) => unsafe {
+                let block = block.cast();
+                let page = Page::of(block);
+                match HEAP.get().as_ref() {
+                    Some(heap) if ptr::eq(heap, page.heap.get()) => heap.free(page, block),
+                    _ => page.free_elsewhere(block),
+                }
+            },
+            // SAFETY: as the caller says.
+            None => unsafe { System.dealloc(block, layout) },
+        }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if class_of(layout).is_none() {
+            // SAFETY: as the caller says.
+            return unsafe { System.alloc_zeroed(layout) };
+        }
+        // SAFETY: as the caller says, and the block has at least `layout.size()` bytes.
+        unsafe {
+            let block = self.alloc(layout);
+            if !block.is_null() {
+                block.write_bytes(0, layout.size());
+            }
+            block
+        }
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // SAFETY: the caller promises that the size is valid for the alignment.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
+        match (class_of(layout), class_of(new_layout)) {
+            (Some(old), Some(new)) if old == new => return block,
+            // SAFETY: as the caller says. Both blocks are the system's.
+            (None, None) => return unsafe { System.realloc(block, layout, size) },
+            _ => {}
+        }
+        // SAFETY: the blocks are apart, and each has at least the bytes copied.
+        unsafe {
+            let new = self.alloc(new_layout);
+            if !new.is_null() {
+                new.copy_from_nonoverlapping(block, layout.size().min(size));
+                self.dealloc(block, layout);
+            }
+            new
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashSet, sync::mpsc, thread};
+
+    use super::{Allocator, GlobalAlloc, LARGEST, Layout, PAGE};
+
+    /// A block filled with a number, which `check` finds changed if another block overlaps it.
+    struct Filled {
+        block: *mut u8,
+        layout: Layout,
+        fill: u8,
+    }
+
+    // SAFETY: nothing else refers to the block.
+    unsafe impl Send for Filled {}
+
+    impl Filled {
+        fn new(size: usize, align: usize, fill: u8) -> Self {
+            let layout = Layout::from_size_align(size, align).expect("a layout");
+            // SAFETY: the size isn't zero, and the block has that many bytes.
+            let block = unsafe {
+                let block = Allocator.alloc(layout);
+                assert!(!block.is_null());
+                block.write_bytes(fill, size);
+                block
+            };
+            assert!(block.addr().is_multiple_of(align));
+            Self {
+                block,
+                layout,
+                fill,
+            }
+        }
+
+        fn check(&self) {
+            for index in 0..self.layout.size() {
+                // SAFETY: the block has that many bytes, written when it was made.
+                assert_eq!(unsafe { self.block.add(index).read() }, self.fill);
+            }
+        }
+
+        fn resize(&mut self, size: usize) {
+            let kept = self.layout.size().min(size);
+            // SAFETY: the block has this layout, and the new one `size` bytes.
+            unsafe {
+                self.block = Allocator.realloc(self.block, self.layout, size);
+                for index in 0..kept {
+                    assert_eq!(self.block.add(index).read(), self.fill);
+                }
+                self.block.write_bytes(self.fill, size);
+            }
+            self.layout = Layout::from_size_align(size, self.layout.align()).expect("a layout");
+        }
+    }
+
+    impl Drop for Filled {
+        fn drop(&mut self) {
+            self.check();
+            // SAFETY: the block was allocated with this layout.
+            unsafe { Allocator.dealloc(self.block, self.layout) };
+        }
+    }
+
+    /// Enough blocks of a size to fill a few pages.
+    fn many(size: usize) -> usize {
+        (4 * PAGE / size).clamp(8, 20_000)
+    }
+
+    #[test]
+    fn blocks_never_overlap() {
+        for size in [1, 16, 17, 40, 500, LARGEST, LARGEST + 1, 100_000] {
+            for align in [1, 8, 16, 64] {
+                let mut fill = 0_u8;
+                let mut filled = || {
+                    fill = fill.wrapping_add(1);
+                    Filled::new(size, align, fill)
+                };
+                let mut blocks: Vec<Filled> = (0..many(size)).map(|_| filled()).collect();
+                // Frees every other block, and allocates as many again.
+                let mut index = 0;
+                blocks.retain(|_| {
+                    index += 1;
+                    index % 2 == 0
+                });
+                blocks.extend((0..many(size)).map(|_| filled()));
+            }
+        }
+    }
+
+    #[test]
+    fn resized_blocks_keep_their_bytes() {
+        let mut block = Filled::new(1, 1, 7);
+        for size in [16, 17, 900, LARGEST, LARGEST + 1, 50_000, 60_000, 30, 1] {
+            block.resize(size);
+        }
+    }
+
+    #[test]
+    fn zeroed_blocks_are_zero() {
+        drop(Filled::new(200, 8, 0xFF));
+        let layout = Layout::from_size_align(200, 8).expect("a layout");
+        // SAFETY: the block has 200 bytes, and is freed with its layout.
+        unsafe {
+            let block = Allocator.alloc_zeroed(layout);
+            assert!((0..200).all(|index| block.add(index).read() == 0));
+            Allocator.dealloc(block, layout);
+        }
+    }
+
+    #[test]
+    fn threads_free_each_others_blocks() {
+        thread::scope(|scope| {
+            for fill in 0..4 {
+                let (sender, receiver) = mpsc::channel();
+                scope.spawn(move || {
+                    for round in 0..20_000_usize {
+                        sender
+                            .send(Filled::new(round * 7 % 1500 + 1, 8, fill))
+                            .expect("a receiver");
+                    }
+                });
+                scope.spawn(move || receiver.into_iter().for_each(drop));
+            }
+        });
+    }
+
+    #[test]
+    fn memory_of_ended_threads_is_used_again() {
+        let run = || {
+            let blocks: Vec<Filled> = (0..10).map(|fill| Filled::new(816, 16, fill)).collect();
+            blocks.iter().map(|it| it.block.addr()).collect::<Vec<_>>()
+        };
+        let addresses: HashSet<usize> = (0..100)
+            .flat_map(|_| thread::spawn(run).join().expect("no panic"))
+            .collect();
+        // Other tests may take some in between.
+        assert!(addresses.len() < 500, "{} of 1000", addresses.len());
+    }
+}
