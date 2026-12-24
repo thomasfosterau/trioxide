@@ -4,12 +4,10 @@
 //! calls the function the module gave for it, so the program's code never runs inside Tokio.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
-    future::poll_fn,
+    cell::{Cell, RefCell},
     io::{self, ErrorKind},
     net::{IpAddr, SocketAddr},
     rc::Rc,
-    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -18,27 +16,21 @@ use std::collections::{HashMap, VecDeque};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::{
     net::{TcpListener, TcpSocket, TcpStream},
-    runtime::Runtime,
     sync::Notify,
-    task::{AbortHandle, LocalSet, yield_now},
+    task::{AbortHandle, yield_now},
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-use crate::buffer;
+use crate::{buffer, reactor::reactor};
 
 /// Bytes read at once at most, as in Node.
 const READ_SIZE: usize = 1 << 16;
 
-/// Tokio, as the event loop's source of events.
-struct Reactor {
-    runtime: Runtime,
-    tasks: LocalSet,
-    /// Wakes the event loop's wait.
-    waiter: Cell<Option<Waker>>,
+/// The sockets of the program, by number.
+#[derive(Default)]
+struct Sockets {
     handles: RefCell<HashMap<u32, Handle>>,
-    next_id: Cell<u32>,
-    /// Connections and lookups that will call back.
-    pending: Cell<usize>,
+    last_id: Cell<u32>,
 }
 
 struct Handle {
@@ -74,79 +66,29 @@ struct Write {
 }
 
 thread_local! {
-    static REACTOR: OnceCell<Rc<Reactor>> = const { OnceCell::new() };
+    static SOCKETS: Rc<Sockets> = {
+        reactor().has_handles.set(has_handles);
+        Rc::default()
+    };
     static READ_BUFFER: RefCell<Vec<u8>> = RefCell::new(vec![0; READ_SIZE]);
 }
 
-fn reactor() -> Rc<Reactor> {
-    REACTOR.with(|own| {
-        own.get_or_init(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("the system has an event queue");
-            let reactor = Rc::new(Reactor {
-                runtime,
-                tasks: LocalSet::new(),
-                waiter: Cell::default(),
-                handles: RefCell::default(),
-                next_id: Cell::new(1),
-                pending: Cell::new(0),
-            });
-            js::set_event_source(reactor.clone());
-            reactor
-        })
-        .clone()
-    })
+fn sockets() -> Rc<Sockets> {
+    SOCKETS.with(Clone::clone)
 }
 
-impl js::EventSource for Reactor {
-    fn is_active(&self) -> bool {
-        self.pending.get() > 0
-            || self
-                .handles
-                .borrow()
-                .values()
-                .any(|handle| handle.is_referenced && handle.is_active())
-    }
-
-    fn wait(&self, timeout: Option<Duration>) {
-        let event = poll_fn(|context| {
-            if js::has_events() {
-                return Poll::Ready(());
-            }
-            self.waiter.set(Some(context.waker().clone()));
-            Poll::Pending
-        });
-        self.runtime.block_on(self.tasks.run_until(async {
-            match timeout {
-                Some(Duration::ZERO) => {
-                    // Once to look at the sockets and once to run the tasks that wait for them.
-                    yield_now().await;
-                    yield_now().await;
-                }
-                Some(timeout) => {
-                    let _ = tokio::time::timeout(timeout, event).await;
-                }
-                None => event.await,
-            }
-        }));
-    }
+fn has_handles() -> bool {
+    let sockets = sockets();
+    let handles = sockets.handles.borrow();
+    handles
+        .values()
+        .any(|handle| handle.is_referenced && handle.is_active())
 }
 
-impl Reactor {
-    /// Queues a call of one of the program's functions.
-    fn emit(&self, callback: &Value, arguments: impl FnOnce() -> Vec<Value> + 'static) {
-        let callback = callback.clone();
-        js::queue_event(move || js::call(&callback, &Value::Undefined, &arguments()));
-        if let Some(waiter) = self.waiter.take() {
-            waiter.wake();
-        }
-    }
-
+impl Sockets {
     fn insert(&self, kind: Kind) -> u32 {
-        let id = self.next_id.get();
-        self.next_id.set(id.wrapping_add(1).max(1));
+        let id = self.last_id.get().wrapping_add(1).max(1);
+        self.last_id.set(id);
         let handle = Handle {
             kind,
             is_referenced: true,
@@ -265,7 +207,7 @@ pub fn listen(call: &Call<'_>) -> Completion {
         address,
         task: task.abort_handle(),
     };
-    Ok(reactor.insert(kind).into())
+    Ok(sockets().insert(kind).into())
 }
 
 async fn accept(listener: TcpListener, connected: Value) {
@@ -273,7 +215,7 @@ async fn accept(listener: TcpListener, connected: Value) {
         match listener.accept().await {
             Ok((socket, _)) => {
                 let reactor = reactor();
-                let id = reactor.insert_stream(socket);
+                let id = sockets().insert_stream(socket);
                 reactor.emit(&connected, move || vec![id.into()]);
                 yield_now().await;
             }
@@ -297,7 +239,7 @@ pub fn connect(call: &Call<'_>) -> Completion {
         };
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
-        let result = result.map(|socket| reactor.insert_stream(socket));
+        let result = result.map(|socket| sockets().insert_stream(socket));
         reactor.emit(&connected, move || match result {
             Ok(id) => vec![Value::Undefined, id.into()],
             Err(error) => vec![failure(&error)],
@@ -344,7 +286,7 @@ pub fn ip_version(call: &Call<'_>) -> Completion {
 /// end, or an error. The function of the first call stays.
 pub fn read_start(call: &Call<'_>) -> Completion {
     let reactor = reactor();
-    if let Some(stream) = reactor.stream(&call.argument(0))
+    if let Some(stream) = sockets().stream(&call.argument(0))
         && !stream.is_reading.replace(true)
     {
         if let Some(reader) = stream.reader.take() {
@@ -361,7 +303,7 @@ pub fn read_start(call: &Call<'_>) -> Completion {
 
 /// `read_stop(stream)`. What was read already still arrives.
 pub fn read_stop(call: &Call<'_>) -> Completion {
-    if let Some(stream) = reactor().stream(&call.argument(0)) {
+    if let Some(stream) = sockets().stream(&call.argument(0)) {
         stream.is_reading.set(false);
     }
     Ok(Value::Undefined)
@@ -437,7 +379,7 @@ pub fn shutdown(call: &Call<'_>) -> Completion {
 fn submit(call: &Call<'_>, bytes: Vec<u8>, is_end: bool) -> bool {
     let reactor = reactor();
     let callback = call.argument(if is_end { 1 } else { 2 });
-    let Some(stream) = reactor.stream(&call.argument(0)) else {
+    let Some(stream) = sockets().stream(&call.argument(0)) else {
         reactor.emit(&callback, || vec![failure(&ErrorKind::BrokenPipe.into())]);
         return false;
     };
@@ -513,7 +455,7 @@ async fn write_queued(stream: Rc<Stream>) {
 /// `close(handle, closed)`: calls `closed` once the socket is free.
 pub fn close(call: &Call<'_>) -> Completion {
     let reactor = reactor();
-    let handle = reactor
+    let handle = sockets()
         .handles
         .borrow_mut()
         .remove(&number(&call.argument(0)));
@@ -551,7 +493,7 @@ pub fn close(call: &Call<'_>) -> Completion {
 
 /// `reset(stream)`: makes closing it abort the connection.
 pub fn reset(call: &Call<'_>) -> Completion {
-    if let Some(stream) = reactor().stream(&call.argument(0)) {
+    if let Some(stream) = sockets().stream(&call.argument(0)) {
         let _ = SockRef::from(&stream.socket).set_linger(Some(Duration::ZERO));
     }
     Ok(Value::Undefined)
@@ -560,7 +502,7 @@ pub fn reset(call: &Call<'_>) -> Completion {
 /// `reference(handle, isReferenced)`: whether it keeps the program running.
 pub fn reference(call: &Call<'_>) -> Completion {
     let id = number(&call.argument(0));
-    if let Some(handle) = reactor().handles.borrow_mut().get_mut(&id) {
+    if let Some(handle) = sockets().handles.borrow_mut().get_mut(&id) {
         handle.is_referenced = js::to_boolean(&call.argument(1));
     }
     Ok(Value::Undefined)
@@ -568,8 +510,8 @@ pub fn reference(call: &Call<'_>) -> Completion {
 
 /// `local_address(handle)`: its IP address, port and family.
 pub fn local_address(call: &Call<'_>) -> Completion {
-    let reactor = reactor();
-    let handles = reactor.handles.borrow();
+    let sockets = sockets();
+    let handles = sockets.handles.borrow();
     let own = match handles.get(&number(&call.argument(0))).map(|own| &own.kind) {
         Some(Kind::Listener { address, .. }) => Some(*address),
         Some(Kind::Stream(stream)) => stream.socket.local_addr().ok(),
@@ -580,14 +522,14 @@ pub fn local_address(call: &Call<'_>) -> Completion {
 
 /// `peer_address(stream)`, like [`local_address`].
 pub fn peer_address(call: &Call<'_>) -> Completion {
-    let stream = reactor().stream(&call.argument(0));
+    let stream = sockets().stream(&call.argument(0));
     let peer = stream.and_then(|stream| stream.socket.peer_addr().ok());
     Ok(peer.map(address).unwrap_or_default())
 }
 
 /// `no_delay(stream, isOn)`.
 pub fn no_delay(call: &Call<'_>) -> Completion {
-    if let Some(stream) = reactor().stream(&call.argument(0)) {
+    if let Some(stream) = sockets().stream(&call.argument(0)) {
         let _ = stream.socket.set_nodelay(js::to_boolean(&call.argument(1)));
     }
     Ok(Value::Undefined)
@@ -596,7 +538,7 @@ pub fn no_delay(call: &Call<'_>) -> Completion {
 /// `keep_alive(stream, isOn, seconds)`.
 pub fn keep_alive(call: &Call<'_>) -> Completion {
     let delay = crate::size(call, 2, 0)?;
-    if let Some(stream) = reactor().stream(&call.argument(0)) {
+    if let Some(stream) = sockets().stream(&call.argument(0)) {
         let socket = SockRef::from(&stream.socket);
         let _ = socket.set_keepalive(js::to_boolean(&call.argument(1)));
         if delay > 0 {

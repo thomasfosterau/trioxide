@@ -5,18 +5,23 @@
 //! over a layer of C++. This is that layer: functions with the signature of a built-in one,
 //! which a module imports from `native:<module>`.
 //!
-//! Sockets are on Tokio. The program, its event loop and Tokio share one thread: when the event
-//! loop has nothing to do it lets Tokio run until something happened ([`tcp`]).
+//! Sockets are on Tokio, which also has threads for what blocks (files, say). The program, its
+//! event loop and Tokio share one thread: when the event loop has nothing to do it lets Tokio run
+//! until something happened.
 
 pub mod buffer;
 #[cfg(feature = "decode")]
 pub mod decode;
 #[cfg(feature = "digest")]
 pub mod digest;
+#[cfg(feature = "fs")]
+pub mod fs;
 #[cfg(feature = "global")]
 pub mod global;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "reactor")]
+mod reactor;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "tls")]

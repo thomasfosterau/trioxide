@@ -192,6 +192,11 @@ pub(crate) fn write_output(text: &str) {
     }
 }
 
+/// Writes what `console` and `process.stdout` hold back, before something else writes there.
+pub fn flush_output() {
+    flush();
+}
+
 pub(crate) fn flush() {
     OUTPUT.with_borrow_mut(|output| {
         let mut stdout = std::io::stdout().lock();

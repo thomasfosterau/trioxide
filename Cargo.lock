@@ -2643,6 +2643,7 @@ dependencies = [
  "flate2",
  "httparse",
  "jiff",
+ "rustix",
  "rustls",
  "sha2",
  "socket2",

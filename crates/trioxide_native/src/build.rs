@@ -359,12 +359,25 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "digest.rs",
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
+    ("fs.rs", include_str!("../../trioxide_host/src/fs.rs")),
+    (
+        "fs/unix.rs",
+        include_str!("../../trioxide_host/src/fs/unix.rs"),
+    ),
+    (
+        "fs/windows.rs",
+        include_str!("../../trioxide_host/src/fs/windows.rs"),
+    ),
     (
         "global.rs",
         include_str!("../../trioxide_host/src/global.rs"),
     ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
+    (
+        "reactor.rs",
+        include_str!("../../trioxide_host/src/reactor.rs"),
+    ),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),
     ("url.rs", include_str!("../../trioxide_host/src/url.rs")),
