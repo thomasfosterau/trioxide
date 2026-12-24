@@ -901,24 +901,27 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
             values = keyed.into_iter().map(|(_, value)| value).collect();
         }
     } else {
-        values = merge_sort(values, &mut |a, b| {
-            let order = call(comparator, &Value::Undefined, &[a.clone(), b.clone()])?;
-            Ok(to_number(&order)? > 0.0)
+        values = merge_sort(values, &mut |later, earlier| {
+            let arguments = [later.clone(), earlier.clone()];
+            let order = call(comparator, &Value::Undefined, &arguments)?;
+            Ok(to_number(&order)? < 0.0)
         })?;
     }
     values.resize(count, Value::Undefined);
     Ok(values)
 }
 
-/// Sorts with a comparison that can throw. `greater(a, b)`: `a` belongs after `b`.
-pub(super) fn merge_sort(
-    mut values: Vec<Value>,
-    greater: &mut impl FnMut(&Value, &Value) -> Completion<bool>,
-) -> Completion<Vec<Value>> {
+/// Sorts with a comparison that can throw. `moves(later, earlier)` says whether the value that
+/// comes later belongs before the other. V8 asks that too, which matters for comparisons that
+/// aren't consistent, such as `(a, b) => a > b`.
+pub(crate) fn merge_sort<T>(
+    mut values: Vec<T>,
+    moves: &mut impl FnMut(&T, &T) -> Completion<bool>,
+) -> Completion<Vec<T>> {
     if values.len() <= 10 {
         for end in 1..values.len() {
             let mut index = end;
-            while index > 0 && greater(&values[index - 1], &values[index])? {
+            while index > 0 && moves(&values[index], &values[index - 1])? {
                 values.swap(index - 1, index);
                 index -= 1;
             }
@@ -926,12 +929,12 @@ pub(super) fn merge_sort(
         return Ok(values);
     }
     let right = values.split_off(values.len() / 2);
-    let left = merge_sort(values, greater)?;
-    let right = merge_sort(right, greater)?;
+    let left = merge_sort(values, moves)?;
+    let right = merge_sort(right, moves)?;
     let mut merged = Vec::with_capacity(left.len() + right.len());
     let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
     while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
-        let next = if greater(a, b)? {
+        let next = if moves(b, a)? {
             right.next()
         } else {
             left.next()

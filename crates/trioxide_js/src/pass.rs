@@ -18,7 +18,8 @@ pub struct PassOptions {
     /// `trustTypes`: whether `Declared` facts count as proof (PLAN D1).
     pub trust_types: bool,
     /// Whether the code is compiled to Rust and not run by a JavaScript engine, whose built-in
-    /// methods can be faster than a loop.
+    /// methods can be faster than a loop. The function that a call of one passes can then become
+    /// part of the code around it, so it stays there.
     pub is_native: bool,
 }
 

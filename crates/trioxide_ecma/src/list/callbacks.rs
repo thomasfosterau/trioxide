@@ -1,0 +1,262 @@
+//! The methods of lists that call a function, which is a Rust closure.
+//!
+//! Nothing is borrowed while the closure runs, as it can use and change the list.
+
+use std::ops::ControlFlow;
+
+use super::{Contents, Elements, List, ListElement};
+use crate::{
+    Completion, Value, array::create_array_from_literal, builtins::array::merge_sort, error,
+    instance::Instance,
+};
+
+impl<T: ListElement> Contents<T> {
+    /// The element at an index, unless that is a hole.
+    #[inline]
+    fn present_at(&self, index: u32) -> Option<T> {
+        if self.sparse.is_none() {
+            return self.dense.get(index as usize).cloned();
+        }
+        let key = f64::from(index);
+        self.has(key).then(|| self.get(key))
+    }
+
+    /// `DeletePropertyOrThrow`, and returns the element it had.
+    fn delete(&mut self, index: u32) -> T {
+        let place = index as usize;
+        if let Some(element) = self.dense.get_mut(place) {
+            let old = std::mem::take(element);
+            self.sparse_part().add_holes(place..place + 1);
+            return old;
+        }
+        let others = self.sparse.as_mut().map(|sparse| &mut sparse.others);
+        let old = others.and_then(|others| others.remove(&super::index_key(index)));
+        old.unwrap_or_default()
+    }
+
+    /// Makes it at least this long.
+    fn lengthen(&mut self, length: u32) {
+        if self.length() < length {
+            self.sparse_part().length = length;
+        }
+    }
+}
+
+impl<L: List> Instance<L> {
+    /// Calls `visit` for each element that isn't a hole, until it breaks. As the specification
+    /// says, elements after the first length are left out, and others are read when it is their
+    /// turn.
+    #[inline]
+    fn visit<B>(
+        &self,
+        mut visit: impl FnMut(L::Element, u32) -> Completion<ControlFlow<B>>,
+    ) -> Completion<Option<B>> {
+        let length = self.elements().0.borrow().length();
+        for index in 0..length {
+            let element = self.elements().0.borrow().present_at(index);
+            if let Some(element) = element
+                && let ControlFlow::Break(result) = visit(element, index)?
+            {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `list.forEach(callback)`.
+    #[inline]
+    pub fn for_each<R>(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<R>,
+    ) -> Completion<()> {
+        self.visit(|element, index| {
+            callback(element, f64::from(index))?;
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        Ok(())
+    }
+
+    /// `list.some(test)`.
+    #[inline]
+    pub fn some(
+        &self,
+        mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<bool> {
+        let found = self.visit(|element, index| {
+            Ok(if test(element, f64::from(index))? {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(found.is_some())
+    }
+
+    /// `list.every(test)`.
+    #[inline]
+    pub fn every(
+        &self,
+        mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<bool> {
+        Ok(!self.some(|element, index| Ok(!test(element, index)?))?)
+    }
+
+    /// `FindViaPredicate`, which doesn't leave out holes.
+    #[inline]
+    fn find_with(
+        &self,
+        mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<Option<(L::Element, f64)>> {
+        let length = self.elements().0.borrow().length();
+        for index in 0..length {
+            let index = f64::from(index);
+            let element = self.at(index);
+            if test(element.clone(), index)? {
+                return Ok(Some((element, index)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `list.find(test)`.
+    #[inline]
+    pub fn find(
+        &self,
+        test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<L::Element> {
+        let found = self.find_with(test)?;
+        Ok(found.map_or_else(L::Element::default, |(element, _)| element))
+    }
+
+    /// `list.findIndex(test)`.
+    #[inline]
+    pub fn find_index(
+        &self,
+        test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<f64> {
+        Ok(self.find_with(test)?.map_or(-1.0, |(_, index)| index))
+    }
+
+    /// `list.map(callback)`, if that makes a list.
+    #[inline]
+    pub fn map<M: List>(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<M::Element>,
+    ) -> Completion<Instance<M>> {
+        let length = self.elements().0.borrow().length();
+        let mut mapped = Contents::default();
+        self.visit(|element, index| {
+            let index = f64::from(index);
+            let value = callback(element, index)?;
+            mapped.set(index, value);
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        mapped.lengthen(length);
+        // It is newer than its elements.
+        Ok(Instance::new(M::holding(Elements::of(mapped))))
+    }
+
+    /// `list.map(callback)`, if that makes any other array.
+    pub fn map_to_values(
+        &self,
+        mut callback: impl FnMut(L::Element, f64) -> Completion<Value>,
+    ) -> Completion<Value> {
+        let length = self.elements().0.borrow().length();
+        let mut mapped = Vec::new();
+        self.visit(|element, index| {
+            let value = callback(element, f64::from(index))?;
+            mapped.resize(index as usize, None);
+            mapped.push(Some(value));
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        mapped.resize(length as usize, None);
+        Ok(create_array_from_literal(mapped).into())
+    }
+
+    /// `list.filter(test)`.
+    #[inline]
+    pub fn filter(
+        &self,
+        mut test: impl FnMut(L::Element, f64) -> Completion<bool>,
+    ) -> Completion<Self> {
+        let mut kept = Contents::default();
+        self.visit(|element, index| {
+            if test(element.clone(), f64::from(index))? {
+                kept.dense.push_back(element);
+            }
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        // It is newer than its elements.
+        Ok(Self::new(L::holding(Elements::of(kept))))
+    }
+
+    /// `list.reduce(callback, initial)`.
+    #[inline]
+    pub fn reduce<A>(
+        &self,
+        initial: A,
+        callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        let reduced = self.reduce_from(Some(initial), |_| unreachable!(), callback)?;
+        reduced.ok_or_else(no_initial_value)
+    }
+
+    /// `list.reduce(callback)`. `first` represents the first element like the results.
+    #[inline]
+    pub fn reduce_all<A>(
+        &self,
+        first: impl FnMut(L::Element) -> A,
+        callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
+    ) -> Completion<A> {
+        self.reduce_from(None, first, callback)?
+            .ok_or_else(no_initial_value)
+    }
+
+    #[inline]
+    fn reduce_from<A>(
+        &self,
+        mut reduced: Option<A>,
+        mut first: impl FnMut(L::Element) -> A,
+        mut callback: impl FnMut(A, L::Element, f64) -> Completion<A>,
+    ) -> Completion<Option<A>> {
+        self.visit(|element, index| {
+            reduced = Some(match reduced.take() {
+                Some(reduced) => callback(reduced, element, f64::from(index))?,
+                None => first(element),
+            });
+            Ok(ControlFlow::<()>::Continue(()))
+        })?;
+        Ok(reduced)
+    }
+
+    /// `list.sort(compare)`.
+    pub fn sort(
+        &self,
+        mut compare: impl FnMut(L::Element, L::Element) -> Completion<f64>,
+    ) -> Completion<Self> {
+        let length = self.elements().0.borrow().length();
+        let undefined = L::Element::default();
+        let elements = self.elements().0.borrow();
+        let present = elements.present().map(|(_, element)| element.clone());
+        let (missing, values): (Vec<_>, Vec<_>) =
+            present.partition(|element| element.is_same(&undefined));
+        drop(elements);
+        let sorted = merge_sort(values, &mut |later: &L::Element, earlier: &L::Element| {
+            Ok(compare(later.clone(), earlier.clone())? < 0.0)
+        })?;
+        let mut next = 0;
+        for element in sorted.into_iter().chain(missing) {
+            self.set_at(f64::from(next), element);
+            next += 1;
+        }
+        for index in next..length {
+            let _old = self.elements().0.borrow_mut().delete(index);
+        }
+        Ok(self.clone())
+    }
+}
+
+#[cold]
+fn no_initial_value() -> crate::Throw {
+    error::type_error("Reduce of empty array with no initial value")
+}

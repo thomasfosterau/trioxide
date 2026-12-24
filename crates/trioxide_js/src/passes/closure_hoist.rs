@@ -15,6 +15,7 @@
 //!   arrow callback better than a function declaration) in a `const`: at the top of the module
 //!   when the module imports nothing (so no import cycle can run the function before the
 //!   `const` exists), otherwise just before the outermost loop around it in its function.
+//!   Not for code that is compiled to Rust, see [`is_native`](crate::PassOptions::is_native).
 //!
 //! and its allocation site must be `escapes = None` (usable). It captures nothing: every name
 //! it reads is a module-level binding or a global, and (an arrow) it uses no `this`,
@@ -45,7 +46,12 @@ use super::{
 use crate::{Pass, PassContext};
 
 /// PLAN §4 pass 12 (`"closure-hoist"`), a speed pass of the foundation group.
-pub struct ClosureHoist;
+pub struct ClosureHoist {
+    /// Whether functions that calls pass stay (see [`PassOptions::is_native`]).
+    ///
+    /// [`PassOptions::is_native`]: crate::PassOptions::is_native
+    pub is_native: bool,
+}
 
 impl Pass for ClosureHoist {
     fn name(&self) -> &'static str {
@@ -94,6 +100,11 @@ impl Pass for ClosureHoist {
         let root = ctx.scoping().root_scope_id();
         let mut plans: FxHashMap<NodeId, Hoist> = FxHashMap::default();
         for candidate in candidates {
+            if self.is_native && candidate.call.is_some() {
+                let reason = "the call can use the code of the closure where it is";
+                decisions.skipped(candidate.span, reason);
+                continue;
+            }
             if let Err(reason) = check(&candidate, &callees, query, ctx.scoping()) {
                 decisions.skipped(candidate.span, reason);
                 continue;

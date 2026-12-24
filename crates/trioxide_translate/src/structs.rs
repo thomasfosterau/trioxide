@@ -27,15 +27,15 @@ use std::{
 };
 
 use oxc_ast::ast::{
-    ArrayExpression, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
-    BinaryExpression, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
-    ComputedMemberExpression, Declaration, DoWhileStatement, ExportSpecifier, Expression,
-    ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
-    IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
-    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement,
+    ArrayExpression, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
+    AssignmentTarget, BinaryExpression, BindingPattern, CallExpression, ChainElement, Class,
+    ClassElement, ComputedMemberExpression, Declaration, DoWhileStatement, ExportSpecifier,
+    Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
+    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
+    ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, Statement, StaticMemberExpression, Super,
+    TaggedTemplateExpression, ThisExpression, TryStatement, UnaryExpression, UpdateExpression,
+    VariableDeclaration, VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -136,6 +136,26 @@ pub enum ListMethod {
     Reverse,
     /// Only of Numbers.
     Join,
+    ForEach,
+    Some,
+    Every,
+    Find,
+    FindIndex,
+    Map,
+    Filter,
+    Reduce,
+    Sort,
+}
+
+/// What a method does with what its callback returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Results {
+    Value,
+    /// `ToBoolean`.
+    Condition,
+    /// `ToNumber`.
+    Number,
+    Nothing,
 }
 
 impl ListMethod {
@@ -152,6 +172,21 @@ impl ListMethod {
         )
     }
 
+    /// How many arguments the function it is given can take, without the array itself, and what
+    /// it does with what that returns.
+    pub fn callback(self) -> Option<(usize, Results)> {
+        Some(match self {
+            Self::ForEach => (2, Results::Nothing),
+            Self::Some | Self::Every | Self::Find | Self::FindIndex | Self::Filter => {
+                (2, Results::Condition)
+            }
+            Self::Map => (2, Results::Value),
+            Self::Reduce => (3, Results::Value),
+            Self::Sort => (2, Results::Number),
+            _ => return None,
+        })
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "push" => Self::Push,
@@ -164,7 +199,53 @@ impl ListMethod {
             "fill" => Self::Fill,
             "reverse" => Self::Reverse,
             "join" => Self::Join,
+            "forEach" => Self::ForEach,
+            "some" => Self::Some,
+            "every" => Self::Every,
+            "find" => Self::Find,
+            "findIndex" => Self::FindIndex,
+            "map" => Self::Map,
+            "filter" => Self::Filter,
+            "reduce" => Self::Reduce,
+            "sort" => Self::Sort,
             _ => return None,
+        })
+    }
+}
+
+/// A function in the source that a call passes to a method of arrays.
+#[derive(Clone, Copy)]
+pub struct Callback<'e, 'a> {
+    pub method: ListMethod,
+    /// An arrow function or a function expression.
+    pub function: &'e Expression<'a>,
+    /// What `reduce` starts with.
+    pub initial: Option<&'e Expression<'a>>,
+}
+
+impl<'e, 'a> Callback<'e, 'a> {
+    pub fn of(call: &'e CallExpression<'a>) -> Option<Self> {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        let method = ListMethod::named(&member.property.name)?;
+        method.callback()?;
+        let (function, initial) = match &call.arguments[..] {
+            [function] => (function, None),
+            [function, initial] if method == ListMethod::Reduce => {
+                (function, Some(initial.as_expression()?))
+            }
+            _ => return None,
+        };
+        let function = function.as_expression()?;
+        let is_function = matches!(
+            function,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        );
+        (!call.optional && is_function).then_some(Self {
+            method,
+            function,
+            initial,
         })
     }
 }
@@ -227,6 +308,8 @@ pub struct Structs {
     pub returns: FxHashMap<NodeId, InstanceType>,
     /// The calls and `new`s of the structs' methods and constructors, with the function.
     pub calls: Vec<(NodeId, FunctionPlace)>,
+    /// The functions that only lists' methods call.
+    pub callbacks: FxHashSet<NodeId>,
 }
 
 /// The functions that a call can run, each with the classes of the instances for which it does.
@@ -884,6 +967,13 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_new_expression(self, it);
     }
 
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if Callback::of(it).is_some_and(|it| it.method == ListMethod::Map) {
+            self.add(it.node_id.get(), None);
+        }
+        walk::walk_call_expression(self, it);
+    }
+
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         if let Some(record) = self.record(it) {
             self.add(it.node_id.get(), Some(record));
@@ -962,12 +1052,16 @@ struct Walker<'w, 'c, 'a> {
     this: Option<usize>,
     /// The function whose result callers get directly.
     function: Option<NodeId>,
+    /// What those do with it.
+    results: Results,
     /// Around code whose `return`s don't leave the Rust function they are in.
     is_guarded: bool,
     /// The types of expressions, by their module and node.
     types: FxHashMap<(usize, NodeId), Ty>,
     /// The calls in each module.
     calls: Vec<(usize, NodeId, FunctionPlace)>,
+    /// The functions that only lists' methods call.
+    callbacks: Vec<FunctionPlace>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
     /// In each module, the classes that `new` makes instances of, and the ones `super(…)` is in.
@@ -1013,9 +1107,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_checking: false,
             this: None,
             function: None,
+            results: Results::Value,
             is_guarded: false,
             types: FxHashMap::default(),
             calls: Vec::new(),
+            callbacks: Vec::new(),
             values: Vec::new(),
             made: Vec::new(),
             super_calls: Vec::new(),
@@ -1190,6 +1286,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         let outer = std::mem::replace(&mut self.function, known.map(|_| id));
+        let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
         if known.is_some_and(|it| it.can_complete) {
             self.join(Slot::Result(place), Ty::UNDEFINED);
@@ -1199,6 +1296,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_function_body(body);
         }
         self.function = outer;
+        self.results = results;
         self.is_guarded = was_guarded;
     }
 
@@ -1307,6 +1405,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &(module, call, function) in &self.calls {
             found[module].0.calls.push((call, function));
+        }
+        for &(module, function) in &self.callbacks {
+            found[module].0.callbacks.insert(function);
         }
         for &(module, class, field, value) in &self.values {
             let index = self
@@ -1460,6 +1561,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         let method = ListMethod::named(&member.property.name)?;
         let list = self.list(&member.object)?;
+        if method.callback().is_some() {
+            return self.callback(it).map(|_| (list, method));
+        }
         let arguments: Option<Vec<_>> = it.arguments.iter().map(|it| it.as_expression()).collect();
         let arguments = arguments?;
         let is_index = |it: &&Expression<'a>| {
@@ -1478,8 +1582,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     && arguments.len() <= 1
                     && arguments.iter().all(|it| is_text(it))
             }
+            _ => false,
         };
         (!it.optional && has_right_arguments).then_some((list, method))
+    }
+
+    /// The function that a call passes to a method of arrays, if that can be a closure.
+    fn callback<'e>(&self, it: &'e CallExpression<'a>) -> Option<Callback<'e, 'a>> {
+        let callback = Callback::of(it)?;
+        let direct = &self.here().direct;
+        direct
+            .contains_key(&callback.function.node_id())
+            .then_some(callback)
     }
 
     /// The list whose element a member expression reads or assigns.
@@ -1965,11 +2079,32 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return results.fold(Ty::default(), |all, ty| self.either(all, ty));
         }
         match self.list_call(it) {
-            Some((_, ListMethod::Push | ListMethod::IndexOf)) => return Ty::NUMBER,
-            Some((list, ListMethod::Pop | ListMethod::Shift | ListMethod::At)) => {
+            Some((_, ListMethod::Push | ListMethod::IndexOf | ListMethod::FindIndex)) => {
+                return Ty::NUMBER;
+            }
+            Some((
+                list,
+                ListMethod::Pop | ListMethod::Shift | ListMethod::At | ListMethod::Find,
+            )) => {
                 return self.slot(Slot::Element(list)).join(Ty::UNDEFINED);
             }
-            Some((_, ListMethod::Includes | ListMethod::Join)) => return Ty::OTHER,
+            Some((
+                _,
+                ListMethod::Includes
+                | ListMethod::Join
+                | ListMethod::ForEach
+                | ListMethod::Some
+                | ListMethod::Every,
+            )) => return Ty::OTHER,
+            Some((_, ListMethod::Map)) => {
+                return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
+            }
+            Some((_, ListMethod::Reduce)) => {
+                let function = self.callback(it).map(|it| it.function.node_id());
+                return function.map_or(Ty::OTHER, |function| {
+                    self.slot(Slot::Result((self.module, function)))
+                });
+            }
             Some((list, _)) => return Ty::instance(list),
             None => {}
         }
@@ -2226,6 +2361,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     _ => self.walk(&member.object),
                 }
             }
+            if let Some(callback) = self.callback(it) {
+                self.walk_callback(it.node_id.get(), list, callback);
+                return;
+            }
             for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
                 if method.takes_elements() {
                     self.flow(argument, Slot::Element(list));
@@ -2238,6 +2377,126 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } else {
             self.uses_receiver(&it.callee);
             walk::walk_call_expression(self, it);
+        }
+    }
+
+    /// Goes through a function that a method of a list calls.
+    fn walk_callback(&mut self, call: NodeId, list: usize, callback: Callback<'_, 'a>) {
+        let Callback {
+            method, function, ..
+        } = callback;
+        let place = (self.module, function.node_id());
+        let result = Slot::Result(place);
+        if self.is_checking {
+            self.callbacks.push(place);
+        }
+        let element = self.slot(Slot::Element(list));
+        if method == ListMethod::Reduce {
+            match callback.initial {
+                Some(initial) => self.flow(initial, result),
+                None => self.join(result, element),
+            }
+            self.check_fits(element, result, callback.initial.is_none());
+        }
+        let given = match method {
+            ListMethod::Sort => [element, element, Ty::default()],
+            ListMethod::Reduce => [self.slot(result), element, Ty::NUMBER],
+            // These don't leave out holes.
+            ListMethod::Find | ListMethod::FindIndex => {
+                [element.join(Ty::UNDEFINED), Ty::NUMBER, Ty::default()]
+            }
+            _ => [element, Ty::NUMBER, Ty::default()],
+        };
+        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        for (parameter, ty) in parameters.iter().zip(given) {
+            let variable = (self.module, *parameter);
+            let slot = Slot::Variable(variable);
+            if self.is_tracked(variable) {
+                self.join(slot, ty);
+            }
+            self.check_fits(ty, slot, true);
+        }
+        self.enter_callback(function, method);
+        if method != ListMethod::Map {
+            return;
+        }
+        let value = self.slot(result);
+        if let Some(mapped) = self.made(call) {
+            self.join(Slot::Element(mapped), value);
+            let mapped = self.kind(mapped);
+            self.check_fits(value, Slot::Element(mapped), true);
+            if self.is_checking {
+                self.check_list(mapped);
+            }
+        } else if self.is_checking {
+            self.drop_class(value.class);
+        }
+    }
+
+    /// If `is_given`, checks that what has type `ty` stays an instance in `slot`.
+    fn check_fits(&mut self, ty: Ty, slot: Slot, is_given: bool) {
+        if is_given && self.is_checking && !self.fits(ty, self.slot(slot)) {
+            self.drop_class(ty.class);
+        }
+    }
+
+    /// Goes through the body of a function that a method of a list calls.
+    fn enter_callback(&mut self, it: &Expression<'a>, method: ListMethod) {
+        let id = it.node_id();
+        let function = self.function.replace(id);
+        let results = method.callback().map_or(Results::Value, |(_, it)| it);
+        let results = std::mem::replace(&mut self.results, results);
+        let was_guarded = std::mem::replace(&mut self.is_guarded, false);
+        let can_complete = self
+            .direct((self.module, id))
+            .is_some_and(|it| it.can_complete);
+        if can_complete && self.results == Results::Value {
+            self.join(Slot::Result((self.module, id)), Ty::UNDEFINED);
+        }
+        match it {
+            Expression::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
+                body => self.returned(Some(body.to_expression())),
+            },
+            Expression::FunctionExpression(it) => {
+                // Its own `this` isn't used.
+                if let Some(body) = &it.body {
+                    self.visit_function_body(body);
+                }
+            }
+            _ => {}
+        }
+        self.function = function;
+        self.results = results;
+        self.is_guarded = was_guarded;
+    }
+
+    /// Goes through what a function returns.
+    fn returned(&mut self, argument: Option<&Expression<'a>>) {
+        match (self.results, argument) {
+            (Results::Nothing, Some(argument)) => return self.walk(argument),
+            (Results::Condition, Some(argument)) if !self.is_guarded => {
+                return self.condition(argument);
+            }
+            (Results::Condition | Results::Number, Some(argument)) => {
+                return self.visit_expression(argument);
+            }
+            (Results::Nothing | Results::Condition | Results::Number, None) => return,
+            (Results::Value, _) => {}
+        }
+        let own = self.function.map(|function| (self.module, function));
+        let function = own.filter(|_| !self.is_guarded);
+        match (function, argument) {
+            (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
+            (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
+            (None, argument) => {
+                if let Some(argument) = argument {
+                    self.visit_expression(argument);
+                }
+                if let Some(function) = own {
+                    self.join(Slot::Result(function), Ty::OTHER);
+                }
+            }
         }
     }
 
@@ -2593,9 +2852,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         }
         let this = self.this.take();
         let function = self.function.take();
+        let results = std::mem::replace(&mut self.results, Results::Value);
         walk::walk_class(self, it);
         self.this = this;
         self.function = function;
+        self.results = results;
     }
 
     fn visit_function(&mut self, it: &Function<'a>, _: ScopeFlags) {
@@ -2606,8 +2867,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let function = self.function.take();
+        let results = std::mem::replace(&mut self.results, Results::Value);
         walk::walk_arrow_function_expression(self, it);
         self.function = function;
+        self.results = results;
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -2645,23 +2908,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
-        let own = self.function.map(|function| (self.module, function));
-        let function = own.filter(|_| !self.is_guarded);
-        match (function, &it.argument) {
-            (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
-            (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
-            (None, Some(argument)) => {
-                self.visit_expression(argument);
-                if let Some(function) = own {
-                    self.join(Slot::Result(function), Ty::OTHER);
-                }
-            }
-            (None, None) => {
-                if let Some(function) = own {
-                    self.join(Slot::Result(function), Ty::OTHER);
-                }
-            }
-        }
+        self.returned(it.argument.as_ref());
     }
 
     fn visit_if_statement(&mut self, it: &IfStatement<'a>) {

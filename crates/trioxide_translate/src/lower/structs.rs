@@ -381,6 +381,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let mut object = self.object_of(&member.object, member.optional);
         self.keep(&mut object, &arguments);
+        if method.callback().is_some() {
+            return self.callback_call(it, &object, ty, element);
+        }
         let list = method_receiver(&object, &member.property.name);
         let element = stored_element(element);
         let list_type = InstanceType {
@@ -407,7 +410,6 @@ impl<'a> Lowerer<'_, 'a> {
             String::new()
         };
         Some(match method {
-            ListMethod::At | ListMethod::Slice => unreachable!("they are given indexes"),
             ListMethod::IndexOf => Ex::number(format!("{list}.index_of(&{values})")).simple(),
             ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
@@ -430,6 +432,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ListMethod::Pop => returned(element, format!("{list}.pop()")),
             ListMethod::Shift => returned(element, format!("{list}.shift()")),
+            _ => unreachable!("they are given indexes or a function"),
         })
     }
 
@@ -446,7 +449,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The path of a struct's type.
-    fn type_name(&self, id: StructId) -> String {
+    pub(super) fn type_name(&self, id: StructId) -> String {
         let (structure, names) = self.structure(id);
         if structure.module == self.place {
             return names.name.clone();
@@ -545,6 +548,11 @@ impl<'a> Lowerer<'_, 'a> {
             of,
             is_nullable: false,
         })
+    }
+
+    /// The type of a list's elements.
+    pub(super) fn element_type(&self, list: InstanceType) -> Option<Type> {
+        self.structure(list.of).0.element()
     }
 
     fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
@@ -1260,7 +1268,7 @@ fn public(structure: &Struct) -> &'static str {
 }
 
 /// The object of a method call on a list, as code that can be the receiver in Rust.
-fn method_receiver(object: &Ex, name: &str) -> String {
+pub(super) fn method_receiver(object: &Ex, name: &str) -> String {
     match object.ty {
         Type::Instance(ty) if ty.is_nullable => receiver(object, name),
         _ => object.operand(),

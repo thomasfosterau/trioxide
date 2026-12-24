@@ -1,0 +1,203 @@
+//! The functions that programs pass to the methods of lists. They become Rust closures, whose
+//! code uses the variables around them like any other code there.
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{ArrowFunctionBody, CallExpression, Expression, Statement};
+
+use super::{
+    Body, Ex, Kind, Lowerer,
+    expression::returned,
+    structs::{method_receiver, stored_element},
+};
+use crate::{
+    analysis::Type,
+    structs::{Callback, InstanceType, ListMethod, Results},
+};
+
+impl<'a> Lowerer<'_, 'a> {
+    /// A call of a list's method that calls a closure. `object` is the list, of type `ty`.
+    pub(super) fn callback_call(
+        &mut self,
+        it: &CallExpression<'a>,
+        object: &Ex,
+        ty: InstanceType,
+        element: Type,
+    ) -> Option<Ex> {
+        let Callback {
+            method,
+            function,
+            initial,
+        } = Callback::of(it)?;
+        let direct = self.module.analysis.direct.get(&function.node_id())?;
+        let stored = stored_element(element);
+        let mapped = self.module.analysis.structs.types.get(&it.node_id.get());
+        let mapped = mapped.copied().filter(|_| method == ListMethod::Map);
+        let returns = match method {
+            ListMethod::Map => match mapped {
+                Some(list) => stored_element(self.element_type(list)?),
+                None => Type::Any,
+            },
+            ListMethod::Reduce => direct.returns,
+            ListMethod::Sort => Type::Number,
+            ListMethod::ForEach => Type::Any,
+            _ => Type::Boolean,
+        };
+        let given = match method {
+            ListMethod::Sort => vec![stored, stored],
+            ListMethod::Reduce => vec![returns, stored, Type::Number],
+            _ => vec![stored, Type::Number],
+        };
+
+        // The closure can change what the list is read from.
+        let mut code = String::from("{ ");
+        let list = if matches!(object.kind, Kind::Variable(_)) {
+            object.clone()
+        } else {
+            let name = self.temporary("list");
+            let _ = write!(code, "let {name} = {};", object.owned());
+            Ex {
+                ty: object.ty,
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            }
+            .simple()
+        };
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let list = method_receiver(&list, &member.property.name);
+        let initial = initial.map(|initial| {
+            let value = self.expression(initial).represented_as(returns);
+            let name = self.temporary("initial");
+            let _ = write!(code, "let {name} = {value};");
+            name
+        });
+        let closure = self.closure(function, &given, returns);
+        let list_type = InstanceType {
+            is_nullable: false,
+            ..ty
+        };
+        let call = match method {
+            ListMethod::ForEach => {
+                let _ = write!(code, "{list}.for_each({closure})?; js::Value::Undefined }}");
+                return Some(Ex::value(code));
+            }
+            ListMethod::Some => format!("some({closure})"),
+            ListMethod::Every => format!("every({closure})"),
+            ListMethod::Find => format!("find({closure})"),
+            ListMethod::FindIndex => format!("find_index({closure})"),
+            ListMethod::Map if let Some(mapped) = mapped => {
+                let name = self.type_name(mapped.of);
+                format!("map::<{name}>({closure})")
+            }
+            ListMethod::Map => format!("map_to_values({closure})"),
+            ListMethod::Filter => format!("filter({closure})"),
+            ListMethod::Sort => format!("sort({closure})"),
+            _ => {
+                if let Some(initial) = initial {
+                    format!("reduce({initial}, {closure})")
+                } else {
+                    let first = Ex {
+                        ty: stored,
+                        ..Ex::value("first")
+                    };
+                    let first = first.represented_as(returns);
+                    format!("reduce_all(|first| {first}, {closure})")
+                }
+            }
+        };
+        let ty = match method {
+            ListMethod::Some | ListMethod::Every => Type::Boolean,
+            ListMethod::Find => stored,
+            ListMethod::FindIndex => Type::Number,
+            ListMethod::Map => mapped.map_or(Type::Any, Type::Instance),
+            ListMethod::Reduce => returns,
+            _ => Type::Instance(list_type),
+        };
+        let _ = write!(code, "{list}.{call}? }}");
+        Some(returned(ty, code))
+    }
+
+    /// A Rust closure that takes parameters of the types `given`.
+    fn closure(&mut self, function: &Expression<'a>, given: &[Type], returns: Type) -> String {
+        let direct = &self.module.analysis.direct[&function.node_id()];
+        let results = direct.results();
+        let body = Body {
+            returns,
+            results,
+            ..Body::PLAIN
+        };
+        let body = std::mem::replace(&mut self.body, body);
+        let jumps = std::mem::take(&mut self.jumps);
+        let mut out = String::new();
+        let mut signature = Vec::new();
+        for (index, ty) in given.iter().enumerate() {
+            let symbol = direct.parameters().get(index).copied();
+            let symbol = symbol.filter(|it| !self.module.scoping.symbol_is_unused(*it));
+            let representation = self.representation(*ty);
+            let Some(symbol) = symbol else {
+                signature.push(format!("_: {representation}"));
+                continue;
+            };
+            let name = self.temporary(&format!("argument_{index}"));
+            signature.push(format!("{name}: {representation}"));
+            let value = Ex {
+                ty: *ty,
+                ..Ex::value(name)
+            };
+            self.declare_early(symbol, &mut out);
+            self.declare(symbol, &value.simple(), &mut out);
+        }
+        match function {
+            Expression::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => {
+                    self.closure_body(&body.statements, &mut out);
+                }
+                body => {
+                    let value = self.result(body.to_expression(), &mut out);
+                    let _ = write!(out, "Ok({value})");
+                }
+            },
+            Expression::FunctionExpression(it) => {
+                if let Some(body) = &it.body {
+                    self.closure_body(&body.statements, &mut out);
+                }
+            }
+            _ => {}
+        }
+        self.body = body;
+        self.jumps = jumps;
+        let returns = self.representation(returns);
+        let signature = signature.join(", ");
+        format!("|{signature}| -> js::Completion<{returns}> {{ {out} }}")
+    }
+
+    fn closure_body(&mut self, statements: &[Statement<'a>], out: &mut String) {
+        self.hoist_block(statements, out, None);
+        self.scoped_statements(statements, out);
+        if !Self::is_left(statements) {
+            let value = Ex::undefined().represented_as(self.body.returns);
+            let _ = write!(out, "Ok({value})");
+        }
+    }
+
+    /// Code for what a function returns, in the representation it is returned in.
+    pub(super) fn result(&mut self, value: &Expression<'a>, out: &mut String) -> String {
+        match self.body.results {
+            Results::Nothing => {
+                self.discard(value, out);
+                "js::Value::Undefined".to_owned()
+            }
+            Results::Condition if !self.is_in_boundary() => self.condition(value),
+            _ => {
+                let value = self.expression(value);
+                if self.is_in_boundary() {
+                    value.owned()
+                } else {
+                    value.represented_as(self.body.returns)
+                }
+            }
+        }
+    }
+}
