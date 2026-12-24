@@ -101,7 +101,9 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let value = value.represented_as(variable.ty);
                 // Rust can't tell of what a `null` is.
-                let ty = if value.starts_with("js::Nullable::") {
+                let is_nullish = value.starts_with("js::Nullable::")
+                    && !value.starts_with("js::Nullable::Object");
+                let ty = if is_nullish {
                     format!(": {}", self.representation(variable.ty))
                 } else {
                     String::new()
