@@ -554,9 +554,6 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.direct_call(it) {
             return call;
         }
-        if let Some(call) = self.imported_call(it) {
-            return call;
-        }
         if let Some(call) = self.list_call(it) {
             return call;
         }
@@ -602,8 +599,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// A call of a Rust function.
     fn direct_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let analysis = &self.module.analysis;
-        let (id, function) = analysis.direct_call(it)?;
-        let name = self.direct_names.get(&id)?.clone();
+        let (place, function) = self.called(it.node_id.get())?;
         let receiver = match &it.callee {
             Expression::StaticMemberExpression(member) if function.is_method() => Some((
                 &member.object,
@@ -647,29 +643,10 @@ impl<'a> Lowerer<'_, 'a> {
         for index in 0..function.count() {
             let argument = operands.get(index).cloned();
             let argument = argument.unwrap_or_else(Ex::undefined);
-            arguments.push(self.passed(function, index, &argument));
+            arguments.push(self.passed_to(place.0, function, index, &argument));
         }
-        let code = format!("self::{name}({})?", arguments.join(", "));
-        Some(returned(function.returns, code))
-    }
-
-    /// A call of a Rust function of another module.
-    fn imported_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let id = self.module.analysis.imported_calls.get(&it.node_id.get())?;
-        let module = self.graph.module(id.module);
-        let name = self.imported_functions.get(&(id.module, id.function))?;
-        let function = &module.analysis.direct[&id.function];
-        let expressions = it.arguments.iter();
-        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
-        let operands = self.operands(&expressions);
-        let arguments: Vec<String> = (0..function.count())
-            .map(|index| {
-                let argument = operands.get(index).cloned();
-                let argument = argument.unwrap_or_else(Ex::undefined);
-                Self::passed_to(&module.analysis, function, index, &argument)
-            })
-            .collect();
-        let code = format!("crate::{}::{name}({})?", module.name, arguments.join(", "));
+        let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
+        let code = format!("{name}({})?", arguments.join(", "));
         Some(returned(function.returns, code))
     }
 
@@ -773,15 +750,15 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let operands = self.operands(&expressions);
         let mut arguments = Vec::new();
-        if let Some((_, function)) = self.module.analysis.direct_new(it) {
+        if let Some((place, function)) = self.called(it.node_id.get()) {
             for index in 0..function.count() {
                 let argument = operands.get(index).cloned();
                 let argument = argument.unwrap_or_else(Ex::undefined);
-                arguments.push(self.passed(function, index, &argument));
+                arguments.push(self.passed_to(place.0, function, index, &argument));
             }
         }
-        let new = &self.struct_names[ty.of.0].new;
-        Ex::instance(format!("self::{new}({})?", arguments.join(", ")), ty)
+        let new = self.maker(ty.of);
+        Ex::instance(format!("{new}({})?", arguments.join(", ")), ty)
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {

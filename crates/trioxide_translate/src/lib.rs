@@ -29,7 +29,6 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
-use oxc_syntax::symbol::SymbolId;
 use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
@@ -37,11 +36,11 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 pub use crate::environment::{CustomEnvironment, Environment, EnvironmentPreset};
 use crate::{
-    analysis::{ImportedFunction, Links},
+    analysis::Analysis,
     facts::Known,
     features::Features,
     library::Library,
-    module::{ExportEntry, Graph, ImportName, Imported, Module, Parsed, Resolved},
+    module::{Graph, Module, Parsed},
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -128,38 +127,19 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let can_change_prototypes = parsed
         .values()
         .any(|it| !it.is_library && intrinsics::can_change_prototypes(it.program, &it.scoping));
-    let imported = imported_names(&order, &parsed, &library);
     let mut graph = Graph(Vec::new());
+    let mut known = Vec::new();
     let mut features = Features::default();
     let mut has_commonjs = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
         let Some(parsed) = parsed.remove(id) else {
             continue;
         };
-        let known = match input.facts {
+        known.push(match input.facts {
             Some(facts) if !parsed.is_library => Known::new(facts, &parsed.module, &parsed.nodes),
             _ => Known::default(),
-        };
+        });
         let requests = requests(&parsed, &library);
-        // What a module that isn't in a cycle imports has been analysed.
-        let imported_functions = if cyclic.contains(id) {
-            FxHashMap::default()
-        } else {
-            imported_functions(&parsed, &requests, &graph, &cyclic)
-        };
-        let links = Links {
-            exported: parsed.exported_symbols(imported.get(id).unwrap_or(&Imported::Everything)),
-            imported: imported_functions,
-        };
-        let analysis = analysis::analyse(
-            parsed.program,
-            &parsed.scoping,
-            &parsed.nodes,
-            known,
-            &links,
-            cyclic.contains(id),
-            can_change_prototypes,
-        );
         features = features.union(Features::of(&parsed.nodes));
         has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
         graph.0.push(Module {
@@ -167,7 +147,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             path: parsed.module.path,
             source: parsed.module.source,
             program: parsed.program,
-            is_async: analysis.suspending.contains(&parsed.program.node_id.get()),
+            is_async: false,
             order: parsed
                 .specifiers
                 .iter()
@@ -175,7 +155,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
                 .collect(),
             requests,
             dynamic: parsed.dynamic,
-            analysis,
+            analysis: Analysis::default(),
             scoping: parsed.scoping,
             nodes: parsed.nodes,
             name,
@@ -191,6 +171,12 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         return Err(diagnostics);
     }
     graph.resolve_required();
+    let links = graph.links(&cyclic);
+    let analyses = analysis::analyse(&graph, &links, known, can_change_prototypes);
+    for (module, analysis) in graph.0.iter_mut().zip(analyses) {
+        module.is_async = analysis.suspending.contains(&module.program.node_id.get());
+        module.analysis = analysis;
+    }
     let program = lower::program(&mut graph, input.entry, &cyclic, &missing.globals)?;
     Ok(Program {
         features: features.list(),
@@ -276,81 +262,6 @@ fn evaluation_order(
         diagnostics,
     );
     order
-}
-
-/// The functions that a module imports and can call directly.
-fn imported_functions(
-    parsed: &Parsed<'_>,
-    requests: &FxHashMap<String, ModuleId>,
-    graph: &Graph<'_>,
-    cyclic: &FxHashSet<ModuleId>,
-) -> FxHashMap<SymbolId, ImportedFunction> {
-    let functions = parsed
-        .imports
-        .iter()
-        .filter_map(|(local, (specifier, name))| {
-            let ImportName::Named(name) = name else {
-                return None;
-            };
-            let Resolved::Variable(id, symbol) =
-                graph.resolve_export(*requests.get(specifier)?, name)?
-            else {
-                return None;
-            };
-            if cyclic.contains(&id) {
-                return None;
-            }
-            let function = graph.module(id).analysis.exported_function(id, symbol)?;
-            Some((*local, function))
-        });
-    functions.collect()
-}
-
-/// What other modules can get of each module.
-fn imported_names(
-    order: &[ModuleId],
-    parsed: &FxHashMap<ModuleId, Parsed<'_>>,
-    library: &Library<'_>,
-) -> FxHashMap<ModuleId, Imported> {
-    let modules = || order.iter().filter_map(|id| Some((*id, parsed.get(id)?)));
-    let mut imported: FxHashMap<ModuleId, Imported> = modules()
-        .map(|(id, module)| {
-            let names = if module.is_library {
-                Imported::Everything
-            } else {
-                Imported::Names(FxHashSet::default())
-            };
-            (id, names)
-        })
-        .collect();
-    for (_, module) in modules() {
-        let requests = requests(module, library);
-        let imports = module.imports.values().map(|(specifier, name)| {
-            let name = match name {
-                ImportName::Named(name) => Some(name),
-                ImportName::Namespace | ImportName::Required => None,
-            };
-            (specifier, name)
-        });
-        let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
-            ExportEntry::Indirect(specifier, name) => Some((specifier, Some(name))),
-            ExportEntry::Namespace(specifier) => Some((specifier, None)),
-            ExportEntry::Local(_) | ExportEntry::Default => None,
-        });
-        let whole = module.stars.iter().chain(&module.dynamic);
-        let whole = whole.map(|specifier| (specifier, None));
-        for (specifier, name) in imports.chain(exports).chain(whole) {
-            let target = requests.get(specifier).and_then(|id| imported.get_mut(id));
-            match (target, name) {
-                (Some(Imported::Names(names)), Some(name)) => {
-                    names.insert(name.clone());
-                }
-                (Some(target), None) => *target = Imported::Everything,
-                _ => {}
-            }
-        }
-    }
-    imported
 }
 
 /// The modules that import themselves through others: some of their code may run before they

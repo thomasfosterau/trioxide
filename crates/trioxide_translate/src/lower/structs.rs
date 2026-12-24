@@ -31,6 +31,31 @@ pub(super) struct StructNames {
     pub new: String,
 }
 
+impl StructNames {
+    /// Chooses names that aren't in `items` yet, and adds them.
+    pub fn new(structure: &Struct, items: &mut Names) -> Self {
+        let characters = structure.name.chars();
+        let name: String = characters
+            .filter(|character| character.is_alphanumeric())
+            .collect();
+        let starts_well = name.starts_with(char::is_alphabetic);
+        let name = if !starts_well || TAKEN.contains(&&*name) {
+            format!("Class{name}")
+        } else {
+            name
+        };
+        let mut fields = Names::default();
+        // The collector's.
+        fields.unique("header".to_owned());
+        let names = structure.fields.iter();
+        Self {
+            name: items.unique(name),
+            fields: names.map(|field| fields.variable(&field.name)).collect(),
+            new: items.variable(&format!("{}_new", structure.name)),
+        }
+    }
+}
+
 /// How a member expression reads an instance's field.
 pub(super) struct FieldAccess {
     /// The Rust name.
@@ -134,12 +159,13 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
         let all = self.module.analysis.structs.all.iter();
-        for (list, names) in all.zip(&self.struct_names) {
-            let Some(element) = list.element() else {
+        for (list, names) in all.zip(&self.names.structs) {
+            let Some(element) = list.element().filter(|_| list.module == self.place) else {
                 continue;
             };
+            let public = public(list);
             let (name, elements, new) = (&names.name, &names.fields[0], &names.new);
-            let element = &self.structure(element.of).1.name;
+            let element = self.type_name(element.of);
             let is_cyclic = list.is_cyclic;
             let (header, header_value) = if is_cyclic {
                 ("header: js::Header,", "header: js::Header::new(),")
@@ -157,7 +183,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let _ = write!(
                 out,
-                "\nstruct {name} {{ {header} {elements}: js::Elements<{element}> }}
+                "\n{public}struct {name} {{ {header} {public}{elements}: js::Elements<{element}> }}
 
                 impl js::List for {name} {{
                     type Element = {element};
@@ -165,7 +191,7 @@ impl<'a> Lowerer<'_, 'a> {
                     {notes}
                 }}
 
-                fn {new}<const N: usize>(elements: [js::Nullable<{element}>; N]) -> js::Instance<{name}> {{
+                {public}fn {new}<const N: usize>(elements: [js::Nullable<{element}>; N]) -> js::Instance<{name}> {{
                     js::Instance::new({name} {{ {header_value} {elements}: js::Elements::new(elements) }})
                 }}\n"
             );
@@ -185,13 +211,12 @@ impl<'a> Lowerer<'_, 'a> {
     /// An array literal that is a list.
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
-        let (list, names) = self.structure(ty.of);
-        let element = list.element()?;
-        let new = names.new.clone();
+        let element = self.structure(ty.of).0.element()?;
+        let new = self.maker(ty.of);
         let elements = it.elements.iter();
         let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
         let elements = self.list_values(&elements, element);
-        Some(Ex::instance(format!("self::{new}([{elements}])"), ty))
+        Some(Ex::instance(format!("{new}([{elements}])"), ty))
     }
 
     /// Values for a list, in the representation that stores them.
@@ -256,39 +281,31 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
-    /// Chooses the names of the module's structs.
-    pub(super) fn name_structs(&mut self) {
-        for it in &self.module.analysis.structs.all {
-            let name: String = it
-                .name
-                .chars()
-                .filter(|character| character.is_alphanumeric())
-                .collect();
-            let starts_well = name.starts_with(char::is_alphabetic);
-            let name = if !starts_well || TAKEN.contains(&&*name) {
-                format!("Class{name}")
-            } else {
-                name
-            };
-            let mut fields = Names::default();
-            // The collector's.
-            fields.unique("header".to_owned());
-            let names = StructNames {
-                name: self.item_names.unique(name),
-                fields: it
-                    .fields
-                    .iter()
-                    .map(|field| fields.variable(&field.name))
-                    .collect(),
-                new: self.item_names.variable(&format!("{}_new", it.name)),
-            };
-            let id = StructId(self.struct_names.len());
-            self.struct_names.push(names);
-            let frames = it.frames.iter();
-            let frame_of = &self.module.analysis.frame_of;
-            self.struct_frames
-                .extend(frames.map(|node| (frame_of[node], id)));
+    /// Finds the functions of the module whose `this` is an instance.
+    pub(super) fn find_struct_frames(&mut self) {
+        let analysis = &self.module.analysis;
+        for (index, it) in analysis.structs.all.iter().enumerate() {
+            if it.module == self.place {
+                let frames = it.frames.iter();
+                let frames = frames.map(|node| (analysis.frame_of[node], StructId(index)));
+                self.struct_frames.extend(frames);
+            }
         }
+    }
+
+    /// The path of a struct's type.
+    fn type_name(&self, id: StructId) -> String {
+        let (structure, names) = self.structure(id);
+        if structure.module == self.place {
+            return names.name.clone();
+        }
+        self.item(structure.module, &names.name)
+    }
+
+    /// The path of the function that makes an instance.
+    pub(super) fn maker(&self, id: StructId) -> String {
+        let (structure, names) = self.structure(id);
+        self.item(structure.module, &names.new)
     }
 
     /// Declares the top-level variables that hold instances and functions use.
@@ -304,7 +321,7 @@ impl<'a> Lowerer<'_, 'a> {
             })
             .map(|(symbol, ty)| {
                 let name = self.name(Capture::Symbol(*symbol));
-                (name, &self.structure(ty.of).1.name)
+                (name, self.type_name(ty.of))
             })
             .collect();
         if all.is_empty() {
@@ -321,9 +338,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
     pub(super) fn holding(&self, ty: InstanceType, name: &str) -> String {
-        let (structure, names) = self.structure(ty.of);
+        let structure = self.structure(ty.of).0;
         let suffix = if structure.is_cyclic { "_cyclic" } else { "" };
-        format!("{name}{suffix}::<{}>", names.name)
+        format!("{name}{suffix}::<{}>", self.type_name(ty.of))
     }
 
     /// Reads a variable that functions use and that holds instances.
@@ -334,7 +351,7 @@ impl<'a> Lowerer<'_, 'a> {
         storage: Storage,
         ty: InstanceType,
     ) -> Ex {
-        let of = &self.structure(ty.of).1.name;
+        let of = self.type_name(ty.of);
         let key = quote(js_name);
         let code = match (storage, ty.is_nullable) {
             (Storage::Static, true) => format!("{name}.with(js::InstanceVariable::get)"),
@@ -372,7 +389,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
         (
             &self.module.analysis.structs.all[id.0],
-            &self.struct_names[id.0],
+            &self.names.structs[id.0],
         )
     }
 
@@ -387,7 +404,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     "Instance"
                 };
-                format!("js::{wrapper}<{}>", self.structure(ty.of).1.name)
+                format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
             Type::Any | Type::Unknown => "js::Value".to_owned(),
         }
@@ -418,6 +435,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn declare_struct(&self, id: StructId) -> (String, String) {
         let (structure, names) = self.structure(id);
         let name = &names.name;
+        let public = public(structure);
         let mut fields = String::new();
         let mut initial = String::new();
         let mut links = String::new();
@@ -432,7 +450,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 Type::Instance(ty) if field.is_link => {
                     let _ = write!(links, "links.link(&self.{rust});");
-                    format!("js::Link<{}>", self.struct_names[ty.of.0].name)
+                    format!("js::Link<{}>", self.type_name(ty.of))
                 }
                 _ if field.is_link => {
                     let _ = write!(links, "links.value(&self.{rust});");
@@ -440,10 +458,10 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 ty => format!("js::Field<{}>", self.representation(stored(ty))),
             };
-            let _ = write!(fields, "{rust}: {ty},");
+            let _ = write!(fields, "{public}{rust}: {ty},");
             let _ = write!(initial, "{rust}: ::std::default::Default::default(),");
         }
-        let mut out = format!("\nstruct {name} {{ {fields} }}\n");
+        let mut out = format!("\n{public}struct {name} {{ {fields} }}\n");
         if structure.is_cyclic {
             let _ = write!(
                 out,
@@ -460,12 +478,12 @@ impl<'a> Lowerer<'_, 'a> {
     fn object_structs(&self) -> String {
         let mut out = String::new();
         for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
-            if structure.symbol.is_some() || structure.is_list {
+            if structure.module != self.place || structure.symbol.is_some() || structure.is_list {
                 continue;
             }
             let id = StructId(index);
             let (declaration, initial) = self.declare_struct(id);
-            let names = &self.struct_names[index];
+            let (names, public) = (&self.names.structs[index], public(structure));
             let (mut parameters, mut start) = (String::new(), String::new());
             for index in 0..structure.fields.len() {
                 let access = self.field_access(id, index);
@@ -483,7 +501,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(
                 out,
                 "{declaration}
-                fn {new}({parameters}) -> js::Instance<{name}> {{
+                {public}fn {new}({parameters}) -> js::Instance<{name}> {{
                     let this = js::Instance::new({name} {{ {initial} }}); {start} this
                 }}\n"
             );
@@ -605,12 +623,9 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .enumerate()
             .all(|(field, position)| *position == Some(field));
-        let new = self.struct_names[ty.of.0].new.clone();
+        let new = self.maker(ty.of);
         if is_in_order {
-            return Some(Ex::instance(
-                format!("self::{new}({})", values.join(", ")),
-                ty,
-            ));
+            return Some(Ex::instance(format!("{new}({})", values.join(", ")), ty));
         }
         // The values are evaluated in the literal's order.
         let mut code = "{ ".to_owned();
@@ -627,7 +642,7 @@ impl<'a> Lowerer<'_, 'a> {
                 None => "::std::default::Default::default()",
             })
             .collect();
-        let _ = write!(code, "self::{new}({}) }}", arguments.join(", "));
+        let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
     }
 
@@ -636,7 +651,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId) {
         let analysis = &self.module.analysis;
         let structure = &analysis.structs.all[id.0];
-        let names = &self.struct_names[id.0];
+        let names = &self.names.structs[id.0];
         let (name, new) = (names.name.clone(), names.new.clone());
         let (declaration, initial) = self.declare_struct(id);
         self.items.push_str(&declaration);
@@ -658,7 +673,7 @@ impl<'a> Lowerer<'_, 'a> {
             {
                 let field = &structure.fields[index];
                 let access = FieldAccess {
-                    name: self.struct_names[id.0].fields[index].clone(),
+                    name: names.fields[index].clone(),
                     key: quote(&field.name),
                     object: this,
                     ty: field.ty,
@@ -709,16 +724,17 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = writeln!(
                     start,
                     "self::{}({})?;",
-                    self.direct_names[&function],
+                    self.names.direct[self.place][&function],
                     arguments.join(", ")
                 );
             }
         }
         let _ = write!(
             self.items,
-            "\nfn {new}({}) -> js::Completion<js::Instance<{name}>> {{
+            "\n{}fn {new}({}) -> js::Completion<js::Instance<{name}>> {{
                 let this = js::Instance::new({name} {{ {initial} }}); {start} Ok(this)
             }}\n",
+            public(structure),
             signature.join(", ")
         );
     }
@@ -861,6 +877,11 @@ impl<'a> Lowerer<'_, 'a> {
             Ex::boolean(format!("{not}({left}).is_loosely_equal({right})"))
         })
     }
+}
+
+/// The visibility of a struct and its fields.
+fn public(structure: &Struct) -> &'static str {
+    if structure.is_shared { "pub " } else { "" }
 }
 
 /// The object of a method call on a list, as code that can be the receiver in Rust.

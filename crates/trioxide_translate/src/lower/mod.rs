@@ -21,7 +21,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
     CODE, Program,
-    analysis::{Capture, FrameId, FrameKind, PROGRAM, Storage, Type, Variable},
+    analysis::{Capture, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable},
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
 };
 
@@ -283,10 +283,21 @@ struct Chain {
     otherwise: &'static str,
 }
 
+/// The Rust names of what modules use of each other.
+struct ProgramNames {
+    /// The Rust functions of each module that direct calls call.
+    direct: Vec<FxHashMap<NodeId, String>>,
+    /// Those that other modules call.
+    shared: FxHashSet<FunctionPlace>,
+    structs: Vec<structs::StructNames>,
+}
+
 /// Lowers one module.
 struct Lowerer<'g, 'a> {
     graph: &'g Graph<'a>,
     module: &'g Module<'a>,
+    /// Where the module is in the graph.
+    place: usize,
     cyclic: &'g FxHashSet<ModuleId>,
     /// Whether the program uses `import()`.
     is_dynamic: bool,
@@ -303,14 +314,10 @@ struct Lowerer<'g, 'a> {
     items: String,
     /// The names of items.
     item_names: crate::names::Names,
-    /// The Rust functions that direct calls call.
-    direct_names: FxHashMap<NodeId, String>,
-    /// Those that other modules call.
-    imported_functions: &'g FxHashMap<(ModuleId, NodeId), String>,
+    /// Names that other modules can use.
+    names: &'g ProgramNames,
     /// Those that make an instance and call its constructor, by the constructor.
     new_names: FxHashMap<NodeId, String>,
-    /// Names of the structs.
-    struct_names: Vec<structs::StructNames>,
     /// The frames whose `this` is an instance of a struct.
     struct_frames: FxHashMap<FrameId, crate::structs::StructId>,
     /// The private names of the classes without objects, with their values.
@@ -375,11 +382,32 @@ pub fn program(
         };
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
-    let imported_functions = function::imported(graph);
+    let calls = graph.0.iter();
+    let calls = calls.flat_map(|module| module.analysis.imported_calls.values());
+    let mut names = ProgramNames {
+        direct: Vec::new(),
+        shared: calls.map(|it| (it.module, it.function)).collect(),
+        structs: Vec::new(),
+    };
+    // Each module's items, and its functions that make instances for objects.
+    let mut own_names = Vec::new();
     for module in &graph.0 {
+        let mut items = crate::names::Names::default();
+        let (direct, new) = function::direct_names(&module.analysis, &mut items);
+        names.direct.push(direct);
+        own_names.push((items, new));
+    }
+    if let Some(module) = graph.0.first() {
+        for it in module.analysis.structs.all.iter() {
+            let items = &mut own_names[it.module].0;
+            names.structs.push(structs::StructNames::new(it, items));
+        }
+    }
+    for ((place, module), (item_names, new_names)) in graph.0.iter().enumerate().zip(own_names) {
         let mut lowerer = Lowerer {
             graph,
             module,
+            place,
             cyclic,
             is_dynamic,
             has_hidden_globals: !missing.is_empty(),
@@ -393,11 +421,9 @@ pub fn program(
             disposables: Vec::new(),
             next_id: 0,
             items: String::new(),
-            item_names: crate::names::Names::default(),
-            direct_names: FxHashMap::default(),
-            imported_functions: &imported_functions,
-            new_names: FxHashMap::default(),
-            struct_names: Vec::new(),
+            item_names,
+            names: &names,
+            new_names,
             struct_frames: FxHashMap::default(),
             unused_private_names: Vec::new(),
             used_private_names: RefCell::default(),
@@ -773,8 +799,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let program = module.program;
         let mut instantiate = String::new();
         let mut evaluate = String::new();
-        self.name_direct();
-        self.name_structs();
+        self.find_struct_frames();
         let literals = self.literal_structs();
         self.items.push_str(&literals);
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
