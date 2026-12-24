@@ -1027,6 +1027,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   freed, a number changes that everything found in a chain was noted with, so all of it is
   looked up again. `js::get_number_at` and `js::put_number_at` do the same for own fields proven
   to be Numbers, without making a `Value`.
+- The programs are compiled without jump tables (`-C jump-tables=no`, in the staged workspace's
+  `.cargo/config.toml`). Every use of a value goes by its kind, often through a table, and
+  processors predict comparisons better: a translated server answers a third more requests.
 - An object literal with fixed keys remembers the shape of its objects too (`js::literal!`), so
   each is made in one step from its values.
 - Blocks of up to 1024 bytes come from an allocator of the runtime's own
