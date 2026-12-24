@@ -1,6 +1,7 @@
 // The conversions of Web IDL (https://webidl.spec.whatwg.org) that the classes of fetch use, with
 // the messages of undici, whose classes are Node's.
 
+import { find_wide_unit } from 'native:http';
 import { inspect } from 'native:util';
 
 export function failure(prefix, message) {
@@ -42,15 +43,11 @@ export function toDOMString(value, prefix, argument) {
 
 export function toByteString(value, prefix, argument) {
   const text = toDOMString(value, prefix, argument);
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    if (code > 255) {
-      throw new TypeError(
-        `Cannot convert argument to a ByteString because the character at index ${index} has a value of ${code} which is greater than 255.`,
-      );
-    }
-  }
-  return text;
+  const index = find_wide_unit(text);
+  if (index === -1) return text;
+  throw new TypeError(
+    `Cannot convert argument to a ByteString because the character at index ${index} has a value of ${text.charCodeAt(index)} which is greater than 255.`,
+  );
 }
 
 export function toUSVString(value) {

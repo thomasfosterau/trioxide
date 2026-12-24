@@ -4,7 +4,7 @@ import { Blob, File, blobOf } from 'internal/blob';
 import {
   defineIterable, illegalInvocation, notConvertible, requireArguments, toUSVString,
 } from 'internal/fetch/webidl';
-import { isToken } from 'internal/fetch/headers';
+import { is_token as isToken } from 'native:http';
 import { custom, defineClone, defineInterface } from 'internal/streams/common';
 import { from_string, to_string } from 'native:buffer';
 

@@ -1,13 +1,14 @@
 // Request (Fetch Standard §5.4).
 
 import { cloneBody, defineBody, extractBody, isUnusable, toBodyInit } from 'internal/fetch/body';
-import { HeaderList, createHeaders, fill, headersOf, isToken, toHeadersInit } from 'internal/fetch/headers';
+import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import { parseUrl } from 'internal/fetch/response';
 import {
   failure, illegalInvocation, requireArguments, toByteString, toDOMString, toDictionary,
   toUSVString,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
+import { is_token as isToken } from 'native:http';
 import { readableOf } from 'internal/streams/readable';
 import { TransformStream } from 'internal/streams/transform';
 
