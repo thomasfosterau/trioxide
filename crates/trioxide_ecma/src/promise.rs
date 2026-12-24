@@ -9,6 +9,7 @@ use std::{
 use crate::{
     Completion, Object, Symbol, Throw, Value,
     builtins::Slots,
+    context::{self, bind_async_context},
     error,
     function::{closure, get_prototype_from_constructor},
     get_v, key,
@@ -115,6 +116,7 @@ pub(crate) fn enqueue_job(job: impl FnOnce() + 'static) {
 pub(crate) fn run_jobs() {
     while let Some(job) = JOBS.with_borrow_mut(VecDeque::pop_front) {
         job();
+        context::clear();
     }
 }
 
@@ -126,12 +128,14 @@ pub(crate) fn clear_jobs() {
 
 /// The reason of the first promise that was rejected and has no handler, if any
 /// (`HostPromiseRejectionTracker`).
-pub(crate) fn take_unhandled_rejection() -> Option<Throw> {
+pub(crate) fn take_unhandled_rejection() -> Option<(Object, Throw)> {
     let unhandled = UNHANDLED.with_borrow_mut(std::mem::take);
     unhandled
         .iter()
         .find_map(|promise| match &*slots(promise).state.borrow() {
-            State::Rejected(reason) if !slots(promise).handled.get() => Some(Throw(reason.clone())),
+            State::Rejected(reason) if !slots(promise).handled.get() => {
+                Some((promise.clone(), Throw(reason.clone())))
+            }
             _ => None,
         })
 }
@@ -210,7 +214,7 @@ pub(crate) fn resolve_promise(promise: &Object, resolution: Value) {
         return fulfill_promise(promise, resolution);
     }
     // NewPromiseResolveThenableJob.
-    let promise = promise.clone();
+    let (promise, then) = (promise.clone(), bind_async_context(then));
     enqueue_job(move || {
         let (resolve, reject) = create_resolving_functions(&promise);
         if let Err(Throw(reason)) =
@@ -332,7 +336,7 @@ pub(crate) fn perform_promise_then(
 ) {
     let callable = |handler: Value| {
         if handler.as_callable().is_some() {
-            handler
+            bind_async_context(handler)
         } else {
             Value::Undefined
         }
@@ -348,11 +352,15 @@ pub(crate) fn perform_promise_then(
 
 /// `PerformPromiseThen`, for the runtime itself.
 pub(crate) fn then_native(promise: &Object, handler: impl Fn(Completion) + 'static) {
+    let handler: Rc<dyn Fn(Completion)> = match context::runner() {
+        None => Rc::new(handler),
+        Some(run) => Rc::new(move |outcome| run(&|| handler(outcome.clone()))),
+    };
     perform_then(
         promise,
         Reaction {
             capability: None,
-            handler: Handler::Native(Rc::new(handler)),
+            handler: Handler::Native(handler),
         },
     );
 }

@@ -16,7 +16,8 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
-    StatementCompletion, Symbol, Throw, Value, call, create_array_from_list, error, get_v,
+    StatementCompletion, Symbol, Throw, Value, bind_async_context, call, context,
+    create_array_from_list, error, get_v,
     inspect::inspect,
     key, lasting,
     promise::{run_jobs, take_unhandled_rejection},
@@ -138,6 +139,9 @@ thread_local! {
         is_referenced: PrivateName::new("isReferenced"),
     };
     /// Where to send the exit code of the program that runs on this thread.
+    /// Emits an event of `process`, with whether something listened, once `node:process` is there.
+    static PROCESS_EVENTS: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    static IS_EXITING: Cell<bool> = const { Cell::new(false) };
     static EXIT: OnceCell<mpsc::Sender<i32>> = const { OnceCell::new() };
 }
 
@@ -176,6 +180,13 @@ where
     crate::heap::set_stack_start();
     let finished = crate::async_function_start(program);
     run_event_loop();
+    while !thread::is_stopping() && tell_process("beforeExit", &[exit_code().into()]) {
+        run_microtasks();
+        if waits_for().is_none() {
+            break;
+        }
+        take_turns();
+    }
     if thread::is_stopping() {
         return 1;
     }
@@ -183,16 +194,52 @@ where
         && crate::promise::is_pending(&promise)
     {
         write_error("Warning: Detected unsettled top-level await");
-        return 13;
+        return tell_exit(13);
     }
-    exit_code()
+    tell_exit(exit_code())
+}
+
+/// Lets `process` emit events that only the runtime knows of: `emit(name, arguments)` says whether
+/// something listened.
+pub fn set_process_events(emit: Value) {
+    PROCESS_EVENTS.set(emit);
+}
+
+fn tell_process(event: &str, arguments: &[Value]) -> bool {
+    let emit = PROCESS_EVENTS.with_borrow(Clone::clone);
+    if emit.is_undefined() {
+        return false;
+    }
+    let arguments = create_array_from_list(arguments.iter().cloned()).into();
+    match call(&emit, &Value::Undefined, &[event.into(), arguments]) {
+        Ok(is_heard) => crate::to_boolean(&is_heard),
+        // As in Node, an error in a listener for errors ends the program.
+        Err(throw) => {
+            PROCESS_EVENTS.set(Value::Undefined);
+            report_uncaught(&throw);
+            true
+        }
+    }
+}
+
+/// Emits `exit`, once. Returns the code to exit with, which a listener can change.
+fn tell_exit(code: i32) -> i32 {
+    if IS_EXITING.replace(true) || !tell_process("exit", &[code.into()]) {
+        return code;
+    }
+    match process_exit_code() {
+        Value::Undefined => code,
+        changed => crate::to_int32(&changed).unwrap_or(code),
+    }
+}
+
+fn process_exit_code() -> Value {
+    let process = get_v(&intrinsics().host_global().into(), &key!("process")).unwrap_or_default();
+    get_v(&process, &key!("exitCode")).unwrap_or_default()
 }
 
 fn exit_code() -> i32 {
-    let process = get_v(&intrinsics().host_global().into(), &key!("process")).unwrap_or_default();
-    get_v(&process, &key!("exitCode"))
-        .and_then(|code| crate::to_int32(&code))
-        .unwrap_or(0)
+    crate::to_int32(&process_exit_code()).unwrap_or(0)
 }
 
 /// Ends the process from its main thread, or only this thread if it is a worker. This thread's
@@ -240,6 +287,9 @@ fn clear_queues() {
 /// loop has nothing left to do then, so this is only for code that the loop calls.
 pub(crate) fn report_uncaught(throw: &Throw) {
     let Throw(value) = throw;
+    if tell_process("uncaughtException", std::slice::from_ref(value)) {
+        return;
+    }
     if thread::with_owner(|owner| {
         flush();
         owner.fail(value);
@@ -257,7 +307,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
     } else {
         format!("Uncaught {shown}\n(Use an Error to see where it was thrown)")
     });
-    exit(1)
+    exit(tell_exit(1))
 }
 
 pub(crate) fn write_error(text: &str) {
@@ -314,7 +364,11 @@ fn run_microtasks() {
             run_task(tick);
         }
     }
-    if let Some(throw) = take_unhandled_rejection() {
+    if let Some((promise, throw)) = take_unhandled_rejection() {
+        let arguments = [throw.0.clone(), promise.into()];
+        if tell_process("unhandledRejection", &arguments) {
+            return run_microtasks();
+        }
         report_uncaught(&match &throw.0 {
             Value::Object(reason) if matches!(reason.slots(), crate::builtins::Slots::Error) => {
                 throw
@@ -345,6 +399,7 @@ fn run_task(task: Task) {
     if let Err(throw) = task() {
         report_uncaught(&throw);
     }
+    context::clear();
 }
 
 fn elapsed() -> u64 {
@@ -408,21 +463,7 @@ fn update_times(update: impl FnOnce(&mut LoopTimes)) {
 
 /// Waits until there is something to do, or says that nothing is left.
 fn wait_for_events() -> bool {
-    receive_tasks();
-    let waiting = LOOP.with(|own| {
-        let timers = own.timers.borrow();
-        let next = timers.next().map(|(due, _)| due);
-        let source = own.source.borrow().clone();
-        let has_tasks = !own.immediates.borrow().is_empty() || !own.closing.borrow().is_empty();
-        let is_ready = has_tasks || has_events();
-        let is_alive = has_tasks
-            || own.events.borrow().len() > own.background_events.get()
-            || own.holds.get() > 0
-            || timers.referenced > 0
-            || source.as_ref().is_some_and(|source| source.is_active());
-        is_alive.then_some((is_ready, next, source))
-    });
-    let Some((is_ready, next, source)) = waiting else {
+    let Some((is_ready, next, source)) = waits_for() else {
         return false;
     };
     let timeout = if is_ready {
@@ -462,6 +503,28 @@ fn wait_for_events() -> bool {
         }
     });
     true
+}
+
+/// What [`waits_for`] finds.
+type Wait = (bool, Option<u64>, Option<Rc<dyn EventSource>>);
+
+/// Whether there is something to do at once, when the next timer is due, and what else to wait
+/// for. `None` if nothing is left.
+fn waits_for() -> Option<Wait> {
+    receive_tasks();
+    LOOP.with(|own| {
+        let timers = own.timers.borrow();
+        let next = timers.next().map(|(due, _)| due);
+        let source = own.source.borrow().clone();
+        let has_tasks = !own.immediates.borrow().is_empty() || !own.closing.borrow().is_empty();
+        let is_ready = has_tasks || has_events();
+        let is_alive = has_tasks
+            || own.events.borrow().len() > own.background_events.get()
+            || own.holds.get() > 0
+            || timers.referenced > 0
+            || source.as_ref().is_some_and(|source| source.is_active());
+        is_alive.then_some((is_ready, next, source))
+    })
 }
 
 /// Queues what other threads asked for. Only what a thread waits for keeps it running, not that
@@ -601,7 +664,7 @@ fn function_argument(call: &Call<'_>) -> Completion {
         }
         return Err(error);
     }
-    Ok(callback)
+    Ok(bind_async_context(callback))
 }
 
 fn number(id: u64) -> Value {
@@ -864,9 +927,12 @@ fn set_up_process(realm: &Intrinsics) {
             let directory = std::env::current_dir().unwrap_or_default();
             Ok(directory.to_string_lossy().into_owned().into())
         }),
-        ("exit", 1, |call| match call.argument(0) {
-            Value::Undefined => exit(exit_code()),
-            code => exit(crate::to_int32(&code)?),
+        ("exit", 1, |call| {
+            let code = match call.argument(0) {
+                Value::Undefined => exit_code(),
+                code => crate::to_int32(&code)?,
+            };
+            exit(tell_exit(code))
         }),
         ("nextTick", 1, |call| {
             let callback = function_argument(call)?;

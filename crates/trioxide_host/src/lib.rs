@@ -11,6 +11,8 @@
 
 #[cfg(feature = "asymmetric")]
 pub mod asymmetric;
+#[cfg(feature = "async_context")]
+pub mod async_context;
 pub mod buffer;
 #[cfg(feature = "crypto")]
 pub mod crypto;
@@ -34,6 +36,8 @@ pub mod messaging;
 pub mod os;
 #[cfg(feature = "performance")]
 pub mod performance;
+#[cfg(feature = "process")]
+pub mod process;
 #[cfg(feature = "reactor")]
 mod reactor;
 #[cfg(feature = "roots")]

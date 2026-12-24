@@ -12,7 +12,9 @@ const RESERVED: &[&str] = &[
     "arguments",
     "new_target",
     "home_object",
-    "active_function", // Rust's keywords.
+    "active_function",
+    "MODULE",
+    // Rust's keywords.
     "as",
     "async",
     "await",
@@ -157,6 +159,7 @@ mod tests {
         assert_eq!(names.variable("$"), "value");
         assert_eq!(names.variable("type"), "type_");
         assert_eq!(names.constant("parseHTMLText"), "PARSE_HTML_TEXT");
+        assert_eq!(names.constant("module"), "MODULE_");
         assert_eq!(names.variable("_1"), "n1");
         assert_eq!(names.temporary("foo_bar"), "foo_bar_");
     }

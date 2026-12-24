@@ -45,5 +45,9 @@ examples/sveltekit/**/.svelte-kit/
 examples/sveltekit/**/build/
 examples/sveltekit/**/build-wasm/
 
+# SvelteKit server example output
+examples/sveltekit-node/.svelte-kit/
+examples/sveltekit-node/build/
+
 # Native differential suite output
 tests/native/.out/
