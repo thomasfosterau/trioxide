@@ -32,8 +32,8 @@ const BODY = 1;
 const END = 2;
 const ERROR = 3;
 
-/** The default agents, which programs can replace. */
-const agents = {
+/** The default agents, which programs can replace. `https` adds its own. */
+export const agents = {
   __proto__: null,
   http: new Agent({ keepAlive: true, scheduling: 'lifo', timeout: 5000 }),
 };
@@ -56,7 +56,7 @@ function checkTimeout(delay, name) {
 }
 
 /** Sorts out the arguments: a URL, options and a callback, any of which can be missing. */
-function normalize(input, options, callback) {
+export function normalize(input, options, callback) {
   let url = null;
   if (typeof input === 'string') url = urlToHttpOptions(new URL(input));
   else if (input instanceof URL) url = urlToHttpOptions(input);

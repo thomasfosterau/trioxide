@@ -20,7 +20,9 @@ function guard(socket) {
   _startReading(socket);
 }
 
-const hasPending = (socket) => !socket.connecting && kConsume in socket && _hasPending(socket);
+/** Over TLS, what arrived can be about the connection itself. */
+const hasPending = (socket) =>
+  !socket.connecting && !socket.encrypted && kConsume in socket && _hasPending(socket);
 
 function take(sockets, scheduling) {
   return scheduling === 'fifo' ? sockets.shift() : sockets.pop();
