@@ -1,0 +1,45 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/analysis/private-methods
+input_file: tests/fixtures/analysis/private-methods/input.ts
+---
+//- input.ts
+// Assigning a private method and reading a private setter throw.
+class Guarded {
+	#count = 0;
+	#method() {
+		return this.#count;
+	}
+	set #only(value) {
+		this.#count = value;
+	}
+	static #shared() {
+		return 1;
+	}
+	write() {
+		this.#method = 1;
+	}
+	read() {
+		return this.#only;
+	}
+	static replace() {
+		Guarded.#shared = 1;
+	}
+	fine() {
+		this.#only = 5;
+		this.#count += 1;
+		return this.#method() + 1;
+	}
+}
+function attempt(run) {
+	try {
+		run();
+		return "returned";
+	} catch (error) {
+		return error.name;
+	}
+}
+export function main() {
+	const guarded = new Guarded();
+	console.log(attempt(() => guarded.write()), attempt(() => guarded.read()), attempt(() => Guarded.replace()), guarded.fine());
+}
