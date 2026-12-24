@@ -1062,8 +1062,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
-  `Response` and the like, and the classes of `node:stream/web` are globals whose use imports
-  their module.
+  `Response` and the like, `WebSocket`, and the classes of `node:stream/web` are globals whose use
+  imports their module.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
@@ -1081,6 +1081,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   in the same order, follows redirects and decodes `gzip`, `deflate` and `br`. It has no cookies,
   cache or CORS, as in Node. TLS is rustls with Mozilla's certificate authorities and those of
   `NODE_EXTRA_CA_CERTS`. HTTP/2 and proxies aren't supported, as by default in Node.
+- `WebSocket` (`lib/internal/websocket.js`) is a client over `node:net` and `node:tls` that behaves as
+  undici's, down to its messages and limits. Rust makes and masks its frames, and decompresses
+  messages; it doesn't compress its own, as undici. There are no servers, as in Node.
 - `node:fs` describes each operation once (`lib/internal/fs/operations.js`): its arguments and the
   function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
   threads, as in libuv, and calls back or settles a promise. An operation of several steps, such

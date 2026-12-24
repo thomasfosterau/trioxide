@@ -1,6 +1,6 @@
 // `node:tls`: servers and clients in one program, over sockets and over other streams.
 
-import { X509Certificate } from 'node:crypto';
+import { X509Certificate, createHash } from 'node:crypto';
 import { connect as connectTcp, createServer as createTcpServer, type AddressInfo, type Server } from 'node:net';
 import { Duplex } from 'node:stream';
 import tls, {
@@ -245,6 +245,28 @@ class Side extends Duplex {
   const silent = createTcpServer((socket) => void socket.end());
   show(await talk({ port: await listen(silent) }));
   silent.close();
+}
+
+// A WebSocket over TLS, whose authority is one that the user trusts
+{
+  const server = createServer({ ...identity, ALPNProtocols: ['http/1.1'] }, (socket) => {
+    show(socket.servername, socket.alpnProtocol);
+    socket.once('data', (data) => {
+      const key = /sec-websocket-key: (.*)\r/i.exec(String(data))![1]!;
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      const head = ['HTTP/1.1 101 X', 'Upgrade: websocket', 'Connection: upgrade', `Sec-WebSocket-Accept: ${accept}`];
+      socket.write(`${head.join('\r\n')}\r\n\r\n\x81\x05hello\x88\0`, 'latin1');
+      setTimeout(() => socket.end(), 20);
+    });
+  });
+  const port = await listen(server);
+  for (const host of ['localhost', '127.0.0.1']) {
+    const socket = new WebSocket(`wss://${host}:${port}`);
+    socket.onmessage = ({ data, origin }) => show(data, origin === `wss://${host}:${port}`);
+    socket.onerror = (event) => show((event as ErrorEvent).message);
+    await new Promise((resolve) => (socket.onclose = (event) => (show(event.code, event.wasClean), resolve(0))));
+  }
+  server.close();
 }
 
 const attempts: (() => unknown)[] = [

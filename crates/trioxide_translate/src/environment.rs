@@ -81,6 +81,7 @@ const HOST_GLOBALS: &[(&str, bool)] = &[
     ("File", true),
     ("FormData", true),
     ("Headers", true),
+    ("MessageEvent", true),
     ("ReadableByteStreamController", true),
     ("ReadableStream", true),
     ("ReadableStreamBYOBReader", true),
@@ -98,6 +99,7 @@ const HOST_GLOBALS: &[(&str, bool)] = &[
     ("TransformStreamDefaultController", true),
     ("URL", true),
     ("URLSearchParams", true),
+    ("WebSocket", false),
     ("WritableStream", true),
     ("WritableStreamDefaultController", true),
     ("WritableStreamDefaultWriter", true),
@@ -308,7 +310,13 @@ mod tests {
         let missing = environment.missing().unwrap();
         assert_eq!(
             missing.globals,
-            ["Buffer", "clearImmediate", "fetch", "setImmediate"]
+            [
+                "Buffer",
+                "WebSocket",
+                "clearImmediate",
+                "fetch",
+                "setImmediate"
+            ]
         );
         assert!(!missing.has_module("buffer"));
         assert!(missing.has_module("http"));

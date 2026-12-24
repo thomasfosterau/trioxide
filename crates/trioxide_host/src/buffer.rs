@@ -68,7 +68,8 @@ impl Encoding {
     }
 }
 
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+pub(crate) const BASE64: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn encode(text: &JsString, encoding: Encoding) -> Vec<u8> {
@@ -123,7 +124,7 @@ fn decode_base64(units: &[u16]) -> Vec<u8> {
     out
 }
 
-fn encode_base64(bytes: &[u8], alphabet: &[u8; 64], is_padded: bool) -> String {
+pub(crate) fn encode_base64(bytes: &[u8], alphabet: &[u8; 64], is_padded: bool) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let part = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
