@@ -21,25 +21,40 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
-fn sum_direct(values: &js::Value) -> js::Completion {
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(List {
+        elements: js::Elements::new(elements),
+    })
+}
+fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let mut result = js::Value::Number(0.0);
+    let mut result = 0.0;
     {
-        let mut iterator = js::iterate(values, "values")?;
-        while let Some(value) = iterator.step_value()? {
-            result = js::add(&result, &value)?;
+        let mut iterator = values.clone().iterate();
+        while let Some(value_2) = iterator.next() {
+            let value = value_2.number();
+            result += value;
         }
     }
     {
         let mut index = 0.0;
         while index < 3.0 {
             {
-                result = js::Value::Number(js::number_operand(&result)? - index);
+                result -= index;
             }
             index += 1.0;
         }
     }
-    return Ok(result.clone());
+    return Ok(result);
 }
 fn counter_direct() -> js::Completion {
     let _depth = js::Depth::enter()?;
@@ -89,25 +104,20 @@ fn early_direct() -> js::Completion<f64> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let mut total = js::Value::Number(0.0);
-    total = js::add(
-        &js::add(
-            &self::sum_direct(
-                &js::Value::Object(
-                    js::create_array_from_list([
-                        js::Value::Number(1.0),
-                        js::Value::Number(2.0),
-                        js::Value::Number(3.0),
-                    ]),
-                ),
-            )?,
+    let mut total = 0.0;
+    total = (self::sum_direct(
+        &self::list_new([
+            js::OptionalNumber::from(1.0),
+            js::OptionalNumber::from(2.0),
+            js::OptionalNumber::from(3.0),
+        ]),
+    )?
+        + js::known_number(
             &js::call_function(&self::counter_direct()?, &[], "counter(...)")?,
-        )?,
-        &js::Value::Number(self::early_direct()?),
-    )?;
+        )) + self::early_direct()?;
     js::evaluate_call(
         &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[total.clone()],
+        &[js::Value::Number(total)],
         "console.log",
     )?;
     Ok(())

@@ -337,7 +337,7 @@ impl Links<'_, '_> {
     }
 
     /// Reports what a list refers to, or clears it.
-    pub fn elements<T: Cyclic>(&mut self, elements: &Elements<T>) {
+    pub fn elements<T: Cyclic>(&mut self, elements: &Elements<Nullable<T>>) {
         if let Tracer::Visit(visit) = &mut *self.0 {
             for value in elements.0.borrow().values() {
                 if let Nullable::Object(instance) = value {

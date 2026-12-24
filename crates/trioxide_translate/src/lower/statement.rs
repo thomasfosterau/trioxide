@@ -10,11 +10,11 @@ use oxc_ast::ast::{
 };
 use oxc_span::GetSpan as _;
 
-use super::{Destructured, Ex, Exits, Jump, Kind, Lowerer, quote};
-use crate::{
-    analysis::{Capture, Storage, Type},
-    structs::InstanceType,
+use super::{
+    Destructured, Ex, Exits, Jump, Kind, Lowerer, expression::returned, quote,
+    structs::stored_element,
 };
+use crate::analysis::{Capture, Storage, Type};
 
 /// What leaves a statement early.
 #[derive(Debug, Clone, Copy)]
@@ -637,7 +637,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn for_of_list(
         &mut self,
         it: &ForOfStatement<'a>,
-        element: InstanceType,
+        element: Type,
         labels: Vec<String>,
         out: &mut String,
     ) {
@@ -667,11 +667,12 @@ impl<'a> Lowerer<'_, 'a> {
             is_continued: false,
         });
         let value = self.unique("value");
-        let nullable = InstanceType {
-            is_nullable: true,
-            ..element
+        let bound = returned(stored_element(element), value.clone()).pure();
+        let bound = if element == Type::Number {
+            bound.defined()
+        } else {
+            bound
         };
-        let bound = Ex::instance(value.clone(), nullable);
         let mut code = self.uninitialized_head(&it.left);
         if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
             for declarator in &declaration.declarations {
@@ -958,7 +959,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             // A boundary keeps a `js::Value`.
             let result = match self.body.returns {
-                Type::Number | Type::Boolean if !self.is_in_boundary() => {
+                Type::Number | Type::OptionalNumber | Type::Boolean if !self.is_in_boundary() => {
                     result.represented_as(self.body.returns)
                 }
                 _ => result.code,

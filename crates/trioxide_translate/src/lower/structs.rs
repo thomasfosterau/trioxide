@@ -115,6 +115,7 @@ impl FieldAccess {
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
+            Type::OptionalNumber => Ex::optional_number(code),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
             _ => Ex::value(code),
@@ -161,31 +162,38 @@ pub(super) fn stored(ty: Type) -> Type {
     }
 }
 
+/// The type of what a list stores, which can have holes.
+pub(super) fn stored_element(ty: Type) -> Type {
+    match ty {
+        Type::Number => Type::OptionalNumber,
+        ty => stored(ty),
+    }
+}
+
 /// How a member expression names an element of a list.
 pub(super) struct ElementAccess {
     pub list: InstanceType,
-    pub element: InstanceType,
-    /// The index, as an `f64`.
+    pub element: Type,
+    /// The index, as an `f64` or `js::OptionalNumber`.
     pub index: String,
 }
 
 impl ElementAccess {
     /// Reads the element of `list`, code that can be the receiver of a method.
-    fn get(&self, list: &str) -> Ex {
+    pub fn get(&self, list: &str) -> Ex {
         let index = &self.index;
         let check = if self.list.is_nullable { "?" } else { "" };
-        let element = InstanceType {
-            is_nullable: true,
-            ..self.element
-        };
-        Ex::instance(format!("{list}.at({index}){check}"), element)
+        returned(
+            stored_element(self.element),
+            format!("{list}.at({index}){check}"),
+        )
     }
 
     /// Assigns the element, as a statement.
     pub fn set(&self, list: &str, value: &Ex) -> String {
         let index = &self.index;
         let check = if self.list.is_nullable { "?" } else { "" };
-        let value = value.represented_as(stored(Type::Instance(self.element)));
+        let value = value.represented_as(stored_element(self.element));
         format!("{list}.set_at({index}, {value}){check};")
     }
 }
@@ -201,7 +209,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let public = public(list);
             let (name, elements, new) = (&names.name, &names.fields[0], &names.new);
-            let element = self.type_name(element.of);
+            let element = self.representation(stored_element(element));
             let is_cyclic = list.is_cyclic;
             let (header, header_value) = if is_cyclic {
                 ("header: js::Header,", "header: js::Header::new(),")
@@ -211,7 +219,7 @@ impl<'a> Lowerer<'_, 'a> {
             // The collector follows the elements only if they can lead back to the list.
             let notes = if is_cyclic {
                 format!(
-                    "fn is_newer(&self, value: &js::Nullable<{element}>) -> bool {{ js::is_newer(self, value) }}
+                    "fn is_newer(&self, value: &{element}) -> bool {{ js::is_newer(self, value) }}
                     fn added(list: &js::Instance<Self>, is_newer: bool) {{ js::added(list, is_newer); }}"
                 )
             } else {
@@ -227,7 +235,7 @@ impl<'a> Lowerer<'_, 'a> {
                     {notes}
                 }}
 
-                {public}fn {new}<const N: usize>(elements: [js::Nullable<{element}>; N]) -> js::Instance<{name}> {{
+                {public}fn {new}<const N: usize>(elements: [{element}; N]) -> js::Instance<{name}> {{
                     js::Instance::new({name} {{ {header_value} {elements}: js::Elements::new(elements) }})
                 }}\n"
             );
@@ -256,8 +264,8 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Values for a list, in the representation that stores them.
-    fn list_values(&mut self, values: &[&Expression<'a>], element: InstanceType) -> String {
-        let stored = stored(Type::Instance(element));
+    fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
+        let stored = stored_element(element);
         let values = self.operands(values);
         let values: Vec<String> = values.iter().map(|it| it.represented_as(stored)).collect();
         values.join(", ")
@@ -269,13 +277,22 @@ impl<'a> Lowerer<'_, 'a> {
         list.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
-        let index = self.expression(&it.expression).to_number();
+        let index = self.list_index(&it.expression);
         let access = ElementAccess {
             list,
             element,
             index,
         };
         Some(access.get(&object.operand()))
+    }
+
+    /// The index of an element.
+    pub(super) fn list_index(&mut self, index: &Expression<'a>) -> String {
+        let index = self.expression(index);
+        match index.ty {
+            Type::Number => index.code,
+            _ => index.represented_as(Type::OptionalNumber),
+        }
     }
 
     /// `list.length`.
@@ -298,10 +315,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut object = self.object_of(&member.object, member.optional);
         self.keep(&mut object, &arguments);
         let list = method_receiver(&object, &member.property.name);
-        let element = InstanceType {
-            is_nullable: true,
-            ..element
-        };
+        let element = stored_element(element);
         Some(match method {
             ListMethod::Push => {
                 let values = self.list_values(&arguments, element);
@@ -312,8 +326,8 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 Ex::number(format!("{list}.{push}?")).simple()
             }
-            ListMethod::Pop => Ex::instance(format!("{list}.pop()"), element),
-            ListMethod::Shift => Ex::instance(format!("{list}.shift()"), element),
+            ListMethod::Pop => returned(element, format!("{list}.pop()")),
+            ListMethod::Shift => returned(element, format!("{list}.shift()")),
         })
     }
 
@@ -443,6 +457,7 @@ impl<'a> Lowerer<'_, 'a> {
         match ty {
             Type::Number => "f64".to_owned(),
             Type::Boolean => "bool".to_owned(),
+            Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::Instance(ty) => {
                 let wrapper = if ty.is_nullable {
                     "Nullable"
@@ -493,7 +508,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
-                Type::Number | Type::Boolean => {
+                Type::Number | Type::OptionalNumber | Type::Boolean => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
                 Type::Instance(ty) if field.is_link => {
@@ -542,6 +557,7 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
                     Type::Number => Ex::number(format!("argument_{index}")),
                     Type::Boolean => Ex::boolean(format!("argument_{index}")),
+                    Type::OptionalNumber => Ex::optional_number(format!("argument_{index}")),
                     _ => Ex::value(format!("argument_{index}")),
                 };
                 let _ = writeln!(start, "{}", access.set("this", &argument));

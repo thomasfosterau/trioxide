@@ -181,7 +181,7 @@ impl<'a> Lowerer<'_, 'a> {
                 all.extend(later);
                 let object = self.part("object", &it.object, &all, out);
                 if let Some((list, element)) = self.module.analysis.list(&it.object) {
-                    let number = self.expression(&it.expression).to_number();
+                    let number = self.list_index(&it.expression);
                     let index = self.temporary("index");
                     let _ = write!(out, "let {index} = {number};");
                     let access = ElementAccess {
@@ -228,7 +228,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut value = self.expression(expression);
         self.keep(&mut value, later);
         if matches!(value.ty, Type::Any | Type::Instance(_)) && value.kind != Kind::Owned
-            || value.ty == Type::Number && value.is_pure
+            || matches!(value.ty, Type::Number | Type::OptionalNumber) && value.is_pure
         {
             return value.by_ref();
         }
@@ -253,8 +253,8 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, {name})?"))
             }
             Place::Field(object, field) => field.get(object),
-            // Only plain assignments have these.
-            Place::ListElement(..) | Place::Unsupported => Ex::undefined(),
+            Place::ListElement(object, element) => element.get(object),
+            Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -527,7 +527,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             });
         }
-        let current = self.get(&place, self.before(&it.argument));
+        let current = self.get(&place, self.before(&it.argument)).defined();
         if current.ty == Type::Number {
             return self.update_number(&place, &current, it, is_used, code);
         }

@@ -1020,7 +1020,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::number(value.to_number())
             }
             UnaryOperator::UnaryNegation => {
-                let value = self.expression(&it.argument);
+                let value = self.expression(&it.argument).defined();
                 match value.ty {
                     Type::Number => {
                         let negated = Ex::number(format!("-{}", value.operand()));
@@ -1034,7 +1034,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             UnaryOperator::BitwiseNot => {
-                let value = self.expression(&it.argument);
+                let value = self.expression(&it.argument).defined();
                 match value.ty {
                     Type::Number => {
                         Ex::number(format!("f64::from(!js::number_to_int32({}))", value.code))
@@ -1160,11 +1160,21 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let right_is_undefined = is_undefined(self, &it.right);
-        if !right_is_undefined && !is_null(&it.right) || self.type_of(&it.left) != Type::Any {
+        let ty = self.type_of(&it.left);
+        if !right_is_undefined && !is_null(&it.right)
+            || !matches!(ty, Type::Any | Type::OptionalNumber)
+        {
             return None;
         }
         let left = self.expression(&it.left);
         let not = if is_negated { "!" } else { "" };
+        if left.ty == Type::OptionalNumber && (right_is_undefined || !is_strict) {
+            return Some(Ex::boolean(format!(
+                "{not}{}.is_undefined()",
+                left.operand()
+            )));
+        }
+        let left = Ex::value(left.owned());
         Some(if !is_strict {
             Ex::boolean(format!("{not}{}.is_nullish()", left.operand()))
         } else if right_is_undefined {
@@ -1182,6 +1192,9 @@ impl<'a> Lowerer<'_, 'a> {
         right: &Ex,
     ) -> Ex {
         use BinaryOperator as Op;
+        if let Some(result) = self.optional_operator(operator, left, right) {
+            return result;
+        }
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
@@ -1275,6 +1288,41 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// An operator of which an operand is a Number or `undefined`. Most use `ToNumber`.
+    fn optional_operator(&mut self, operator: BinaryOperator, left: &Ex, right: &Ex) -> Option<Ex> {
+        use BinaryOperator as Op;
+        let is_number = |it: &Ex| matches!(it.ty, Type::Number | Type::OptionalNumber);
+        if left.ty != Type::OptionalNumber && right.ty != Type::OptionalNumber {
+            return None;
+        }
+        let are_numbers = is_number(left) && is_number(right);
+        let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+        match operator {
+            Op::StrictEquality | Op::StrictInequality | Op::Equality | Op::Inequality
+                if are_numbers =>
+            {
+                let not = if is_negated { "!" } else { "" };
+                if left.ty != right.ty {
+                    // Neither a Number nor a NaN is `undefined`.
+                    let operator = if is_negated { "!=" } else { "==" };
+                    let (left, right) = (left.defined(), right.defined());
+                    let code = format!("{} {operator} {}", left.operand(), right.operand());
+                    return Some(Ex::boolean(code));
+                }
+                let code = format!("{not}{}.is({})", left.operand(), right.code);
+                Some(Ex::boolean(code))
+            }
+            Op::StrictEquality
+            | Op::StrictInequality
+            | Op::Equality
+            | Op::Inequality
+            | Op::In
+            | Op::Instanceof => None,
+            Op::Addition if !are_numbers => None,
+            _ => Some(self.binary_operator(operator, &left.defined(), &right.defined())),
+        }
+    }
+
     fn logical(&mut self, it: &LogicalExpression<'a>, whole: Type) -> Ex {
         if let Some(result) = self.logical_instance(it, whole) {
             return result;
@@ -1289,8 +1337,8 @@ impl<'a> Lowerer<'_, 'a> {
             };
             return Ex::boolean(format!("{} {operator} {}", left.operand(), right.operand()));
         }
-        let ty = if left.ty == right.ty {
-            left.ty
+        let ty = if left.ty == right.ty || left.ty == Type::OptionalNumber {
+            whole
         } else {
             Type::Any
         };
@@ -1310,6 +1358,9 @@ impl<'a> Lowerer<'_, 'a> {
         let test = match it.operator {
             LogicalOperator::And => bound.condition(),
             LogicalOperator::Or => format!("!{}", bound.condition()),
+            LogicalOperator::Coalesce if left.ty == Type::OptionalNumber => {
+                format!("{name}.is_undefined()")
+            }
             LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
             LogicalOperator::Coalesce => return left,
         };
@@ -1417,6 +1468,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
+        Type::OptionalNumber => Ex::optional_number(code),
         Type::Instance(ty) => Ex::instance(code, ty),
         _ => Ex::value(code),
     }

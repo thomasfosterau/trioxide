@@ -12,19 +12,19 @@ use oxc_ast::{
     ast::{
         Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentPattern,
         AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression, BinaryExpression,
-        BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, ExportSpecifier,
-        Expression, ForInStatement, ForOfStatement, FormalParameters, Function,
-        IdentifierReference, NewExpression, NewTarget, PrivateIdentifier, PropertyDefinition,
-        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
-        Super, SwitchCase, SwitchStatement, ThisExpression, UpdateExpression,
-        VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement,
+        ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement, ForOfStatement,
+        FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
+        PrivateIdentifier, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement,
+        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement, ThisExpression,
+        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
 use oxc_syntax::{
     node::NodeId,
-    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
     scope::{ScopeFlags, ScopeId},
     symbol::SymbolId,
 };
@@ -119,6 +119,8 @@ pub enum Type {
     Unknown,
     Number,
     Boolean,
+    /// A Number or `undefined`, like an element of a list of Numbers.
+    OptionalNumber,
     /// An instance of a class that is a Rust struct.
     Instance(InstanceType),
     /// Any ECMAScript language value.
@@ -130,7 +132,18 @@ impl Type {
         match (self, other) {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
+            (Self::Number, Self::OptionalNumber) | (Self::OptionalNumber, Self::Number) => {
+                Self::OptionalNumber
+            }
             _ => Self::Any,
+        }
+    }
+
+    /// The type of one that isn't `undefined`.
+    fn defined(self) -> Self {
+        match self {
+            Self::OptionalNumber => Self::Number,
+            ty => ty,
         }
     }
 }
@@ -243,8 +256,8 @@ enum Assigned {
     Arguments(usize, Vec<NodeId>),
     /// A declaration without a value.
     Undefined,
-    /// A `for`-`of` loop's `let` or `const`, which is given the elements.
-    Element,
+    /// The `let` or `const` of this `for`-`of` loop, which is given the elements.
+    Element(NodeId),
     /// A property of what this declarator takes apart.
     Property(NodeId),
     Anything,
@@ -317,16 +330,17 @@ impl<'a> Collector<'_, 'a> {
         )
     }
 
-    /// Whether this is of a `for`-`of` loop's `let` or `const`.
-    fn is_element(&self, declarator: NodeId) -> bool {
+    /// The `for`-`of` loop whose `let` or `const` this is of.
+    fn element_loop(&self, declarator: NodeId) -> Option<NodeId> {
         let mut parents = self.nodes.ancestor_kinds(declarator);
-        matches!(
-            parents.next(),
-            Some(AstKind::VariableDeclaration(it)) if !it.kind.is_var() && !it.kind.is_using()
-        ) && matches!(
-            parents.next(),
-            Some(AstKind::ForOfStatement(it)) if !it.r#await
-        )
+        match (parents.next()?, parents.next()?) {
+            (AstKind::VariableDeclaration(it), AstKind::ForOfStatement(of))
+                if !it.kind.is_var() && !it.kind.is_using() && !of.r#await =>
+            {
+                Some(of.node_id.get())
+            }
+            _ => None,
+        }
     }
 
     fn tick(&mut self) -> u32 {
@@ -584,8 +598,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 Assigned::Declarator(it.node_id.get())
             } else if self.is_undefined_let(it.node_id.get()) {
                 Assigned::Undefined
-            } else if self.is_element(it.node_id.get()) {
-                Assigned::Element
+            } else if let Some(of) = self.element_loop(it.node_id.get()) {
+                Assigned::Element(of)
             } else {
                 Assigned::Anything
             };
@@ -1501,7 +1515,10 @@ fn find_structs<'a>(
             is_shared: Box::new(|symbol| variables[&symbol].storage == Storage::Shared),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
             is_number: Box::new(|expression| {
+                let is_intrinsic = collector.math_is_intrinsic;
                 matches!(expression, Expression::NumericLiteral(_))
+                    || matches!(expression, Expression::CallExpression(it)
+                        if math_call(is_intrinsic, collector.scoping, it).is_some())
                     || draft.known.node(expression.node_id()) == Type::Number
             }),
             private_id: Box::new(private_id),
@@ -2056,7 +2073,7 @@ impl Analysis {
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || !assignments
                         .iter()
-                        .any(|how| matches!(how, Assigned::Element | Assigned::Anything)))
+                        .any(|how| matches!(how, Assigned::Anything)))
                     && (parameters.contains(*symbol)
                         || is_always_initialised(**symbol, scoping, nodes, assignments))
             })
@@ -2129,10 +2146,13 @@ impl Analysis {
                         Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
                             current
                         }
-                        Assigned::Update
-                        | Assigned::Undefined
-                        | Assigned::Element
-                        | Assigned::Anything => Type::Any,
+                        Assigned::Element(node) => match nodes.kind(*node) {
+                            AstKind::ForOfStatement(of) => self
+                                .list(&of.right)
+                                .map_or(Type::Any, |(_, element)| element),
+                            _ => Type::Any,
+                        },
+                        Assigned::Update | Assigned::Undefined | Assigned::Anything => Type::Any,
                     })
                 });
                 if ty != current {
@@ -2222,6 +2242,7 @@ impl Analysis {
         }
         let left = match &it.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => self.type_of_reference(scoping, id),
+            AssignmentTarget::ComputedMemberExpression(it) => self.type_of_element(it),
             _ => Type::Any,
         };
         let left = match left {
@@ -2276,7 +2297,10 @@ impl Analysis {
                 UnaryOperator::Typeof | UnaryOperator::Void => Type::Any,
             },
             Expression::BinaryExpression(it) => self.type_of_binary(scoping, it),
-            Expression::LogicalExpression(it) => ty(&it.left).join(ty(&it.right)),
+            Expression::LogicalExpression(it) => match it.operator {
+                LogicalOperator::And => ty(&it.left).join(ty(&it.right)),
+                _ => ty(&it.left).defined().join(ty(&it.right)),
+            },
             Expression::ConditionalExpression(it) => ty(&it.consequent).join(ty(&it.alternate)),
             Expression::SequenceExpression(it) => it.expressions.last().map_or(Type::Any, ty),
             Expression::AssignmentExpression(it) => self.type_of_assignment(scoping, it),
@@ -2287,14 +2311,22 @@ impl Analysis {
                         _ => self.known.node(id.node_id.get()),
                     }
                 }
+                SimpleAssignmentTarget::ComputedMemberExpression(it)
+                    if self.type_of_element(it) == Type::OptionalNumber =>
+                {
+                    Type::Number
+                }
                 target => self.known.node(target.node_id()),
             },
             Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
-            Expression::CallExpression(it)
-                if matches!(self.list_call(it), Some((_, ListMethod::Push))) =>
-            {
-                Type::Number
+            Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
+                match (method, &it.callee) {
+                    (ListMethod::Push, _) => Type::Number,
+                    // Of instances it has a type of its own.
+                    _ => Type::OptionalNumber,
+                }
             }
+            Expression::ComputedMemberExpression(it) => self.type_of_element(it),
             Expression::CallExpression(it)
                 if let Some(targets) = self.dispatches.get(&it.node_id.get()) =>
             {
@@ -2328,8 +2360,16 @@ impl Analysis {
         }
     }
 
+    /// The type of `list[index]` for a list of Numbers. Others have one of their own.
+    fn type_of_element(&self, it: &ComputedMemberExpression<'_>) -> Type {
+        match self.list(&it.object) {
+            Some((_, Type::Number | Type::OptionalNumber)) => Type::OptionalNumber,
+            _ => Type::Any,
+        }
+    }
+
     /// The type of an expression that evaluates to a list, and that of its elements.
-    pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, InstanceType)> {
+    pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
         let list = *self.structs.types.get(&expression.node_id())?;
         Some((list, self.structs.all[list.of.0].element()?))
     }
@@ -2388,37 +2428,12 @@ impl Analysis {
 
     /// Whether an expression is the untouched global `Math`.
     pub fn is_math(&self, scoping: &Scoping, expression: &Expression<'_>) -> bool {
-        self.math_is_intrinsic
-            && matches!(expression, Expression::Identifier(id)
-            if id.name == "Math"
-                && id.reference_id.get().is_some_and(|reference| {
-                    scoping.get_reference(reference).symbol_id().is_none()
-                }))
+        self.math_is_intrinsic && is_math(scoping, expression)
     }
 
     /// The `Math` function a call can call directly.
     pub fn math_call(&self, scoping: &Scoping, call: &CallExpression<'_>) -> Option<MathFunction> {
-        let Expression::StaticMemberExpression(member) = &call.callee else {
-            return None;
-        };
-        if member.optional || call.optional || !self.is_math(scoping, &member.object) {
-            return None;
-        }
-        if call
-            .arguments
-            .iter()
-            .any(|argument| matches!(argument, Argument::SpreadElement(_)))
-        {
-            return None;
-        }
-        let function = MathFunction::named(&member.property.name)?;
-        let count = call.arguments.len();
-        match function {
-            MathFunction::Function(_) => count == 1,
-            MathFunction::Function2(_) => count == 2,
-            MathFunction::List(_) => true,
-        }
-        .then_some(function)
+        math_call(self.math_is_intrinsic, scoping, call)
     }
 
     /// Chooses a Rust name for everything.
@@ -2517,7 +2532,7 @@ fn is_always_initialised(
 }
 
 fn numeric_type(left: Type, right: Type) -> Type {
-    match (left, right) {
+    match (left.defined(), right.defined()) {
         (Type::Number, _) | (_, Type::Number) => Type::Number,
         (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
         _ => Type::Any,
@@ -2527,7 +2542,7 @@ fn numeric_type(left: Type, right: Type) -> Type {
 /// The type of `left operator right`.
 pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
     match operator {
-        BinaryOperator::Addition => match (left, right) {
+        BinaryOperator::Addition => match (left.defined(), right.defined()) {
             (Type::Number, Type::Number) => Type::Number,
             (Type::Unknown | Type::Number, Type::Unknown | Type::Number) => Type::Unknown,
             _ => Type::Any,
@@ -2536,6 +2551,44 @@ pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
         operator if operator.is_arithmetic() || operator.is_bitwise() => numeric_type(left, right),
         _ => Type::Boolean,
     }
+}
+
+/// Whether an expression is the global `Math`.
+fn is_math(scoping: &Scoping, expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::Identifier(id)
+    if id.name == "Math"
+        && id.reference_id.get().is_some_and(|reference| {
+            scoping.get_reference(reference).symbol_id().is_none()
+        }))
+}
+
+/// The `Math` function a call can call directly, if the program doesn't change `Math`.
+fn math_call(
+    is_intrinsic: bool,
+    scoping: &Scoping,
+    call: &CallExpression<'_>,
+) -> Option<MathFunction> {
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    if member.optional || call.optional || !is_intrinsic || !is_math(scoping, &member.object) {
+        return None;
+    }
+    if call
+        .arguments
+        .iter()
+        .any(|argument| matches!(argument, Argument::SpreadElement(_)))
+    {
+        return None;
+    }
+    let function = MathFunction::named(&member.property.name)?;
+    let count = call.arguments.len();
+    match function {
+        MathFunction::Function(_) => count == 1,
+        MathFunction::Function2(_) => count == 2,
+        MathFunction::List(_) => true,
+    }
+    .then_some(function)
 }
 
 /// How to call a function of `Math` from Rust.
