@@ -33,7 +33,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::SPAN;
-use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::{identifier::is_identifier_name, scope::ScopeFlags};
 use oxc_traverse::{Traverse, TraverseCtx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::{AllocKind, Constant, Trust};
@@ -278,7 +278,8 @@ fn plan(
             declare.push(name.clone());
         }
     }
-    declare.retain(|name| !fields.contains(name));
+    // A private name in here is that of a method or accessor, whose assignment throws.
+    declare.retain(|name| !fields.contains(name) && is_identifier_name(name));
     let inherited_names: Vec<&String> = declare
         .iter()
         .filter(|name| inherited.contains(*name))

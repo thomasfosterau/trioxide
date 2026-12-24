@@ -1,0 +1,10 @@
+---
+source: crates/trioxide_js/tests/decisions.rs
+description: tests/fixtures/passes/hidden-class/names
+input_file: tests/fixtures/passes/hidden-class/names/input.ts
+---
+//- input.ts
+20:12 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+29:15 fold applied
+31:32 fold applied
+3:7 hidden-class applied
