@@ -39,7 +39,7 @@ use crate::{
     facts::Known,
     features::Features,
     library::Library,
-    module::{Graph, Module, Parsed},
+    module::{ExportEntry, Graph, ImportName, Imported, Module, Parsed},
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -126,6 +126,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let can_change_prototypes = parsed
         .values()
         .any(|it| !it.is_library && intrinsics::can_change_prototypes(it.program, &it.scoping));
+    let imported = imported_names(&order, &parsed, &library);
     let mut graph = Vec::new();
     let mut features = Features::default();
     let mut has_commonjs = false;
@@ -142,7 +143,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             &parsed.scoping,
             &parsed.nodes,
             known,
-            &parsed.exported_symbols(),
+            &parsed.exported_symbols(imported.get(id).unwrap_or(&Imported::Everything)),
             cyclic.contains(id),
             can_change_prototypes,
         );
@@ -264,6 +265,53 @@ fn evaluation_order(
         diagnostics,
     );
     order
+}
+
+/// What other modules can get of each module.
+fn imported_names(
+    order: &[ModuleId],
+    parsed: &FxHashMap<ModuleId, Parsed<'_>>,
+    library: &Library<'_>,
+) -> FxHashMap<ModuleId, Imported> {
+    let modules = || order.iter().filter_map(|id| Some((*id, parsed.get(id)?)));
+    let mut imported: FxHashMap<ModuleId, Imported> = modules()
+        .map(|(id, module)| {
+            let names = if module.is_library {
+                Imported::Everything
+            } else {
+                Imported::Names(FxHashSet::default())
+            };
+            (id, names)
+        })
+        .collect();
+    for (_, module) in modules() {
+        let requests = requests(module, library);
+        let imports = module.imports.values().map(|(specifier, name)| {
+            let name = match name {
+                ImportName::Named(name) => Some(name),
+                ImportName::Namespace | ImportName::Required => None,
+            };
+            (specifier, name)
+        });
+        let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
+            ExportEntry::Indirect(specifier, name) => Some((specifier, Some(name))),
+            ExportEntry::Namespace(specifier) => Some((specifier, None)),
+            ExportEntry::Local(_) | ExportEntry::Default => None,
+        });
+        let whole = module.stars.iter().chain(&module.dynamic);
+        let whole = whole.map(|specifier| (specifier, None));
+        for (specifier, name) in imports.chain(exports).chain(whole) {
+            let target = requests.get(specifier).and_then(|id| imported.get_mut(id));
+            match (target, name) {
+                (Some(Imported::Names(names)), Some(name)) => {
+                    names.insert(name.clone());
+                }
+                (Some(target), None) => *target = Imported::Everything,
+                _ => {}
+            }
+        }
+    }
+    imported
 }
 
 /// The modules that import themselves through others: some of their code may run before they

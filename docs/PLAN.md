@@ -939,6 +939,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
+- An export that no other module imports is a variable like any other: only the program itself
+  can import from its modules, the entry included.
 - A function made at the top level can run no earlier than the next statement that calls
   anything. So classes that use each other in their methods, in any order, need no check that
   they are declared already.
@@ -950,15 +952,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   field or a parameter, is used as an `f64` or `bool` (`js::known_number(…)`), so operators on it
   are Rust's. Only `Proven` facts count: types that are just declared can be wrong at run time.
 - A class is a Rust struct, and its instances are counted references to that, where nothing can
-  tell the difference (`trioxide_translate::structs`). Its instances may only be in
-  variables, those of closures and the top level included, in parameters and results of
-  functions that are called directly, and in fields of other such classes, and the module may
-  only read and assign their declared fields, call their methods, and compare them. Any other use, one that isn't recognised included, keeps the class's
-  objects. So does a class that is exported, extends another, or has static or computed members,
-  accessors or decorators, or whose private fields could be read before they exist. Private names
-  need no checks at run time then: only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to other
-  structs where all that is assigned to them is. The collector looks only at classes that can
-  lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
+  tell the difference (`trioxide_translate::structs`). Its instances may only be in variables,
+  those of closures and the top level included, in parameters and results of functions that are
+  called directly, and in fields of other such classes, and the module may only read and assign
+  their declared fields, call their methods, and compare them. Any other use, one that isn't
+  recognised included, keeps the class's objects. So does a class that another module imports,
+  or that extends another, or has static or computed members, accessors or decorators, or whose
+  private fields could be read before they exist. Private names need no checks at run time then:
+  only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
+  other structs where all that is assigned to them is. The collector looks only at classes that
+  can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
 - An array of such instances is a list, a struct around a deque of them (`trioxide_ecma::list`),
   if the module only reads and assigns its elements by a proven Number, reads `length`, calls
