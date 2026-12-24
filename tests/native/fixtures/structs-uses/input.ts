@@ -262,6 +262,84 @@ function deep(d: D | null, count: number): number {
   return count > 0 ? deep(new D(count), count - 1) : (d?.x ?? -1);
 }
 
+class V {
+  next: V | null = null;
+  constructor(public x: number) {}
+}
+function hoisted(count: number): number {
+  let before: V | null = null;
+  var first = new V(1);
+  for (var node: V | null = first; count > 0; count--) {
+    before = node;
+    node!.next = new V(node!.x + 1);
+    node = node!.next;
+  }
+  try {
+    first = first.next!;
+  } finally {
+    node = null;
+  }
+  return first.x + (before ? before.x : 0) + (node === null ? 100 : 0);
+}
+class W {
+  next: W | null = null;
+  constructor(public x: number) {}
+}
+function redeclared(v: W): number {
+  var v = v;
+  var other = v.next;
+  other = new W(8);
+  return v.x + other.x;
+}
+
+class X {
+  next: X | null = null;
+  constructor(public x: number) {}
+}
+function placed(which: number): number {
+  let result = 0;
+  switch (which) {
+    case 0:
+      let x = new X(1);
+      result += x.x;
+      x = new X(20);
+      x.next = x;
+      result += x.next.x;
+      break;
+    default: {
+      const x = new X(300);
+      result += x.x;
+    }
+  }
+  outer: for (const x = new X(0), end = new X(3); x.x < end.x; x.x++) {
+    let inner = x.x > 1 ? new X(x.x) : null;
+    while (inner) {
+      result += inner.x * 1000;
+      if (inner.x > 1) continue outer;
+      inner = inner.next;
+    }
+  }
+  const nested = (): number => {
+    let x: X | undefined;
+    if (which > 1) x = new X(which);
+    return x ? x.x : -1;
+  };
+  return result + nested();
+}
+async function suspended(): Promise<number> {
+  var x = new X(1);
+  for (let i = 0; i < 3; i++) {
+    let y = new X(i);
+    await null;
+    y.next = x;
+    x = y;
+    await null;
+  }
+  let sum = 0;
+  for (let node: X | null = x; node; node = node.next) sum = sum * 10 + node.x;
+  return sum;
+}
+
 export async function main(): Promise<void> {
   assignedInConditions();
   patterns();
@@ -282,4 +360,6 @@ export async function main(): Promise<void> {
   void new Unread(2);
   console.log(typeof Never, nested());
   numbers();
+  console.log(hoisted(5), redeclared(new W(2)), redeclared(new W(3)));
+  console.log(placed(0), placed(2), await suspended());
 }

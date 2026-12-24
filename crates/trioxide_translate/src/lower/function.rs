@@ -360,6 +360,8 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
+                // Its first declaration always runs before anything uses it.
+                (Storage::Local, Type::Instance(_)) => writeln!(out, "let mut {name};"),
                 (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
             };
         }

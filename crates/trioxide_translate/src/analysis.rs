@@ -1231,6 +1231,7 @@ fn resolve<'a>(
         for symbol in &direct.parameters {
             if matches!(analysis.variables[symbol].ty, Type::Any | Type::Instance(_))
                 && !scoping.symbol_is_mutated(*symbol)
+                && scoping.symbol_redeclarations(*symbol).is_empty()
             {
                 analysis.by_reference.insert(*symbol);
             }
