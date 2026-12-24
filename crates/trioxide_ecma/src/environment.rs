@@ -192,10 +192,22 @@ impl Binding {
     }
 
     /// The value of a binding the compiler knows is initialised.
+    #[inline]
     pub fn value(&self) -> Value {
-        let held = self.0.value.borrow();
-        held.as_ref()
-            .map_or(Value::Undefined, |held| held.value().clone())
+        // SAFETY: cloning a value doesn't change any binding.
+        let held = unsafe { self.0.value.try_borrow_unguarded() };
+        match held {
+            Ok(Some(Held::Value(value))) => value.clone(),
+            Ok(None) => Value::Undefined,
+            _ => self
+                .0
+                .value
+                .borrow()
+                .as_ref()
+                .expect("held")
+                .value()
+                .clone(),
+        }
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
