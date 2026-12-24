@@ -4,7 +4,7 @@ import { EventEmitter } from 'events';
 import { Buffer } from 'buffer';
 import { checkBoolean, checkObject, codedError } from 'internal/errors';
 import * as operations from 'internal/fs/operations';
-import { required } from 'internal/fs/optional';
+import { required } from 'internal/optional';
 import { StringDecoder } from 'string_decoder';
 
 const { abortedBy, checkOptions, runPromise } = operations;

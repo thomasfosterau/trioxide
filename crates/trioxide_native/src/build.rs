@@ -351,6 +351,18 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),
     (
+        "crypto.rs",
+        include_str!("../../trioxide_host/src/crypto.rs"),
+    ),
+    (
+        "crypto/ciphers.rs",
+        include_str!("../../trioxide_host/src/crypto/ciphers.rs"),
+    ),
+    (
+        "crypto/digests.rs",
+        include_str!("../../trioxide_host/src/crypto/digests.rs"),
+    ),
+    (
         "decode.rs",
         include_str!("../../trioxide_host/src/decode.rs"),
     ),

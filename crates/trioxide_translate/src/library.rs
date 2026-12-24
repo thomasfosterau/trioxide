@@ -27,11 +27,23 @@ macro_rules! sources {
 /// Each module: its name, its specifier and its source.
 const MODULES: &[Source] = sources![
     "buffer",
+    "crypto",
     "events",
     "fs",
     "fs/promises",
     "http",
     "internal/blob",
+    "internal/crypto/cipher",
+    "internal/crypto/common",
+    "internal/crypto/derive",
+    "internal/crypto/hash",
+    "internal/crypto/key",
+    "internal/crypto/keys",
+    "internal/crypto/random",
+    "internal/crypto/streams",
+    "internal/crypto/subtle",
+    "internal/crypto/web",
+    "internal/crypto/webidl",
     "internal/errors",
     "internal/fetch",
     "internal/fetch/body",
@@ -48,9 +60,9 @@ const MODULES: &[Source] = sources![
     "internal/fs/dir",
     "internal/fs/handle",
     "internal/fs/operations",
-    "internal/fs/optional",
     "internal/fs/stats",
     "internal/fs/streams",
+    "internal/optional",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
@@ -73,11 +85,15 @@ const MODULES: &[Source] = sources![
 
 /// The module that `node:buffer` has too, but only if the program asks it for these.
 const BLOB: &str = "global:internal/blob";
+/// The module of the globals of Web Crypto.
+const WEB_CRYPTO: &str = "global:internal/crypto/web";
 const BLOB_NAMES: &[&str] = &["Blob", "File"];
 
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
+    ("crypto", "internal/crypto/streams", TRANSFORMS),
+    ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
     ("fs", "fs/promises", &["promises"]),
     ("fs", "internal/fs/cp", &["cp", "cpSync"]),
     ("fs", "internal/fs/streams", STREAMS),
@@ -85,6 +101,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "stream/web", &["readableWebStream"]),
 ];
+/// What uses a hash or a cipher as a stream.
+const TRANSFORMS: &[&str] = &["end", "pipe", "pipeThrough", "pipeline", "stream"];
 const STREAMS: &[&str] = &[
     "FileReadStream",
     "FileWriteStream",
@@ -103,6 +121,8 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("ByteLengthQueuingStrategy", "node:stream/web"),
     ("CompressionStream", "node:stream/web"),
     ("CountQueuingStrategy", "node:stream/web"),
+    ("Crypto", WEB_CRYPTO),
+    ("CryptoKey", WEB_CRYPTO),
     ("DecompressionStream", "node:stream/web"),
     ("File", BLOB),
     ("FormData", "global:internal/fetch"),
@@ -115,6 +135,7 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("ReadableStreamDefaultReader", "node:stream/web"),
     ("Request", "global:internal/fetch"),
     ("Response", "global:internal/fetch"),
+    ("SubtleCrypto", WEB_CRYPTO),
     ("TextDecoderStream", "node:stream/web"),
     ("TextEncoderStream", "node:stream/web"),
     ("TransformStream", "node:stream/web"),
@@ -124,6 +145,7 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("WritableStream", "node:stream/web"),
     ("WritableStreamDefaultController", "node:stream/web"),
     ("WritableStreamDefaultWriter", "node:stream/web"),
+    ("crypto", WEB_CRYPTO),
     ("fetch", "global:internal/fetch/fetch"),
 ];
 
