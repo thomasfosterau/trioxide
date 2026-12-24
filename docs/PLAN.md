@@ -956,6 +956,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   structs where all that is assigned to them is. The collector looks only at classes that can
   lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- An array of such instances is a list, a struct around a deque of them (`trioxide_ecma::list`),
+  if the module only reads and assigns its elements by a proven Number, reads `length`, calls
+  `push`, `pop` and `shift`, and goes through it with `for`-`of`. All array literals that can end
+  up in one place are one kind of list. A program that can get hold of `Array.prototype` or
+  `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

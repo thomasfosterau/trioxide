@@ -11,7 +11,10 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan as _;
 
 use super::{Destructured, Ex, Exits, Jump, Kind, Lowerer, quote};
-use crate::analysis::{Capture, Storage, Type};
+use crate::{
+    analysis::{Capture, Storage, Type},
+    structs::InstanceType,
+};
 
 /// What leaves a statement early.
 #[derive(Debug, Clone, Copy)]
@@ -529,6 +532,10 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
+        if let Some((_, element)) = self.module.analysis.list(&it.right) {
+            self.for_of_list(it, element, labels, out);
+            return;
+        }
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
         let iterable = self.expression(&it.right).by_ref();
@@ -620,6 +627,60 @@ impl<'a> Lowerer<'_, 'a> {
         let _ = writeln!(
             out,
             "{label}while let Some({pattern}) = {step} {{ {code} }} }}"
+        );
+    }
+
+    /// A `for`-`of` loop over a list, which has no iterator to close.
+    fn for_of_list(
+        &mut self,
+        it: &ForOfStatement<'a>,
+        element: InstanceType,
+        labels: Vec<String>,
+        out: &mut String,
+    ) {
+        let id = self.id();
+        let head = self.uninitialized_head(&it.left);
+        let list = self.expression(&it.right);
+        let iterate = match list.ty {
+            Type::Instance(ty) if ty.is_nullable => {
+                format!("iterate({})?", quote(&self.describe(&it.right)))
+            }
+            _ => "iterate()".to_owned(),
+        };
+        let iterator = self.unique("iterator");
+        let _ = write!(
+            out,
+            "{{ {head} let mut {iterator} = {}.{iterate};",
+            Ex::value(list.owned()).operand()
+        );
+        self.jumps.push(Jump::Target {
+            id,
+            labels,
+            is_loop: true,
+            is_breakable: true,
+            iterator: None,
+            continue_block: false,
+            is_broken: false,
+            is_continued: false,
+        });
+        let value = self.unique("value");
+        let nullable = InstanceType {
+            is_nullable: true,
+            ..element
+        };
+        let bound = Ex::instance(value.clone(), nullable);
+        let mut code = self.uninitialized_head(&it.left);
+        if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
+            for declarator in &declaration.declarations {
+                self.bind(&declarator.id, &bound, &mut code);
+            }
+        }
+        self.nested(&it.body, &mut code);
+        let (is_broken, is_continued) = self.pop_target();
+        let label = label(id, is_broken || is_continued);
+        let _ = writeln!(
+            out,
+            "{label}while let Some({value}) = {iterator}.next() {{ {code} }} }}"
         );
     }
 

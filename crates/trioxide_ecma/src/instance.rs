@@ -14,6 +14,7 @@ use crate::{
     Completion, Throw, Value,
     environment::uninitialized,
     heap::{self, Freed, Header},
+    list::Elements,
     operations::{get_v, put_value},
     trace::{Reference, Trace as _, Tracer},
 };
@@ -165,7 +166,7 @@ impl<T> Nullable<T> {
     }
 
     #[cold]
-    fn no_property(&self, key: &str, is_assigned: bool) -> Throw {
+    pub(crate) fn no_property(&self, key: &str, is_assigned: bool) -> Throw {
         let value = self.nullish();
         let result = if is_assigned {
             put_value(&value, &key.into(), Value::Undefined)
@@ -323,6 +324,20 @@ impl Links<'_, '_> {
                 visit(Reference::Instance(&instance.0));
             }
             link.0.set(value);
+        }
+    }
+
+    /// Reports what a list refers to, or clears it.
+    pub fn elements<T: Cyclic>(&mut self, elements: &Elements<T>) {
+        if let Tracer::Visit(visit) = &mut *self.0 {
+            for value in elements.0.borrow().values() {
+                if let Nullable::Object(instance) = value {
+                    visit(Reference::Instance(&instance.0));
+                }
+            }
+        } else {
+            // Dropped once the list can be used again.
+            let _contents = elements.0.take();
         }
     }
 

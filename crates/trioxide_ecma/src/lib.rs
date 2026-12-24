@@ -35,6 +35,7 @@ mod host;
 mod inspect;
 mod instance;
 mod key;
+mod list;
 mod literal;
 mod module;
 mod object;
@@ -87,6 +88,7 @@ pub use self::{
     inspect::{format, inspect, inspect_with_options},
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
+    list::{Elements, List, ListIteration, added, is_newer},
     literal::{Literal, object_literal},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module, import_call,

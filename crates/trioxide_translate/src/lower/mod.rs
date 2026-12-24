@@ -762,6 +762,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let mut evaluate = String::new();
         self.name_direct();
         self.name_structs();
+        let lists = self.list_structs();
+        self.items.push_str(&lists);
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
 

@@ -33,7 +33,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     facts::Known,
     names::Names,
-    structs::{self, Candidate, FieldValues, InstanceType, Structs},
+    structs::{self, Candidate, FieldValues, InstanceType, ListMethod, Structs},
 };
 
 /// A function, or something else whose code runs by itself: an index into
@@ -223,6 +223,8 @@ enum Assigned {
     Arguments(usize, Vec<NodeId>),
     /// A declaration without a value.
     Undefined,
+    /// A `for`-`of` loop's `let` or `const`, which is given the elements.
+    Element,
     Anything,
 }
 
@@ -285,6 +287,18 @@ impl<'a> Collector<'_, 'a> {
         ) && !matches!(
             parents.next(),
             Some(AstKind::ForInStatement(_) | AstKind::ForOfStatement(_))
+        )
+    }
+
+    /// Whether this is of a `for`-`of` loop's `let` or `const`.
+    fn is_element(&self, declarator: NodeId) -> bool {
+        let mut parents = self.nodes.ancestor_kinds(declarator);
+        matches!(
+            parents.next(),
+            Some(AstKind::VariableDeclaration(it)) if !it.kind.is_var() && !it.kind.is_using()
+        ) && matches!(
+            parents.next(),
+            Some(AstKind::ForOfStatement(it)) if !it.r#await
         )
     }
 
@@ -514,6 +528,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 Assigned::Declarator(it.node_id.get())
             } else if self.is_undefined_let(it.node_id.get()) {
                 Assigned::Undefined
+            } else if self.is_element(it.node_id.get()) {
+                Assigned::Element
             } else {
                 Assigned::Anything
             };
@@ -959,7 +975,8 @@ impl<'a> Collector<'_, 'a> {
 }
 
 /// Analyses a module whose TypeScript is stripped. `exported` are the variables it exports.
-/// `is_cyclic` says whether other modules may run code of this one before it is evaluated.
+/// `is_cyclic` says whether other modules may run code of this one before it is evaluated, and
+/// `can_change_arrays` whether the program may change what arrays inherit.
 pub fn analyse<'a>(
     program: &'a Program<'a>,
     scoping: &Scoping,
@@ -967,6 +984,7 @@ pub fn analyse<'a>(
     known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
+    can_change_arrays: bool,
 ) -> Analysis {
     let mut collector = Collector {
         scoping,
@@ -1011,7 +1029,14 @@ pub fn analyse<'a>(
         constructors: FxHashMap::default(),
     };
     collector.visit_program(program);
-    resolve(program, collector, known, exported, is_cyclic)
+    resolve(
+        program,
+        collector,
+        known,
+        exported,
+        is_cyclic,
+        can_change_arrays,
+    )
 }
 
 fn resolve<'a>(
@@ -1020,6 +1045,7 @@ fn resolve<'a>(
     known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
+    can_change_arrays: bool,
 ) -> Analysis {
     let Collector {
         scoping,
@@ -1192,6 +1218,11 @@ fn resolve<'a>(
                 let frame = &frames[collector.frame_of[&node].0];
                 frame.shared.contains(&Capture::This)
             },
+            is_number: &|expression| {
+                matches!(expression, Expression::NumericLiteral(_))
+                    || known.node(expression.node_id()) == Type::Number
+            },
+            can_change_arrays,
             candidates: Candidate::all(program, exported, scoping, |function| {
                 let frame = &frames[collector.frame_of[&function].0];
                 !frame.uses_call
@@ -1630,7 +1661,7 @@ impl Analysis {
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || !assignments
                         .iter()
-                        .any(|how| matches!(how, Assigned::Anything)))
+                        .any(|how| matches!(how, Assigned::Element | Assigned::Anything)))
                     && (parameters.contains(*symbol)
                         || is_always_initialised(**symbol, scoping, nodes, assignments))
             })
@@ -1692,7 +1723,10 @@ impl Analysis {
                         Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
                             current
                         }
-                        Assigned::Update | Assigned::Undefined | Assigned::Anything => Type::Any,
+                        Assigned::Update
+                        | Assigned::Undefined
+                        | Assigned::Element
+                        | Assigned::Anything => Type::Any,
                     })
                 });
                 if ty != current {
@@ -1850,6 +1884,11 @@ impl Analysis {
                 target => self.known.node(target.node_id()),
             },
             Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
+            Expression::CallExpression(it)
+                if matches!(self.list_call(it), Some((_, ListMethod::Push))) =>
+            {
+                Type::Number
+            }
             Expression::CallExpression(it) => self
                 .direct_call(it)
                 .map_or(Type::Any, |(_, function)| function.returns),
@@ -1859,11 +1898,31 @@ impl Analysis {
             {
                 Type::Number
             }
+            Expression::StaticMemberExpression(it)
+                if it.property.name == "length" && self.list(&it.object).is_some() =>
+            {
+                Type::Number
+            }
             Expression::StaticMemberExpression(it) => self
                 .struct_field(it)
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// The type of an expression that evaluates to a list, and that of its elements.
+    pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, InstanceType)> {
+        let list = *self.structs.types.get(&expression.node_id())?;
+        Some((list, self.structs.all[list.of.0].element()?))
+    }
+
+    /// The list whose method a call calls, and that method.
+    pub fn list_call(&self, it: &CallExpression<'_>) -> Option<(InstanceType, ListMethod)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (list, _) = self.list(&member.object)?;
+        Some((list, ListMethod::named(&member.property.name)?))
     }
 
     /// The field of a struct that a member expression names, and the type of the object.

@@ -26,7 +26,7 @@ function find(tree: Tree | null, key: number): Tree | null {
   return node;
 }
 
-// Not a struct: it is put in an array.
+// Not a struct: it is in an array that is a value.
 class Listed {
   constructor(readonly x: number) {}
 }
@@ -51,3 +51,21 @@ const root = new Tree(5);
 root.insert(3).leaf = new Leaf('three');
 const three = find(root, 3);
 console.log(three === root.left, three?.label(), find(root, 4) === null, [new Listed(1)]);
+
+// Arrays of instances that are only read, extended and gone through.
+class Branch {
+  branches: Branch[] = [];
+  constructor(readonly name: string) {}
+  grow(name: string): void {
+    this.branches.push(new Branch(name));
+  }
+}
+function names(branch: Branch): string {
+  let all = branch.name;
+  for (const next of branch.branches) all += names(next);
+  return all;
+}
+const trunk = new Branch('trunk');
+trunk.grow('left');
+trunk.branches[1] = new Branch('right');
+console.log(names(trunk), trunk.branches.length, trunk.branches[0].name);
