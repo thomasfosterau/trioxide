@@ -57,11 +57,20 @@ export function toUSVString(value) {
   return `${value}`.toWellFormed();
 }
 
-export function toUnsignedShort(value) {
+// As in undici, a negative number stays negative.
+const toInteger = (bits) => (value) => {
   const number = Math.trunc(Number(value));
-  if (!Number.isFinite(number)) return 0;
-  // As in undici, a negative number stays negative.
-  return number % 2 ** 16;
+  return Number.isFinite(number) ? number % 2 ** bits : 0;
+};
+export const toUnsignedShort = toInteger(16);
+export const toUnsignedLong = toInteger(32);
+
+/** `[Clamp] unsigned short` */
+export function toClampedShort(value) {
+  const number = Math.min(Math.max(Number(value), 0), 2 ** 16 - 1);
+  if (Number.isNaN(number)) return 0;
+  const [low, rest] = [Math.floor(number), number % 1];
+  return rest > 0.5 || (rest === 0.5 && low % 2 === 1) ? low + 1 : low;
 }
 
 /** `iterator`, if it is known, gets the values. */

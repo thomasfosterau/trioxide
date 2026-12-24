@@ -36,6 +36,8 @@ pub mod tls;
 pub mod url;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "websocket")]
+pub mod websocket;
 #[cfg(feature = "x509")]
 pub mod x509;
 #[cfg(feature = "zlib")]
