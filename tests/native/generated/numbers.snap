@@ -26,20 +26,24 @@ struct List {
 }
 impl js::List for List {
     type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
 }
 fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
-    js::Instance::new(List {
-        elements: js::Elements::new(elements),
-    })
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_2 {
     elements: js::Elements<js::Nullable<List_3>>,
 }
 impl js::List for List_2 {
     type Element = js::Nullable<List_3>;
+    fn holding(elements: js::Elements<js::Nullable<List_3>>) -> Self {
+        List_2 { elements }
+    }
     fn elements(&self) -> &js::Elements<js::Nullable<List_3>> {
         &self.elements
     }
@@ -47,15 +51,16 @@ impl js::List for List_2 {
 fn list_new_2<const N: usize>(
     elements: [js::Nullable<List_3>; N],
 ) -> js::Instance<List_2> {
-    js::Instance::new(List_2 {
-        elements: js::Elements::new(elements),
-    })
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_3 {
     elements: js::Elements<js::OptionalNumber>,
 }
 impl js::List for List_3 {
     type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_3 { elements }
+    }
     fn elements(&self) -> &js::Elements<js::OptionalNumber> {
         &self.elements
     }
@@ -63,9 +68,7 @@ impl js::List for List_3 {
 fn list_new_3<const N: usize>(
     elements: [js::OptionalNumber; N],
 ) -> js::Instance<List_3> {
-    js::Instance::new(List_3 {
-        elements: js::Elements::new(elements),
-    })
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
     let _depth = js::Depth::enter()?;

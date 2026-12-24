@@ -1,10 +1,10 @@
 //! Arrays of instances or of Numbers, for those the compiler follows everywhere like instances.
 //!
 //! The compiler makes a struct for each kind of list, with its [`Elements`], and only uses what
-//! is here: element access, `length`, a few methods and `for`-`of`. Nothing else can see such an
-//! array, so a hole reads like `undefined`, which is what it stands for in all of these.
+//! is here: element access, `length`, `in`, some methods and `for`-`of`. Nothing else can see
+//! such an array. A hole is stored as `undefined`, and noted apart from the elements.
 
-use std::{any::Any, cell::RefCell, collections::VecDeque, mem, rc::Rc};
+use std::{any::Any, cell::RefCell, collections::VecDeque, mem, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;
 
@@ -12,12 +12,16 @@ use crate::{
     Completion, Value, error,
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
-    operations::{iterate, known_number},
+    operations::{has_property, iterate, known_number, number_to_string},
+    string::StringBuilder,
     trace::Reference,
 };
 
 /// How many holes an assignment can make before they are no longer stored.
 const MOST_HOLES: usize = 1 << 10;
+
+/// How many holes `new Array(length)` can make before they are not stored.
+const MOST_INITIAL_HOLES: u32 = 1 << 25;
 
 /// The largest length of an array.
 const MOST_ELEMENTS: u32 = u32::MAX;
@@ -26,6 +30,9 @@ const MOST_ELEMENTS: u32 = u32::MAX;
 pub trait List: Sized + 'static {
     /// What it is a list of.
     type Element: ListElement;
+
+    /// One with these elements.
+    fn holding(elements: Elements<Self::Element>) -> Self;
 
     /// Its elements.
     fn elements(&self) -> &Elements<Self::Element>;
@@ -45,6 +52,14 @@ pub trait List: Sized + 'static {
 pub trait ListElement: Clone + Default + 'static {
     /// Drops it later, for elements of which that could overflow the stack.
     fn free_later(self) {}
+
+    /// `IsStrictlyEqual`.
+    fn is_same(&self, other: &Self) -> bool;
+
+    /// Whether it is the Number NaN.
+    fn is_nan(&self) -> bool {
+        false
+    }
 }
 
 impl<T: 'static> ListElement for Nullable<T> {
@@ -52,6 +67,10 @@ impl<T: 'static> ListElement for Nullable<T> {
         if let Self::Object(instance) = self {
             heap::free_later(Freed::Instance(instance.0 as Rc<dyn Any>));
         }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -121,7 +140,15 @@ impl Default for OptionalNumber {
     }
 }
 
-impl ListElement for OptionalNumber {}
+impl ListElement for OptionalNumber {
+    fn is_same(&self, other: &Self) -> bool {
+        self.is(*other)
+    }
+
+    fn is_nan(&self) -> bool {
+        self.0.is_nan() && !self.is_undefined()
+    }
+}
 
 /// What names an element: a Number, or `undefined`.
 pub trait ListKey: Copy {
@@ -133,6 +160,12 @@ pub trait ListKey: Copy {
 
     /// As any value.
     fn value(self) -> Value;
+
+    /// The Number, unless it is `undefined`.
+    fn defined(self) -> Option<f64> {
+        let number = self.number();
+        (!matches!(self.value(), Value::Undefined)).then_some(number)
+    }
 }
 
 impl ListKey for f64 {
@@ -186,6 +219,37 @@ struct Sparse<T: ListElement> {
     /// The other elements, and properties whose names are numbers but not indexes, by the bits
     /// of the number.
     others: FxHashMap<u64, T>,
+    /// A bit for each element of `dense` that is a hole, up to the last one.
+    holes: Vec<u64>,
+}
+
+impl<T: ListElement> Sparse<T> {
+    fn is_hole(&self, index: usize) -> bool {
+        let bits = self.holes.get(index / 64);
+        bits.is_some_and(|bits| bits & (1 << (index % 64)) != 0)
+    }
+
+    fn add_holes(&mut self, holes: Range<usize>) {
+        if self.holes.len() * 64 < holes.end {
+            self.holes.resize(holes.end.div_ceil(64), 0);
+        }
+        for index in holes {
+            self.holes[index / 64] |= 1 << (index % 64);
+        }
+    }
+
+    fn fill_hole(&mut self, index: usize) {
+        if let Some(bits) = self.holes.get_mut(index / 64) {
+            *bits &= !(1 << (index % 64));
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        while self.holes.last() == Some(&0) {
+            self.holes.pop();
+        }
+    }
 }
 
 /// The index that a number is as a property key.
@@ -215,6 +279,109 @@ impl<T: ListElement> Default for Contents<T> {
 }
 
 impl<T: ListElement> Contents<T> {
+    /// `ArrayCreate`: only holes.
+    fn with_length(length: u32) -> Self {
+        let mut contents = Self::default();
+        let sparse = contents.sparse_part();
+        sparse.length = length;
+        if length <= MOST_INITIAL_HOLES {
+            sparse.add_holes(0..length as usize);
+            contents.dense.resize(length as usize, T::default());
+        }
+        contents.tidy();
+        contents
+    }
+
+    fn sparse_part(&mut self) -> &mut Sparse<T> {
+        let length = self.length();
+        self.sparse.get_or_insert_with(|| {
+            Box::new(Sparse {
+                length,
+                others: FxHashMap::default(),
+                holes: Vec::new(),
+            })
+        })
+    }
+
+    /// Drops the part that isn't needed for a list without holes.
+    fn tidy(&mut self) {
+        let length = self.dense_length();
+        if self.sparse.as_ref().is_some_and(|sparse| {
+            sparse.holes.is_empty() && sparse.others.is_empty() && sparse.length == length
+        }) {
+            self.sparse = None;
+        }
+    }
+
+    /// `HasProperty`, for a key that is a number.
+    fn has(&self, key: impl ListKey) -> bool {
+        let index = to_index(key.number()).map(|index| index as usize);
+        match (index, &self.sparse) {
+            (Some(index), None) => index < self.dense.len(),
+            (Some(index), Some(sparse)) if index < self.dense.len() => !sparse.is_hole(index),
+            (_, Some(sparse)) => sparse.others.contains_key(&key.bits()),
+            (None, None) => false,
+        }
+    }
+
+    /// The elements that aren't holes, with their indexes in order.
+    fn present(&self) -> impl Iterator<Item = (u32, &T)> {
+        let sparse = self.sparse.as_ref();
+        let dense = (0..).zip(&self.dense);
+        let dense = dense
+            .filter(move |(index, _)| sparse.is_none_or(|sparse| !sparse.is_hole(*index as usize)));
+        let others = sparse.into_iter().flat_map(|sparse| &sparse.others);
+        let others =
+            others.filter_map(|(key, value)| Some((to_index(f64::from_bits(*key))?, value)));
+        let mut others: Vec<_> = others.collect();
+        others.sort_unstable_by_key(|(index, _)| *index);
+        dense.chain(others)
+    }
+
+    /// The index of the first element that is strictly equal to `wanted`.
+    fn position(&self, wanted: &T) -> Option<u32> {
+        let mut present = self.present();
+        present.find_map(|(index, value)| value.is_same(wanted).then_some(index))
+    }
+
+    fn slice(&self, range: Range<u32>) -> Self {
+        if self.sparse.is_none() {
+            let range = range.start as usize..range.end as usize;
+            return Self {
+                dense: self.dense.range(range).cloned().collect(),
+                sparse: None,
+            };
+        }
+        let mut slice = Self::with_length(range.end - range.start);
+        for (index, value) in self.present() {
+            if range.contains(&index) {
+                slice.set(f64::from(index - range.start), value.clone());
+            }
+        }
+        slice
+    }
+
+    fn reverse(&mut self) {
+        let Some(sparse) = &self.sparse else {
+            self.dense.make_contiguous().reverse();
+            return;
+        };
+        let length = sparse.length;
+        let mut reversed = Self::with_length(length);
+        for (index, value) in self.present() {
+            reversed.set(f64::from(length - 1 - index), value.clone());
+        }
+        let others = self
+            .sparse
+            .take()
+            .into_iter()
+            .flat_map(|sparse| sparse.others);
+        let others = others.filter(|(key, _)| to_index(f64::from_bits(*key)).is_none());
+        reversed.sparse_part().others.extend(others);
+        reversed.tidy();
+        *self = reversed;
+    }
+
     #[inline]
     fn length(&self) -> u32 {
         match &self.sparse {
@@ -249,11 +416,20 @@ impl<T: ListElement> Contents<T> {
         if let Some(index) = to_index(key.number()) {
             let index = index as usize;
             if let Some(element) = self.dense.get_mut(index) {
-                return mem::replace(element, value);
+                let old = mem::replace(element, value);
+                if let Some(sparse) = &mut self.sparse {
+                    sparse.fill_hole(index);
+                    self.tidy();
+                }
+                return old;
             }
             if self.length() as usize == self.dense.len() && index - self.dense.len() <= MOST_HOLES
             {
-                self.dense.resize_with(index, T::default);
+                let end = self.dense.len();
+                if index > end {
+                    self.dense.resize_with(index, T::default);
+                    self.sparse_part().add_holes(end..index);
+                }
                 self.dense.push_back(value);
                 let length = self.dense_length();
                 if let Some(sparse) = &mut self.sparse {
@@ -267,15 +443,9 @@ impl<T: ListElement> Contents<T> {
 
     #[cold]
     fn set_other(&mut self, key: impl ListKey, value: T) -> T {
-        let length = self.length();
-        let sparse = self.sparse.get_or_insert_with(|| {
-            Box::new(Sparse {
-                length,
-                others: FxHashMap::default(),
-            })
-        });
+        let sparse = self.sparse_part();
         if let Some(index) = to_index(key.number()) {
-            sparse.length = length.max(index + 1);
+            sparse.length = sparse.length.max(index + 1);
         }
         let old = sparse.others.insert(key.bits(), value);
         old.unwrap_or_default()
@@ -290,6 +460,7 @@ impl<T: ListElement> Contents<T> {
         };
         sparse.length = last;
         let value = if self.dense.len() > last as usize {
+            sparse.fill_hole(last as usize);
             self.dense.pop_back()
         } else {
             sparse.others.remove(&index_key(last))
@@ -303,6 +474,13 @@ impl<T: ListElement> Contents<T> {
             return first.unwrap_or_default();
         };
         sparse.length = sparse.length.saturating_sub(1);
+        let mut carried = 0;
+        for bits in sparse.holes.iter_mut().rev() {
+            let next = *bits << 63;
+            *bits = *bits >> 1 | carried;
+            carried = next;
+        }
+        sparse.trim();
         let first = first.or_else(|| sparse.others.remove(&index_key(0)));
         let others = mem::take(&mut sparse.others).into_iter();
         let moved = others.map(|(key, value)| match to_index(f64::from_bits(key)) {
@@ -333,6 +511,10 @@ impl<T: ListElement> Elements<T> {
             dense: values.into_iter().collect(),
             sparse: None,
         }))
+    }
+
+    fn of(contents: Contents<T>) -> Self {
+        Self(RefCell::new(contents))
     }
 }
 
@@ -368,8 +550,98 @@ pub fn added<L: Cyclic>(list: &Instance<L>, is_newer: bool) {
     }
 }
 
+/// The index that an argument means, counted from the end if it is negative.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "it is between 0 and the length"
+)]
+fn relative_index(argument: f64, length: u32) -> u32 {
+    let length = f64::from(length);
+    let index = if argument.is_nan() {
+        0.0
+    } else {
+        argument.trunc()
+    };
+    let index = if index < 0.0 { length + index } else { index };
+    index.clamp(0.0, length) as u32
+}
+
 /// What the module does with a list.
 impl<L: List> Instance<L> {
+    /// `new Array(length)`.
+    pub fn with_length(length: f64) -> Completion<Self> {
+        let contents = Contents::with_length(array_length(length)?);
+        Ok(Self::new(L::holding(Elements::of(contents))))
+    }
+
+    /// `new Array(length).fill(value)`.
+    pub fn filled(length: u32, value: L::Element) -> Self {
+        let elements = Elements::default();
+        elements.0.borrow_mut().dense = vec![value; length as usize].into();
+        Self::new(L::holding(elements))
+    }
+
+    /// `key in list`.
+    pub fn has(&self, key: impl ListKey) -> bool {
+        self.elements().0.borrow().has(key)
+    }
+
+    /// `list.fill(value)`.
+    #[expect(clippy::return_self_not_must_use, reason = "programs can ignore it")]
+    pub fn fill(&self, value: &L::Element) -> Self {
+        let length = self.elements().0.borrow().length();
+        for index in 0..length {
+            self.set_at(f64::from(index), value.clone());
+        }
+        self.clone()
+    }
+
+    /// `list.indexOf(wanted)`.
+    pub fn index_of(&self, wanted: &L::Element) -> f64 {
+        let position = self.elements().0.borrow().position(wanted);
+        position.map_or(-1.0, f64::from)
+    }
+
+    /// `list.slice(start, end)`, without the `undefined` that stands for the length.
+    #[must_use]
+    pub fn slice(&self, start: f64, end: Option<f64>) -> Self {
+        let elements = self.elements().0.borrow();
+        let length = elements.length();
+        let start = relative_index(start, length);
+        let end = end.map_or(length, |end| relative_index(end, length));
+        let slice = elements.slice(start..end.max(start));
+        drop(elements);
+        // It is newer than its elements.
+        Self::new(L::holding(Elements::of(slice)))
+    }
+
+    /// `list.includes(wanted)`.
+    pub fn includes(&self, wanted: &L::Element) -> bool {
+        let mut all = self.clone().iterate();
+        all.any(|it| it.is_same(wanted) || it.is_nan() && wanted.is_nan())
+    }
+
+    /// `list.reverse()`.
+    #[expect(clippy::return_self_not_must_use, reason = "programs can ignore it")]
+    pub fn reverse(&self) -> Self {
+        self.elements().0.borrow_mut().reverse();
+        self.clone()
+    }
+
+    /// `list.at(index)`.
+    pub fn relative_at(&self, index: f64) -> L::Element {
+        let index = if index.is_nan() { 0.0 } else { index.trunc() };
+        let index = if index < 0.0 {
+            self.length() + index
+        } else {
+            index
+        };
+        if index < 0.0 {
+            return L::Element::default();
+        }
+        self.at(index)
+    }
     /// `list.length`.
     #[inline]
     pub fn length(&self) -> f64 {
@@ -434,8 +706,42 @@ impl<L: List> Instance<L> {
     }
 }
 
+/// `ArrayCreate`'s check of a length.
+pub fn array_length(length: f64) -> Completion<u32> {
+    match to_index(length) {
+        Some(length) => Ok(length),
+        None if length.to_bits() == f64::from(MOST_ELEMENTS).to_bits() => Ok(MOST_ELEMENTS),
+        None => Err(error::range_error("Invalid array length")),
+    }
+}
+
+/// What the module does with a list of Numbers.
+impl<L: List<Element = OptionalNumber>> Instance<L> {
+    /// `list.join(separator)`.
+    pub fn join(&self, separator: &str) -> Value {
+        let mut text = StringBuilder::default();
+        for (index, number) in self.clone().iterate().enumerate() {
+            if index > 0 {
+                text.push_str(separator);
+            }
+            if !number.is_undefined() {
+                text.push(&number_to_string(number.number()));
+            }
+        }
+        Value::String(text.finish())
+    }
+}
+
 /// What the module does with a list that can be `null` or `undefined`.
 impl<L: List> Nullable<L> {
+    /// `key in list`.
+    pub fn has(&self, key: impl ListKey) -> Completion<bool> {
+        match self {
+            Self::Object(list) => Ok(list.has(key)),
+            nullish => has_property(&nullish.nullish(), &key.value()),
+        }
+    }
+
     /// `list[key]`.
     #[inline]
     pub fn at(&self, key: impl ListKey) -> Completion<L::Element> {
@@ -509,6 +815,10 @@ mod tests {
     impl List for Numbers {
         type Element = OptionalNumber;
 
+        fn holding(elements: Elements<OptionalNumber>) -> Self {
+            Self(elements)
+        }
+
         fn elements(&self) -> &Elements<OptionalNumber> {
             &self.0
         }
@@ -534,6 +844,10 @@ mod tests {
 
     impl List for Items {
         type Element = Nullable<Item>;
+
+        fn holding(elements: Elements<Nullable<Item>>) -> Self {
+            Self(elements)
+        }
 
         fn elements(&self) -> &Elements<Nullable<Item>> {
             &self.0

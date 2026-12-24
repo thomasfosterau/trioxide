@@ -977,7 +977,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`import * as`, `import()`) keep the objects of what they give access to.
 - An array of such instances, or of Numbers, is a list, a struct around a deque of them
   (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
-  reads `length`, calls `push`, `pop` and `shift`, and goes through it with `for`-`of`. An element
+  reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
+  `pop`, `shift`, `at`, `indexOf`, `includes`, `slice`, `fill`, `reverse` and, for Numbers,
+  `join`. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
+  which for native programs includes a `map` alone. `new Array(length)` makes a list as well. An element
   of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an `f64` with a
   NaN of its own for `undefined`, so that `ToNumber` is free. All array literals that can end
   up in one place are one kind of list. A program that can get hold of `Array.prototype` or
