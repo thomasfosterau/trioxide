@@ -118,6 +118,12 @@ pub(crate) fn run_jobs() {
     }
 }
 
+/// Forgets every job and rejection, for a program that ends.
+pub(crate) fn clear_jobs() {
+    drop(JOBS.take());
+    drop(UNHANDLED.take());
+}
+
 /// The reason of the first promise that was rejected and has no handler, if any
 /// (`HostPromiseRejectionTracker`).
 pub(crate) fn take_unhandled_rejection() -> Option<Throw> {

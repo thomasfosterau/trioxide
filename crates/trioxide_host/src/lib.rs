@@ -24,6 +24,8 @@ pub mod fs;
 pub mod global;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "mailbox")]
+pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
 #[cfg(feature = "reactor")]
@@ -32,6 +34,8 @@ mod reactor;
 pub mod roots;
 #[cfg(feature = "tcp")]
 pub mod tcp;
+#[cfg(feature = "threads")]
+pub mod threads;
 #[cfg(feature = "tls")]
 pub mod tls;
 #[cfg(feature = "url")]

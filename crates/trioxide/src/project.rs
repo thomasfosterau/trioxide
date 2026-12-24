@@ -293,6 +293,7 @@ impl Project {
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        let (workers, warnings) = self.graph.add_workers();
         let is_server = self.graph.modules().iter().any(|module| {
             module
                 .imports
@@ -304,7 +305,7 @@ impl Project {
             self.options.environment == Environment::default()
                 || self
                     .graph_errors()
-                    .and_then(|()| self.translate(entry, None))
+                    .and_then(|()| self.translate(entry, &workers, None))
                     .is_ok_and(|program| program.warnings.is_empty())
         };
         let untyped_because = if is_server && fits_environment() {
@@ -315,10 +316,13 @@ impl Project {
         } else {
             Vec::new()
         };
-        Ok(self.translated_program(entry).map(|program| NativeProgram {
-            untyped_because,
-            ..program
-        }))
+        Ok(self
+            .translated_program(entry, &workers)
+            .map(|program| NativeProgram {
+                untyped_because,
+                warnings: warnings.into_iter().chain(program.warnings).collect(),
+                ..program
+            }))
     }
 
     /// Compiles a `node:http` server with its types, if it keeps to the subset that allows.
@@ -342,21 +346,22 @@ impl Project {
     fn translated_program(
         &mut self,
         entry: ModuleId,
+        workers: &[ModuleId],
     ) -> std::result::Result<NativeProgram, Vec<Diagnostic>> {
         self.graph_errors()?;
         // Errors have to point at the program as it was written.
-        let program = self.translate(entry, None)?;
+        let program = self.translate(entry, workers, None)?;
         if program.has_commonjs {
             // The passes print JS, where this syntax is CommonJS itself: calls of `require` and
             // assignments to `module.exports`.
             return Ok(ecma_program(program));
         }
-        let optimised = self
-            .optimised_for_native(entry)
-            .and_then(|(project, entry)| {
-                let facts = &project.analysis.facts;
-                project.translate(entry, Some(facts)).ok()
-            });
+        let optimised =
+            self.optimised_for_native(entry, workers)
+                .and_then(|(project, entry, workers)| {
+                    let facts = &project.analysis.facts;
+                    project.translate(entry, &workers, Some(facts)).ok()
+                });
         debug_assert!(
             optimised.is_some(),
             "passes only write what can be compiled"
@@ -364,12 +369,17 @@ impl Project {
         Ok(ecma_program(optimised.unwrap_or(program)))
     }
 
-    /// The program after the JS passes: a project of its own, and its entry.
+    /// The program after the JS passes: a project of its own, its entry, and the modules that
+    /// workers run.
     ///
     /// No JIT compiler comes after this, so inlining and scalar replacement are on: they keep
     /// objects off the heap. What one round inlines shows the next that more objects don't
     /// escape.
-    fn optimised_for_native(&self, entry: ModuleId) -> Option<(Self, ModuleId)> {
+    fn optimised_for_native(
+        &self,
+        entry: ModuleId,
+        workers: &[ModuleId],
+    ) -> Option<(Self, ModuleId, Vec<ModuleId>)> {
         let mut passes = self.options.passes.clone();
         for pass in ["inline-fn", "scalar"] {
             passes.entry(pass.to_owned()).or_insert(true);
@@ -400,10 +410,12 @@ impl Project {
                 .graph
                 .set_source(&module.path, Some(module.source.to_string()));
         }
-        let entry = project
-            .graph
-            .add_entries(&[self.graph.module(entry).path.clone()])
-            .ok()?[0];
+        let paths: Vec<PathBuf> = std::iter::once(&entry)
+            .chain(workers)
+            .map(|id| self.graph.module(*id).path.clone())
+            .collect();
+        let mut workers = project.graph.add_entries(&paths).ok()?;
+        let entry = workers.remove(0);
         project.built_from_entries = true;
         for _ in 0..NATIVE_ROUNDS {
             project.analyse();
@@ -425,12 +437,12 @@ impl Project {
                 }
             }
             if !changed {
-                return Some((project, entry));
+                return Some((project, entry, workers));
             }
         }
         // The translation needs facts about the last round's output.
         project.analyse();
-        Some((project, entry))
+        Some((project, entry, workers))
     }
 
     /// Translates the graph's modules to Rust. `facts` are what an analysis of the graph as it
@@ -438,6 +450,7 @@ impl Project {
     fn translate(
         &self,
         entry: ModuleId,
+        workers: &[ModuleId],
         facts: Option<&Facts>,
     ) -> std::result::Result<trioxide_translate::Program, Vec<Diagnostic>> {
         let imports = self.module_imports();
@@ -457,6 +470,7 @@ impl Project {
         trioxide_translate::translate(&trioxide_translate::Input {
             modules: &modules,
             entry,
+            workers,
             transform: &self.native_transform,
             facts,
             environment: &self.options.environment,

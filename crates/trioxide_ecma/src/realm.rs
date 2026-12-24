@@ -64,6 +64,22 @@ macro_rules! intrinsics {
             )*
         }
 
+        impl Intrinsics {
+            /// The objects that the realm refers to, where the program may not.
+            fn objects(&self) -> Vec<&Object> {
+                let functions = [$(self.$function.get(),)*];
+                let mut objects = vec![
+                    self.host_global(),
+                    &self.global,
+                    &self.function_prototype,
+                    &self.array_prototype,
+                    $(&self.$name,)*
+                ];
+                objects.extend(functions.into_iter().flatten());
+                objects
+            }
+        }
+
         /// Sets the intrinsic functions, as their built-ins are set up.
         #[derive(Debug, Clone, Copy)]
         #[expect(non_camel_case_types, reason = "named as the fields are")]
@@ -161,6 +177,11 @@ fn initialize() -> &'static Intrinsics {
     builtins::set_up(intrinsics);
     crate::heap::start();
     intrinsics
+}
+
+/// Frees the objects of a thread that ends. None can be used afterwards.
+pub(crate) fn tear_down() {
+    crate::heap::tear_down(&intrinsics().objects());
 }
 
 /// Takes globals away from the program, before any of it runs. The library's modules, which use

@@ -511,7 +511,7 @@ impl Inspector {
                         }
                     }
                     Slots::ArrayBuffer(buffer) => {
-                        let name = if buffer.is_shared {
+                        let name = if buffer.is_shared() {
                             "SharedArrayBuffer"
                         } else {
                             "ArrayBuffer"

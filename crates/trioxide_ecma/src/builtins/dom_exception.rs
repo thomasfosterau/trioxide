@@ -69,15 +69,23 @@ pub(crate) fn is_exception(error: &Object) -> bool {
     NAME.with(|key| error.private_element(key)).is_some()
 }
 
-/// A copy of a `DOMException`, or `None` for another error.
-pub(crate) fn copy(error: &Object) -> Option<Object> {
+/// The name and the message of a `DOMException`, or `None` for another error.
+pub(crate) fn parts(error: &Object) -> Option<(JsString, JsString)> {
     let slot = |key: &PrivateName| match error.private_element(key) {
         Some(PrivateElement::Field(Value::String(text))) => Some(text),
         _ => None,
     };
-    let (name, message) = (NAME.with(slot)?, MESSAGE.with(slot)?);
-    let prototype = intrinsics().dom_exception_prototype.clone();
-    Some(initialize(prototype, message, name))
+    Some((NAME.with(slot)?, MESSAGE.with(slot)?))
+}
+
+/// The `DOMException` with this name and message.
+pub(crate) fn from_parts(name: JsString, message: JsString) -> Object {
+    initialize(intrinsics().dom_exception_prototype.clone(), message, name)
+}
+
+/// A copy of a `DOMException`, or `None` for another error.
+pub(crate) fn copy(error: &Object) -> Option<Object> {
+    parts(error).map(|(name, message)| from_parts(name, message))
 }
 
 /// Throws a `DOMException`.

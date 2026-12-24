@@ -12,6 +12,7 @@
 mod cache;
 mod graph;
 mod tsconfig;
+mod workers;
 
 pub use cache::{ContentCache, ContentHash};
 pub use graph::{

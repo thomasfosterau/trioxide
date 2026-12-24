@@ -1,5 +1,7 @@
 //! The built-in objects (ECMA-262 §19-28), one module per section.
 
+pub(crate) use atomics::forget_waiters;
+
 pub(crate) mod array;
 pub(crate) mod async_iterator;
 mod atomics;
@@ -18,11 +20,13 @@ pub(crate) mod intl;
 pub(crate) mod iterator;
 mod json;
 mod math;
+pub(crate) mod message;
 mod number;
 mod object;
 mod promise;
 mod reflect;
 pub(crate) mod regexp;
+mod shared_memory;
 pub(crate) mod string;
 pub(crate) mod structured_clone;
 mod symbol;

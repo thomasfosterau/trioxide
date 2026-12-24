@@ -3,11 +3,15 @@
 use std::{
     cell::{OnceCell, RefCell},
     ops::Range,
+    sync::{Arc, atomic::Ordering},
 };
 
 use crate::{
     Attributes, BigInt, Call, Completion, Object, PropertyKey, Symbol, Value,
-    builtins::{Slots, array, callback, create_from_constructor, incompatible_receiver},
+    builtins::{
+        Slots, array, callback, create_from_constructor, incompatible_receiver,
+        shared_memory::SharedBlock,
+    },
     call, error,
     function::{get_prototype_from_constructor, named_closure},
     get_iterator_from_method, get_method, get_v, key, length_of_array_like, number_to_uint32,
@@ -18,14 +22,15 @@ use crate::{
     value::length_to_number,
 };
 
-/// `[[ArrayBufferData]]`: `None` when detached.
 #[derive(Debug)]
 pub(crate) struct Buffer {
+    /// `[[ArrayBufferData]]`: `None` when detached, and for a `SharedArrayBuffer`. That way only
+    /// what finds no bytes here has to look for shared ones.
     bytes: RefCell<Option<Vec<u8>>>,
     /// `[[ArrayBufferMaxByteLength]]`, of a resizable buffer.
     max_length: Option<usize>,
-    /// Whether it is a `SharedArrayBuffer`.
-    pub(crate) is_shared: bool,
+    /// The memory of a `SharedArrayBuffer`.
+    shared: Option<Arc<SharedBlock>>,
 }
 
 impl Buffer {
@@ -33,25 +38,71 @@ impl Buffer {
         Slots::ArrayBuffer(Box::new(Self {
             bytes: RefCell::new(Some(bytes)),
             max_length,
-            is_shared: false,
+            shared: None,
         }))
     }
 
-    fn shared(bytes: Vec<u8>, max_length: Option<usize>) -> Slots {
+    fn shared(block: Arc<SharedBlock>, max_length: Option<usize>) -> Slots {
         Slots::ArrayBuffer(Box::new(Self {
-            bytes: RefCell::new(Some(bytes)),
+            bytes: RefCell::new(None),
             max_length,
-            is_shared: true,
+            shared: Some(block),
         }))
     }
 
+    /// Whether it is a `SharedArrayBuffer`.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    #[inline]
     pub(crate) fn len(&self) -> Option<usize> {
-        self.bytes.borrow().as_ref().map(Vec::len)
+        match &*self.bytes.borrow() {
+            Some(bytes) => Some(bytes.len()),
+            None => self.shared_len(),
+        }
+    }
+
+    #[cold]
+    fn shared_len(&self) -> Option<usize> {
+        self.shared.as_ref().map(|block| block.len())
     }
 
     /// A copy of the bytes.
     pub(crate) fn to_vec(&self) -> Vec<u8> {
-        self.bytes.borrow().clone().unwrap_or_default()
+        self.read(0..self.len().unwrap_or(0))
+    }
+
+    /// A copy of part of the bytes. None if it is detached.
+    fn read(&self, range: Range<usize>) -> Vec<u8> {
+        match (&*self.bytes.borrow(), &self.shared) {
+            (Some(bytes), _) => bytes[range].to_vec(),
+            (None, Some(block)) => block.read(range),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// Changes part of the bytes, unless it is detached.
+    fn write(&self, start: usize, new: &[u8]) {
+        match (&mut *self.bytes.borrow_mut(), &self.shared) {
+            (Some(bytes), _) => bytes[start..start + new.len()].copy_from_slice(new),
+            (None, Some(block)) => block.write(start, new),
+            (None, None) => {}
+        }
+    }
+
+    /// Reads an element of shared memory.
+    #[cold]
+    fn load_shared(&self, start: usize, size: usize) -> Option<[u8; 8]> {
+        let block = self.shared.as_ref()?;
+        Some(block.load(start, size, Ordering::Relaxed))
+    }
+
+    #[cold]
+    fn store_shared(&self, start: usize, size: usize, value: [u8; 8]) {
+        if let Some(block) = &self.shared {
+            block.store(start, size, value, Ordering::Relaxed);
+        }
     }
 }
 
@@ -151,7 +202,7 @@ impl Element {
     }
 
     /// `RawBytesToNumeric`, from little-endian bytes.
-    fn read(self, bytes: &[u8]) -> Value {
+    pub(super) fn read(self, bytes: &[u8]) -> Value {
         fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
             bytes.try_into().expect("as many bytes as the element has")
         }
@@ -266,8 +317,11 @@ impl TypedArray {
         }
         let size = self.element.size();
         let start = self.view.offset + index * size;
-        let bytes = buffer(&self.view.buffer).bytes.borrow();
-        Some(self.element.read(&bytes.as_ref()?[start..start + size]))
+        let buffer = buffer(&self.view.buffer);
+        match &*buffer.bytes.borrow() {
+            Some(bytes) => Some(self.element.read(&bytes[start..start + size])),
+            None => Some(self.element.read(&buffer.load_shared(start, size)?[..size])),
+        }
     }
 
     /// `TypedArraySetElement`.
@@ -282,31 +336,26 @@ impl TypedArray {
         if self.length().is_some_and(|length| index < length) {
             let size = self.element.size();
             let start = self.view.offset + index * size;
-            if let Some(bytes) = &mut *buffer(&self.view.buffer).bytes.borrow_mut() {
-                bytes[start..start + size].copy_from_slice(&value[..size]);
+            let buffer = buffer(&self.view.buffer);
+            match &mut *buffer.bytes.borrow_mut() {
+                Some(bytes) => bytes[start..start + size].copy_from_slice(&value[..size]),
+                None => buffer.store_shared(start, size, value),
             }
         }
     }
 
-    /// Whether its buffer is a `SharedArrayBuffer`.
-    pub(crate) fn is_shared(&self) -> bool {
-        buffer(&self.view.buffer).is_shared
-    }
-
-    /// The buffer an element is in, and where it is there.
-    pub(super) fn address(&self, index: usize) -> (&Object, usize) {
-        let position = self.view.offset + index * self.element.size();
-        (&self.view.buffer, position)
+    /// The shared memory an element is in, and where it is there.
+    #[inline]
+    pub(super) fn shared(&self, index: usize) -> Option<(&Arc<SharedBlock>, usize)> {
+        let block = buffer(&self.view.buffer).shared.as_ref()?;
+        Some((block, self.view.offset + index * self.element.size()))
     }
 
     /// The bytes of its elements.
     fn to_bytes(&self) -> Vec<u8> {
         let length = self.length().unwrap_or(0) * self.element.size();
         let start = self.view.offset;
-        let bytes = buffer(&self.view.buffer).bytes.borrow();
-        bytes
-            .as_ref()
-            .map_or_else(Vec::new, |bytes| bytes[start..start + length].to_vec())
+        buffer(&self.view.buffer).read(start..start + length)
     }
 
     /// Stores the bytes of elements of the same type, as many as there is room for.
@@ -315,10 +364,8 @@ impl TypedArray {
         let room = self.length().unwrap_or(0).saturating_sub(index) * size;
         let elements = &elements[..elements.len().min(room)];
         let start = self.view.offset + index * size;
-        if let Some(bytes) = &mut *buffer(&self.view.buffer).bytes.borrow_mut()
-            && !elements.is_empty()
-        {
-            bytes[start..start + elements.len()].copy_from_slice(elements);
+        if !elements.is_empty() {
+            buffer(&self.view.buffer).write(start, elements);
         }
     }
 
@@ -408,9 +455,13 @@ fn byte_range(value: &Value) -> Option<(&Buffer, Range<usize>)> {
 }
 
 /// Reads the bytes of an `ArrayBuffer`, or of the part of one that a view shows. `None` if
-/// `value` is neither. `read` can't run code of the program.
+/// `value` is neither. `read` can't run code of the program. What it gets of shared memory is a
+/// copy.
 pub fn with_bytes<T>(value: &Value, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
     let (own, range) = byte_range(value)?;
+    if let Some(block) = &own.shared {
+        return Some(read(&block.read(range)));
+    }
     let bytes = own.bytes.borrow();
     let bytes = bytes.as_deref().unwrap_or(&[]);
     Some(read(bytes.get(range).unwrap_or(&[])))
@@ -419,6 +470,13 @@ pub fn with_bytes<T>(value: &Value, read: impl FnOnce(&[u8]) -> T) -> Option<T> 
 /// Changes the bytes [`with_bytes`] reads.
 pub fn with_bytes_mut<T>(value: &Value, write: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
     let (own, range) = byte_range(value)?;
+    if let Some(block) = &own.shared {
+        let before = block.read(range.clone());
+        let mut after = before.clone();
+        let result = write(&mut after);
+        block.write_changed(range.start, &before, &after);
+        return Some(result);
+    }
     let mut bytes = own.bytes.borrow_mut();
     let bytes = bytes.as_deref_mut().unwrap_or(&mut []);
     Some(write(bytes.get_mut(range).unwrap_or(&mut [])))
@@ -455,6 +513,67 @@ pub(crate) fn copy_buffer(object: &Object) -> Option<Object> {
     ))
 }
 
+/// Takes the bytes out of an `ArrayBuffer` that nothing else will use, and its maximum length.
+pub(crate) fn take_buffer(buffer: &Buffer) -> (Vec<u8>, Option<usize>) {
+    (buffer.bytes.take().unwrap_or_default(), buffer.max_length)
+}
+
+/// An `ArrayBuffer` of these bytes.
+pub(crate) fn create_buffer(bytes: Vec<u8>, max_length: Option<usize>) -> Object {
+    Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::slots(bytes, max_length),
+    )
+}
+
+/// The memory of a `SharedArrayBuffer`, and its maximum length.
+pub(crate) fn shared_block(buffer: &Buffer) -> Option<(Arc<SharedBlock>, Option<usize>)> {
+    Some((buffer.shared.clone()?, buffer.max_length))
+}
+
+/// A `SharedArrayBuffer` of memory that others may have too.
+pub(crate) fn create_shared_buffer(block: Arc<SharedBlock>, max_length: Option<usize>) -> Object {
+    Object::with_slots(
+        Some(intrinsics().shared_array_buffer_prototype.clone()),
+        Buffer::shared(block, max_length),
+    )
+}
+
+/// The kind, the offset and the length of a typed array or a `DataView`.
+pub(crate) fn view_parts(object: &Object) -> Option<(Option<Element>, usize, Option<usize>)> {
+    match object.slots() {
+        Slots::TypedArray(array) => {
+            Some((Some(array.element), array.view.offset, array.view.length))
+        }
+        Slots::DataView(view) => Some((None, view.offset, view.length)),
+        _ => None,
+    }
+}
+
+/// The view that [`view_parts`] describes.
+pub(crate) fn create_view(
+    element: Option<Element>,
+    offset: usize,
+    length: Option<usize>,
+    buffer: Object,
+) -> Object {
+    let view = View {
+        buffer,
+        offset,
+        length,
+    };
+    match element {
+        Some(element) => Object::with_slots(
+            Some(kind(element).0),
+            Slots::TypedArray(TypedArray { element, view }),
+        ),
+        None => Object::with_slots(
+            Some(intrinsics().data_view_prototype.clone()),
+            Slots::DataView(view),
+        ),
+    }
+}
+
 /// The buffer of a typed array or a `DataView`.
 pub(crate) fn buffer_of(object: &Object) -> Option<Object> {
     match object.slots() {
@@ -462,29 +581,6 @@ pub(crate) fn buffer_of(object: &Object) -> Option<Object> {
             Some(view.buffer.clone())
         }
         _ => None,
-    }
-}
-
-/// A view like another, over another buffer.
-pub(crate) fn view_over(object: &Object, buffer: Object) -> Object {
-    let over = |view: &View| View {
-        buffer,
-        offset: view.offset,
-        length: view.length,
-    };
-    match object.slots() {
-        Slots::TypedArray(array) => Object::with_slots(
-            Some(kind(array.element).0),
-            Slots::TypedArray(TypedArray {
-                element: array.element,
-                view: over(&array.view),
-            }),
-        ),
-        Slots::DataView(view) => Object::with_slots(
-            Some(intrinsics().data_view_prototype.clone()),
-            Slots::DataView(over(view)),
-        ),
-        _ => unreachable!("only views are over buffers"),
     }
 }
 
@@ -503,7 +599,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
 
 fn this_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffer> {
     match call.this.as_object().map(Object::slots) {
-        Some(Slots::ArrayBuffer(buffer)) if !buffer.is_shared => Ok(buffer),
+        Some(Slots::ArrayBuffer(buffer)) if !buffer.is_shared() => Ok(buffer),
         _ => Err(incompatible_receiver(
             &format!("ArrayBuffer.prototype.{method}"),
             call.this,
@@ -609,7 +705,7 @@ fn max_length_option(options: &Value, length: usize) -> Completion<Option<usize>
 
 fn this_shared_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffer> {
     match call.this.as_object().map(Object::slots) {
-        Some(Slots::ArrayBuffer(buffer)) if buffer.is_shared => Ok(buffer),
+        Some(Slots::ArrayBuffer(buffer)) if buffer.is_shared() => Ok(buffer),
         _ => {
             let (kind, name) = method.split_once(' ').unwrap_or(("", method));
             let space = if kind.is_empty() { "" } else { " " };
@@ -621,8 +717,7 @@ fn this_shared_buffer<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Buffe
     }
 }
 
-/// `SharedArrayBuffer` (§25.2). No other agent can have the memory, so it is a buffer that
-/// can't be detached or shrunk.
+/// `SharedArrayBuffer` (§25.2), whose memory other threads can have too.
 fn set_up_shared_buffer(realm: &Intrinsics) {
     let prototype = &realm.shared_array_buffer_prototype;
     let constructor = realm.constructor("SharedArrayBuffer", 1, prototype, |call| {
@@ -634,7 +729,13 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
         let length = to_index(&call.argument(0))
             .map_err(|_| error::range_error("Invalid array buffer length"))?;
         let max_length = max_length_option(&call.argument(1), length)?;
-        let slots = Buffer::shared(allocate(length)?, max_length);
+        // Memory that isn't used yet costs nothing, so all it may ever need is there at once.
+        let size = max_length.unwrap_or(length);
+        let block = (size <= 1 << 40).then(|| SharedBlock::new(length, size));
+        let block = block
+            .flatten()
+            .ok_or_else(|| error::range_error("Array buffer allocation failed"))?;
+        let slots = Buffer::shared(Arc::new(block), max_length);
         let default = &intrinsics().shared_array_buffer_prototype;
         Ok(create_from_constructor(call, "SharedArrayBuffer", default, slots)?.into())
     });
@@ -666,7 +767,7 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
             let constructor = species_constructor(this_object(call), default)?;
             let created = constructor.construct(&[(end - start).into()], &constructor)?;
             let target = match created.slots() {
-                Slots::ArrayBuffer(buffer) if buffer.is_shared => buffer,
+                Slots::ArrayBuffer(buffer) if buffer.is_shared() => buffer,
                 _ => {
                     return Err(incompatible_receiver(
                         "SharedArrayBuffer.prototype.slice",
@@ -679,10 +780,7 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
                     "Species constructor returned an unusable SharedArrayBuffer",
                 ));
             }
-            let part = own.to_vec();
-            if let Some(bytes) = &mut *target.bytes.borrow_mut() {
-                bytes[..end - start].copy_from_slice(&part[start..end]);
-            }
+            target.write(0, &own.read(start..end));
             Ok(created.into())
         }),
         ("grow", 1, |call| {
@@ -694,13 +792,11 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
                 ));
             };
             let length = to_index(&call.argument(0))?;
-            if length > max || length < buffer.len().unwrap_or(0) {
+            let grow = |block: &Arc<SharedBlock>| length <= max && block.grow(length);
+            if !buffer.shared.as_ref().is_some_and(grow) {
                 return Err(error::range_error(
                     "SharedArrayBuffer.prototype.grow: Invalid length parameter",
                 ));
-            }
-            if let Some(bytes) = &mut *buffer.bytes.borrow_mut() {
-                bytes.resize(length, 0);
             }
             Ok(Value::Undefined)
         }),
@@ -1332,8 +1428,7 @@ fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
     let index = view_index(call)?;
     let little_endian = to_boolean(&call.argument(1));
     let start = position(view, index, element)?;
-    let bytes = buffer(&view.buffer).bytes.borrow();
-    let mut bytes = bytes.as_ref().expect("checked")[start..start + element.size()].to_vec();
+    let mut bytes = buffer(&view.buffer).read(start..start + element.size());
     if !little_endian {
         bytes.reverse();
     }
@@ -1350,9 +1445,7 @@ fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
     if !little_endian {
         bytes.reverse();
     }
-    if let Some(target) = &mut *buffer(&view.buffer).bytes.borrow_mut() {
-        target[start..start + bytes.len()].copy_from_slice(&bytes);
-    }
+    buffer(&view.buffer).write(start, &bytes);
     Ok(Value::Undefined)
 }
 

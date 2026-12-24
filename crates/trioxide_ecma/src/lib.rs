@@ -11,7 +11,7 @@
 //! Objects that refer to each other in a cycle are found from time to time (`heap.rs`), by
 //! looking only at those that could be part of one.
 //!
-//! A program has one realm and one agent per thread.
+//! A program has one realm and one agent per thread (`thread.rs`).
 
 #![expect(
     clippy::format_push_string,
@@ -35,6 +35,7 @@ mod host;
 mod inspect;
 mod instance;
 mod key;
+mod lasting;
 mod list;
 mod literal;
 mod module;
@@ -46,6 +47,7 @@ mod proxy;
 mod realm;
 mod site;
 mod string;
+mod thread;
 mod trace;
 mod value;
 
@@ -60,8 +62,9 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     builtins::{
         events,
+        message::{Message, pack},
         regexp::{RegExp, regexp_create, regexp_literal},
-        structured_clone::{set_clone_steps, structured_clone},
+        structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut},
     },
     class::{
@@ -107,5 +110,8 @@ pub use self::{
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
     string::{JsString, StringBuilder},
+    thread::{
+        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
+    },
     value::{BigInt, Symbol, Value, bigint_literal},
 };

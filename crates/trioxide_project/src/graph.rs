@@ -221,6 +221,58 @@ impl ModuleGraph {
         Ok(ids)
     }
 
+    /// Loads the modules that the program's workers run (`node:worker_threads`), which nothing
+    /// imports. Returns their ids, and a warning for each worker whose module can't be told.
+    pub fn add_workers(&mut self) -> (Vec<ModuleId>, Vec<Diagnostic>) {
+        let mut ids = Vec::new();
+        let mut warnings = Vec::new();
+        let mut next = 0;
+        // Any module can name a file that another one starts a worker with.
+        let has_threads = |module: &Module| module.source.contains("worker_threads");
+        if !self.modules.iter().any(has_threads) {
+            return (ids, warnings);
+        }
+        while let Some(module) = self.modules.get(next) {
+            next += 1;
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
+            let found = crate::workers::find(&module.path, &parsed.program);
+            if has_threads(module) {
+                warnings.extend(found.unknown.into_iter().map(|span| {
+                    Diagnostic::warning(
+                        "can't tell which module this worker runs, so the program only has it if \
+                         something else names it: write `new URL(\"./worker.js\", import.meta.url)`",
+                    )
+                    .with_code("trioxide(native)")
+                    .with_file(&module.path)
+                    .with_label(span, None)
+                }));
+            }
+            let own = module.path.clone();
+            for path in found.paths {
+                let specifier = path.to_string_lossy();
+                let Ok(resolved) = self.resolver.resolve_file(&own, &specifier) else {
+                    continue;
+                };
+                let path = resolved.into_path_buf();
+                if !is_module_path(&path) {
+                    continue;
+                }
+                let id = match self.by_path.get(&path) {
+                    Some(id) => *id,
+                    None => self.load(&path),
+                };
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+                if !self.entries.contains(&id) {
+                    self.entries.push(id);
+                }
+            }
+        }
+        (ids, warnings)
+    }
+
     /// Sets (`Some`) or clears (`None`) the in-memory source of `path`, which need not exist on
     /// disk. If the module is in the graph its source and imports are refreshed, and newly
     /// imported modules are loaded. Returns the module's id if it is in the graph.

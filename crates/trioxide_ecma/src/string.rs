@@ -25,9 +25,9 @@ struct Inner {
     hash: Cell<u32>,
 }
 
-/// Where a string keeps its code units.
-#[derive(Debug)]
-enum Flat {
+/// Where a string keeps its code units. Unlike the string, other threads can have it.
+#[derive(Debug, Clone)]
+pub(crate) enum Flat {
     /// So many, all at most U+00FF, that need no allocation of their own.
     Short(u8, [u8; MOST_SHORT]),
     /// All at most U+00FF.
@@ -72,6 +72,16 @@ impl JsString {
             rope: RefCell::new(None),
             hash: Cell::new(0),
         }))
+    }
+
+    /// A copy of the code units, for another thread.
+    pub(crate) fn to_flat(&self) -> Flat {
+        self.flat().clone()
+    }
+
+    /// The string of code units from another thread.
+    pub(crate) fn from_flat(flat: Flat) -> Self {
+        Self::new(flat)
     }
 
     /// The empty string.
