@@ -304,7 +304,7 @@ impl<'a> Lowerer<'_, 'a> {
         if frame.kind == FrameKind::Program {
             return Ex::undefined();
         }
-        if frame.is_derived_constructor {
+        if frame.is_derived_constructor && self.receiver_of(own).is_none() {
             return Ex::value("this.this()?");
         }
         if self.is_shared(Capture::This) {
@@ -540,6 +540,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if matches!(it.callee, Expression::Super(_)) {
+            if let Some(call) = self.parent_call(it) {
+                return call;
+            }
             return self.super_call(it);
         }
         if let Some(function) = self.module.analysis.math_call(&self.module.scoping, it) {
@@ -550,6 +553,9 @@ impl<'a> Lowerer<'_, 'a> {
             && self.symbol(id).is_none()
         {
             return self.unsupported(it.span, "eval can't be compiled ahead of time");
+        }
+        if let Some(call) = self.dispatched_call(it) {
+            return call;
         }
         if let Some(call) = self.direct_call(it) {
             return call;
@@ -741,6 +747,25 @@ impl<'a> Lowerer<'_, 'a> {
         )))
     }
 
+    /// Code for what `new` or `super(…)` passes to the constructor it calls directly, if any.
+    pub(super) fn constructor_arguments(
+        &mut self,
+        call: oxc_syntax::node::NodeId,
+        expressions: &[&Expression<'a>],
+    ) -> Vec<String> {
+        let operands = self.operands(expressions);
+        let Some((place, function)) = self.called(call) else {
+            return Vec::new();
+        };
+        (0..function.count())
+            .map(|index| {
+                let argument = operands.get(index).cloned();
+                let argument = argument.unwrap_or_else(Ex::undefined);
+                self.passed_to(place.0, function, index, &argument)
+            })
+            .collect()
+    }
+
     /// `new` of a class that is a struct.
     fn new_instance(&mut self, it: &NewExpression<'a>, ty: InstanceType) -> Ex {
         let expressions: Vec<&Expression<'a>> = it
@@ -748,16 +773,11 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
-        let operands = self.operands(&expressions);
-        let mut arguments = Vec::new();
-        if let Some((place, function)) = self.called(it.node_id.get()) {
-            for index in 0..function.count() {
-                let argument = operands.get(index).cloned();
-                let argument = argument.unwrap_or_else(Ex::undefined);
-                arguments.push(self.passed_to(place.0, function, index, &argument));
-            }
-        }
-        let new = self.maker(ty.of);
+        let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
+        let new = match self.module.analysis.structs.made.get(&it.node_id.get()) {
+            Some(class) => self.class_maker(ty.of, *class),
+            None => self.maker(ty.of),
+        };
         Ex::instance(format!("{new}({})?", arguments.join(", ")), ty)
     }
 
@@ -1108,6 +1128,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn binary(&mut self, it: &BinaryExpression<'a>) -> Ex {
+        if let Some(result) = self.instance_test(it) {
+            return result;
+        }
         if let Some(result) = self.compare_instances(it) {
             return result;
         }
@@ -1390,7 +1413,7 @@ pub(super) fn private_key(it: &PrivateFieldExpression<'_>) -> String {
 }
 
 /// What a Rust function returned.
-fn returned(ty: Type, code: String) -> Ex {
+pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),

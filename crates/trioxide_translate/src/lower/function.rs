@@ -247,7 +247,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn prologue(&mut self, own_name: Option<SymbolId>, out: &mut String) {
         out.push_str(&self.capture_list());
         let frame = &self.module.analysis.frames[self.frame.0];
-        if frame.is_derived_constructor {
+        if frame.is_derived_constructor && self.body.receiver.is_none() {
             out.push_str("let this = js::Binding::uninitialized();\n");
         }
         if frame.uses_arguments && !frame.shared.contains(&Capture::Arguments) {
@@ -379,7 +379,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 // Its first declaration always runs before anything uses it.
-                (Storage::Local, Type::Instance(_)) => writeln!(out, "let mut {name};"),
+                (Storage::Local, ty @ Type::Instance(_)) => {
+                    writeln!(out, "let mut {name}: {};", self.representation(ty))
+                }
                 (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
             };
         }
@@ -530,7 +532,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// The Rust types of a direct function's parameters.
     pub(super) fn parameter_types(&self, function: &Direct) -> Vec<String> {
-        let analysis = &self.module.analysis;
+        self.parameter_types_of(self.place, function)
+    }
+
+    /// The Rust types of the parameters of a direct function in the module at `place`.
+    pub(super) fn parameter_types_of(&self, place: usize, function: &Direct) -> Vec<String> {
+        let analysis = &self.graph.0[place].analysis;
         (0..function.count())
             .map(|index| {
                 let (symbol, ty) = analysis.parameter(function, index);

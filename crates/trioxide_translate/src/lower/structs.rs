@@ -12,11 +12,14 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Lowerer, quote};
+use super::{Body, Ex, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
-    structs::{InstanceType, ListMethod, Struct, StructId, properties, taken_apart},
+    structs::{
+        InstanceTest, InstanceType, ListMethod, Struct, StructClass, StructId, properties,
+        taken_apart,
+    },
 };
 
 /// Names that generated code or Rust's prelude gives a meaning.
@@ -29,6 +32,31 @@ pub(super) struct StructNames {
     pub fields: Vec<String>,
     /// The function that makes an instance.
     pub new: String,
+    /// Those of the classes, if there are several.
+    pub classes: Vec<ClassNames>,
+}
+
+/// The names of the functions of one of the classes that share a struct.
+#[derive(Debug)]
+pub(super) struct ClassNames {
+    /// Makes an instance.
+    new: String,
+    /// Runs the constructor and the fields' initialisers for an instance.
+    init: String,
+    /// Runs only the fields' initialisers.
+    fields: String,
+}
+
+impl ClassNames {
+    /// Chooses names that aren't in `items` yet, and adds them.
+    pub fn new(class: &StructClass, items: &mut Names) -> Self {
+        let mut name = |suffix: &str| items.variable(&format!("{}_{suffix}", class.name));
+        Self {
+            new: name("new"),
+            init: name("init"),
+            fields: name("fields"),
+        }
+    }
 }
 
 impl StructNames {
@@ -47,11 +75,19 @@ impl StructNames {
         let mut fields = Names::default();
         // The collector's.
         fields.unique("header".to_owned());
+        if structure.is_family() {
+            fields.unique("class".to_owned());
+        }
         let names = structure.fields.iter();
         Self {
             name: items.unique(name),
             fields: names.map(|field| fields.variable(&field.name)).collect(),
-            new: items.variable(&format!("{}_new", structure.name)),
+            new: if structure.is_family() {
+                String::new()
+            } else {
+                items.variable(&format!("{}_new", structure.name))
+            },
+            classes: Vec::new(),
         }
     }
 }
@@ -285,8 +321,8 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn find_struct_frames(&mut self) {
         let analysis = &self.module.analysis;
         for (index, it) in analysis.structs.all.iter().enumerate() {
-            if it.module == self.place {
-                let frames = it.frames.iter();
+            for class in it.classes.iter().filter(|it| it.module == self.place) {
+                let frames = class.frames.iter();
                 let frames = frames.map(|node| (analysis.frame_of[node], StructId(index)));
                 self.struct_frames.extend(frames);
             }
@@ -306,6 +342,15 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn maker(&self, id: StructId) -> String {
         let (structure, names) = self.structure(id);
         self.item(structure.module, &names.new)
+    }
+
+    /// The path of the function that makes an instance of one of a struct's classes.
+    pub(super) fn class_maker(&self, id: StructId, class: usize) -> String {
+        let (structure, names) = self.structure(id);
+        match names.classes.get(class) {
+            Some(names) => self.item(structure.classes[class].module, &names.new),
+            None => self.maker(id),
+        }
     }
 
     /// Declares the top-level variables that hold instances and functions use.
@@ -443,6 +488,9 @@ impl<'a> Lowerer<'_, 'a> {
             fields.push_str("header: js::Header,");
             initial.push_str("header: js::Header::new(),");
         }
+        if structure.is_family() {
+            let _ = write!(fields, "{public}class: u32,");
+        }
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
                 Type::Number | Type::Boolean => {
@@ -478,7 +526,8 @@ impl<'a> Lowerer<'_, 'a> {
     fn object_structs(&self) -> String {
         let mut out = String::new();
         for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
-            if structure.module != self.place || structure.symbol.is_some() || structure.is_list {
+            if structure.module != self.place || !structure.classes.is_empty() || structure.is_list
+            {
                 continue;
             }
             let id = StructId(index);
@@ -646,21 +695,130 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
-    /// Lowers a class to a struct with functions for what the module calls of it. Nothing needs
-    /// an object for the class.
-    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId) {
-        let analysis = &self.module.analysis;
-        let structure = &analysis.structs.all[id.0];
+    /// Lowers a class to a struct with functions for what the program calls of it. Nothing needs
+    /// an object for the class. `class` is its number among those of the struct.
+    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId, class: usize) {
+        let structure = &self.module.analysis.structs.all[id.0];
+        let class = &structure.classes[class];
+        if structure.is_family() {
+            self.family_class(it, id, class);
+            return;
+        }
         let names = &self.names.structs[id.0];
-        let (name, new) = (names.name.clone(), names.new.clone());
+        let (name, new) = (&names.name, &names.new);
         let (declaration, initial) = self.declare_struct(id);
         self.items.push_str(&declaration);
+        let mut start = self.instance_fields(it, id);
+        self.struct_methods(it, id, class);
+        let (signature, arguments) = self.passed_on(class);
+        if let Some(constructor) = &class.constructor {
+            let _ = writeln!(
+                start,
+                "self::{}(&this{arguments})?;",
+                self.names.direct[self.place][constructor]
+            );
+        }
+        let _ = write!(
+            self.items,
+            "\n{}fn {new}({signature}) -> js::Completion<js::Instance<{name}>> {{
+                let this = js::Instance::new({name} {{ {initial} }}); {start} Ok(this)
+            }}\n",
+            public(structure)
+        );
+    }
 
+    /// Lowers a class that shares its struct with those it extends or that extend it.
+    fn family_class(&mut self, it: &Class<'a>, id: StructId, class: &StructClass) {
+        let structure = &self.module.analysis.structs.all[id.0];
+        let public = public(structure);
+        let (declaration, initial) = self.declare_struct(id);
+        let Some(number) = structure
+            .classes
+            .iter()
+            .position(|it| std::ptr::eq(it, class))
+        else {
+            return;
+        };
+        if number == 0 {
+            self.items.push_str(&declaration);
+        }
+        if !class.is_used {
+            return;
+        }
+        let fields = self.instance_fields(it, id);
+        self.struct_methods(it, id, class);
+        let name = self.type_name(id);
+        let names = &self.names.structs[id.0].classes[number];
+        let (signature, arguments) = self.passed_on(class);
+        let constructor = class.constructor.map(|constructor| {
+            let name = &self.names.direct[self.place][&constructor];
+            format!("self::{name}(this{arguments})?;")
+        });
+        let code = match (class.parent, constructor) {
+            // It starts with `super(…)`, which runs the initialisers too.
+            (Some(_), Some(constructor)) => {
+                if !fields.is_empty() {
+                    let _ = write!(
+                        self.items,
+                        "\nfn {}(this: &js::Instance<{name}>) -> js::Completion<()> {{ {fields} Ok(()) }}\n",
+                        names.fields
+                    );
+                }
+                constructor
+            }
+            (Some(parent), None) => {
+                let parent = self.class_init(id, parent);
+                format!("{parent}(this{arguments})?; {fields}")
+            }
+            (None, constructor) => fields + &constructor.unwrap_or_default(),
+        };
+        let _ = write!(
+            self.items,
+            "\n{public}fn {}(this: &js::Instance<{name}>, {signature}) -> js::Completion<()> {{ {code} Ok(()) }}\n",
+            names.init
+        );
+        if class.is_constructed {
+            let _ = write!(
+                self.items,
+                "\n{public}fn {}({signature}) -> js::Completion<js::Instance<{name}>> {{
+                    let this = js::Instance::new({name} {{ class: {number}, {initial} }});
+                    self::{}(&this{arguments})?; Ok(this)
+                }}\n",
+                names.new, names.init
+            );
+        }
+    }
+
+    /// The path of the function that runs the constructor of one of the classes of a struct.
+    fn class_init(&self, id: StructId, class: usize) -> String {
+        let (structure, names) = self.structure(id);
+        self.item(structure.classes[class].module, &names.classes[class].init)
+    }
+
+    /// Parameters like those of the constructor that `new` of a class runs, and code that passes
+    /// them on after another argument.
+    fn passed_on(&self, class: &StructClass) -> (String, String) {
+        let (mut signature, mut arguments) = (String::new(), String::new());
+        let runs = class.runs.and_then(|(place, function)| {
+            let direct = self.graph.0[place].analysis.direct.get(&function)?;
+            Some(self.parameter_types_of(place, direct))
+        });
+        for (index, parameter) in runs.into_iter().flatten().enumerate() {
+            let _ = write!(signature, "argument_{index}: {parameter},");
+            let _ = write!(arguments, ", argument_{index}");
+        }
+        (signature, arguments)
+    }
+
+    /// Code that gives the fields of `this` the values that a class's declarations have.
+    fn instance_fields(&mut self, it: &Class<'a>, id: StructId) -> String {
+        let analysis = &self.module.analysis;
+        let structure = &analysis.structs.all[id.0];
         let this = InstanceType {
             of: id,
             is_nullable: false,
         };
-        let mut start = String::new();
+        let mut out = String::new();
         for element in &it.body.body {
             if let ClassElement::PropertyDefinition(property) = element
                 && let Some(key) = match &property.key {
@@ -671,14 +829,7 @@ impl<'a> Lowerer<'_, 'a> {
                 && let Some(initializer) = &property.value
                 && let Some(index) = structure.fields.iter().position(|field| field.name == key)
             {
-                let field = &structure.fields[index];
-                let access = FieldAccess {
-                    name: names.fields[index].clone(),
-                    key: quote(&field.name),
-                    object: this,
-                    ty: field.ty,
-                    is_link: field.is_link,
-                };
+                let access = self.field_access(id, index);
                 let frame = analysis.frame_of[&property.node_id.get()];
                 let body = Body {
                     receiver: Some(Type::Instance(this)),
@@ -698,45 +849,151 @@ impl<'a> Lowerer<'_, 'a> {
                         ))
                     };
                 }
-                let _ = writeln!(start, "{}", access.set("this", &value));
+                let _ = writeln!(out, "{}", access.set("this", &value));
             }
         }
-        let mut signature = Vec::new();
+        // An initialiser that calls something could make another instance, and so on.
+        if out.contains('?') {
+            out.insert_str(0, "let _depth = js::Depth::enter()?;");
+        }
+        out
+    }
+
+    /// Lowers the constructor of a class and its methods that are called.
+    fn struct_methods(&mut self, it: &Class<'a>, id: StructId, class: &StructClass) {
+        let this = Type::Instance(InstanceType {
+            of: id,
+            is_nullable: false,
+        });
         for element in &it.body.body {
             let ClassElement::MethodDefinition(method) = element else {
                 continue;
             };
             let function = method.value.node_id.get();
-            let is_constructor = structure.constructor == Some(function);
-            let Some(direct) = analysis.direct.get(&function) else {
-                continue;
-            };
-            if !is_constructor && !structure.methods.contains(&function) {
+            if class.constructor != Some(function) && !class.methods.contains(&function) {
                 continue;
             }
-            self.direct_function(&method.value, direct, Type::Instance(this));
-            if is_constructor {
-                let mut arguments = vec!["&this".to_owned()];
-                for (index, parameter) in self.parameter_types(direct).into_iter().enumerate() {
-                    signature.push(format!("argument_{index}: {parameter}"));
-                    arguments.push(format!("argument_{index}"));
-                }
-                let _ = writeln!(
-                    start,
-                    "self::{}({})?;",
-                    self.names.direct[self.place][&function],
-                    arguments.join(", ")
-                );
+            if let Some(direct) = self.module.analysis.direct.get(&function) {
+                self.direct_function(&method.value, direct, this);
             }
         }
-        let _ = write!(
-            self.items,
-            "\n{}fn {new}({}) -> js::Completion<js::Instance<{name}>> {{
-                let this = js::Instance::new({name} {{ {initial} }}); {start} Ok(this)
-            }}\n",
-            public(structure),
-            signature.join(", ")
-        );
+    }
+
+    /// `super(…)` in a constructor of a struct's class.
+    pub(super) fn parent_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let call = it.node_id.get();
+        let analysis = &self.module.analysis;
+        let &(id, number) = analysis.structs.super_calls.get(&call)?;
+        let class = &analysis.structs.all[id.0].classes[number];
+        let expressions = it.arguments.iter();
+        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let mut arguments = vec![self.this().by_ref()];
+        arguments.extend(self.constructor_arguments(call, &expressions));
+        let parent = self.class_init(id, class.parent?);
+        let mut code = format!("{{ {parent}({})?;", arguments.join(", "));
+        if class.has_initializers {
+            let _ = write!(
+                code,
+                "self::{}({})?;",
+                self.names.structs[id.0].classes[number].fields, arguments[0]
+            );
+        }
+        code.push_str("js::Value::Undefined }");
+        Some(Ex::value(code))
+    }
+
+    /// A call of a method that classes sharing a struct have several of, or only some have.
+    pub(super) fn dispatched_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let targets = analysis.dispatches.get(&it.node_id.get())?;
+        let (object, is_optional, name) = match &it.callee {
+            Expression::StaticMemberExpression(member) => (
+                &member.object,
+                member.optional,
+                member.property.name.as_str(),
+            ),
+            Expression::PrivateFieldExpression(member) => {
+                (&member.object, member.optional, member.field.name.as_str())
+            }
+            _ => return None,
+        };
+        let Type::Instance(of) = self.type_of(object) else {
+            return None;
+        };
+        let error = quote(&format!("{} is not a function", self.describe(&it.callee)));
+        let expressions = it.arguments.iter();
+        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let mut object = self.object_of(object, is_optional);
+        self.keep(&mut object, &expressions);
+        // Temporary values live as long as what is matched.
+        let mut values = receiver(&object, name);
+        let receiver = self.temporary("receiver");
+        let mut names = receiver.clone();
+        let mut operands = Vec::new();
+        for (index, operand) in self.operands(&expressions).iter().enumerate() {
+            let argument = self.temporary(&format!("argument_{index}"));
+            let _ = write!(values, ", {}", operand.represented_as(operand.ty));
+            let _ = write!(names, ", {argument}");
+            operands.push(Ex {
+                ty: operand.ty,
+                ..Ex::value(argument)
+            });
+        }
+        let results = targets.iter().map(|(_, target)| target.returns);
+        let ty = match analysis.structs.types.get(&it.node_id.get()) {
+            Some(ty) => Type::Instance(*ty),
+            None => results.fold(Type::Unknown, Type::join),
+        };
+        let mut code = format!("match ({values}) {{ ({names}) => match {receiver}.class {{");
+        for (classes, target) in targets {
+            let function = self.graph.0[target.module]
+                .analysis
+                .direct
+                .get(&target.function)?;
+            let mut arguments = vec![receiver.clone()];
+            for index in 0..function.count() {
+                let argument = operands.get(index).cloned();
+                let argument = argument.unwrap_or_else(Ex::undefined);
+                arguments.push(self.passed_to(target.module, function, index, &argument));
+            }
+            let path = &self.names.direct[target.module][&target.function];
+            let path = self.item(target.module, path);
+            let call = format!("{path}({})?", arguments.join(", "));
+            let result = returned(function.returns, call).represented_as(ty);
+            let _ = write!(code, "{} => {result},", numbers(classes));
+        }
+        // Those without the method, and those that nothing makes instances of.
+        let mut others = self.structure(of.of).0.classes.iter().enumerate();
+        let may_lack_method = others.any(|(class, it)| {
+            it.is_constructed && !targets.iter().any(|(classes, _)| classes.contains(&class))
+        });
+        if may_lack_method {
+            let _ = write!(code, "_ => return Err(js::type_error({error})),");
+        } else {
+            code.push_str("_ => unreachable!(),");
+        }
+        code.push_str("} }");
+        Some(returned(ty, code))
+    }
+
+    /// `instanceof` a class that is a struct.
+    pub(super) fn instance_test(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let test = self.module.analysis.structs.tests.get(&it.node_id.get())?;
+        let left = self.expression(&it.left);
+        let is_nullable = matches!(left.ty, Type::Instance(ty) if ty.is_nullable);
+        let left = left.operand();
+        Some(Ex::boolean(match (test, is_nullable) {
+            (InstanceTest::Never, _) => format!("{{ let _ = {left}; false }}"),
+            (InstanceTest::Always, true) => format!("{left}.is_object()"),
+            (InstanceTest::Always, false) => format!("{{ let _ = {left}; true }}"),
+            (InstanceTest::Classes(classes), true) => format!(
+                "{left}.object().is_some_and(|it| matches!(it.class, {}))",
+                numbers(classes)
+            ),
+            (InstanceTest::Classes(classes), false) => {
+                format!("matches!({left}.class, {})", numbers(classes))
+            }
+        }))
     }
 
     /// Whether `ToBoolean` of an expression has to be lowered in parts, because operands of
@@ -927,4 +1184,10 @@ impl Ex {
             },
         }
     }
+}
+
+/// A pattern for the numbers of classes.
+fn numbers(classes: &[usize]) -> String {
+    let classes: Vec<String> = classes.iter().map(usize::to_string).collect();
+    classes.join(" | ")
 }

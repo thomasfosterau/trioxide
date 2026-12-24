@@ -89,6 +89,8 @@ pub struct Frame {
     uses_this: bool,
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
+    /// Whether it uses `super`, for which only structs don't need the caller.
+    uses_super: bool,
     /// Its `return` statements.
     returns: Vec<NodeId>,
     /// Rust names of what it declares and captures.
@@ -124,7 +126,7 @@ pub enum Type {
 }
 
 impl Type {
-    fn join(self, other: Self) -> Self {
+    pub fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
@@ -186,7 +188,7 @@ pub struct ImportedFunction {
     /// Where its module is in the [`Graph`].
     pub module: usize,
     pub function: NodeId,
-    returns: Type,
+    pub returns: Type,
 }
 
 /// The results for one module.
@@ -194,6 +196,9 @@ pub struct ImportedFunction {
 pub struct Analysis {
     /// The calls and `new`s that call functions of other modules directly.
     pub imported_calls: FxHashMap<NodeId, ImportedFunction>,
+    /// The calls that run one of several methods, with the numbers of the classes, among those
+    /// of the struct, whose instances have each.
+    pub dispatches: FxHashMap<NodeId, Vec<(Vec<usize>, ImportedFunction)>>,
     /// Functions that can be called directly.
     pub direct: FxHashMap<NodeId, Direct>,
     /// The calls of them that do.
@@ -290,8 +295,9 @@ struct Collector<'s, 'a> {
     direct: FxHashMap<NodeId, (FrameId, Direct)>,
     /// The constructors of classes that have one.
     constructors: FxHashMap<NodeId, NodeId>,
-    /// The functions of private methods, which are only called directly for structs.
-    private_methods: Vec<NodeId>,
+    /// The functions that are only called directly for structs: private methods, constructors of
+    /// classes that extend others, and methods that use `super`.
+    only_for_structs: Vec<NodeId>,
     /// The ordinals before and after each top-level statement that calls nothing.
     quiet: Vec<(u32, u32)>,
 }
@@ -348,6 +354,7 @@ impl<'a> Collector<'_, 'a> {
             uses_arguments: false,
             uses_this: false,
             uses_call: false,
+            uses_super: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
@@ -361,6 +368,11 @@ impl<'a> Collector<'_, 'a> {
     /// The frame whose `this`, `arguments` and so on code here uses. Marks `what` as shared if
     /// that is an outer one.
     fn use_own(&mut self, what: Capture) {
+        self.use_for(what, false);
+    }
+
+    /// `is_super` is whether this is for a `super`.
+    fn use_for(&mut self, what: Capture, is_super: bool) {
         let mut frame = self.current;
         let mut passed = Vec::new();
         while self.frames[frame.0].kind == FrameKind::Arrow {
@@ -372,6 +384,8 @@ impl<'a> Collector<'_, 'a> {
         }
         if what == Capture::This {
             self.frames[frame.0].uses_this = true;
+        } else if is_super {
+            self.frames[frame.0].uses_super = true;
         } else {
             self.frames[frame.0].uses_call = true;
         }
@@ -827,7 +841,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 let name = match &method.key {
                     oxc_ast::ast::PropertyKey::StaticIdentifier(name) => Some(&name.name),
                     oxc_ast::ast::PropertyKey::PrivateIdentifier(name) => {
-                        self.private_methods.push(method.value.node_id.get());
+                        self.only_for_structs.push(method.value.node_id.get());
                         Some(&name.name)
                     }
                     _ => None,
@@ -838,12 +852,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     let name = format!("{class} {name}");
                     self.may_be_direct(&method.value, name, None);
                 }
-                // One of a derived class makes its object itself.
-                if method.kind.is_constructor()
-                    && it.heritage.is_none()
-                    && method.value.body.is_some()
-                {
-                    self.constructor_may_be_direct(it.node_id.get(), &method.value, class);
+                if method.kind.is_constructor() && method.value.body.is_some() {
+                    self.constructor_may_be_direct(it, &method.value, class);
                 }
             }
         }
@@ -887,14 +897,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_super(&mut self, _: &Super) {
-        self.use_own(Capture::HomeObject);
-        self.use_own(Capture::This);
+        self.use_for(Capture::HomeObject, true);
+        self.use_for(Capture::This, true);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if matches!(it.callee, Expression::Super(_)) {
             for what in [Capture::ActiveFunction, Capture::NewTarget, Capture::This] {
-                self.use_own(what);
+                self.use_for(what, true);
             }
             for argument in &it.arguments {
                 self.visit_argument(argument);
@@ -1002,9 +1012,8 @@ impl<'a> Collector<'_, 'a> {
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
 
-    /// Notes a constructor of a class without `extends` that could be called directly. It must
-    /// not return another object.
-    fn constructor_may_be_direct(&mut self, class: NodeId, it: &Function<'a>, name: &str) {
+    /// Notes a constructor that could be called directly. It must not return another object.
+    fn constructor_may_be_direct(&mut self, class: &Class<'a>, it: &Function<'a>, name: &str) {
         let function = it.node_id.get();
         self.may_be_direct(it, format!("{name} constructor"), None);
         let Some((_, direct)) = self.direct.get_mut(&function) else {
@@ -1020,7 +1029,12 @@ impl<'a> Collector<'_, 'a> {
         }
         direct.is_constructor = true;
         direct.returns = Type::Any;
-        self.constructors.insert(class, function);
+        if class.heritage.is_some() {
+            // It makes its object itself, unless that is an instance of a struct.
+            self.only_for_structs.push(function);
+        } else {
+            self.constructors.insert(class.node_id.get(), function);
+        }
     }
 
     /// The variables of a loop's head get values that aren't in the source.
@@ -1048,6 +1062,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             uses_arguments: false,
             uses_this: false,
             uses_call: false,
+            uses_super: false,
             returns: Vec::new(),
             names: FxHashMap::default(),
             used: Names::default(),
@@ -1075,7 +1090,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         calls: Vec::new(),
         direct: FxHashMap::default(),
         constructors: FxHashMap::default(),
-        private_methods: Vec::new(),
+        only_for_structs: Vec::new(),
         quiet: Vec::new(),
     };
     collector.visit_program(module.program);
@@ -1339,8 +1354,22 @@ impl<'s, 'a> Draft<'s, 'a> {
             };
             (call, function)
         });
+        let mut structs = structs;
+        let dispatches = std::mem::take(&mut structs.dispatches).into_iter();
+        let dispatches = dispatches.map(|(call, targets)| {
+            let targets = targets.into_iter().map(|(classes, (module, function))| {
+                let function = ImportedFunction {
+                    module,
+                    function,
+                    returns: Type::Unknown,
+                };
+                (classes, function)
+            });
+            (call, targets.collect())
+        });
         let mut analysis = Analysis {
             imported_calls: imported.collect(),
+            dispatches: dispatches.collect(),
             structs,
             direct: self.direct,
             direct_calls: self.direct_calls,
@@ -1439,26 +1468,32 @@ fn find_structs<'a>(
             Some(first + id)
         };
         let frame = |node: NodeId| &collector.frames[collector.frame_of[&node].0];
+        let imports = links.imports.iter().map(|(local, it)| (*local, *it));
+        let imports: FxHashMap<_, _> = imports
+            .filter(|(_, (home, symbol))| !drafts[*home].links.opaque.contains(symbol))
+            .collect();
         let found = Candidate::all(
             place,
             module.program,
             &links.opaque,
             collector.scoping,
+            &imports,
             &private_id,
-            |function| !frame(function).uses_call,
+            |function| {
+                let frame = frame(function);
+                let shared = &frame.shared;
+                !frame.uses_call && shared.iter().all(|it| *it == Capture::This)
+            },
         );
         candidates.extend(found.into_iter().filter(|it| {
             let variable = &variables[&it.symbol];
             let constructor = it.constructor.map(|it| it.node_id.get());
             !variable.is_checked && constructor.is_none_or(|it| draft.direct.contains_key(&it))
         }));
-        let imports = links.imports.iter().map(|(local, it)| (*local, *it));
-        let imports =
-            imports.filter(|(_, (home, symbol))| !drafts[*home].links.opaque.contains(symbol));
         modules.push(structs::ModuleContext {
             program: module.program,
             scoping: collector.scoping,
-            imports: imports.collect(),
+            imports,
             tracked: Box::new(tracked(draft)),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
@@ -1472,9 +1507,10 @@ fn find_structs<'a>(
             private_id: Box::new(private_id),
         });
     }
-    structs::find(&structs::Context {
+    structs::find(structs::Context {
         modules,
         candidates,
+        families: structs::Families::default(),
         can_change_prototypes,
     })
 }
@@ -1541,7 +1577,9 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
     for (place, (structs, _)) in found.iter().enumerate() {
         for &(call, (home, function)) in &structs.calls {
             let calls = calls_of[home].entry(function).or_default();
-            if home == place {
+            if structs.dispatches.contains_key(&call) {
+                // What it passes is noted like what other modules do.
+            } else if home == place {
                 calls.push(call);
             } else {
                 let imported = &mut drafts[place].imported_calls;
@@ -1554,7 +1592,7 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         draft
             .direct_calls
             .retain(|_, function| !calls_of.contains_key(function));
-        for function in &draft.collector.private_methods {
+        for function in &draft.collector.only_for_structs {
             if !calls_of.contains_key(function) {
                 draft.direct.remove(function);
             }
@@ -1610,8 +1648,15 @@ fn direct_functions(
         let code = &frames[frame.0];
         !code.uses_call && (is_method || !code.uses_this) && !capturing.contains(frame)
     });
-    let direct = direct.map(|(function, (_, direct))| (function, direct));
-    (uses, direct.collect())
+    let direct: FxHashMap<_, _> = direct
+        .map(|(function, (frame, direct))| {
+            if frames[frame.0].uses_super {
+                collector.only_for_structs.push(function);
+            }
+            (function, direct)
+        })
+        .collect();
+    (uses, direct)
 }
 
 /// Finds the calls that call functions directly. Notes what those pass.
@@ -1656,7 +1701,8 @@ fn call_directly(drafts: &mut [Draft<'_, '_>]) {
                 Callee::Variable(symbol) => by_symbol.get(&symbol).map(|(function, _)| *function),
                 Callee::Member(member) => known
                     .function(member)
-                    .filter(|function| direct.get(function).is_some_and(Direct::is_method)),
+                    .filter(|function| direct.get(function).is_some_and(Direct::is_method))
+                    .filter(|function| !draft.collector.only_for_structs.contains(function)),
                 Callee::New => known
                     .constructed(call.node)
                     .and_then(|class| draft.collector.constructors.get(&class).copied())
@@ -1818,7 +1864,10 @@ fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'
             has_changed |= analysis.infer(parts, &passed[place]);
             let analysis = &analyses[place];
             let Collector { scoping, nodes, .. } = &parts.collector;
-            for (call, it) in &analysis.imported_calls {
+            let dispatches = analysis.dispatches.iter();
+            let dispatches =
+                dispatches.flat_map(|(call, all)| all.iter().map(move |(_, it)| (call, it)));
+            for (call, it) in analysis.imported_calls.iter().chain(dispatches) {
                 let parameters = &analyses[it.module].direct[&it.function].parameters;
                 for (index, parameter) in parameters.iter().enumerate() {
                     let ty = analysis.type_of_argument(scoping, nodes, *call, index);
@@ -1860,12 +1909,15 @@ fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'
 fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     let mut has_changed = false;
     let mut calls = std::mem::take(&mut analyses[place].imported_calls);
-    for it in calls.values_mut() {
+    let mut dispatches = std::mem::take(&mut analyses[place].dispatches);
+    let targets = dispatches.values_mut().flatten().map(|(_, it)| it);
+    for it in calls.values_mut().chain(targets) {
         let returns = analyses[it.module].direct[&it.function].returns;
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
     analyses[place].imported_calls = calls;
+    analyses[place].dispatches = dispatches;
     has_changed
 }
 
@@ -2242,6 +2294,12 @@ impl Analysis {
                 if matches!(self.list_call(it), Some((_, ListMethod::Push))) =>
             {
                 Type::Number
+            }
+            Expression::CallExpression(it)
+                if let Some(targets) = self.dispatches.get(&it.node_id.get()) =>
+            {
+                let results = targets.iter().map(|(_, it)| it.returns);
+                results.fold(Type::Unknown, Type::join)
             }
             Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
                 Some(function) => function.returns,
