@@ -11,7 +11,7 @@ import {
   outOfRange,
 } from 'internal/errors';
 import { checkDescriptor, checkOptions, checkPath } from 'internal/fs/operations';
-import { provide } from 'internal/fs/optional';
+import { provide } from 'internal/optional';
 import { Readable, Writable, finished } from 'stream';
 
 const kFs = Symbol('kFs');

@@ -1009,15 +1009,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http` (servers), `net`,
-  `path` (without the experimental `matchesGlob`), `stream`, `string_decoder`, `timers`, `url` and
-  `util`, and only those a program reaches are translated and linked with it. What takes long to
-  compile and few programs need, such as the streams of `node:fs`, is only there if the program's
-  source names it (`OPTIONAL` in `library.rs`), and throws an error that says so otherwise. They
-  import the few functions that have to be Rust (sockets, the HTTP parser, encodings, URLs) from
-  `native:<module>`, a module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`,
-  `Blob`, `Headers`, `Response` and the like, and the classes of `node:stream/web` are globals whose
-  use imports their module.
+  `crypto` (without asymmetric keys), `events`, `fs` (without `watch`, `watchFile`, `glob` and
+  `openAsBlob`), `http` (servers), `net`, `path` (without the experimental `matchesGlob`), `stream`,
+  `string_decoder`, `timers`, `url` and `util`, and only those a program reaches are translated and
+  linked with it. What takes long to compile and few programs need, such as the streams of `node:fs`
+  or `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`),
+  and throws an error that says so otherwise. They import the few functions that have to be Rust
+  (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a module of the
+  `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`, `Response` and the
+  like, and the classes of `node:stream/web` are globals whose use imports their module.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
@@ -1039,6 +1039,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
   threads, as in libuv, and calls back or settles a promise. An operation of several steps, such
   as `cp`, is a generator that yields the others, so all three forms share it.
+- `node:crypto` and the global `crypto` (`lib/internal/crypto`) use RustCrypto's crates. They have
+  the hashes of OpenSSL's that are still in use, HMAC, PBKDF2, HKDF, scrypt, and AES (ECB, CBC,
+  CTR, GCM and key wrapping) and ChaCha20-Poly1305. Encrypting a chunk at a time with
+  authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
+  ChaCha20-Poly1305 together from their ciphers and hashes. Signatures, key agreement, RSA and
+  certificates are missing, and `crypto.subtle` says that it doesn't know their algorithms.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,

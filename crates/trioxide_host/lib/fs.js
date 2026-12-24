@@ -4,7 +4,7 @@ import { Buffer } from 'buffer';
 import { checkFunction, checkObject } from 'internal/errors';
 import { Dir } from 'internal/fs/dir';
 import * as operations from 'internal/fs/operations';
-import { provided, required } from 'internal/fs/optional';
+import { provided, required } from 'internal/optional';
 import { Dirent, Stats, constants } from 'internal/fs/stats';
 import { exists as doesExist } from 'native:fs';
 

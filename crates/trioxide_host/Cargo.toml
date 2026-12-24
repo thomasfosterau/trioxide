@@ -14,14 +14,34 @@ workspace = true
 # Pinned here rather than in the workspace: the native builder copies this table and the
 # next into the manifest it generates (trioxide_native `runtime_manifest`).
 [dependencies]
+aes = { version = "=0.9.4", optional = true }
+aes-kw = { version = "=0.3.1", optional = true }
+blake2 = { version = "=0.11.0", optional = true }
 brotli-decompressor = { version = "=6.4.2", optional = true }
+cbc = { version = "=0.2.1", optional = true }
+chacha20 = { version = "=0.10.2", features = ["cipher"], optional = true }
+ctr = { version = "=0.10.1", optional = true }
+ecb = { version = "=0.2.1", optional = true }
 flate2 = { version = "=1.1.11", optional = true }
+getrandom = { version = "=0.4.4", optional = true }
+ghash = { version = "=0.6.0", optional = true }
+hkdf = { version = "=0.13.0", optional = true }
+hmac = { version = "=0.13.0", optional = true }
 httparse = { version = "=1.10.1", optional = true }
 jiff = { version = "=1.1.1", default-features = false, features = ["std"], optional = true }
+md-5 = { version = "=0.11.0", optional = true }
+pbkdf2 = { version = "=0.13.0", optional = true }
+poly1305 = { version = "=0.9.1", optional = true }
+ripemd = { version = "=0.2.0", optional = true }
 rustix = { version = "=1.1.5", default-features = false, features = ["fs", "std"], optional = true }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+scrypt = { version = "=0.12.0", default-features = false, optional = true }
+sha1 = { version = "=0.11.0", optional = true }
 sha2 = { version = "=0.11.3", optional = true }
+sha3 = { version = "=0.12.0", optional = true }
+shake = { version = "=0.1.0", optional = true }
 socket2 = { version = "=0.6.7", optional = true }
+subtle = { version = "=2.6.1", default-features = false, optional = true }
 tokio = { version = "=1.55.0", features = ["rt", "time"], optional = true }
 trioxide_ecma.workspace = true
 url = { version = "=2.5.9", optional = true }
@@ -29,8 +49,14 @@ webpki-roots = { version = "=1.0.12", optional = true }
 
 # One for each module, so a program is only built with what it calls.
 [features]
-default = ["buffer", "decode", "digest", "fs", "global", "http", "tcp", "tls", "url", "util", "zlib"]
+default = ["buffer", "crypto", "decode", "digest", "fs", "global", "http", "tcp", "tls", "url", "util", "zlib"]
 buffer = []
+crypto = [
+    "dep:aes", "dep:aes-kw", "dep:blake2", "dep:cbc", "dep:chacha20", "dep:ctr", "dep:ecb",
+    "dep:getrandom", "dep:ghash", "dep:hkdf", "dep:hmac", "dep:md-5", "dep:pbkdf2",
+    "dep:poly1305", "dep:ripemd", "dep:scrypt", "dep:sha1", "dep:sha2", "dep:sha3", "dep:shake",
+    "dep:subtle", "reactor",
+]
 decode = ["dep:brotli-decompressor", "zlib"]
 digest = ["dep:sha2"]
 fs = ["dep:rustix", "reactor"]

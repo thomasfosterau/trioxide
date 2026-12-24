@@ -1,4 +1,4 @@
-// The parts of node:fs that only some programs have: a program is only compiled with those that
+// The parts of Node's modules that only some programs have: a program is only compiled with those
 // it names somewhere (`OPTIONAL` in `trioxide_translate`), and they add themselves here.
 
 import { codedError } from 'internal/errors';
