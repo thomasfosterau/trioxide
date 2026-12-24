@@ -69,6 +69,16 @@ export function checkFunction(value, name) {
   if (typeof value !== 'function') throw invalidArgumentType(name, 'of type function', value);
 }
 
+export function checkString(value, name) {
+  if (typeof value !== 'string') throw invalidArgumentType(name, 'of type string', value);
+}
+
+export function checkObject(value, name) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw invalidArgumentType(name, 'of type object', value);
+  }
+}
+
 /** The error of an operation that was aborted. */
 export class AbortError extends Error {
   constructor(message = 'The operation was aborted', options = undefined) {
