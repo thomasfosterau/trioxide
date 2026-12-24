@@ -22,6 +22,18 @@ impl Literal {
             shape: Cell::new(None),
         })
     }
+
+    pub(crate) fn keys(&self) -> &[PropertyKey] {
+        &self.keys
+    }
+
+    pub(crate) fn shape(&self) -> Option<&'static Shape> {
+        self.shape.get()
+    }
+
+    pub(crate) fn set_shape(&self, shape: Option<&'static Shape>) {
+        self.shape.set(shape);
+    }
 }
 
 /// The [`Literal`] with the given keys.

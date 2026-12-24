@@ -68,6 +68,11 @@ impl Shape {
         self.keys.len()
     }
 
+    /// The keys and their attributes, in the order of creation. None is an array index.
+    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
+        &self.keys
+    }
+
     /// The shape with one more property, unless it isn't worth sharing.
     pub(crate) fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
         if matches!(key, PropertyKey::Index(_)) {
@@ -161,6 +166,8 @@ pub(crate) struct Properties {
     keys: Keys,
     /// As many as there are keys, in the same order.
     slots: Vec<Slot>,
+    /// Whether any changed since [`settle`](Self::settle).
+    is_changed: bool,
 }
 
 /// Which keys an object has, where, and with which attributes. While this stays the same, so do
@@ -240,6 +247,7 @@ impl Default for Properties {
         Self {
             keys: Keys::Shared(EMPTY.with(|shape| *shape)),
             slots: Vec::new(),
+            is_changed: false,
         }
     }
 }
@@ -259,6 +267,7 @@ impl Properties {
         Self {
             keys: Keys::Own(Box::default()),
             slots: Vec::new(),
+            is_changed: false,
         }
     }
 
@@ -270,6 +279,7 @@ impl Properties {
         Self {
             keys: Keys::Shared(shape),
             slots,
+            is_changed: false,
         }
     }
 
@@ -280,7 +290,24 @@ impl Properties {
         Self {
             keys: Keys::Shared(shape),
             slots: values.into_iter().map(Slot::Data).collect(),
+            is_changed: false,
         }
+    }
+
+    /// Whether there is one property only, one that can be assigned and holds a Number.
+    pub(crate) fn is_one_writable_number(&self) -> bool {
+        matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
+    }
+
+    /// Makes these the properties that [`is_changed`](Self::is_changed) compares with.
+    pub(crate) fn settle(&mut self) {
+        self.is_changed = false;
+    }
+
+    /// Whether a property was added, assigned, redefined or removed.
+    #[inline]
+    pub(crate) fn is_changed(&self) -> bool {
+        self.is_changed
     }
 
     #[inline]
@@ -327,6 +354,7 @@ impl Properties {
     /// that it is writable.
     #[inline]
     pub(crate) fn value_at_mut(&mut self, position: usize) -> Option<&mut Value> {
+        self.is_changed = true;
         match self.slots.get_mut(position)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -345,6 +373,7 @@ impl Properties {
         if !self.entries()[position].1.writable {
             return None;
         }
+        self.is_changed = true;
         match &mut self.slots[position] {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -377,6 +406,7 @@ impl Properties {
     /// Adds or replaces a property. Returns what it held.
     pub(crate) fn insert(&mut self, key: &PropertyKey, property: Property) -> Option<Slot> {
         let Property { value, attributes } = property;
+        self.is_changed = true;
         if let Some(position) = self.position(key) {
             if self.entries()[position].1 != attributes {
                 self.own_keys().keys[position].1 = attributes;
@@ -398,6 +428,7 @@ impl Properties {
     /// Adds the property that `shape` has in addition to the present one.
     #[inline]
     pub(crate) fn add(&mut self, shape: &'static Shape, value: Value) {
+        self.is_changed = true;
         self.keys = Keys::Shared(shape);
         self.push(Slot::Data(value));
     }
@@ -419,6 +450,7 @@ impl Properties {
     /// Removes a property. Returns what it held.
     pub(crate) fn remove(&mut self, key: &PropertyKey) -> Option<Slot> {
         let position = self.position(key)?;
+        self.is_changed = true;
         self.own_keys().remove(position);
         Some(self.slots.remove(position))
     }

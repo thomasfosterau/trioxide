@@ -12,8 +12,8 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Binding, Call, Completion, JsString, Property, PropertyKey, PropertyValue, Symbol,
-    Value,
+    Attributes, Binding, Call, Completion, JsString, Literal, Property, PropertyKey, PropertyValue,
+    Symbol, Value,
     array::{Array, Elements},
     builtins::Slots,
     class::{PrivateElement, PrivateName},
@@ -474,6 +474,63 @@ impl Object {
         if let Slots::Function(function) = self.slots() {
             function.materialize(self);
         }
+    }
+
+    /// Notes that a built-in object has the properties that it should start with.
+    pub(crate) fn settle(&self) {
+        self.materialize();
+        self.0.properties.borrow_mut().settle();
+    }
+
+    /// Whether a built-in object still has the properties that it started with.
+    #[inline]
+    pub(crate) fn is_as_set_up(&self) -> bool {
+        !self.0.properties.borrow().is_changed()
+    }
+
+    /// Whether `prototype` is what the object inherits from.
+    #[inline]
+    pub(crate) fn inherits_from(&self, prototype: &Self) -> bool {
+        self.0.prototype.borrow().as_ref() == Some(prototype)
+    }
+
+    /// The shape of an ordinary object, if it shares its keys and none is an array index.
+    pub(crate) fn plain_shape(&self) -> Option<&'static Shape> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        self.0.properties.borrow().shape()
+    }
+
+    /// What a data property holds, by its position in the object's shape. `None` if that is no
+    /// longer `shape`.
+    pub(crate) fn value_in_shape(&self, shape: &'static Shape, position: usize) -> Option<Value> {
+        let properties = self.0.properties.borrow();
+        if !std::ptr::eq(properties.shape()?, shape) {
+            return None;
+        }
+        match properties.slot_at(position)? {
+            Slot::Data(value) => Some(value.clone()),
+            Slot::Accessor(_) => None,
+        }
+    }
+
+    /// The object's own properties, without those that its internal slots stand for.
+    pub(crate) fn plain_properties(&self) -> std::cell::Ref<'_, Properties> {
+        self.0.properties.borrow()
+    }
+
+    /// Gives an object without properties, which nothing refers to yet, those of a literal.
+    pub(crate) fn start_with<const N: usize>(&self, literal: &'static Literal, values: [Value; N]) {
+        self.0.header.renew();
+        if let Some(shape) = literal.shape() {
+            *self.0.properties.borrow_mut() = Properties::with_shape(shape, values);
+            return;
+        }
+        for (key, value) in literal.keys().iter().zip(values) {
+            self.define(key, value, Attributes::ALL);
+        }
+        literal.set_shape(self.shape_with(N));
     }
 
     /// Adds a property an object literal declares.

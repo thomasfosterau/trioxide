@@ -5,10 +5,11 @@ use crate::{
     builtins::Slots,
     call, create_iter_result_object, error,
     function::closure,
-    get_method, get_v, key,
-    promise::{self, Capability, new_promise_capability, promise_resolve},
+    get_method, get_v_at,
+    operations::get_method_at,
+    promise::{self, Capability, own_capability, promise_resolve},
     realm::{Intrinsics, intrinsics},
-    to_boolean,
+    site, to_boolean,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -17,7 +18,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     prototype.symbol_method(Symbol::async_dispose(), 0, |call| {
         let this = call.this.clone();
         crate::async_function_start(|coroutine| async move {
-            let method = get_method(&this, &key!("return"))?;
+            let method = get_method_at(&this, site!("return"))?;
             if !method.is_undefined() {
                 let result = self::call(&method, &this, &[Value::Undefined])?;
                 coroutine.await_value(result).await?;
@@ -40,7 +41,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
     define(
         "next",
         closure(1, move |call| {
-            let capability = new_promise_capability(&intrinsics().promise().into())?;
+            let capability = own_capability();
             let result = iterator.call_next(call.arguments);
             Ok(continuation(result, capability, Some(&iterator)))
         }),
@@ -50,7 +51,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
         define(
             name,
             closure(1, move |call| {
-                let capability = new_promise_capability(&intrinsics().promise().into())?;
+                let capability = own_capability();
                 let method = match get_method(&iterator.iterator, &name.into()) {
                     Ok(method) => method,
                     Err(throw) => return Ok(reject(throw, &capability)),
@@ -58,7 +59,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
                 if method.is_undefined() {
                     if name == "return" {
                         let result = create_iter_result_object(call.argument(0), true);
-                        self::call(&capability.resolve, &Value::Undefined, &[result])?;
+                        capability.resolve(result)?;
                         return Ok(capability.promise);
                     }
                     let throw = match iterator.close() {
@@ -79,7 +80,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
 }
 
 fn reject(Throw(reason): Throw, capability: &Capability) -> Value {
-    let _ = call(&capability.reject, &Value::Undefined, &[reason]);
+    let _ = capability.reject(reason);
     capability.promise.clone()
 }
 
@@ -89,8 +90,8 @@ fn continuation(result: Completion, capability: Capability, close: Option<&Itera
         if !matches!(result, Value::Object(_)) {
             return Err(crate::not_an_object(&result));
         }
-        let done = to_boolean(&get_v(&result, &key!("done"))?);
-        Ok((done, get_v(&result, &key!("value"))?))
+        let done = to_boolean(&get_v_at(&result, site!("done"))?);
+        Ok((done, get_v_at(&result, site!("value"))?))
     });
     let (done, value) = match parts {
         Ok(parts) => parts,
@@ -111,17 +112,13 @@ fn continuation(result: Completion, capability: Capability, close: Option<&Itera
     let result = capability.promise.clone();
     promise::then_native(&wrapper, move |outcome| {
         let _ = match outcome {
-            Ok(value) => call(
-                &capability.resolve,
-                &Value::Undefined,
-                &[create_iter_result_object(value, done)],
-            ),
+            Ok(value) => capability.resolve(create_iter_result_object(value, done)),
             Err(throw) => {
                 let Throw(reason) = match &close {
                     Some(iterator) => iterator.close_after_throw(throw),
                     None => throw,
                 };
-                call(&capability.reject, &Value::Undefined, &[reason])
+                capability.reject(reason)
             }
         };
     });

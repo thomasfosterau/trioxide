@@ -13,6 +13,7 @@ use crate::{
     class::ClassFields,
     error, key,
     realm::intrinsics,
+    site,
     trace::{Trace, Tracer},
 };
 
@@ -488,12 +489,10 @@ pub(crate) fn get_prototype_from_constructor(
         // A class's `prototype` can't be changed.
         return Ok(prototype.clone());
     }
-    Ok(
-        match constructor.get(&key!("prototype"), &constructor.into())? {
-            Value::Object(prototype) => prototype,
-            _ => default.clone(),
-        },
-    )
+    Ok(match constructor.read(site!("prototype"))? {
+        Value::Object(prototype) => prototype,
+        _ => default.clone(),
+    })
 }
 
 /// The function's own `name`, for messages.

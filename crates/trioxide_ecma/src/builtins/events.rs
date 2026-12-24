@@ -12,13 +12,13 @@ use crate::{
         },
         symbol_for,
     },
-    call as call_function, create_array_from_list, get_v, host,
+    call as call_function, create_array_from_list, get_v, get_v_at, host,
     inspect::{Options, constructor_name, inspect_with},
-    iterable_to_list, key,
+    iterable_to_list,
     object::WeakObject,
     promise,
     realm::{Intrinsics, intrinsics},
-    to_boolean, to_string,
+    site, to_boolean, to_string,
     trace::{Trace, Tracer},
 };
 
@@ -324,7 +324,7 @@ fn call_listener(callback: &Value, target: &Object, value: &Value) {
     let result = if callback.as_callable().is_some() {
         call_function(callback, &target.into(), arguments)
     } else {
-        get_v(callback, &key!("handleEvent")).and_then(|method| {
+        get_v_at(callback, site!("handleEvent")).and_then(|method| {
             if method.as_callable().is_some() {
                 call_function(&method, callback, arguments)
             } else {
@@ -392,7 +392,7 @@ fn remove_listener(target: &Object, own: &EventTarget, which: impl Fn(&Listener)
 fn is_capture(options: &Value) -> Completion<bool> {
     match options {
         Value::Boolean(capture) => Ok(*capture),
-        Value::Object(_) => Ok(to_boolean(&get_v(options, &key!("capture"))?)),
+        Value::Object(_) => Ok(to_boolean(&get_v_at(options, site!("capture"))?)),
         _ => Ok(false),
     }
 }
@@ -418,9 +418,9 @@ fn add_event_listener(call: &Call<'_>) -> Completion {
     }
     let capture = is_capture(&options)?;
     let (once, passive, signal) = if let Value::Object(_) = options {
-        let once = to_boolean(&get_v(&options, &key!("once"))?);
-        let passive = to_boolean(&get_v(&options, &key!("passive"))?);
-        (once, passive, get_v(&options, &key!("signal"))?)
+        let once = to_boolean(&get_v_at(&options, site!("once"))?);
+        let passive = to_boolean(&get_v_at(&options, site!("passive"))?);
+        (once, passive, get_v_at(&options, site!("signal"))?)
     } else {
         (false, false, Value::Undefined)
     };
@@ -973,7 +973,7 @@ fn set_up_abort(realm: &Intrinsics) {
     });
     signal
         .set_prototype_of(
-            get_v(&(&realm.global).into(), &key!("EventTarget"))
+            get_v_at(&(&realm.global).into(), site!("EventTarget"))
                 .ok()
                 .and_then(|target| target.as_object().cloned()),
         )

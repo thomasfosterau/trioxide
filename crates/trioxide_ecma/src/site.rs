@@ -6,7 +6,7 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::{
-    Completion, PropertyKey, Value,
+    Completion, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
     get_v, key, known_number,
     object::Data,
@@ -95,7 +95,11 @@ pub(crate) struct Chain {
 impl Site {
     /// The access to `name`, which lives as long as the program. For [`site!`](crate::site!).
     pub fn new(name: &str) -> &'static Self {
-        let key = PropertyKey::from(name);
+        Self::of(name.into())
+    }
+
+    /// The access to the property under `key`, which must not be an array index.
+    pub(crate) fn of(key: PropertyKey) -> &'static Self {
         crate::lasting::keep(Self {
             is_length: key == key!("length"),
             is_numeric: numeric_index(&key).is_some(),
@@ -172,6 +176,25 @@ macro_rules! site {
         ::std::thread_local!(static SITE: &'static $crate::Site = $crate::Site::new($text));
         SITE.with(|site| *site)
     }};
+}
+
+/// The [`Site`] of an access to the property under a well-known Symbol.
+macro_rules! symbol_site {
+    ($name:ident) => {{
+        ::std::thread_local!(
+            static SITE: &'static $crate::Site = $crate::Site::of($crate::Symbol::$name().into())
+        );
+        SITE.with(|site| *site)
+    }};
+}
+pub(crate) use symbol_site;
+
+impl Object {
+    /// `Get` of a property with a fixed name.
+    #[inline]
+    pub(crate) fn read(&self, site: &'static Site) -> Completion {
+        get_v_at(&self.into(), site)
+    }
 }
 
 /// [`get_v`] of a property with a fixed name.

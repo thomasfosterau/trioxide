@@ -19,8 +19,9 @@ use crate::{
     },
     call, create_data_property_or_throw,
     function::SharedCode,
-    get_v, key,
+    get_v, get_v_at, key,
     realm::{Intrinsics, intrinsics},
+    site,
     string::Flat,
 };
 
@@ -199,8 +200,8 @@ impl Packer {
 
     fn named(&mut self, steps: &Value, value: &Value) -> Completion<Packed> {
         let cannot = || data_clone_error("Cannot send this object to another thread.");
-        let step = get_v(steps, &key!("send"))?;
-        let Value::String(name) = get_v(steps, &key!("name"))? else {
+        let step = get_v_at(steps, site!("send"))?;
+        let Value::String(name) = get_v_at(steps, site!("name"))? else {
             return Err(cannot());
         };
         let data = call(&step, steps, std::slice::from_ref(value))?;
@@ -394,7 +395,7 @@ impl Unpacker {
                 let steps = structured_clone::named_steps(&name)
                     .ok_or_else(|| data_clone_error(&format!("This thread doesn't use {name}.")))?;
                 let data = self.value(data)?;
-                match call(&get_v(&steps, &key!("receive"))?, &steps, &[data])? {
+                match call(&get_v_at(&steps, site!("receive"))?, &steps, &[data])? {
                     Value::Object(object) => {
                         self.made[place] = Some(object.clone());
                         object
