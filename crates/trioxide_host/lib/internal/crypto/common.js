@@ -37,9 +37,18 @@ export function stringOption(options, key) {
   return value;
 }
 
+/** What the codes of some libraries of OpenSSL's start with. */
+const LIBRARIES = {
+  __proto__: null,
+  'asn1 encoding routines': 'ASN1_',
+  'common libcrypto routines': 'CRYPTO_',
+  'digital envelope routines': 'EVP_',
+  'rsa routines': 'RSA_',
+};
+
 /** An error of OpenSSL's, which Node passes on. */
 export function opensslError(number, library, reason) {
-  const code = `ERR_OSSL_${library.startsWith('digital') ? 'EVP_' : ''}${reason.replaceAll(' ', '_').toUpperCase()}`;
+  const code = `ERR_OSSL_${LIBRARIES[library] ?? ''}${reason.replaceAll(' ', '_').toUpperCase()}`;
   const error = new Error(`error:${number}:${library}::${reason}`);
   return Object.assign(error, { library, reason, code });
 }

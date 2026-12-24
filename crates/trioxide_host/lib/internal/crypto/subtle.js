@@ -1,8 +1,10 @@
 // `crypto.subtle` (https://w3c.github.io/webcrypto), with the algorithms that have a secret key.
-// The messages of errors are Node's.
+// Those with a public one are in `internal/crypto/web_keys`, for the programs that name them. The
+// messages of errors are Node's.
 
 import { Buffer } from 'buffer';
 import { createCryptoKey, cryptoKeySlots } from 'internal/crypto/key';
+import { bytesOf, checkJwk, checkUsages, failure, job } from 'internal/crypto/subtle_common';
 import {
   convertAlgorithmIdentifier,
   convertBufferSource,
@@ -14,21 +16,9 @@ import {
   normalize,
   requireArguments,
 } from 'internal/crypto/webidl';
-import { provide } from 'internal/optional';
+import { provide, provided } from 'internal/optional';
 import { defineInterface, illegalConstructor, invalidThis } from 'internal/streams/common';
 import { aes, digest, fill_random, hkdf, hmac, pbkdf2 } from 'native:crypto';
-
-const failure = (message, name) => new DOMException(message, name);
-
-/** What a native function calls back with, which is nothing if it fails. */
-function job(start) {
-  return new Promise((resolve, reject) => {
-    start((bytes) => {
-      if (bytes !== undefined) resolve(bytes);
-      else reject(failure('The operation failed for an operation-specific reason', 'OperationError'));
-    });
-  });
-}
 
 const HASHES = {
   __proto__: null,
@@ -40,10 +30,6 @@ const HASHES = {
 
 // Keys
 
-function checkUsages(usages, allowed, message) {
-  if (usages.some((usage) => !allowed.includes(usage))) throw failure(message, 'SyntaxError');
-}
-
 function secretKey(key, algorithm, usages, extractable) {
   return createCryptoKey({ type: 'secret', extractable, algorithm, usages, key });
 }
@@ -54,27 +40,11 @@ function randomKey(bits) {
   return key;
 }
 
-const bytesOf = (data) =>
-  ArrayBuffer.isView(data)
-    ? new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))
-    : new Uint8Array(data.slice(0));
-
 /** The key of a JSON Web Key, which `algorithmName` has to be right for, given its length. */
 function fromJwk(jwk, usages, extractable, use, algorithmName) {
   if (!jwk.kty) throw failure('Invalid keyData', 'DataError');
   if (jwk.kty !== 'oct') throw failure('Invalid JWK "kty" Parameter', 'DataError');
-  if (usages.length > 0 && jwk.use !== undefined && jwk.use !== use) {
-    throw failure('Invalid JWK "use" Parameter', 'DataError');
-  }
-  if (jwk.key_ops !== undefined) {
-    if (new Set(jwk.key_ops).size < jwk.key_ops.length) throw failure('Duplicate key operation', 'DataError');
-    if (usages.some((usage) => !jwk.key_ops.includes(usage))) {
-      throw failure('Key operations and usage mismatch', 'DataError');
-    }
-  }
-  if (jwk.ext === false && extractable) {
-    throw failure('JWK "ext" Parameter and extractable mismatch', 'DataError');
-  }
+  checkJwk(jwk, usages, extractable, use);
   if (jwk.k === undefined) throw failure('Invalid keyData', 'DataError');
   const key = decodeUrl(jwk.k);
   if (jwk.alg !== undefined && jwk.alg !== algorithmName(key.length * 8)) {
@@ -145,10 +115,13 @@ const KEYS = {
   HKDF: derivingKey,
   HMAC: hmacKey,
   PBKDF2: derivingKey,
+  ...provided('webKeys'),
 };
 
 function requireUsages(key) {
-  if (key.usages.length === 0) throw failure('Usages cannot be empty when creating a key.', 'SyntaxError');
+  if ((key.privateKey ?? key).usages.length === 0) {
+    throw failure('Usages cannot be empty when creating a key.', 'SyntaxError');
+  }
   return key;
 }
 
@@ -156,21 +129,30 @@ function importKey(format, data, algorithm, extractable, usages) {
   const { name } = algorithm;
   const key = KEYS[name].import(algorithm, format, data, extractable, usages);
   if (key === undefined) throw failure(`Unable to import ${name} using ${format} format`, 'NotSupportedError');
-  if (key.usages.length === 0) {
-    throw failure('Usages cannot be empty when importing a secret key.', 'SyntaxError');
+  if (key.usages.length === 0 && key.type !== 'public') {
+    throw failure(`Usages cannot be empty when importing a ${key.type} key.`, 'SyntaxError');
   }
   return key;
 }
 
 function exportKey(format, key) {
-  const { algorithm, extractable, usages, key: bytes } = cryptoKeySlots(key);
+  const own = cryptoKeySlots(key);
+  const { type, algorithm, extractable, usages, key: bytes } = own;
   const { name } = algorithm;
-  const { jwk } = KEYS[name];
-  if (jwk === undefined) throw failure(`${name} key export is not supported`, 'NotSupportedError');
+  const { jwk, export: exportWith } = KEYS[name];
+  if (jwk === undefined && exportWith === undefined) {
+    throw failure(`${name} key export is not supported`, 'NotSupportedError');
+  }
   if (!extractable) throw failure('key is not extractable', 'InvalidAccessException');
-  if (format === 'raw') return bytes.slice().buffer;
-  if (format === 'jwk') return { key_ops: usages, ext: extractable, alg: jwk(algorithm), kty: 'oct', k: encodeUrl(bytes) };
-  throw failure(`Unable to export ${name} secret key using ${format} format`, 'NotSupportedError');
+  if (exportWith !== undefined) {
+    const exported = exportWith(own, format);
+    if (exported !== undefined) return exported;
+  } else if (format === 'raw') {
+    return bytes.slice().buffer;
+  } else if (format === 'jwk') {
+    return { key_ops: usages, ext: extractable, alg: jwk(algorithm), kty: 'oct', k: encodeUrl(bytes) };
+  }
+  throw failure(`Unable to export ${name} ${type} key using ${format} format`, 'NotSupportedError');
 }
 
 const encodeUrl = (bytes) => Buffer.from(bytes).toString('base64url');
@@ -182,11 +164,14 @@ const TAG = 16;
 
 /** Encrypts or decrypts, also as part of wrapping a key. */
 async function cipher(encrypts, algorithm, cryptoKey, data, usage) {
-  const { algorithm: own, usages, key } = cryptoKeySlots(cryptoKey);
+  const slots = cryptoKeySlots(cryptoKey);
+  const { algorithm: own, usages, key } = slots;
   const { name } = algorithm;
   if (own.name !== name || !usages.includes(usage)) {
     throw failure('The requested operation is not valid for the provided key', 'InvalidAccessError');
   }
+  const { cipher: cipherWith } = KEYS[name];
+  if (cipherWith !== undefined) return (await cipherWith(encrypts, slots, algorithm, data)).buffer;
   const run = (...rest) => job((done) => aes(name, encrypts, key, data, ...rest, done));
   let bytes;
   switch (name) {
@@ -215,10 +200,13 @@ function signing(algorithm, key, usage) {
   if (!own.usages.includes(usage) || algorithm.name !== own.algorithm.name) {
     throw failure(`Unable to use this key to ${usage}`, 'InvalidAccessError');
   }
-  return [own.algorithm.hash.name, own.key];
+  return own;
 }
 
-async function deriveBits(algorithm, key, length) {
+async function deriveBits(algorithm, base, length) {
+  const { derive } = KEYS[algorithm.name];
+  if (derive !== undefined) return derive(algorithm, base, length);
+  const { key } = cryptoKeySlots(base);
   if (length === null) throw failure('length cannot be null', 'OperationError');
   if (length % 8) throw failure('length must be a multiple of 8', 'OperationError');
   if (length === 0) return new ArrayBuffer(0);
@@ -237,7 +225,6 @@ function checkDeriving(algorithm, key, usage) {
     throw failure(`baseKey does not have ${usage} usage`, 'InvalidAccessError');
   }
   if (own.algorithm.name !== algorithm.name) throw failure('Key algorithm mismatch', 'InvalidAccessError');
-  return own.key;
 }
 
 /** How long a derived key is, in bits. */
@@ -290,8 +277,11 @@ export class SubtleCrypto {
     const own = convert(convertAlgorithmIdentifier, algorithm, '1st');
     const ownKey = convert(convertKey, key, '2nd');
     const bytes = convert(convertBufferSource, data, '3rd');
-    const [hash, secret] = signing(normalize(own, 'sign'), ownKey, 'sign');
-    return (await job((done) => hmac(hash, secret, bytes, undefined, done))).buffer;
+    const normalized = normalize(own, 'sign');
+    const slots = signing(normalized, ownKey, 'sign');
+    const signature = await (KEYS[normalized.name].sign?.(slots, normalized, bytes) ??
+      job((done) => hmac(slots.algorithm.hash.name, slots.key, bytes, undefined, done)));
+    return signature.buffer;
   }
 
   async verify(algorithm, key, signature, data) {
@@ -300,8 +290,12 @@ export class SubtleCrypto {
     const ownKey = convert(convertKey, key, '2nd');
     const expected = convert(convertBufferSource, signature, '3rd');
     const bytes = convert(convertBufferSource, data, '4th');
-    const [hash, secret] = signing(normalize(own, 'sign'), ownKey, 'verify');
-    return job((done) => hmac(hash, secret, bytes, expected, done));
+    const normalized = normalize(own, 'sign');
+    const slots = signing(normalized, ownKey, 'verify');
+    return (
+      KEYS[normalized.name].verify?.(slots, normalized, bytes, expected) ??
+      job((done) => hmac(slots.algorithm.hash.name, slots.key, bytes, expected, done))
+    );
   }
 
   async digest(algorithm, data) {
@@ -317,7 +311,7 @@ export class SubtleCrypto {
     const own = convert(convertAlgorithmIdentifier, algorithm, '1st');
     const usages = convert(convertKeyUsages, keyUsages, '3rd');
     const normalized = normalize(own, 'generateKey');
-    return requireUsages(KEYS[normalized.name].generate(normalized, !!extractable, usages));
+    return requireUsages(await KEYS[normalized.name].generate(normalized, !!extractable, usages));
   }
 
   async deriveKey(algorithm, baseKey, derivedKeyAlgorithm, extractable, keyUsages) {
@@ -328,9 +322,9 @@ export class SubtleCrypto {
     const usages = convert(convertKeyUsages, keyUsages, '5th');
     const normalized = normalize(own, 'deriveBits');
     const importing = normalize(derived, 'importKey');
-    const secret = checkDeriving(normalized, key, 'deriveKey');
+    checkDeriving(normalized, key, 'deriveKey');
     const length = derivedLength(normalize(derived, 'get key length'));
-    const bits = await deriveBits(normalized, secret, length);
+    const bits = await deriveBits(normalized, key, length);
     return importKey('raw', bits, importing, !!extractable, usages);
   }
 
@@ -340,7 +334,8 @@ export class SubtleCrypto {
     const key = convert(convertKey, baseKey, '2nd');
     const bits = length === null ? null : convert(convertUnsignedLong, length, '3rd');
     const normalized = normalize(own, 'deriveBits');
-    return deriveBits(normalized, checkDeriving(normalized, key, 'deriveBits'), bits);
+    checkDeriving(normalized, key, 'deriveBits');
+    return deriveBits(normalized, key, bits);
   }
 
   async importKey(format, keyData, algorithm, extractable, keyUsages) {

@@ -1,8 +1,9 @@
-// KeyObject, as far as it holds secret keys.
+// KeyObject, and the kind that holds secret keys. The others are in `internal/crypto/asymmetric`.
 
 import { Buffer } from 'buffer';
 import { toBytes } from 'internal/crypto/common';
 import { cryptoKeySlots } from 'internal/crypto/key';
+import { provided } from 'internal/optional';
 import {
   checkFunction,
   checkInteger,
@@ -14,7 +15,8 @@ import {
 } from 'internal/errors';
 import { equal, fill_random } from 'native:crypto';
 
-const INTERNAL = Symbol('internal');
+/** What only the library can construct a KeyObject with. */
+export const INTERNAL = Symbol('internal');
 
 let bytesOf;
 
@@ -40,13 +42,14 @@ export class KeyObject {
   static from(key) {
     const own = cryptoKeySlots(key);
     if (own === undefined) throw invalidArgumentType('key', 'an instance of CryptoKey', key);
-    return new SecretKeyObject(own.key);
+    if (own.type === 'secret') return new SecretKeyObject(own.key);
+    return provided('keyObject')(own.type, own.key);
   }
 
   equals(other) {
     const bytes = bytesOf(other);
     if (bytes === undefined) throw invalidArgumentType('otherKeyObject', 'an instance of KeyObject', other);
-    return bytes.length === this.#bytes.length && equal(bytes, this.#bytes);
+    return other.type === this.#type && bytes.length === this.#bytes.length && equal(bytes, this.#bytes);
   }
 }
 Object.defineProperty(KeyObject.prototype, Symbol.toStringTag, { value: 'KeyObject', configurable: true });
@@ -74,15 +77,23 @@ class SecretKeyObject extends KeyObject {
   }
 }
 
-const VIEWS = 'ArrayBuffer, Buffer, TypedArray, or DataView';
-const KEYS = 'ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey';
+export const VIEWS = 'ArrayBuffer, Buffer, TypedArray, or DataView';
+export const KEYS = 'ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey';
 
-const isBytes = (value) => typeof value === 'string' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+export const isBytes = (value) => typeof value === 'string' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+
+export function invalidKeyType(type, expected) {
+  const message = `Invalid key object type ${type}, expected ${expected}.`;
+  return codedError(TypeError, 'ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE', message);
+}
 
 /** The bytes of whatever can be the key of an HMAC or a cipher. */
 export function secretBytes(key, encoding) {
   const bytes = bytesOf(key) ?? cryptoKeySlots(key)?.key;
-  if (bytes !== undefined) return bytes;
+  if (bytes !== undefined) {
+    if (key.type !== 'secret') throw invalidKeyType(key.type, 'secret');
+    return bytes;
+  }
   if (!isBytes(key)) throw invalidArgumentType('key', `of type string or an instance of ${KEYS}`, key);
   return toBytes(key, 'key', encoding);
 }

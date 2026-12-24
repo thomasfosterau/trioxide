@@ -9,6 +9,8 @@
 //! event loop and Tokio share one thread: when the event loop has nothing to do it lets Tokio run
 //! until something happened.
 
+#[cfg(feature = "asymmetric")]
+pub mod asymmetric;
 pub mod buffer;
 #[cfg(feature = "crypto")]
 pub mod crypto;
