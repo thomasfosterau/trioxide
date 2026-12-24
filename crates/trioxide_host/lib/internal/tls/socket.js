@@ -11,6 +11,7 @@ const kAbout = Symbol('kAbout');
 const kHello = Symbol('kHello');
 const kInner = Symbol('kInner');
 const kPlain = Symbol('kPlain');
+const kOpen = Symbol('kOpen');
 
 /** What makes the functions of a connection for each side, once its part of the module is there. */
 export const factories = { __proto__: null, client: undefined, server: undefined };
@@ -19,10 +20,12 @@ const OPENSSL_NAMES = new Map(SUITES.map(([name, standard]) => [standard, name])
 const GROUPS = { __proto__: null, X25519: ['X25519', 253], secp256r1: ['prime256v1', 256], secp384r1: ['secp384r1', 384] };
 
 export class TLSSocket extends Socket {
-  /** `session`, which only the library gives, are the connection's functions if they exist. */
+  /** The library gives `session`, the connection's functions if they exist, or `open`, which makes
+   * those of a client. */
   constructor(inner, options = {}) {
     const { allowHalfOpen, highWaterMark, signal, handle, pauseOnCreate, session, isServer = false } = options;
-    const own = session ?? factories[isServer ? 'server' : 'client'](options);
+    const open = options.open ?? ((changes) => factories.client({ ...options, ...changes }));
+    const own = session ?? (isServer ? factories.server(options) : open({}));
     super({
       allowHalfOpen: inner ? inner.allowHalfOpen : allowHalfOpen,
       highWaterMark,
@@ -35,6 +38,10 @@ export class TLSSocket extends Socket {
     this[kHello] = isReady ? null : { ...own, chunks: [], isChoosing: false };
     this[kInner] = null;
     this[kPlain] = null;
+    // Until the handshake starts
+    this[kOpen] = isServer ? null : open;
+    this._session = undefined;
+    this._tellsSessions = false;
     this.encrypted = true;
     this.authorized = false;
     this.authorizationError = null;
@@ -113,8 +120,7 @@ export class TLSSocket extends Socket {
 
   getEphemeralKeyInfo() {
     if (this.destroyed || this._isServer) return null;
-    // Node only knows it for TLS 1.2.
-    const group = this._version === 'TLSv1.2' ? GROUPS[this._about()[3]] : undefined;
+    const group = GROUPS[this._about()?.[3]];
     return group === undefined ? {} : { type: 'ECDH', name: group[0], size: group[1] };
   }
 
@@ -140,16 +146,20 @@ export class TLSSocket extends Socket {
     return this.destroyed ? null : this._about()?.[4] === true;
   }
 
-  // Connections can't be resumed by hand, so there is nothing to keep of them.
+  /** The name that `sessions.rs` has for the session, or one that it doesn't know as long as the
+   * session can't be resumed. */
   getSession() {
-    return this.destroyed ? null : undefined;
+    if (this.destroyed) return null;
+    return this.secureConnecting ? undefined : (this._session ?? Buffer.alloc(32));
   }
 
   getTLSTicket() {
     return this.destroyed ? null : undefined;
   }
 
-  setSession() {}
+  setSession(session) {
+    if (this[kOpen] !== null) [this[kFilter], this[kAbout]] = this[kOpen]({ session });
+  }
 
   exportKeyingMaterial(length, label, context) {
     if (typeof length !== 'number') throw invalidArgumentType('length', 'of type number', length);
@@ -313,7 +323,7 @@ function greet(socket, data) {
   stopReading(socket);
   hello.choose(socket, ...wish, (context, protocol) => {
     socket[kHello] = null;
-    [socket[kFilter], socket[kAbout]] = checked(hello.accept(context?.identities, protocol, context?.ca));
+    [socket[kFilter], socket[kAbout]] = checked(hello.accept(context?.identities, protocol, context?.ca, context?.more));
     for (const chunk of hello.chunks) {
       if (!socket.destroyed) decrypt(socket, chunk);
     }
@@ -326,7 +336,9 @@ function decrypt(socket, data) {
     greet(socket, data);
     return;
   }
-  const [output, plain, isSecure, code, message, hasEnded, ...details] = socket[kFilter](data);
+  socket[kOpen] = null;
+  const [output, plain, isSecure, code, message, hasEnded, session, ...details] = socket[kFilter](data);
+  if (session !== undefined) socket._session = session;
   const isNew = isSecure && socket.secureConnecting;
   if (isNew) {
     const [version, protocol, problem, name, reason] = details;
@@ -347,6 +359,7 @@ function decrypt(socket, data) {
     return;
   }
   if (isNew) socket.emit('secure');
+  else if (session !== undefined && socket._tellsSessions) socket.emit('session', session);
   if (socket.destroyed) return;
   if (plain !== undefined) {
     const chunk = Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength);

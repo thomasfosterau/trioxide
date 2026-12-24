@@ -47,6 +47,7 @@ function Agent(options) {
   own.protocol ??= 'https:';
   HttpAgent.call(this, own);
   this.maxCachedSessions = this.options.maxCachedSessions ?? 100;
+  this._sessionCache = { map: {}, list: [] };
 }
 inherit(Agent, HttpAgent, {
   createConnection(...args) {
@@ -55,7 +56,33 @@ inherit(Agent, HttpAgent, {
     const options = own === first ? own : { ...own };
     if (typeof first === 'number') options.port = first;
     if (typeof second === 'string') options.host = second;
-    return connect(options);
+    const { _agentKey: key } = options;
+    if (!key) return connect(options);
+    const session = this._getSession(key);
+    const socket = connect(session === undefined ? options : { session, ...options });
+    socket.on('session', (it) => this._cacheSession(key, it));
+    // A connection that failed may have done so because of its session.
+    socket.once('close', (hadError) => hadError && this._evictSession(key));
+    return socket;
+  },
+  _getSession(key) {
+    return this._sessionCache.map[key];
+  },
+  _cacheSession(key, session) {
+    if (this.maxCachedSessions === 0) return;
+    const { map, list } = this._sessionCache;
+    if (map[key] === undefined) {
+      if (list.length >= this.maxCachedSessions) delete map[list.shift()];
+      list.push(key);
+    }
+    map[key] = session;
+  },
+  _evictSession(key) {
+    const { map, list } = this._sessionCache;
+    const index = list.indexOf(key);
+    if (index === -1) return;
+    list.splice(index, 1);
+    delete map[key];
   },
   getName(options = {}) {
     const name = HttpAgent.prototype.getName.call(this, options);

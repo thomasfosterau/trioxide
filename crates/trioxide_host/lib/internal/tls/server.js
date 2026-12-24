@@ -14,10 +14,11 @@ const NO_PROTOCOL = '\0';
 
 /** The functions that accept connections and that add hosts. */
 function serve(context, { requestCert, rejectUnauthorized, ALPNProtocols }) {
-  const { ca, identities, prefersOwn, suites, versions } = context;
+  const { ca, crl, groups, identities, more, prefersOwn, schemes, suites, versions } = context;
   const protocols = protocolsOf(ALPNProtocols);
   return checked(server_context(
     identities, ca, Boolean(requestCert), Boolean(rejectUnauthorized), protocols, ...versions, suites, prefersOwn,
+    crl, schemes, groups, more,
   ));
 }
 
@@ -115,7 +116,7 @@ export const members = {
     const [accept, add] = serve(held(context), this);
     this._accept = accept;
     this._addHost = add;
-    for (const [name, { ca, identities }] of this._hosts) checked(add(name, identities, ca));
+    for (const [name, { ca, identities, more }] of this._hosts) checked(add(name, identities, ca, more));
   },
   addContext(name, context) {
     if (!name) {
@@ -126,7 +127,7 @@ export const members = {
       );
     }
     const own = held(context instanceof SecureContext ? context : new SecureContext(context));
-    checked(this._addHost(name, own.identities, own.ca));
+    checked(this._addHost(name, own.identities, own.ca, own.more));
     this._hosts.push([name, own]);
   },
   _createSocket(options) {

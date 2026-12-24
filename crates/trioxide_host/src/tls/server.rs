@@ -6,7 +6,7 @@ use rustls::{
     Connection, DigitallySignedStruct, DistinguishedName, Error, RootCertStore, ServerConfig,
     ServerConnection, SignatureScheme,
     client::danger::HandshakeSignatureValid,
-    pki_types::{CertificateDer, PrivateKeyDer, UnixTime, pem::PemObject},
+    pki_types::{CertificateDer, UnixTime},
     server::{
         Accepted, Acceptor, ClientHello, ResolvesServerCert, WebPkiClientVerifier,
         danger::{ClientCertVerified, ClientCertVerifier},
@@ -16,8 +16,9 @@ use rustls::{
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
 use super::{
-    Session, certificates, complete, functions, is_authority, mismatched, no_pem, protocols,
-    provider, provider_with, versions,
+    Session, certificates, certified, check_scheme, complete, functions, is_authority, limit,
+    mismatched, no_pem, numbers, pem, private_key, protocols, provider, provider_with, revoked,
+    versions,
 };
 
 /// The certificates of a host, of different algorithms.
@@ -85,6 +86,9 @@ fn matches(pattern: &[u8], name: &[u8]) -> bool {
 struct Clients {
     webpki: Arc<dyn ClientCertVerifier>,
     trusted: Vec<CertificateDer<'static>>,
+    /// The only algorithms for the signatures of a handshake.
+    schemes: Option<Vec<SignatureScheme>>,
+    has_revoked: bool,
     /// Whether a client without a certificate is refused.
     is_mandatory: bool,
 }
@@ -100,7 +104,8 @@ impl Clients {
             .verify_client_cert(certificate, intermediates, now)
             .err()?;
         // As for servers, a certificate can be trusted itself once webpki has checked its dates.
-        (!is_authority(&error) || !self.trusted.contains(certificate)).then_some(error)
+        let is_trusted = is_authority(&error) && self.trusted.contains(certificate);
+        (!is_trusted || self.has_revoked).then_some(error)
     }
 }
 
@@ -128,6 +133,7 @@ impl ClientCertVerifier for Clients {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
+        check_scheme(self.schemes.as_deref(), signed.scheme)?;
         self.webpki
             .verify_tls12_signature(message, certificate, signed)
     }
@@ -138,45 +144,54 @@ impl ClientCertVerifier for Clients {
         certificate: &CertificateDer<'_>,
         signed: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
+        check_scheme(self.schemes.as_deref(), signed.scheme)?;
         self.webpki
             .verify_tls13_signature(message, certificate, signed)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.webpki.supported_verify_schemes()
+        let all = self.webpki.supported_verify_schemes();
+        limit(all, self.schemes.as_deref())
     }
 }
 
 /// `server_context(identities, authorities, asksForCertificate, refuses, protocols, hasTls12,
-/// hasTls13, suites, prefersOwn)`: two functions. The first, `accept(identities, protocol,
-/// authorities)`, takes a connection and returns its functions, as [`super::client_socket`] does.
+/// hasTls13, suites, prefersOwn, revoked, schemes, groups, more)`: two functions. The first, `accept(identities, protocol,
+/// authorities, more)`, takes a connection and returns its functions, as [`super::client_socket`] does.
 /// Certificates, with the authorities that complete them, and a protocol can be given for this
-/// connection alone. The second, `add(host, identities, authorities)`, sets the certificates of a
+/// connection alone. The second, `add(host, identities, authorities, more)`, sets the certificates of a
 /// host, whose name can have `*`. `prefersOwn` is whether the order of the cipher suites counts rather
 /// than the client's. Identities are certificates and keys in turn, as PEM, like the authorities that
 /// a client's certificate can be of, or `undefined`. `refuses` is whether a client without a good one is
-/// turned away. A problem with the arguments is returned as its code and message.
+/// turned away. The lists of revoked certificates, the numbers of signature algorithms and of groups,
+/// and the authorities besides the others are as in [`super::client_socket`]. A problem with the arguments is returned as its code and message.
 pub fn server_context(call: &Call<'_>) -> Completion {
-    let authorities = own_authorities(call, 1)?;
-    let default = match identities(&call.argument(0), authorities.as_deref())? {
+    let schemes = numbers::<SignatureScheme>(&call.argument(10))?;
+    let extras = Extras::new(call, 1, 12, schemes.clone())?;
+    let default = match identities(&call.argument(0), &extras)? {
         Ok(identities) => identities,
         Err(failure) => return Ok(failure),
     };
     let refuses = js::to_boolean(&call.argument(3));
     let clients = if js::to_boolean(&call.argument(2)) {
         let mut roots = RootCertStore::empty();
-        let mut trusted = Vec::new();
-        if let Some(authorities) = authorities {
-            roots.add_parsable_certificates(authorities.iter().cloned());
-            trusted = authorities;
-        } else {
+        let mut trusted = extras.authorities.unwrap_or_else(|| {
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        }
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider());
+            Vec::new()
+        });
+        trusted.extend(extras.more);
+        roots.add_parsable_certificates(trusted.iter().cloned());
+        let revoked = revoked(&pem(call, 9)?.unwrap_or_default());
+        let has_revoked = !revoked.is_empty();
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider())
+            .with_crls(revoked)
+            .enforce_revocation_expiration();
         match verifier.build() {
             Ok(webpki) => Some(Arc::new(Clients {
                 webpki,
                 trusted,
+                schemes: schemes.clone(),
+                has_revoked,
                 is_mandatory: refuses,
             })),
             Err(_) => return Ok(no_pem()),
@@ -184,8 +199,9 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     } else {
         None
     };
-    let builder = ServerConfig::builder_with_provider(provider_with(&call.argument(7))?)
-        .with_protocol_versions(&versions(&call.argument(5), &call.argument(6)));
+    let builder =
+        ServerConfig::builder_with_provider(provider_with(&call.argument(7), &call.argument(11))?)
+            .with_protocol_versions(&versions(&call.argument(5), &call.argument(6)));
     let builder = match builder {
         Ok(builder) => builder,
         Err(error) => return Ok(mismatched(&error)),
@@ -203,11 +219,12 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     config.ignore_client_order = js::to_boolean(&call.argument(8));
     let config = Rc::new(RefCell::new(Arc::new(config)));
     let own = config.clone();
+    let own_schemes = schemes.clone();
     let accept = js::native_closure("accept", move |call| {
         let mut config = own.borrow().clone();
         if !call.argument(0).is_undefined() {
-            let default = match identities(&call.argument(0), own_authorities(call, 2)?.as_deref())?
-            {
+            let extras = Extras::new(call, 2, 3, own_schemes.clone())?;
+            let default = match identities(&call.argument(0), &extras)? {
                 Ok(identities) => identities,
                 Err(failure) => return Ok(failure),
             };
@@ -232,8 +249,8 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     let hosts = RefCell::new(std::mem::take(&mut hosts));
     let add = js::native_closure("add", move |call| {
         let host = crate::text(call, 0)?.to_string();
-        let identities = match identities(&call.argument(1), own_authorities(call, 2)?.as_deref())?
-        {
+        let extras = Extras::new(call, 2, 3, schemes.clone())?;
+        let identities = match identities(&call.argument(1), &extras)? {
             Ok(identities) => identities,
             Err(failure) => return Ok(failure),
         };
@@ -247,15 +264,31 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     Ok(js::create_array_from_list([accept, add]).into())
 }
 
-/// The authorities in an argument, unless it's `undefined`.
-fn own_authorities(
-    call: &Call<'_>,
-    index: usize,
-) -> Completion<Option<Vec<CertificateDer<'static>>>> {
-    if call.argument(index).is_undefined() {
-        return Ok(None);
+/// What else matters for certificates and keys.
+#[derive(Default)]
+pub(super) struct Extras {
+    /// The authorities that can complete a chain, if they aren't the usual ones.
+    authorities: Option<Vec<CertificateDer<'static>>>,
+    /// Those that can as well.
+    more: Vec<CertificateDer<'static>>,
+    /// The only algorithms that the keys sign with.
+    schemes: Option<Vec<SignatureScheme>>,
+}
+
+impl Extras {
+    /// Reads the authorities in two arguments.
+    fn new(
+        call: &Call<'_>,
+        authorities: usize,
+        more: usize,
+        schemes: Option<Vec<SignatureScheme>>,
+    ) -> Completion<Self> {
+        Ok(Self {
+            authorities: pem(call, authorities)?.map(|pem| certificates(&pem)),
+            more: certificates(&pem(call, more)?.unwrap_or_default()),
+            schemes,
+        })
     }
-    Ok(Some(certificates(&crate::text(call, index)?.to_string())))
 }
 
 /// `client_hello()`: a function that takes what arrived until it has seen what a client asks for. It
@@ -291,22 +324,18 @@ pub fn client_hello(_call: &Call<'_>) -> Completion {
     }))
 }
 
-/// Reads certificates and keys, or returns what is wrong with them. The authorities are those that
-/// can complete a chain.
-pub(super) fn identities(
-    list: &Value,
-    authorities: Option<&[CertificateDer<'static>]>,
-) -> Completion<Result<Identities, Value>> {
+/// Reads certificates and keys, or returns what is wrong with them.
+pub(super) fn identities(list: &Value, extras: &Extras) -> Completion<Result<Identities, Value>> {
     let mut identities = Vec::new();
     for pair in js::create_list_from_array_like(list)?.chunks(2) {
         let [chain, key] = pair else { continue };
         let mut chain = certificates(&js::to_string(chain)?.to_string());
-        complete(&mut chain, authorities);
-        let key = PrivateKeyDer::from_pem_slice(js::to_string(key)?.to_string().as_bytes());
-        let (false, Ok(key)) = (chain.is_empty(), key) else {
+        complete(&mut chain, extras.authorities.as_deref(), &extras.more);
+        let key = private_key(&js::to_string(key)?.to_string());
+        let (false, Some(key)) = (chain.is_empty(), key) else {
             return Ok(Err(no_pem()));
         };
-        match CertifiedKey::from_der(chain, key, &provider()) {
+        match certified(chain, key, extras.schemes.as_deref()) {
             Ok(identity) => identities.push(Arc::new(identity)),
             Err(error) => return Ok(Err(mismatched(&error))),
         }

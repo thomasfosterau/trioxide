@@ -67,7 +67,7 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  await Promise.all(['client', 'request', 'server', 'module'].map(async (name) => {
+  await Promise.all(['client', 'request', 'server', 'module', 'options'].map(async (name) => {
     const source = path.join(here, `${name}.ts`);
     writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
     await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
@@ -255,4 +255,47 @@ test('node:tls', async () => {
     SELF_KEY: read('self.key'),
   });
   assert.equal(lines[0], 'TLSv1.3 {');
+});
+
+/** Lists of revoked certificates by our authority: one that is good and one that is too old soon. */
+function revoke(name) {
+  writeFileSync(path.join(out, 'authority.cnf'), `[ca]
+default_ca = own
+[own]
+database = ./index.txt
+crlnumber = ./number
+default_md = sha256
+default_crl_days = 30
+crl_extensions = extensions
+[extensions]
+authorityKeyIdentifier = keyid
+`);
+  writeFileSync(path.join(out, 'index.txt'), '');
+  writeFileSync(path.join(out, 'number'), '01');
+  const authority = ['ca', '-config', 'authority.cnf', '-keyfile', 'ca.key', '-cert', 'ca.pem'];
+  openssl(...authority, '-revoke', `${name}.pem`);
+  openssl(...authority, '-gencrl', '-out', 'crl.pem');
+  openssl(...authority, '-gencrl', '-crlsec', '1', '-out', 'old-crl.pem');
+}
+
+test('the rarer options of node:tls', async () => {
+  certify('revoked', 'localhost', true);
+  revoke('revoked');
+  const pack = (name, ...args) => openssl('pkcs12', '-export', '-in', 'localhost.pem', '-out', `${name}.pfx`, ...args);
+  const [key, secret] = [['-inkey', 'localhost.key'], ['-passout', 'pass:secret']];
+  pack('all', ...key, '-certfile', 'ca.pem', ...secret);
+  pack('open', ...key, '-passout', 'pass:');
+  pack('old', ...key, '-legacy', ...secret);
+  pack('no-key', '-nokeys', ...secret);
+  // Until the short list is too old.
+  await setTimeout(2100);
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const encoded = (name) => readFileSync(path.join(out, `${name}.pfx`), 'base64');
+  const lines = await compare('', 'options', {
+    CA: read('ca.pem'), CERT: read('localhost.pem'), KEY: read('localhost.key'), REVOKED: read('revoked.pem'),
+    REVOKED_KEY: read('revoked.key'), CRL: read('crl.pem'), OLD_CRL: read('old-crl.pem'), PFX: encoded('all'),
+    OPEN_PFX: encoded('open'), OLD_PFX: encoded('old'), NO_KEY_PFX: encoded('no-key'),
+  });
+  assert.match(lines[0], /Failed to parse CRL/);
+  assert.ok(lines.includes('https undefined true'));
 });

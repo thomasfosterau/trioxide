@@ -1,11 +1,11 @@
 // The options of TLS that both sides have, and `tls.SecureContext`, which keeps them.
 
 import { checkString, codedError, invalidArgumentType, invalidArgumentValue } from 'internal/errors';
-import { provided } from 'internal/optional';
+import { provided, required } from 'internal/optional';
 import { check } from 'native:tls';
 
 /** What changes whom a connection trusts, so that ignoring it would be worse than an error. */
-const UNSUPPORTED = ['clientCertEngine', 'crl', 'pfx', 'privateKeyEngine', 'pskCallback', 'secureProtocol', 'sigalgs'];
+const UNSUPPORTED = ['clientCertEngine', 'privateKeyEngine', 'pskCallback', 'secureProtocol'];
 const VERSIONS = ['TLSv1', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3'];
 
 export const unsupported = (what) =>
@@ -101,6 +101,55 @@ function suites(ciphers) {
   return [[...chosen, ...own].map((name) => standard.get(name)), others.length > 0];
 }
 
+/** The algorithms for signatures by their number, with their names in the standard and in OpenSSL. */
+const SIGNATURES = new Map([
+  ...[['sha256', 0x0403, 0x0804, 0x0401], ['sha384', 0x0503, 0x0805, 0x0501], ['sha512', 0x0603, 0x0806, 0x0601],
+    ['sha224', 0x0303, undefined, 0x0301], ['sha1', 0x0203, undefined, 0x0201]].flatMap(([hash, ecdsa, pss, pkcs1]) => [
+    [`ECDSA+${hash.toUpperCase()}`, ecdsa],
+    [`RSA+${hash.toUpperCase()}`, pkcs1],
+    [`rsa_pkcs1_${hash}`, pkcs1],
+    ...(pss === undefined ? [] : [
+      [`RSA-PSS+${hash.toUpperCase()}`, pss], [`PSS+${hash.toUpperCase()}`, pss], [`rsa_pss_rsae_${hash}`, pss],
+      [`rsa_pss_pss_${hash}`, pss + 5],
+    ]),
+  ]),
+  ['ecdsa_secp256r1_sha256', 0x0403], ['ecdsa_secp384r1_sha384', 0x0503], ['ecdsa_secp521r1_sha512', 0x0603],
+  ['ed25519', 0x0807], ['ed448', 0x0808],
+]);
+
+/** The numbers of the algorithms that `options.sigalgs` allows. */
+function schemes({ sigalgs }) {
+  if (sigalgs == null) return undefined;
+  checkString(sigalgs, 'options.sigalgs');
+  if (sigalgs === '') throw invalidArgumentValue('options.sigalgs', sigalgs);
+  return sigalgs.split(':').map((name) => {
+    const number = SIGNATURES.get(name);
+    if (number === undefined) throw new Error('error:00000000:lib(0)::reason(0)');
+    return number;
+  });
+}
+
+/** The groups for exchanging keys that there are, and those that OpenSSL has besides them. */
+const CURVES = {
+  __proto__: null,
+  'p-256': 23, prime256v1: 23, secp256r1: 23, 'p-384': 24, secp384r1: 24, x25519: 29,
+  'p-521': 0, secp521r1: 0, x448: 0, ffdhe2048: 0, ffdhe3072: 0, ffdhe4096: 0, ffdhe6144: 0, ffdhe8192: 0,
+  x25519mlkem768: 0, secp256r1mlkem768: 0, secp384r1mlkem1024: 0,
+};
+
+/** The numbers of the groups that `options.ecdhCurve` allows. */
+function groups({ ecdhCurve }) {
+  if (ecdhCurve != null) checkString(ecdhCurve, 'options.ecdhCurve');
+  if (!ecdhCurve || ecdhCurve === 'auto') return undefined;
+  const numbers = ecdhCurve.split(':').map((name) => CURVES[name.toLowerCase()]);
+  if (numbers.includes(undefined)) {
+    throw codedError(Error, 'ERR_CRYPTO_OPERATION_FAILED', 'Failed to set ECDH curve');
+  }
+  const known = numbers.filter((it) => it !== 0);
+  if (known.length === 0) throw unsupported(`The curve "${ecdhCurve}"`);
+  return known;
+}
+
 export function checkSupported(options, names = UNSUPPORTED) {
   for (const name of names) {
     if (options[name] != null) throw unsupported(`The TLS option "${name}"`);
@@ -117,6 +166,24 @@ function textOf(value, name) {
 function pem(value, name) {
   if (!value) return undefined;
   return Array.isArray(value) ? value.map((it) => textOf(it, name)).join('\n') : textOf(value, name);
+}
+
+/** What the files of `options.pfx` have, each a certificate with its key and the other certificates. */
+function files({ pfx, passphrase }) {
+  if (!pfx) return [];
+  const open = required('pfx', 'The TLS option "pfx"');
+  return (Array.isArray(pfx) ? pfx : [pfx]).map((it) => {
+    const own = it?.buf || it;
+    const secret = it?.passphrase || passphrase;
+    if (secret != null && typeof secret !== 'string' && !ArrayBuffer.isView(secret)) {
+      throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', 'Pass phrase must be a buffer');
+    }
+    if (typeof own !== 'string' && !ArrayBuffer.isView(own)) {
+      throw codedError(Error, 'ERR_CRYPTO_OPERATION_FAILED', 'Unable to load PFX certificate');
+    }
+    const bytes = typeof own === 'string' ? Buffer.from(own) : Buffer.from(own.buffer, own.byteOffset, own.byteLength);
+    return open(bytes, secret == null ? undefined : textOf(secret, 'options.passphrase'));
+  });
 }
 
 /** A key without its encryption. */
@@ -175,16 +242,22 @@ export class SecureContext {
       throw invalidArgumentType('options', 'of type object', options);
     }
     checkSupported(options);
+    const opened = files(options);
     const [names, hasOldSuites] = suites(options.ciphers);
     this.context = {};
     const own = {
       versions: versions(options, hasOldSuites),
       suites: names,
       ca: pem(options.ca, 'options.ca'),
-      identities: identities(options),
+      crl: pem(options.crl, 'options.crl'),
+      schemes: schemes(options),
+      groups: groups(options),
+      identities: [...identities(options), ...opened.flatMap(({ identity }) => identity)],
+      // Authorities besides those of `ca` or, without it, the usual ones.
+      more: opened.flatMap(({ others }) => others).join('\n') || undefined,
       prefersOwn: Boolean(options.honorCipherOrder),
     };
-    checked(check(own.identities, own.ca));
+    checked(check(own.identities, own.ca, own.crl));
     for (const owner of [this, this.context]) Object.defineProperty(owner, kContext, { value: own });
   }
 }
