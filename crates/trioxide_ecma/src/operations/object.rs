@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// The object a property of a primitive is looked up on.
-fn prototype_of_primitive(value: &Value) -> Option<Object> {
+pub(crate) fn prototype_of_primitive(value: &Value) -> Option<Object> {
     let intrinsics = intrinsics();
     Some(
         match value {
@@ -533,11 +533,8 @@ pub fn get_host_global(key: &PropertyKey) -> Completion {
 }
 
 fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
-    if let Some(property) = global.get_own_property(key)? {
-        return match property.value {
-            PropertyValue::Data(value) => Ok(value),
-            PropertyValue::Accessor(..) => global.get(key, &global.into()),
-        };
+    if let Some(value) = global.own_value(key)? {
+        return Ok(value);
     }
     if global.has_property(key)? {
         return global.get(key, &global.into());

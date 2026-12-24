@@ -6,7 +6,11 @@
 //! same shape. An object used as a dictionary, or one that is changed in a way few are, has a
 //! map of its own instead.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    num::NonZeroUsize,
+    ptr::NonNull,
+};
 
 use rustc_hash::FxHashMap;
 
@@ -44,8 +48,8 @@ thread_local! {
     /// The shape without properties.
     static EMPTY: &'static Shape = Box::leak(Box::default());
     static SHAPES: Cell<usize> = const { Cell::new(0) };
-    /// How many [`Layout::Own`]s there were.
-    static LAYOUTS: Cell<u64> = const { Cell::new(0) };
+    /// How many layouts of an object's own keys there were.
+    static LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Shape {
@@ -64,13 +68,8 @@ impl Shape {
         self.keys.len()
     }
 
-    /// Whether the property at a position can be assigned.
-    pub(crate) fn is_writable(&self, position: usize) -> bool {
-        self.keys[position].1.writable
-    }
-
     /// The shape with one more property, unless it isn't worth sharing.
-    fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
+    pub(crate) fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
         if matches!(key, PropertyKey::Index(_)) {
             return None;
         }
@@ -166,12 +165,11 @@ pub(crate) struct Properties {
 
 /// Which keys an object has, where, and with which attributes. While this stays the same, so do
 /// they.
+///
+/// Either the address of a [`Shape`], or, for keys that are the object's own, an odd number that
+/// they got when they last changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Layout {
-    Shape(*const Shape),
-    /// The keys are the object's own: the number they got when they last changed.
-    Own(u64),
-}
+pub(crate) struct Layout(NonZeroUsize);
 
 #[derive(Debug)]
 enum Keys {
@@ -198,11 +196,12 @@ impl OwnKeys {
         }
     }
 
+    #[inline]
     fn layout(&self) -> Layout {
         self.layout.get().unwrap_or_else(|| {
-            let number = LAYOUTS.replace(LAYOUTS.get() + 1);
-            self.layout.set(Some(Layout::Own(number)));
-            Layout::Own(number)
+            let layout = Layout(NonZeroUsize::MIN | LAYOUTS.replace(LAYOUTS.get() + 2));
+            self.layout.set(Some(layout));
+            layout
         })
     }
 
@@ -313,16 +312,19 @@ impl Properties {
         }
     }
 
-    /// The value of the property at a position of the shape, if it is a data property.
+    /// What the property at a position of the layout holds.
     #[inline]
-    pub(crate) fn value_at(&self, position: usize) -> Option<&Value> {
-        match self.slots.get(position)? {
-            Slot::Data(value) => Some(value),
-            Slot::Accessor(_) => None,
-        }
+    pub(crate) fn slot_at(&self, position: usize) -> Option<&Slot> {
+        self.slots.get(position)
     }
 
-    /// Like [`value_at`](Self::value_at), to change it. Doesn't check that it is writable.
+    /// Whether the property at a position can be assigned.
+    pub(crate) fn is_writable(&self, position: usize) -> bool {
+        self.entries()[position].1.writable
+    }
+
+    /// The value at a position, if it is that of a data property, to change it. Doesn't check
+    /// that it is writable.
     #[inline]
     pub(crate) fn value_at_mut(&mut self, position: usize) -> Option<&mut Value> {
         match self.slots.get_mut(position)? {
@@ -353,7 +355,7 @@ impl Properties {
     #[inline]
     pub(crate) fn layout(&self) -> Layout {
         match &self.keys {
-            Keys::Shared(shape) => Layout::Shape(std::ptr::from_ref(*shape)),
+            Keys::Shared(shape) => Layout(NonNull::from(*shape).addr()),
             Keys::Own(own) => own.layout(),
         }
     }
@@ -389,6 +391,20 @@ impl Properties {
             Some(shape) => self.keys = Keys::Shared(shape),
             None => self.own_keys().push(key.clone(), attributes),
         }
+        self.push(value.into());
+        None
+    }
+
+    /// Adds the property that `shape` has in addition to the present one.
+    #[inline]
+    pub(crate) fn add(&mut self, shape: &'static Shape, value: Value) {
+        self.keys = Keys::Shared(shape);
+        self.push(Slot::Data(value));
+    }
+
+    /// Adds what the last of the keys holds.
+    #[inline]
+    fn push(&mut self, slot: Slot) {
         if self.slots.len() == self.slots.capacity()
             && let Keys::Shared(shape) = self.keys
         {
@@ -396,8 +412,8 @@ impl Properties {
             let more = 1 + shape.likely_more();
             self.slots.reserve_exact(more.max(self.slots.len()));
         }
-        self.slots.push(value.into());
-        None
+        self.slots.push(slot);
+        debug_assert_eq!(self.slots.len(), self.entries().len());
     }
 
     /// Removes a property. Returns what it held.

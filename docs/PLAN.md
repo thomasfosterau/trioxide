@@ -1018,12 +1018,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a
   limit to how many are made.
-- `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers the
-  last shape it saw and where that had the property, or where its prototype did, so an access
-  that keeps seeing one shape looks nothing up. That includes built-in methods, as `push` of an
-  array: `Array.prototype` has keys of its own, which get a new number when they change.
-  `js::get_number_at` and `js::put_number_at` do the same for fields proven to be Numbers,
-  without making a `Value`.
+- `a.b` is an access to a fixed name, `js::get_v_at(&a, js::site!("b"))`. A `Site` remembers up to
+  four kinds of objects it saw, by their keys and prototype, and where the property was: in the
+  object itself, in one further up the prototype chain, or nowhere. An assignment also remembers
+  the shape that adding the property leads to. So an access that keeps seeing the same kinds
+  looks nothing up, and calls getters and setters directly. Objects that an access went through
+  as part of a prototype chain are marked. When one gets other keys or another prototype, or is
+  freed, a number changes that everything found in a chain was noted with, so all of it is
+  looked up again. `js::get_number_at` and `js::put_number_at` do the same for own fields proven
+  to be Numbers, without making a `Value`.
 - An object literal with fixed keys remembers the shape of its objects too (`js::literal!`), so
   each is made in one step from its values.
 - Blocks of up to 1024 bytes come from an allocator of the runtime's own

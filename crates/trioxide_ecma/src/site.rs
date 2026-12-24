@@ -3,32 +3,93 @@
 //! An access usually sees objects of one shape. While it does, the property is in the same place
 //! each time, so nothing has to be looked up.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 use crate::{
-    Completion, PropertyKey, Value, get_v, key, known_number,
+    Completion, PropertyKey, Value,
+    builtins::typed_array::numeric_index,
+    get_v, key, known_number,
+    object::Data,
+    operations::prototype_of_primitive,
     properties::{Layout, Shape},
     put_value,
 };
+
+/// How many more kinds of objects than one an access remembers.
+const MORE: usize = 3;
 
 /// One place in the program that reads or writes the property under a fixed key.
 #[derive(Debug)]
 pub struct Site {
     pub(crate) key: PropertyKey,
     pub(crate) is_length: bool,
-    pub(crate) found: Cell<Option<Found>>,
+    /// Whether typed arrays take the key for an index.
+    pub(crate) is_numeric: bool,
+    first: Entry,
+    /// What it found in objects of other kinds than the first.
+    more: OnceCell<Box<[Entry; MORE]>>,
+    /// Which of `more` is the next to go.
+    next: Cell<usize>,
 }
 
-/// Where an access found its property.
+/// The layout of an object's own properties, and where an access found its property then.
+#[derive(Debug, Default)]
+struct Entry {
+    layout: Cell<Option<Layout>>,
+    place: Cell<Option<Place>>,
+    /// The position in `place` if the property is the object's own, for speed.
+    own: Cell<Option<usize>>,
+}
+
+impl Entry {
+    #[inline]
+    fn find(&self, layout: Layout, is_it: impl Fn(&Place) -> bool) -> Option<Place> {
+        if self.layout.get() != Some(layout) {
+            return None;
+        }
+        self.place.get().filter(is_it)
+    }
+
+    /// Whether this is empty, no longer holds, or is of the same objects as what was just found.
+    fn is_replaced_by(&self, layout: Layout, place: &Place) -> bool {
+        let Some(old) = self.place.get() else {
+            return true;
+        };
+        let is_same = self.layout.get() == Some(layout);
+        match (old.chain(), place.chain()) {
+            (Some(old), Some(new)) => {
+                old.version != new.version || is_same && old.first == new.first
+            }
+            _ => is_same,
+        }
+    }
+}
+
+/// Where an access found its property, in objects of one layout.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Found {
-    /// The object's shape.
-    pub(crate) shape: &'static Shape,
-    /// The layout of its prototype, if that is what has the property.
-    pub(crate) holder: Option<Layout>,
-    pub(crate) position: usize,
-    /// Whether an assignment can go there: the object has it itself, and it isn't read-only.
-    pub(crate) is_writable: bool,
+pub(crate) enum Place {
+    /// It is the object's own.
+    Own { position: usize, is_writable: bool },
+    /// It is that of an object in the prototype chain, which holds it while the chain is as it
+    /// was.
+    Inherited {
+        chain: Chain,
+        holder: *const Data,
+        position: usize,
+    },
+    /// There is none.
+    Missing(Chain),
+    /// An assignment adds it to the object, which then has this shape.
+    Added { chain: Chain, shape: &'static Shape },
+}
+
+/// What a prototype chain was like.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chain {
+    /// The object's prototype.
+    pub(crate) first: *const Data,
+    /// How often any chain that an access looked at had changed.
+    pub(crate) version: u64,
 }
 
 impl Site {
@@ -37,9 +98,70 @@ impl Site {
         let key = PropertyKey::from(name);
         Box::leak(Box::new(Self {
             is_length: key == key!("length"),
+            is_numeric: numeric_index(&key).is_some(),
             key,
-            found: Cell::new(None),
+            first: Entry::default(),
+            more: OnceCell::new(),
+            next: Cell::new(0),
         }))
+    }
+
+    /// The position of the property that the access found first, if that was the own one of an
+    /// object of this layout.
+    #[inline]
+    pub(crate) fn first_own(&self, layout: Layout) -> Option<usize> {
+        if self.first.layout.get() != Some(layout) {
+            return None;
+        }
+        self.first.own.get()
+    }
+
+    /// What the access found first, if that was in an object of this layout.
+    #[inline]
+    pub(crate) fn first(&self, layout: Layout) -> Option<Place> {
+        self.first.find(layout, |_| true)
+    }
+
+    /// What the access found in an object of this layout, as `is_it` recognises.
+    #[inline]
+    pub(crate) fn find(&self, layout: Layout, is_it: impl Fn(&Place) -> bool) -> Option<Place> {
+        if let Some(place) = self.first.find(layout, &is_it) {
+            return Some(place);
+        }
+        let more = self.more.get()?;
+        more.iter().find_map(|it| it.find(layout, &is_it))
+    }
+
+    /// Remembers what the access found, in place of what is out of date.
+    pub(crate) fn note(&self, layout: Layout, place: Place) {
+        let entry = if self.first.is_replaced_by(layout, &place) {
+            &self.first
+        } else {
+            let more = self.more.get_or_init(Box::default);
+            let entry = more.iter().find(|it| it.is_replaced_by(layout, &place));
+            entry.unwrap_or_else(|| {
+                let next = self.next.get();
+                self.next.set((next + 1) % MORE);
+                &more[next]
+            })
+        };
+        entry.layout.set(Some(layout));
+        entry.place.set(Some(place));
+        entry.own.set(match place {
+            Place::Own { position, .. } => Some(position),
+            _ => None,
+        });
+    }
+}
+
+impl Place {
+    fn chain(&self) -> Option<Chain> {
+        match self {
+            Self::Own { .. } => None,
+            Self::Inherited { chain, .. } | Self::Added { chain, .. } | Self::Missing(chain) => {
+                Some(*chain)
+            }
+        }
     }
 }
 
@@ -56,14 +178,25 @@ macro_rules! site {
 #[inline]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
-        if let Some(found) = object.get_at(site) {
-            return Ok(found);
+        if let Some(own) = object.own_at(site) {
+            return Ok(own);
+        }
+        if let Some(found) = object.get_at(site, value) {
+            return found;
         }
         if site.is_length
             && let Some(array) = object.as_array()
         {
             return Ok(array.length().into());
         }
+    } else if site.is_length {
+        if let Value::String(text) = value {
+            return Ok(text.len().into());
+        }
+    } else if let Some(prototype) = prototype_of_primitive(value)
+        && let Some(found) = prototype.get_at(site, value)
+    {
+        return found;
     }
     get_v(value, &site.key)
 }
@@ -72,8 +205,8 @@ pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
 #[inline]
 pub fn put_value_at(value: &Value, site: &'static Site, new: Value) -> Completion<()> {
     let new = match value {
-        Value::Object(object) => match object.set_at(site, new) {
-            Ok(()) => return Ok(()),
+        Value::Object(object) => match object.set_at(site, new, value) {
+            Ok(result) => return result,
             Err(new) => new,
         },
         _ => new,
