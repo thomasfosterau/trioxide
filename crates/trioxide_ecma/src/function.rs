@@ -190,6 +190,7 @@ pub struct Depth(());
 
 impl Depth {
     /// Starts a call, which ends when this is dropped.
+    #[inline]
     pub fn enter() -> Completion<Self> {
         let depth = DEPTH.get();
         if depth >= MAX_DEPTH {
@@ -209,6 +210,7 @@ impl Depth {
 }
 
 impl Drop for Depth {
+    #[inline]
     fn drop(&mut self) {
         DEPTH.set(DEPTH.get() - 1);
     }

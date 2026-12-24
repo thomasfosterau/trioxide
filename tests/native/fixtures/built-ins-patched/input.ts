@@ -170,7 +170,44 @@ function iterators() {
   console.log(sum(), Object.entries([1][Symbol.iterator]().next()), new Map([[1, 2]]).entries().next());
 }
 
+function views() {
+  const attempt = (action: () => unknown) => {
+    try { return action(); } catch (error: any) { return `${error.name}: ${error.message}`; }
+  };
+  const read = (view: any) => {
+    const numbers = [];
+    for (let i = 0; i < 2; i++) numbers.push(view.getInt32(i * 4, true), view.getUint16(i), view.getFloat64(0));
+    return numbers.map(String).join(' ');
+  };
+  const view: any = new DataView(new ArrayBuffer(12), 2, 9);
+  view.setUint32(0, 0xfedcba98, true);
+  view.setInt16('4', '-2');
+  view.setFloat32(5, 1.5);
+  console.log(read(view), view.getInt8({ valueOf: () => 1 }), view.getUint8(null, 1), view.setUint8(1.9, 300, true), view.getUint8(1));
+  console.log(attempt(() => view.getInt8(9)), attempt(() => view.getInt32(-1)), attempt(() => view.getInt16(2 ** 40)));
+  console.log(attempt(() => view.getInt32({ valueOf() { throw new SyntaxError('mine'); } })), attempt(() => view.getInt32(Symbol())));
+  console.log(attempt(() => (null as any).getInt32(0)), attempt(() => ({} as any).getInt32(0)), attempt(() => view.setFloat64(1)));
+  console.log(read({ getInt32: (...given: any[]) => given.length, getUint16: String, getFloat64() { return this === undefined; } }));
+
+  class Shifted extends DataView {
+    getInt32(offset: number) { return super.getInt32(offset + 1, true); }
+  }
+  console.log(read(new Shifted(view.buffer)));
+  const { getInt32 } = DataView.prototype;
+  DataView.prototype.getInt32 = function (this: DataView, ...given: any) { log.push('getInt32'); return getInt32.apply(this, given); };
+  console.log(read(view));
+  flush();
+  DataView.prototype.getInt32 = getInt32;
+  view.getInt32 = () => 'own';
+  console.log(read(view));
+  delete view.getInt32;
+  console.log(read(view));
+  structuredClone(view.buffer, { transfer: [view.buffer] });
+  console.log(attempt(() => view.getInt32(0)));
+}
+
 export async function main() {
+  views();
   regexps();
   json();
   iterators();

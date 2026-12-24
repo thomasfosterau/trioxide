@@ -92,7 +92,15 @@ pub fn to_numeric(value: &Value) -> Completion {
 }
 
 /// `ToNumber`.
+#[inline]
 pub fn to_number(value: &Value) -> Completion<f64> {
+    match value {
+        Value::Number(value) => Ok(*value),
+        value => other_to_number(value),
+    }
+}
+
+fn other_to_number(value: &Value) -> Completion<f64> {
     match value {
         Value::Undefined => Ok(f64::NAN),
         Value::Null => Ok(0.0),
@@ -202,6 +210,12 @@ pub fn to_integer_or_infinity(value: &Value) -> Completion<f64> {
 #[inline]
 pub fn number_to_int32(value: f64) -> i32 {
     number_to_uint32(value).cast_signed()
+}
+
+/// `Math.imul` of two Numbers.
+#[inline]
+pub fn number_imul(a: f64, b: f64) -> f64 {
+    f64::from(number_to_int32(a).wrapping_mul(number_to_int32(b)))
 }
 
 /// `ToUint32` of a Number.

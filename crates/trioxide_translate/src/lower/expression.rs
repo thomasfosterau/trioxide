@@ -595,7 +595,8 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(method) = self.called_method(it)
         {
             let arguments = self.arguments(&it.arguments);
-            return Ex::value(format!("{method}.call({arguments}, {source})?"));
+            let call = view_method(it).unwrap_or("call");
+            return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
         if it.optional {
@@ -622,7 +623,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut object = self.object_of(&member.object, member.optional);
                 self.keep(&mut object, &arguments);
                 let site = super::site(&member.property.name);
-                Some(format!("js::Method::member({}, {site})?", object.by_ref()))
+                let kind = view_method(it).map_or("Method", |_| "ViewMethod");
+                Some(format!("js::{kind}::member({}, {site})?", object.by_ref()))
             }
             Expression::ComputedMemberExpression(member)
                 if !matches!(member.object, Expression::Super(_)) =>
@@ -750,20 +752,27 @@ impl<'a> Lowerer<'_, 'a> {
             let names: Vec<String> = (0..operands.len())
                 .map(|index| self.temporary(&format!("argument_{index}")))
                 .collect();
-            for (name, operand) in names.iter().zip(&operands) {
-                let _ = write!(code, "let {name} = {};", operand.owned());
-            }
-            names
-                .iter()
-                .map(|name| format!("js::to_number(&{name})?"))
+            let named = names.iter().zip(&operands);
+            named
+                .map(|(name, operand)| {
+                    if operand.ty == Type::Number {
+                        let _ = write!(code, "let {name} = {};", operand.to_number());
+                        return name.clone();
+                    }
+                    let _ = write!(code, "let {name} = {};", operand.owned());
+                    format!("js::to_number(&{name})?")
+                })
                 .collect()
         };
         let result = match function {
             MathFunction::Function("clz32") => {
-                format!("f64::from(js::math::clz32({}))", arguments[0])
+                format!(
+                    "f64::from(js::number_to_uint32({}).leading_zeros())",
+                    arguments[0]
+                )
             }
             MathFunction::Function2("imul") => {
-                format!("f64::from(js::math::imul({}))", arguments.join(", "))
+                format!("js::number_imul({})", arguments.join(", "))
             }
             MathFunction::Function2("pow") => {
                 format!("js::number_exponentiate({})", arguments.join(", "))
@@ -1531,6 +1540,35 @@ pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
 }
 
 /// The expression that an argument evaluates.
+/// The runtime's function for a call of a method that is called like one of `DataView`'s.
+fn view_method(it: &CallExpression<'_>) -> Option<&'static str> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    if it.arguments.is_empty() || it.arguments.iter().any(oxc_ast::ast::Argument::is_spread) {
+        return None;
+    }
+    Some(match member.property.name.as_str() {
+        "getInt8" => "get_int8",
+        "getUint8" => "get_uint8",
+        "getInt16" => "get_int16",
+        "getUint16" => "get_uint16",
+        "getInt32" => "get_int32",
+        "getUint32" => "get_uint32",
+        "getFloat32" => "get_float32",
+        "getFloat64" => "get_float64",
+        "setInt8" => "set_int8",
+        "setUint8" => "set_uint8",
+        "setInt16" => "set_int16",
+        "setUint16" => "set_uint16",
+        "setInt32" => "set_int32",
+        "setUint32" => "set_uint32",
+        "setFloat32" => "set_float32",
+        "setFloat64" => "set_float64",
+        _ => return None,
+    })
+}
+
 fn argument_expression<'l, 'a>(argument: &'l oxc_ast::ast::Argument<'a>) -> &'l Expression<'a> {
     match argument {
         oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
