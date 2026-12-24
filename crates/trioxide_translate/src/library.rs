@@ -9,6 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_span::SourceType;
+use oxc_syntax::reference::ReferenceId;
 use oxc_transformer::TransformOptions;
 use rustc_hash::FxHashMap;
 use trioxide_common::{Diagnostic, ModuleId};
@@ -78,6 +79,12 @@ const MODULES: &[Source] = sources![
     "internal/messaging",
     "internal/navigator",
     "internal/optional",
+    "internal/performance",
+    "internal/performance/histogram",
+    "internal/performance/node_timing",
+    "internal/performance/resource",
+    "internal/performance/timeline",
+    "internal/performance/user_timing",
     "internal/remote",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -101,6 +108,7 @@ const MODULES: &[Source] = sources![
     "path",
     "path/posix",
     "path/win32",
+    "perf_hooks",
     "stream",
     "stream/promises",
     "stream/web",
@@ -120,6 +128,8 @@ pub const WORKER_PRELUDE: &str = "node:worker_threads";
 const BLOB: &str = "global:internal/blob";
 /// The module of the globals of Web Crypto.
 const WEB_CRYPTO: &str = "global:internal/crypto/web";
+/// The module of `performance` and its classes. The runtime itself has one with only `now`.
+const PERFORMANCE: &str = "global:internal/performance";
 const BLOB_NAMES: &[&str] = &["Blob", "File"];
 
 /// Modules that another one only needs if the program names something of theirs anywhere, since
@@ -251,6 +261,13 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("MessageEvent", "global:internal/websocket/events"),
     ("MessagePort", "global:internal/messaging"),
     ("Navigator", "global:internal/navigator"),
+    ("Performance", PERFORMANCE),
+    ("PerformanceEntry", PERFORMANCE),
+    ("PerformanceMark", PERFORMANCE),
+    ("PerformanceMeasure", PERFORMANCE),
+    ("PerformanceObserver", PERFORMANCE),
+    ("PerformanceObserverEntryList", PERFORMANCE),
+    ("PerformanceResourceTiming", PERFORMANCE),
     ("ReadableByteStreamController", "node:stream/web"),
     ("ReadableStream", "node:stream/web"),
     ("ReadableStreamBYOBReader", "node:stream/web"),
@@ -273,6 +290,7 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("crypto", WEB_CRYPTO),
     ("fetch", "global:internal/fetch/fetch"),
     ("navigator", "global:internal/navigator"),
+    ("performance", PERFORMANCE),
 ];
 
 /// Which of Node's modules are in the program.
@@ -320,7 +338,13 @@ impl Library<'_> {
             if !module.is_library && self.missing.has_global(global) {
                 continue;
             }
-            let is_used = unresolved.keys().any(|name| *name == **global);
+            let is_used = unresolved.iter().any(|(name, references)| {
+                *name == **global
+                    && (*global != "performance"
+                        || references
+                            .iter()
+                            .any(|&reference| !reads_now(module, reference)))
+            });
             let is_itself = module.module.path == Path::new(specifier)
                 || specifier.strip_prefix("global:").is_some_and(|name| {
                     module
@@ -349,6 +373,15 @@ impl Library<'_> {
             .filter_map(|specifier| self.find(specifier, module.is_library))
             .collect()
     }
+}
+
+/// Whether a reference to `performance` is only for its `now`.
+fn reads_now(module: &Parsed<'_>, reference: ReferenceId) -> bool {
+    let node = module.scoping.get_reference(reference).node_id();
+    matches!(
+        module.nodes.parent_kind(node),
+        AstKind::StaticMemberExpression(member) if member.property.name == "now"
+    )
 }
 
 type Source = (&'static str, &'static str, &'static str);

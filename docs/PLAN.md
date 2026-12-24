@@ -1053,8 +1053,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
   `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
-  `https`, `net`, `path` (without the experimental `matchesGlob`), `stream`, `string_decoder`,
-  `timers`, `tls`, `url` and `util`, and only those a program reaches are translated and linked
+  `https`, `net`, `path` (without the experimental `matchesGlob`), `perf_hooks`, `stream`,
+  `string_decoder`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a program reaches are translated and linked
   with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
@@ -1104,6 +1104,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   thread runs on unheard. What lives as long as a thread (`lasting.rs`), such as the shapes of objects, is
   freed after a worker has ended. Missing are `eval`, `SHARE_ENV`, `stdin`, enforcing `resourceLimits`,
   heap snapshots and profiles, and sending `Blob`s and keys.
+- `performance` is the runtime's own and only has `now`, unless something uses more of it: then it is
+  the one of `node:perf_hooks` (`lib/internal/performance.js`), with marks, measures, observers and
+  resource timing. `http`, `net` and `fetch` only make entries when that module is there and, but
+  for resources, something observes them. Histograms count as HdrHistogram does (`histogram.rs`),
+  and the event loop keeps the few numbers that `eventLoopUtilization` needs. There are no entries of
+  type `gc`, `dns` and `http2`, and `worker.performance` is missing.
 - `node:fs` describes each operation once (`lib/internal/fs/operations.js`): its arguments and the
   function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
   threads, as in libuv, and calls back or settles a promise. An operation of several steps, such

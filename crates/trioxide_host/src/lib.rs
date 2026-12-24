@@ -22,12 +22,16 @@ pub mod digest;
 pub mod fs;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "histogram")]
+pub mod histogram;
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "mailbox")]
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "performance")]
+pub mod performance;
 #[cfg(feature = "reactor")]
 mod reactor;
 #[cfg(feature = "roots")]

@@ -23,7 +23,7 @@ import {
   onDrain,
   storeHead,
 } from 'internal/http/messages';
-import { provide } from 'internal/optional';
+import { provide, provided } from 'internal/optional';
 import { client_parser, is_token } from 'native:http';
 
 // What a parser reports, see `Event` in `trioxide_host::http`.
@@ -43,6 +43,8 @@ const TIMEOUT_MAX = 2 ** 31 - 1;
 
 const kError = Symbol('kError');
 const kParse = Symbol('kParse');
+/** Of a request, what the performance timeline is told once there's a response */
+const kTiming = Symbol('kTiming');
 
 function checkHost(host, name) {
   if (host == null || typeof host === 'string') return host;
@@ -175,6 +177,13 @@ inherit(ClientRequest, OutgoingMessage, {
   },
   _writeHead(headers) {
     storeHead(this, `${this.method} ${this.path} HTTP/1.1\r\n`, headers);
+  },
+  _finish() {
+    OutgoingMessage.prototype._finish.call(this);
+    if (provided('timeline')?.isObserved('http')) {
+      const url = `${this.protocol}//${this.host}${this.path}`;
+      this[kTiming] = { startTime: performance.now(), req: { method: this.method, url, headers: this.getHeaders() } };
+    }
   },
   _implicitHeader() {
     if (this._header) throw headersSent('render');
@@ -471,6 +480,11 @@ function onUpgrade(socket, request, response, head) {
 
 function onResponse(socket, request, response, staysOpen) {
   if (!staysOpen) request.shouldKeepAlive = false;
+  if (request[kTiming] !== undefined) {
+    const { startTime, req } = request[kTiming];
+    const { statusCode, statusMessage, headers } = response;
+    provided('timeline').finish('HttpClient', 'http', startTime, { req, res: { statusCode, statusMessage, headers } });
+  }
   request.res = response;
   response.req = request;
   response.on('end', onResponseEnd);

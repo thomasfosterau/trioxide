@@ -105,6 +105,25 @@ struct EventLoop {
     /// The time this turn of the loop started.
     now: Cell<u64>,
     next_id: Cell<u64>,
+    times: Cell<LoopTimes>,
+}
+
+/// What an event loop has done, for `node:perf_hooks`. Times are in milliseconds since the program
+/// started.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoopTimes {
+    /// When it started.
+    pub start: Option<f64>,
+    /// When it ended.
+    pub exit: Option<f64>,
+    /// How long it has waited for something to happen.
+    pub idle: f64,
+    /// How many turns it took.
+    pub turns: u64,
+    /// How many events came.
+    pub events: u64,
+    /// How many of them it didn't have to wait for.
+    pub waiting_events: u64,
 }
 
 thread_local! {
@@ -334,7 +353,14 @@ fn elapsed() -> u64 {
 
 fn run_event_loop() {
     run_microtasks();
+    update_times(|times| times.start = Some(now()));
+    take_turns();
+    update_times(|times| times.exit = Some(now()));
+}
+
+fn take_turns() {
     loop {
+        update_times(|times| times.turns += 1);
         LOOP.with(|own| own.now.set(elapsed()));
         while let Some(timer) = next_due_timer() {
             run_task(timer);
@@ -371,6 +397,14 @@ fn run_event_loop() {
     }
 }
 
+fn update_times(update: impl FnOnce(&mut LoopTimes)) {
+    LOOP.with(|own| {
+        let mut times = own.times.get();
+        update(&mut times);
+        own.times.set(times);
+    });
+}
+
 /// Waits until there is something to do, or says that nothing is left.
 fn wait_for_events() -> bool {
     receive_tasks();
@@ -395,9 +429,10 @@ fn wait_for_events() -> bool {
     } else {
         next.map(|next| Duration::from_millis(next.saturating_sub(elapsed())))
     };
-    if timeout != Some(Duration::ZERO) {
+    let waits_from = (timeout != Some(Duration::ZERO)).then(|| {
         flush();
-    }
+        Instant::now()
+    });
     let can_be_woken = thread::has_inbox();
     match (source, timeout) {
         (Some(source), timeout) => source.wait(timeout),
@@ -413,6 +448,14 @@ fn wait_for_events() -> bool {
         },
     }
     receive_tasks();
+    let events = LOOP.with(|own| own.events.borrow().len()) as u64;
+    update_times(|times| {
+        times.events += events;
+        match waits_from {
+            Some(from) => times.idle += from.elapsed().as_secs_f64() * 1000.0,
+            None => times.waiting_events += events,
+        }
+    });
     true
 }
 
@@ -727,8 +770,13 @@ pub(crate) fn set_up(realm: &Intrinsics) {
 }
 
 /// `performance.now()`.
-pub(crate) fn now() -> f64 {
+pub fn now() -> f64 {
     START.with(Instant::elapsed).as_secs_f64() * 1000.0
+}
+
+/// What this thread's event loop has done so far.
+pub fn loop_times() -> LoopTimes {
+    LOOP.with(|own| own.times.get())
 }
 
 /// Throws in a later tick, where nothing can catch it.

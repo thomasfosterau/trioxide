@@ -10,6 +10,7 @@ import {
   received,
   systemError,
 } from 'internal/errors';
+import { provided } from 'internal/optional';
 import {
   close,
   connect as connectTo,
@@ -289,6 +290,7 @@ const socketMembers = {
   },
   _connectTo([address, ...others], port, errors = []) {
     this.emit('connectionAttempt', address, port, isIP(address));
+    const startTime = performance.now();
     connectTo(address, port, (failure, handle) => {
       if (!this.connecting) {
         if (handle !== undefined) close(handle);
@@ -312,6 +314,8 @@ const socketMembers = {
       this.emit('connect');
       this.emit('ready');
       if (!this.isPaused()) this.read(0);
+      const timeline = provided('timeline');
+      if (timeline?.isObserved('net')) timeline.finish('connect', 'net', startTime, { host: address, port });
     });
   },
   setTimeout(delay, callback) {

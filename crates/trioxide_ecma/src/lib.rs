@@ -90,8 +90,8 @@ pub use self::{
     },
     heap::Header,
     host::{
-        EventSource, flush_output, has_events, keep_running, queue_background_event, queue_closing,
-        queue_event, run, set_event_source,
+        EventSource, LoopTimes, flush_output, has_events, keep_running, loop_times, now,
+        queue_background_event, queue_closing, queue_event, run, set_event_source,
     },
     inspect::{format, inspect, inspect_with_options},
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
