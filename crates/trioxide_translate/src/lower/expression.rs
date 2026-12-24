@@ -313,7 +313,7 @@ impl<'a> Lowerer<'_, 'a> {
         if self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
-                None => Ex::value("this.value()"),
+                None => Ex::reference("this"),
             };
         }
         match self.body.receiver {

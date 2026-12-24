@@ -67,7 +67,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
-            Storage::Constant | Storage::Local => {
+            Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
             Storage::Cell => format!("{name}.set({});", value.represented_as(variable.ty)),
@@ -94,7 +94,7 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Local if self.is_hoisted(symbol) => {
                 writeln!(out, "{name} = {};", value.represented_as(variable.ty))
             }
-            Storage::Local => {
+            Storage::Local | Storage::Fixed => {
                 let mutable = if scoping.symbol_is_mutated(symbol) {
                     "mut "
                 } else {

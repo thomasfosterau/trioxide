@@ -648,14 +648,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         let is_reference = self.module.analysis.by_reference.contains(&symbol)
             || variable.frame != self.frame && !variable.ty.is_copied();
-        if variable.storage == Storage::Local && is_reference {
+        if variable.is_held() && is_reference {
             return Ex {
                 ty: variable.ty,
                 ..Ex::reference(name)
             };
         }
         match variable.storage {
-            Storage::Constant | Storage::Local => Ex {
+            Storage::Constant | Storage::Local | Storage::Fixed => Ex {
                 code: name,
                 ty: variable.ty,
                 kind: Kind::Variable(Some(symbol)),
@@ -748,10 +748,54 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
+    /// Whether functions capture the value of a variable or of `this`, and not its binding.
+    fn is_fixed(&self, capture: Capture) -> bool {
+        match capture {
+            Capture::Symbol(symbol) => self
+                .variable(symbol)
+                .is_some_and(|it| it.storage == Storage::Fixed),
+            Capture::This => {
+                let own = self.own_frame();
+                let frame = &self.module.analysis.frames[own.0];
+                !frame.is_derived_constructor && self.receiver_of(own).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// `function` with those of its captures that are values.
+    fn with_values(&self, function: String, captures: &[Capture]) -> String {
+        let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
+        let values: Vec<String> = captures
+            .map(|capture| {
+                let name = self.captured_name(*capture);
+                let is_reference = match capture {
+                    Capture::Symbol(symbol) => {
+                        self.module.analysis.by_reference.contains(symbol)
+                            || self
+                                .variable(*symbol)
+                                .is_some_and(|it| it.frame != self.frame)
+                    }
+                    _ => true,
+                };
+                if is_reference {
+                    name
+                } else {
+                    format!("&{name}")
+                }
+            })
+            .collect();
+        if values.is_empty() {
+            return function;
+        }
+        format!("js::with_values({function}, [{}])", values.join(", "))
+    }
+
     /// The `&js::Binding`s a function made here captures.
     fn captures(&self, captures: &[Capture]) -> String {
         let list: Vec<String> = captures
             .iter()
+            .filter(|capture| !self.is_fixed(**capture))
             .map(|capture| format!("&{}", self.captured_name(*capture)))
             .collect();
         format!("[{}]", list.join(", "))
