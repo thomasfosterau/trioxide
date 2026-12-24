@@ -23,11 +23,11 @@ use std::cell::{Cell, RefCell};
 use oxc_ast::ast::{
     ArrayExpression, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     BinaryExpression, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
-    ComputedMemberExpression, DoWhileStatement, Expression, ExpressionStatement, ForInStatement,
-    ForOfStatement, ForStatement, ForStatementLeft, Function, IdentifierReference, IfStatement,
-    LogicalExpression, NewExpression, ObjectExpression, ObjectPropertyKind, PrivateFieldExpression,
-    Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, TaggedTemplateExpression, ThisExpression, TryStatement,
+    ComputedMemberExpression, Declaration, DoWhileStatement, Expression, ExpressionStatement,
+    ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function, IdentifierReference,
+    IfStatement, LogicalExpression, NewExpression, ObjectExpression, ObjectPropertyKind,
+    PrivateFieldExpression, Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget,
+    Statement, StaticMemberExpression, TaggedTemplateExpression, ThisExpression, TryStatement,
     UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -312,11 +312,15 @@ impl<'a> Candidate<'a> {
             .body
             .iter()
             .filter_map(|statement| match statement {
-                Statement::ClassDeclaration(class) if !is_decorated(class) => {
-                    Self::new(class, private_id)
-                }
+                Statement::ClassDeclaration(class) => Some(class),
+                Statement::ExportDeclaration(it) => match &it.declaration {
+                    Declaration::ClassDeclaration(class) => Some(class),
+                    _ => None,
+                },
                 _ => None,
             })
+            .filter(|class| !is_decorated(class))
+            .filter_map(|class| Self::new(class, private_id))
             .filter(|it| {
                 !exported.contains(&it.symbol)
                     && !scoping.symbol_is_mutated(it.symbol)

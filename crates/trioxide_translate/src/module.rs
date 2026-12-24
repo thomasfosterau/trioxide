@@ -103,6 +103,13 @@ pub enum ImportName {
     Required,
 }
 
+/// What other modules can get of a module.
+pub enum Imported {
+    Everything,
+    /// The exports with these names.
+    Names(FxHashSet<String>),
+}
+
 /// A module after parsing and stripping, before analysis.
 pub struct Parsed<'a> {
     pub module: SourceModule<'a>,
@@ -380,10 +387,14 @@ impl Parsed<'_> {
         self.exports.push((name, entry));
     }
 
-    /// The variables other modules can see.
-    pub fn exported_symbols(&self) -> FxHashSet<SymbolId> {
+    /// The variables other modules can see, which import `imported` of this one.
+    pub fn exported_symbols(&self, imported: &Imported) -> FxHashSet<SymbolId> {
         self.exports
             .iter()
+            .filter(|(name, _)| match imported {
+                Imported::Everything => true,
+                Imported::Names(names) => names.contains(name),
+            })
             .filter_map(|(_, entry)| match entry {
                 ExportEntry::Local(symbol) => Some(*symbol),
                 _ => None,

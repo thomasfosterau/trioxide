@@ -19,7 +19,7 @@ fn main() -> ::std::process::ExitCode {
 use trioxide_ecma as js;
 use js::ModuleBinding as _;
 js::module_environment! {
-    COUNTER, EARLY, SUM, NAMESPACE
+    NAMESPACE
 }
 fn sum_direct(values: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
@@ -86,42 +86,7 @@ fn early_direct() -> js::Completion<f64> {
     return Ok(js::known_number(&js::call_function(&before, &[], "before")?));
 }
 /// Creates the module's functions.
-pub fn instantiate() {
-    SUM.initialize(
-        js::function_create(
-                js::FunctionKind::Normal,
-                &js::key!("sum"),
-                1,
-                [],
-                |call| js::Depth::replace(|| self::sum_direct(&call.argument(0))),
-            )
-            .into(),
-    );
-    COUNTER
-        .initialize(
-            js::function_create(
-                    js::FunctionKind::Normal,
-                    &js::key!("counter"),
-                    0,
-                    [],
-                    |call| js::Depth::replace(|| self::counter_direct()),
-                )
-                .into(),
-        );
-    EARLY
-        .initialize(
-            js::function_create(
-                    js::FunctionKind::Normal,
-                    &js::key!("early"),
-                    0,
-                    [],
-                    |call| Ok(
-                        js::Value::Number(js::Depth::replace(|| self::early_direct())?),
-                    ),
-                )
-                .into(),
-        );
-}
+pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     let mut total = js::Value::Number(0.0);
