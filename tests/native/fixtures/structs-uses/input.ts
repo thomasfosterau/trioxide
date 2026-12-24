@@ -340,7 +340,31 @@ async function suspended(): Promise<number> {
   return sum;
 }
 
+// One variable, field and result with instances of several classes.
+class Cat {
+  sound = 'meow';
+}
+class Dog {
+  sound = 'woof';
+}
+class Owner {
+  pet: Cat | Dog = new Cat();
+}
+function either(isCat: boolean): Cat | Dog {
+  if (isCat) return new Cat();
+  return new Dog();
+}
+function mixed(): void {
+  const owner = new Owner();
+  let pet: Cat | Dog | null = owner.pet;
+  pet = new Dog();
+  owner.pet = pet;
+  owner.pet = new Cat();
+  console.log(pet.sound, owner.pet.sound, either(true).sound, either(false).sound);
+}
+
 export async function main(): Promise<void> {
+  mixed();
   assignedInConditions();
   patterns();
   chained();
