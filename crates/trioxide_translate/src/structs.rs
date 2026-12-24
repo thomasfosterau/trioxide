@@ -27,10 +27,10 @@ use std::{
 };
 
 use oxc_ast::ast::{
-    ArrayExpression, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
-    AssignmentTarget, BinaryExpression, BindingPattern, CallExpression, ChainElement, Class,
-    ClassElement, ComputedMemberExpression, Declaration, DoWhileStatement, ExportSpecifier,
-    Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
+    Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
+    AssignmentExpression, AssignmentTarget, BinaryExpression, BindingPattern, CallExpression,
+    ChainElement, Class, ClassElement, ComputedMemberExpression, Declaration, DoWhileStatement,
+    ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
     ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
     ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey,
     ReturnStatement, SimpleAssignmentTarget, Statement, StaticMemberExpression, Super,
@@ -128,6 +128,9 @@ pub enum ListMethod {
     Push,
     Pop,
     Shift,
+    Unshift,
+    Splice,
+    Concat,
     At,
     IndexOf,
     Includes,
@@ -168,8 +171,17 @@ impl ListMethod {
     pub fn takes_elements(self) -> bool {
         matches!(
             self,
-            Self::Push | Self::Fill | Self::IndexOf | Self::Includes
+            Self::Push | Self::Unshift | Self::Fill | Self::IndexOf | Self::Includes
         )
+    }
+
+    /// Those of its arguments that it adds to the list, of which some can be spread.
+    pub fn items<'e, 'a>(self, arguments: &'e [Argument<'a>]) -> &'e [Argument<'a>] {
+        match self {
+            Self::Push | Self::Unshift => arguments,
+            Self::Splice => arguments.get(2..).unwrap_or_default(),
+            _ => &[],
+        }
     }
 
     /// How many arguments the function it is given can take, without the array itself, and what
@@ -192,6 +204,9 @@ impl ListMethod {
             "push" => Self::Push,
             "pop" => Self::Pop,
             "shift" => Self::Shift,
+            "unshift" => Self::Unshift,
+            "splice" => Self::Splice,
+            "concat" => Self::Concat,
             "at" => Self::At,
             "indexOf" => Self::IndexOf,
             "includes" => Self::Includes,
@@ -358,6 +373,8 @@ pub struct ModuleContext<'c, 'a> {
     pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
     /// Whether an expression always evaluates to a Number.
     pub is_number: Box<dyn Fn(&Expression<'a>) -> bool + 'c>,
+    /// Whether a call is one of a function of `Math` with the elements of an array.
+    pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
 }
 
 /// A class of the right form.
@@ -954,7 +971,7 @@ fn is_new_array(it: &NewExpression<'_>) -> bool {
 
 impl<'a> Visit<'a> for Literals<'a> {
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
-        if it.elements.iter().all(|it| it.as_expression().is_some()) {
+        if it.elements.iter().all(|it| !it.is_elision()) {
             self.add(it.node_id.get(), None);
         }
         walk::walk_array_expression(self, it);
@@ -1131,12 +1148,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.pass();
             if self.has_merged.take() {
                 self.merge_slots();
-            } else if !self.has_changed {
+            } else if !self.has_changed && !self.fill_empty() {
                 break;
             }
         }
         self.is_checking = true;
         self.pass();
+    }
+
+    /// Has lists that are always empty be of Numbers, as any type will do.
+    fn fill_empty(&mut self) -> bool {
+        let first = self.context.candidates.len();
+        for literal in first..self.dropped.len() {
+            let list = self.kind(literal);
+            if self.is_list(list) && self.slot(Slot::Element(list)) == Ty::default() {
+                self.join(Slot::Element(list), Ty::NUMBER);
+            }
+        }
+        self.has_changed
     }
 
     /// The number that stands for a class or kind of literal.
@@ -1564,14 +1593,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if method.callback().is_some() {
             return self.callback(it).map(|_| (list, method));
         }
-        let arguments: Option<Vec<_>> = it.arguments.iter().map(|it| it.as_expression()).collect();
+        let items = method.items(&it.arguments);
+        let has_right_items = items.iter().all(|it| match it {
+            Argument::SpreadElement(it) => self.is_spreadable(&it.argument),
+            _ => true,
+        });
+        let others = it.arguments.len() - items.len();
+        let others = it.arguments[..others].iter();
+        let arguments: Option<Vec<_>> = others.map(|it| it.as_expression()).collect();
         let arguments = arguments?;
         let is_index = |it: &&Expression<'a>| {
             let ty = self.ty(it);
             ty.is_number() || ty == Ty::default()
         };
         let has_right_arguments = match method {
-            ListMethod::Push => true,
+            ListMethod::Push | ListMethod::Unshift => has_right_items,
+            ListMethod::Splice => {
+                has_right_items && !arguments.is_empty() && arguments.iter().all(is_index)
+            }
+            // It adds `null` and `undefined`.
+            ListMethod::Concat => arguments
+                .iter()
+                .all(|it| self.list(it).is_none() || !self.ty(it).null),
             ListMethod::Pop | ListMethod::Shift | ListMethod::Reverse => arguments.is_empty(),
             ListMethod::At => arguments.len() == 1 && arguments.iter().all(is_index),
             ListMethod::Slice => arguments.len() <= 2 && arguments.iter().all(is_index),
@@ -1585,6 +1628,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             _ => false,
         };
         (!it.optional && has_right_arguments).then_some((list, method))
+    }
+
+    /// Whether an expression evaluates to a list, or to `null` or `undefined`, as far as is known.
+    fn is_spreadable(&self, it: &Expression<'a>) -> bool {
+        self.ty(it) == Ty::default() || self.list(it).is_some()
     }
 
     /// The function that a call passes to a method of arrays, if that can be a closure.
@@ -1821,12 +1869,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Whether a method or constructor of a candidate can be passed these arguments directly.
-    fn can_pass(
-        &self,
-        class: usize,
-        function: &Function<'a>,
-        arguments: &[oxc_ast::ast::Argument<'a>],
-    ) -> bool {
+    fn can_pass(&self, class: usize, function: &Function<'a>, arguments: &[Argument<'a>]) -> bool {
         let direct = self.direct(self.place(class, function));
         direct.is_some_and(|it| arguments.len() <= it.count())
             && arguments.iter().all(|it| it.as_expression().is_some())
@@ -1848,7 +1891,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Whether the constructor of a candidate can be passed these arguments directly.
-    fn can_construct(&self, class: usize, arguments: &[oxc_ast::ast::Argument<'a>]) -> bool {
+    fn can_construct(&self, class: usize, arguments: &[Argument<'a>]) -> bool {
         let families = &self.context.families;
         match families.constructor(&self.context.candidates, class) {
             Some((owner, constructor)) => self.can_pass(owner, constructor, arguments),
@@ -2079,7 +2122,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return results.fold(Ty::default(), |all, ty| self.either(all, ty));
         }
         match self.list_call(it) {
-            Some((_, ListMethod::Push | ListMethod::IndexOf | ListMethod::FindIndex)) => {
+            Some((
+                _,
+                ListMethod::Push
+                | ListMethod::Unshift
+                | ListMethod::IndexOf
+                | ListMethod::FindIndex,
+            )) => {
                 return Ty::NUMBER;
             }
             Some((
@@ -2282,12 +2331,35 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             walk::walk_array_expression(self, it);
             return;
         };
-        for element in it.elements.iter().filter_map(|it| it.as_expression()) {
-            self.flow(element, Slot::Element(list));
+        for element in &it.elements {
+            match element {
+                ArrayExpressionElement::SpreadElement(it) => self.walk_spread(&it.argument, list),
+                element => {
+                    if let Some(element) = element.as_expression() {
+                        self.flow(element, Slot::Element(list));
+                    }
+                }
+            }
         }
         if self.is_checking {
             self.check_list(list);
         }
+    }
+
+    /// The elements of a list go to another one, so they are of the same kind.
+    fn walk_spread(&mut self, from: &Expression<'a>, to: usize) {
+        let Some(list) = self.list(from) else {
+            // Something this knows nothing of, or that isn't a list.
+            if self.is_checking {
+                self.visit_expression(from);
+                self.drop_class(Some(to));
+            } else {
+                self.walk(from);
+            }
+            return;
+        };
+        self.walk(from);
+        self.either(Ty::instance(list), Ty::instance(to));
     }
 
     /// Notes that a list is made, and checks what it holds.
@@ -2365,13 +2437,34 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk_callback(it.node_id.get(), list, callback);
                 return;
             }
-            for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
-                if method.takes_elements() {
-                    self.flow(argument, Slot::Element(list));
-                } else {
-                    self.walk(argument);
+            let first_item = it.arguments.len() - method.items(&it.arguments).len();
+            for (index, argument) in it.arguments.iter().enumerate() {
+                match argument {
+                    Argument::SpreadElement(it) => self.walk_spread(&it.argument, list),
+                    argument => {
+                        let argument = argument.to_expression();
+                        if method == ListMethod::Concat && self.list(argument).is_some() {
+                            self.walk_spread(argument, list);
+                            if self.ty(argument).undefined {
+                                self.join(Slot::Element(list), Ty::UNDEFINED);
+                            }
+                        } else if method.takes_elements()
+                            || method == ListMethod::Concat
+                            || method == ListMethod::Splice && index >= first_item
+                        {
+                            self.flow(argument, Slot::Element(list));
+                        } else {
+                            self.walk(argument);
+                        }
+                    }
                 }
             }
+        } else if let [Argument::SpreadElement(argument)] = &it.arguments[..]
+            && let Some(list) = self.list(&argument.argument)
+            && self.slot(Slot::Element(list)).is_numeric()
+            && (self.here().is_math_spread)(it)
+        {
+            self.walk(&argument.argument);
         } else if let Some((function, _)) = self.function(it) {
             self.pass_arguments(function, &it.arguments);
         } else {
@@ -2584,12 +2677,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Goes through the arguments that a `new` or `super(…)` passes to a class.
-    fn run_constructor(
-        &mut self,
-        call: NodeId,
-        class: usize,
-        arguments: &[oxc_ast::ast::Argument<'a>],
-    ) {
+    fn run_constructor(&mut self, call: NodeId, class: usize, arguments: &[Argument<'a>]) {
         let constructor = self
             .context
             .families
@@ -2647,11 +2735,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    fn pass_arguments(
-        &mut self,
-        function: FunctionPlace,
-        arguments: &[oxc_ast::ast::Argument<'a>],
-    ) {
+    fn pass_arguments(&mut self, function: FunctionPlace, arguments: &[Argument<'a>]) {
         let parameters = self.direct(function).map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Slot::Variable((function.0, *parameter));

@@ -5,10 +5,13 @@
 //! such an array. A hole is stored as `undefined`, and noted apart from the elements.
 
 mod callbacks;
+mod changes;
 
 use std::{any::Any, cell::RefCell, collections::VecDeque, mem, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;
+
+pub use self::changes::ListPart;
 
 use crate::{
     Completion, Value, error,
@@ -373,15 +376,17 @@ impl<T: ListElement> Contents<T> {
         for (index, value) in self.present() {
             reversed.set(f64::from(length - 1 - index), value.clone());
         }
-        let others = self
-            .sparse
-            .take()
-            .into_iter()
-            .flat_map(|sparse| sparse.others);
-        let others = others.filter(|(key, _)| to_index(f64::from_bits(*key)).is_none());
-        reversed.sparse_part().others.extend(others);
-        reversed.tidy();
+        reversed.take_names(self);
         *self = reversed;
+    }
+
+    /// Takes the properties whose names are numbers but not indexes from another list.
+    fn take_names(&mut self, from: &mut Self) {
+        let sparse = from.sparse.take();
+        let others = sparse.into_iter().flat_map(|sparse| sparse.others);
+        let others = others.filter(|(key, _)| to_index(f64::from_bits(*key)).is_none());
+        self.sparse_part().others.extend(others);
+        self.tidy();
     }
 
     #[inline]

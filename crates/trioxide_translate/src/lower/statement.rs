@@ -644,12 +644,7 @@ impl<'a> Lowerer<'_, 'a> {
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
         let list = self.expression(&it.right);
-        let iterate = match list.ty {
-            Type::Instance(ty) if ty.is_nullable => {
-                format!("iterate({})?", quote(&self.describe(&it.right)))
-            }
-            _ => "iterate()".to_owned(),
-        };
+        let iterate = self.iterate_list(&it.right, &list);
         let iterator = self.unique("iterator");
         let _ = write!(
             out,

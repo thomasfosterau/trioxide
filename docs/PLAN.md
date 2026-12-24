@@ -988,8 +988,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - An array of such instances, or of Numbers, is a list, a struct around a deque of them
   (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
-  `pop`, `shift`, `at`, `indexOf`, `includes`, `slice`, `fill`, `reverse` and, for Numbers,
-  `join`. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
+  `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
+  `reverse` and, for Numbers, `join`. It can be spread into another array literal, into `push`,
+  `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
+  `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no

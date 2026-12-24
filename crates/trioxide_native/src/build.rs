@@ -276,6 +276,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "list/callbacks.rs",
         include_str!("../../trioxide_ecma/src/list/callbacks.rs"),
     ),
+    (
+        "list/changes.rs",
+        include_str!("../../trioxide_ecma/src/list/changes.rs"),
+    ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
     (

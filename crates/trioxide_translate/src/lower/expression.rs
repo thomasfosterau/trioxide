@@ -548,6 +548,12 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(function) = self.module.analysis.math_call(&self.module.scoping, it) {
             return self.math_call(function, it);
         }
+        let spread = self.module.analysis.math_spread(&self.module.scoping, it);
+        if let Some((MathFunction::List(name), list)) = spread {
+            let lowered = self.expression(list);
+            let list = self.spread_list(list, &lowered);
+            return Ex::number(format!("js::math::{name}(&{list}.numbers())")).simple();
+        }
         if let Expression::Identifier(id) = &it.callee
             && id.name == "eval"
             && self.symbol(id).is_none()

@@ -3,9 +3,9 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    ArrayExpression, BinaryExpression, BindingPattern, CallExpression, Class, ClassElement,
-    ComputedMemberExpression, Expression, LogicalExpression, NewExpression, ObjectExpression,
-    PropertyKey, StaticMemberExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, BinaryExpression, BindingPattern,
+    CallExpression, Class, ClassElement, ComputedMemberExpression, Expression, LogicalExpression,
+    NewExpression, ObjectExpression, PropertyKey, StaticMemberExpression,
 };
 use oxc_syntax::{
     operator::{BinaryOperator, LogicalOperator},
@@ -259,6 +259,16 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
         let element = self.structure(ty.of).0.element()?;
+        if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+            let name = self.type_name(ty.of);
+            let elements = it.elements.iter().filter_map(|it| match it {
+                ArrayExpressionElement::SpreadElement(it) => Some((&it.argument, true)),
+                it => it.as_expression().map(|it| (it, false)),
+            });
+            let elements = self.spread_values(elements, element, false);
+            let code = format!("js::Instance::<{name}>::collected({elements})");
+            return Some(Ex::instance(code, ty));
+        }
         let new = self.maker(ty.of);
         let elements = it.elements.iter();
         let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
@@ -272,6 +282,110 @@ impl<'a> Lowerer<'_, 'a> {
         let values = self.operands(values);
         let values: Vec<String> = values.iter().map(|it| it.represented_as(stored)).collect();
         values.join(", ")
+    }
+
+    /// A `Vec` of values for a list. Those with `true` are lists whose elements are spread.
+    fn spread_values<'e>(
+        &mut self,
+        values: impl Iterator<Item = (&'e Expression<'a>, bool)>,
+        element: Type,
+        is_call: bool,
+    ) -> String
+    where
+        'a: 'e,
+    {
+        let stored = stored_element(element);
+        let name = self.temporary("values");
+        let mut code = format!("{{ let mut {name} = ::std::vec::Vec::new(); ");
+        for (value, is_spread) in values {
+            let lowered = self.expression(value);
+            let _ = if is_spread {
+                let list = if is_call {
+                    format!("{}.iterate()", self.spread_list(value, &lowered))
+                } else {
+                    let iterate = self.iterate_list(value, &lowered);
+                    format!("{}.{iterate}", Ex::value(lowered.owned()).operand())
+                };
+                write!(code, "{name}.extend({list}); ")
+            } else {
+                write!(code, "{name}.push({}); ", lowered.represented_as(stored))
+            };
+        }
+        let _ = write!(code, "{name} }}");
+        code
+    }
+
+    /// A list whose elements are arguments of a call.
+    pub(super) fn spread_list(&self, it: &Expression<'a>, list: &Ex) -> String {
+        let code = Ex::value(list.owned()).operand();
+        match list.ty {
+            Type::Instance(ty) if ty.is_nullable => {
+                format!("{code}.spread({})?", quote(&self.describe(it)))
+            }
+            _ => code,
+        }
+    }
+
+    /// The call that starts to go through a list.
+    pub(super) fn iterate_list(&self, it: &Expression<'a>, list: &Ex) -> String {
+        match list.ty {
+            Type::Instance(ty) if ty.is_nullable => {
+                format!("iterate({})?", quote(&self.describe(it)))
+            }
+            _ => "iterate()".to_owned(),
+        }
+    }
+
+    /// `concat` and those that add elements to a list, except for a simple `push`.
+    fn list_change(
+        &mut self,
+        it: &CallExpression<'a>,
+        method: ListMethod,
+        list: &str,
+        element: Type,
+    ) -> String {
+        if method == ListMethod::Concat {
+            let mut parts = Vec::new();
+            for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
+                let is_list = self.module.analysis.list(argument).is_some();
+                let value = self.expression(argument);
+                let is_nullable = matches!(value.ty, Type::Instance(it) if it.is_nullable);
+                parts.push(if is_list && is_nullable {
+                    format!("js::ListPart::from({})", value.owned())
+                } else if is_list {
+                    format!("js::ListPart::List({})", value.owned())
+                } else {
+                    let value = value.represented_as(stored_element(element));
+                    format!("js::ListPart::Element({value})")
+                });
+            }
+            return format!("{list}.concat([{}])?", parts.join(", "));
+        }
+        let items = method.items(&it.arguments);
+        let others = it.arguments.len() - items.len();
+        let others = it.arguments[..others].iter();
+        let others: Vec<_> = others.filter_map(|it| it.as_expression()).collect();
+        let others = self.list_indexes(&others);
+        let items = if items.is_empty() {
+            "::std::vec::Vec::new()".to_owned()
+        } else {
+            let items = items.iter().filter_map(|it| match it {
+                Argument::SpreadElement(it) => Some((&it.argument, true)),
+                it => it.as_expression().map(|it| (it, false)),
+            });
+            self.spread_values(items, element, true)
+        };
+        match (method, &others[..]) {
+            (ListMethod::Splice, [start, rest @ ..]) => {
+                let count = rest.first().map_or_else(
+                    || "f64::INFINITY".to_owned(),
+                    |count| format!("js::ListKey::number({count})"),
+                );
+                format!("{list}.splice(js::ListKey::number({start}), {count}, {items})?")
+            }
+            (ListMethod::Unshift, _) => format!("{list}.unshift({items})?"),
+            _ => format!("{list}.push_items({items})?"),
+        }
     }
 
     /// `list[index]`.
@@ -373,7 +487,12 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let (_, element) = self.module.analysis.list(&member.object)?;
         let arguments = it.arguments.iter();
-        let arguments: Vec<_> = arguments.filter_map(|it| it.as_expression()).collect();
+        let arguments: Vec<_> = arguments
+            .map(|it| match it {
+                Argument::SpreadElement(it) => &it.argument,
+                it => it.to_expression(),
+            })
+            .collect();
         if method == ListMethod::Fill
             && let Expression::NewExpression(new) = member.object.get_inner_expression()
         {
@@ -390,6 +509,22 @@ impl<'a> Lowerer<'_, 'a> {
             is_nullable: false,
             ..ty
         };
+        let has_spread = it.arguments.iter().any(Argument::is_spread);
+        match method {
+            ListMethod::Splice | ListMethod::Concat => {
+                let code = self.list_change(it, method, &list, element);
+                return Some(Ex::instance(code, list_type));
+            }
+            ListMethod::Unshift => {
+                let code = self.list_change(it, method, &list, element);
+                return Some(Ex::number(code).simple());
+            }
+            ListMethod::Push if has_spread => {
+                let code = self.list_change(it, method, &list, element);
+                return Some(Ex::number(code).simple());
+            }
+            _ => {}
+        }
         if method.takes_indexes() {
             let arguments = self.list_indexes(&arguments);
             let start = arguments.first().map_or("0.0", |it| it);

@@ -1983,6 +1983,9 @@ fn find_structs<'a>(
                         if math_call(is_intrinsic, collector.scoping, it).is_some())
                     || draft.known.node(expression.node_id()) == Type::Number
             }),
+            is_math_spread: Box::new(|call| {
+                math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
+            }),
             private_id: Box::new(private_id),
         });
     }
@@ -2880,10 +2883,18 @@ impl Analysis {
                 }
                 target => self.known.node(target.node_id()),
             },
-            Expression::CallExpression(it) if self.math_call(scoping, it).is_some() => Type::Number,
+            Expression::CallExpression(it)
+                if self.math_call(scoping, it).is_some()
+                    || self.math_spread(scoping, it).is_some() =>
+            {
+                Type::Number
+            }
             Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
                 match method {
-                    ListMethod::Push | ListMethod::IndexOf | ListMethod::FindIndex => Type::Number,
+                    ListMethod::Push
+                    | ListMethod::Unshift
+                    | ListMethod::IndexOf
+                    | ListMethod::FindIndex => Type::Number,
                     ListMethod::Includes | ListMethod::Some | ListMethod::Every => Type::Boolean,
                     ListMethod::Join | ListMethod::ForEach | ListMethod::Map => Type::Any,
                     ListMethod::Reduce => Callback::of(it)
@@ -3001,6 +3012,16 @@ impl Analysis {
     /// The `Math` function a call can call directly.
     pub fn math_call(&self, scoping: &Scoping, call: &CallExpression<'_>) -> Option<MathFunction> {
         math_call(self.math_is_intrinsic, scoping, call)
+    }
+
+    /// The function of `Math` that a call passes the elements of a list to, and the list.
+    pub fn math_spread<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        call: &'e CallExpression<'a>,
+    ) -> Option<(MathFunction, &'e Expression<'a>)> {
+        let found = math_spread(self.math_is_intrinsic, scoping, call)?;
+        self.list(found.1).map(|_| found)
     }
 
     /// Chooses a Rust name for everything.
@@ -3130,6 +3151,24 @@ fn is_math(scoping: &Scoping, expression: &Expression<'_>) -> bool {
 }
 
 /// The `Math` function a call can call directly, if the program doesn't change `Math`.
+/// The function of `Math` that a call passes the elements of only one iterable to.
+fn math_spread<'e, 'a>(
+    is_intrinsic: bool,
+    scoping: &Scoping,
+    call: &'e CallExpression<'a>,
+) -> Option<(MathFunction, &'e Expression<'a>)> {
+    let (Expression::StaticMemberExpression(member), [Argument::SpreadElement(argument)]) =
+        (&call.callee, &call.arguments[..])
+    else {
+        return None;
+    };
+    if member.optional || call.optional || !is_intrinsic || !is_math(scoping, &member.object) {
+        return None;
+    }
+    let function = MathFunction::named(&member.property.name)?;
+    matches!(function, MathFunction::List(_)).then_some((function, &argument.argument))
+}
+
 fn math_call(
     is_intrinsic: bool,
     scoping: &Scoping,

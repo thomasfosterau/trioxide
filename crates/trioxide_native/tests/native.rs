@@ -103,6 +103,7 @@ fn translated_programs() {
         "list-methods",
         "callbacks",
         "nested",
+        "spread",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));
