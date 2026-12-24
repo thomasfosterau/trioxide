@@ -7,6 +7,7 @@ import {
   invalidArgumentValue,
   outOfRange,
 } from 'internal/errors';
+import { required } from 'internal/optional';
 import {
   alloc as allocate,
   byte_length,
@@ -481,6 +482,10 @@ export function SlowBuffer(size) {
 
 define_global('Buffer', Buffer);
 
+export function resolveObjectURL(url) {
+  return required('objectUrls', 'resolveObjectURL').resolve(url);
+}
+
 // `internal/blob` runs before this module if the program takes these from it.
 const { Blob, File } = globalThis;
 
@@ -498,5 +503,6 @@ export default {
   isUtf8,
   kMaxLength,
   kStringMaxLength,
+  resolveObjectURL,
   transcode,
 };

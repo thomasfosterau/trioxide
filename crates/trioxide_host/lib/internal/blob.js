@@ -9,6 +9,7 @@ const NOT_IN_TYPES = /[^\u{0020}-\u{007E}]/u;
 
 let blobOf;
 let cloneBlob;
+let createBlob;
 
 export class Blob {
   /** `{ parts, size, type }`: the bytes are in parts, as they were given. */
@@ -21,6 +22,7 @@ export class Blob {
       const own = blobOf(value);
       return own === undefined ? {} : Blob.#of(own.parts, own.type);
     };
+    createBlob = Blob.#of;
   }
 
   constructor(sources = [], options = undefined) {
@@ -139,7 +141,16 @@ export class Blob {
   }
 }
 defineInterface(Blob, ['size', 'type', 'slice', 'stream', 'text', 'arrayBuffer', 'bytes']);
-defineClone(Blob, { clone: cloneBlob });
+defineClone(Blob, {
+  name: 'Blob',
+  clone: cloneBlob,
+  // Other blobs may have the same parts.
+  send(blob) {
+    const { parts, type } = blobOf(blob);
+    return [parts.map((part) => part.slice()), type];
+  },
+  receive: ([parts, type]) => createBlob(parts, type),
+});
 
 export class File extends Blob {
   #name;
@@ -173,6 +184,9 @@ defineInterface(File, ['name', 'lastModified']);
 defineGlobals({ Blob, File });
 
 export { blobOf };
+
+/** A blob with the bytes of another, or nothing for any other value. */
+export const copyBlob = (value) => (blobOf(value) === undefined ? undefined : cloneBlob(value));
 
 function check(value) {
   const blob = blobOf(value);

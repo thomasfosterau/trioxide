@@ -113,8 +113,13 @@ export class Histogram {
     return show(this, 'Histogram', content, depth, options, inspect);
   }
 }
-// Copies count together.
-defineClone(Histogram, { clone: (object) => new Histogram(INTERNAL, handleOf(object)) });
+// Copies count together, on other threads too.
+defineClone(Histogram, {
+  name: 'Histogram',
+  clone: (object) => new Histogram(INTERNAL, handleOf(object)),
+  send: (object) => handleOf(object),
+  receive: (handle) => new Histogram(INTERNAL, handle),
+});
 
 let isRecordable;
 
@@ -152,7 +157,12 @@ class RecordableHistogram extends Histogram {
     handle('merge', from('count'), from('exceeds'), from('previous'));
   }
 }
-defineClone(RecordableHistogram, { clone: (object) => createRecordable(handleOf(object)) });
+defineClone(RecordableHistogram, {
+  name: 'RecordableHistogram',
+  clone: (object) => createRecordable(handleOf(object)),
+  send: (object) => handleOf(object),
+  receive: createRecordable,
+});
 
 function createRecordable(handle) {
   const object = new RecordableHistogram(INTERNAL, handle);

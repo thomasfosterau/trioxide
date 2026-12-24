@@ -2,7 +2,7 @@
 
 import { invalidArgumentType } from 'internal/errors';
 import {
-  INTERNAL, Queue, custom, defineClone, defineInterface, enqueueWithSize, extractHighWaterMark, extractSize,
+  INTERNAL, Queue, custom, defineInterface, defineTransfer, enqueueWithSize, extractHighWaterMark, extractSize,
   illegalConstructor, invalidState, invalidThis, invalidValue, optionalObject, promiseCallback,
   setHandled, showAs, startCallback,
 } from 'internal/streams/common';
@@ -70,7 +70,7 @@ export class WritableStream {
   }
 }
 defineInterface(WritableStream, ['locked', 'abort', 'close', 'getWriter']);
-defineClone(WritableStream, {});
+defineTransfer(WritableStream);
 
 export { streamOf as writableOf };
 
@@ -97,7 +97,7 @@ function createRecord() {
 }
 
 /** `CreateWritableStream`. */
-export function createWritable(algorithms, highWaterMark, size) {
+export function createWritable(algorithms, highWaterMark = 1, size = () => 1) {
   const stream = createRecord();
   new WritableStream(INTERNAL, stream);
   setUpController(stream, algorithms, highWaterMark, size);

@@ -17,7 +17,9 @@ use crate::{
         structured_clone::{self, data_clone_error},
         typed_array::{self, Element},
     },
-    call, create_data_property_or_throw, get_v, key,
+    call, create_data_property_or_throw,
+    function::SharedCode,
+    get_v, key,
     realm::{Intrinsics, intrinsics},
     string::Flat,
 };
@@ -72,6 +74,8 @@ enum Packed {
         length: Option<usize>,
         buffer: Part,
     },
+    /// A function that threads share, which only the library sends.
+    Function(SharedCode),
     /// An object of a class of the library, with what its steps say about it.
     Named(String, Part),
 }
@@ -92,6 +96,7 @@ fn error_prototypes(realm: &Intrinsics) -> [&Object; 7] {
 pub fn pack(value: &Value) -> Completion<Message> {
     let mut packer = Packer {
         places: FxHashMap::default(),
+        sent: Vec::new(),
         objects: Vec::new(),
     };
     let root = packer.part(value)?;
@@ -104,6 +109,8 @@ pub fn pack(value: &Value) -> Completion<Message> {
 struct Packer {
     /// Where each object is, by its address.
     places: FxHashMap<usize, usize>,
+    /// Keeps what `send` steps returned, so that nothing else gets its address.
+    sent: Vec<Value>,
     objects: Vec<Packed>,
 }
 
@@ -183,6 +190,9 @@ impl Packer {
                     buffer: self.part(&buffer.into())?,
                 }
             }
+            Slots::Function(function) if let Some(code) = SharedCode::of(function) => {
+                Packed::Function(code)
+            }
             _ => Packed::Ordinary(self.properties(object, value)?),
         })
     }
@@ -194,7 +204,9 @@ impl Packer {
             return Err(cannot());
         };
         let data = call(&step, steps, std::slice::from_ref(value))?;
-        Ok(Packed::Named(name.to_string(), self.part(&data)?))
+        let part = self.part(&data)?;
+        self.sent.push(data);
+        Ok(Packed::Named(name.to_string(), part))
     }
 
     fn error(&mut self, object: &Object, value: &Value) -> Completion<Packed> {
@@ -377,6 +389,7 @@ impl Unpacker {
                 }
                 _ => unreachable!("views are over buffers"),
             },
+            Packed::Function(code) => note(code.into_function()),
             Packed::Named(name, data) => {
                 let steps = structured_clone::named_steps(&name)
                     .ok_or_else(|| data_clone_error(&format!("This thread doesn't use {name}.")))?;

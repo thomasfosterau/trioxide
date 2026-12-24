@@ -7,13 +7,14 @@ import { checkString, codedError, invalidArgumentType } from 'internal/errors';
 import { isUrl } from 'internal/file_url';
 import { MessageChannel, MessagePort, createPort, isPort, portsToSend, receiveMessage } from 'internal/messaging';
 import { provided, required } from 'internal/optional';
+import { utilizationOf } from 'internal/performance/utilization';
 import { packError, unpackError } from 'internal/worker/errors';
 import { isAbsolute, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { create_mailbox } from 'native:mailbox';
 import { clone_message, keep_running } from 'native:messaging';
 import {
-  is_untransferable, mark, set_error_packer, start_worker, stop_worker, take_start_data, thread_id,
+  is_untransferable, mark, set_error_packer, start_worker, stop_worker, take_start_data, thread_id, worker_load,
 } from 'native:threads';
 
 const SHARE_ENV = Symbol.for('nodejs.worker_threads.SHARE_ENV');
@@ -100,6 +101,7 @@ class Worker extends EventEmitter {
   #limits;
   #isReferenced = false;
   #streams;
+  #isOnline = false;
 
   constructor(filename, options = {}) {
     super();
@@ -148,6 +150,11 @@ class Worker extends EventEmitter {
       },
       (kind, value) => this.#hear(kind, value),
     );
+    this.performance = {
+      eventLoopUtilization: (later, earlier) => {
+        return utilizationOf(this.#isOnline ? worker_load(this.#thread) : undefined, later, earlier);
+      },
+    };
     this.ref();
   }
 
@@ -169,6 +176,7 @@ class Worker extends EventEmitter {
     if (this.#thread === undefined) return;
     switch (kind) {
       case 'online':
+        this.#isOnline = true;
         this.emit('online');
         break;
       case 'error':
@@ -188,6 +196,7 @@ class Worker extends EventEmitter {
   #end(code) {
     this.unref();
     this.#thread = undefined;
+    this.#isOnline = false;
     this.#port.close();
     this.#port = undefined;
     this.#streams.stdout.readable?.push(null);
