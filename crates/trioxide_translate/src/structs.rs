@@ -1626,6 +1626,48 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Goes through a declaration whose pattern gives variables the properties of `object`.
+    fn take_apart(&mut self, taken: &[Taken<'_, 'a>], object: &Expression<'a>) {
+        let ty = self.ty(object);
+        let class = ty.only();
+        if class.is_some() {
+            self.walk(object);
+        } else {
+            self.visit_expression(object);
+        }
+        for it in taken {
+            let slot = Slot::Variable(it.symbol);
+            let is_tracked = (self.context.tracked)(it.symbol);
+            let property = Property {
+                object,
+                key: Key::Public(it.name),
+            };
+            if let Some((class, field)) = self.field(property) {
+                let mut value = self.slot(Slot::Field(class, field));
+                if it.default.is_some() {
+                    value.undefined = false;
+                }
+                if is_tracked {
+                    self.join(slot, value);
+                }
+                if self.is_checking && (!is_tracked || self.slot(slot).only() != value.class) {
+                    self.drop_class(value.class);
+                }
+            } else if class.is_some() {
+                if self.is_checking {
+                    self.drop_class(class);
+                }
+            } else if ty.other {
+                self.join(slot, Ty::OTHER);
+            } else if self.is_checking {
+                self.drop_class(self.slot(slot).class);
+            }
+            if let Some(default) = it.default {
+                self.flow(default, slot);
+            }
+        }
+    }
+
     /// Goes through code whose `return`s are values.
     fn guarded(&mut self, visit: impl FnOnce(&mut Self)) {
         let outer = std::mem::replace(&mut self.is_guarded, true);
@@ -1693,6 +1735,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (Some(taken), Some(init)) = (taken_apart(&it.id), &it.init) {
+            self.take_apart(&taken, init);
+            return;
+        }
         if let BindingPattern::BindingIdentifier(id) = &it.id
             && let Some(init) = &it.init
             && let Some(symbol) = id.symbol_id.get()
@@ -1809,6 +1855,42 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             walk::walk_statements(self, it);
         }
     }
+}
+
+/// A variable that a pattern gives a property.
+pub struct Taken<'e, 'a> {
+    pub name: &'e str,
+    pub symbol: SymbolId,
+    pub default: Option<&'e Expression<'a>>,
+}
+
+/// What a pattern takes from an object, if that is only properties with fixed names, which it
+/// gives to variables.
+pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<'e, 'a>>> {
+    let BindingPattern::ObjectPattern(pattern) = pattern else {
+        return None;
+    };
+    if pattern.rest.is_some() || pattern.properties.is_empty() {
+        return None;
+    }
+    let taken = pattern.properties.iter().map(|property| {
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            return None;
+        };
+        let (variable, default) = match &property.value {
+            BindingPattern::AssignmentPattern(it) => (&it.left, Some(&it.right)),
+            variable => (variable, None),
+        };
+        let BindingPattern::BindingIdentifier(id) = variable else {
+            return None;
+        };
+        Some(Taken {
+            name: &key.name,
+            symbol: id.symbol_id.get()?,
+            default,
+        })
+    });
+    taken.collect()
 }
 
 /// The `let` or `const` that a loop gives the elements, if that is all it does with them.
