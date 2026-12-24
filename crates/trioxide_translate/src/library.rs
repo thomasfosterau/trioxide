@@ -7,6 +7,7 @@
 use std::{collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_span::SourceType;
 use oxc_transformer::TransformOptions;
 use rustc_hash::FxHashMap;
@@ -15,7 +16,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use crate::{
     SourceModule,
     environment::Missing,
-    module::{Graph, ImportName, Parsed, parse},
+    module::{ExportEntry, Graph, ImportName, Parsed, parse},
 };
 
 macro_rules! sources {
@@ -66,6 +67,9 @@ const MODULES: &[Source] = sources![
     "internal/fs/operations",
     "internal/fs/stats",
     "internal/fs/streams",
+    "internal/http/agent",
+    "internal/http/client",
+    "internal/http/messages",
     "internal/optional",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -111,6 +115,13 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "stream/web", &["readableWebStream"]),
 ];
+/// Like [`OPTIONAL`], but for names too common to look for anywhere: the program has to take one
+/// of these exports from the module.
+const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[(
+    "http",
+    "internal/http/client",
+    &["Agent", "ClientRequest", "get", "globalAgent", "request"],
+)];
 /// What `node:crypto` does with asymmetric keys.
 const ASYMMETRIC: &[&str] = &[
     "ECDH",
@@ -329,13 +340,14 @@ pub fn add<'a, 'm>(
     let mut wanted = Vec::new();
     let mut next = 0;
     let has_blobs = parsed.values().any(imports_blobs);
-    let optional: Vec<_> = OPTIONAL
+    let mentioned = OPTIONAL.iter().filter(|(.., names)| {
+        let mut sources = parsed.values().map(|module| module.module.source);
+        sources.any(|source| mentions(source, names))
+    });
+    let taken = OPTIONAL_EXPORTS
         .iter()
-        .filter(|(.., names)| {
-            let mut sources = parsed.values().map(|module| module.module.source);
-            sources.any(|source| mentions(source, names))
-        })
-        .collect();
+        .filter(|(name, _, exports)| parsed.values().any(|module| takes(module, name, exports)));
+    let optional: Vec<_> = mentioned.chain(taken).collect();
     for module in parsed.values_mut() {
         next = next.max(module.module.id.index() + 1);
         library.request_globals(module);
@@ -378,6 +390,39 @@ fn mentions(source: &str, names: &[&str]) -> bool {
     source
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
         .any(|word| names.contains(&word))
+}
+
+/// Whether a module might use one of these exports of one of Node's modules.
+fn takes(module: &Parsed<'_>, name: &str, exports: &[&str]) -> bool {
+    let is_it = |specifier: &str| find(specifier, false).is_some_and(|it| it.0 == name);
+    let passes_on = module.exports.iter().any(|(_, entry)| match entry {
+        ExportEntry::Indirect(specifier, own) => {
+            is_it(specifier) && (own == "default" || exports.contains(&&**own))
+        }
+        ExportEntry::Namespace(specifier) => is_it(specifier),
+        ExportEntry::Local(_) | ExportEntry::Default => false,
+    });
+    passes_on
+        || module.stars.iter().any(|own| is_it(own))
+        || module.dynamic.iter().any(|own| is_it(own))
+        || module.imports.iter().any(|(symbol, (specifier, own))| {
+            is_it(specifier)
+                && match own {
+                    ImportName::Named(own) if own != "default" => exports.contains(&&**own),
+                    _ => module
+                        .scoping
+                        .get_resolved_references(*symbol)
+                        .any(|reference| {
+                            match module.nodes.parent_kind(reference.node_id()) {
+                                AstKind::StaticMemberExpression(member) => {
+                                    exports.contains(&member.property.name.as_str())
+                                }
+                                // The whole module goes somewhere.
+                                _ => true,
+                            }
+                        }),
+                }
+        })
 }
 
 /// Whether a module takes `Blob` or `File`, or everything, from `node:buffer`.

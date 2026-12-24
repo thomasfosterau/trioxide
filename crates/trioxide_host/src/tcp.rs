@@ -301,6 +301,18 @@ pub fn read_start(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
+/// `has_pending(stream)`: whether something arrived that wasn't read yet, even if it's the end.
+pub fn has_pending(call: &Call<'_>) -> Completion {
+    let is_pending = sockets().stream(&call.argument(0)).is_some_and(|stream| {
+        let mut byte = [std::mem::MaybeUninit::uninit()];
+        match SockRef::from(&stream.socket).peek(&mut byte) {
+            Ok(_) => true,
+            Err(error) => !is_retried(&error),
+        }
+    });
+    Ok(is_pending.into())
+}
+
 /// `read_stop(stream)`. What was read already still arrives.
 pub fn read_stop(call: &Call<'_>) -> Completion {
     if let Some(stream) = sockets().stream(&call.argument(0)) {

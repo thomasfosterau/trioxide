@@ -13,6 +13,7 @@ import {
 import {
   close,
   connect as connectTo,
+  has_pending,
   ip_version,
   keep_alive,
   listen,
@@ -140,6 +141,9 @@ function stopReading(socket) {
   read_stop(socket[kHandle]);
 }
 export { startReading as _startReading, stopReading as _stopReading };
+
+/** Whether something arrived that the program doesn't know of yet, even if it's the end. */
+export const _hasPending = (socket) => socket[kHandle] !== null && has_pending(socket[kHandle]);
 
 function refresh(socket) {
   socket[kTimer]?.refresh();
@@ -283,7 +287,7 @@ const socketMembers = {
     }
     return this;
   },
-  _connectTo([address, ...others], port) {
+  _connectTo([address, ...others], port, errors = []) {
     this.emit('connectionAttempt', address, port, isIP(address));
     connectTo(address, port, (failure, handle) => {
       if (!this.connecting) {
@@ -293,8 +297,10 @@ const socketMembers = {
       if (failure !== undefined) {
         const error = systemError(failure, 'connect', address, port);
         this.emit('connectionAttemptFailed', address, port, isIP(address), error);
-        if (others.length > 0) this._connectTo(others, port);
-        else this.destroy(error);
+        errors.push(error);
+        if (others.length > 0) this._connectTo(others, port, errors);
+        else if (errors.length === 1) this.destroy(error);
+        else this.destroy(Object.assign(new AggregateError(errors), { code: errors[0].code }));
         return;
       }
       this[kHandle] = handle;
