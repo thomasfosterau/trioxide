@@ -70,6 +70,7 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Constant | Storage::Local => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
+            Storage::Cell => format!("{name}.set({});", value.represented_as(variable.ty)),
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.write_instance(&name, variable.storage, ty, value)
             }
@@ -109,6 +110,10 @@ impl<'a> Lowerer<'_, 'a> {
                     String::new()
                 };
                 writeln!(out, "let {mutable}{name}{ty} = {value};")
+            }
+            Storage::Cell => {
+                let value = value.represented_as(variable.ty);
+                writeln!(out, "let {name} = ::std::cell::Cell::new({value});")
             }
             Storage::Shared
                 if let Type::Instance(ty) = variable.ty

@@ -180,7 +180,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.hoist_variables(&mut run, None);
         match code {
             Code::Value(expression) => {
-                let value = self.expression(expression).owned();
+                let value = self.result(expression, &mut run);
                 let _ = write!(run, "Ok({value})");
             }
             Code::Statements(statements) => {
@@ -242,7 +242,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// `let [a, b] = call.captures();`
     fn capture_list(&self) -> String {
         let captures = &self.module.analysis.frames[self.frame.0].captures;
-        if captures.is_empty() {
+        if captures.is_empty() || self.body.is_direct {
             return String::new();
         }
         let names: Vec<String> = captures
@@ -375,7 +375,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let _ = match (variable.storage, variable.ty) {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
-                (Storage::Constant, _) | (Storage::Static, Type::Instance(_)) => Ok(()),
+                (Storage::Constant | Storage::Cell, _) | (Storage::Static, Type::Instance(_)) => {
+                    Ok(())
+                }
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
@@ -463,6 +465,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 && self
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Shared)
+                && self.module.analysis.needs_object(symbol)
             {
                 let name = self.name(Capture::Symbol(symbol));
                 let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
@@ -508,6 +511,31 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return format!("self::{name}");
         }
         format!("crate::{}::{name}", self.graph.0[place].name)
+    }
+
+    /// Code for what a direct call passes of the variables that the function captures.
+    pub(super) fn passed_captures(&mut self, (place, function): FunctionPlace) -> Vec<String> {
+        let analysis = &self.graph.0[place].analysis;
+        let captures = &analysis.frames[analysis.frame_of[&function].0].captures;
+        let mut passed = Vec::new();
+        for capture in captures {
+            passed.push(match capture {
+                Capture::Symbol(symbol)
+                    if self
+                        .variable(*symbol)
+                        .is_some_and(|it| it.storage == Storage::Local) =>
+                {
+                    let value = self.read(*symbol);
+                    if value.ty.is_copied() {
+                        value.code
+                    } else {
+                        value.by_ref()
+                    }
+                }
+                _ => format!("&{}", self.captured_name(*capture)),
+            });
+        }
+        passed
     }
 
     /// Code for an argument of a direct call.
@@ -561,20 +589,64 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers a function that direct calls call.
     /// `receiver` is the type of a method's `this`.
     pub(super) fn direct_function(&mut self, it: &Function<'a>, function: &Direct, receiver: Type) {
+        let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
+        let code = Code::Statements(statements);
+        self.direct_code(it.node_id.get(), code, function, receiver);
+    }
+
+    /// Lowers the function that a variable is declared with, if that is only called directly.
+    pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
+        let id = it.node_id();
+        let Some(function) = self.module.analysis.direct.get(&id) else {
+            return false;
+        };
+        let code = match it {
+            Expression::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+                body => Code::Value(body.to_expression()),
+            },
+            Expression::FunctionExpression(it) => {
+                self.direct_function(it, function, Type::Any);
+                return true;
+            }
+            _ => return false,
+        };
+        self.direct_code(id, code, function, Type::Any);
+        true
+    }
+
+    fn direct_code(&mut self, id: NodeId, code: Code<'_, 'a>, function: &Direct, receiver: Type) {
         let analysis = &self.module.analysis;
-        let frame = analysis.frame_of[&it.node_id.get()];
+        let frame = analysis.frame_of[&id];
         let body = Body {
             returns: function.returns,
             receiver: function.is_method().then_some(receiver),
+            is_direct: true,
             ..Body::PLAIN
         };
-        let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
         let mut signature = Vec::new();
         if function.is_method() {
             signature.push(format!("this: &{}", self.representation(receiver)));
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
+            for capture in &analysis.frames[frame.0].captures {
+                let name = this.captured_name(*capture);
+                let variable = match capture {
+                    Capture::Symbol(symbol) => this.variable(*symbol),
+                    _ => None,
+                };
+                let ty = match variable {
+                    Some(it) if it.storage == Storage::Local => {
+                        this.parameter_type(it.ty, !it.ty.is_copied())
+                    }
+                    Some(it) if it.storage == Storage::Cell => {
+                        format!("&::std::cell::Cell<{}>", this.representation(it.ty))
+                    }
+                    _ => "&js::Binding".to_owned(),
+                };
+                signature.push(format!("{name}: {ty}"));
+            }
             for index in 0..function.count() {
                 let (symbol, ty) = analysis.parameter(function, index);
                 let is_reference = analysis.by_reference.contains(&symbol);
@@ -603,15 +675,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));
             }
-            out.push_str(&this.code(None, None, Code::Statements(statements)));
+            out.push_str(&this.code(None, None, code));
             out
         });
-        let name = self.names.direct[self.place][&it.node_id.get()].clone();
+        let name = self.names.direct[self.place][&id].clone();
         let returns = match function.returns {
             Type::Any | Type::Unknown => String::new(),
             ty => format!("<{}>", self.representation(ty)),
         };
-        let place = (self.place, it.node_id.get());
+        let place = (self.place, id);
         let public = if self.names.shared.contains(&place) {
             "pub "
         } else {
@@ -681,15 +753,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers a function declaration. A top-level one becomes a Rust function. Returns code for
     /// its object, if something needs that.
     fn function_declaration(&mut self, it: &Function<'a>) -> Option<String> {
-        if self.frame != PROGRAM {
-            return Some(self.function(it, "js::key!(\"default\")", false));
-        }
         if let Some(function) = self.module.analysis.direct.get(&it.node_id.get()) {
             self.direct_function(it, function, Type::Any);
             let key = format!("js::key!({})", quote(&function.name));
             return function
                 .needs_object
                 .then(|| self.direct_object(it, function, &key));
+        }
+        if self.frame != PROGRAM {
+            return Some(self.function(it, "js::key!(\"default\")", false));
         }
         let (js_name, key) = match &it.id {
             Some(id) => (id.name.as_str(), format!("js::key!({})", quote(&id.name))),

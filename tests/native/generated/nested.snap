@@ -1,0 +1,83 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod nested;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        nested::instantiate();
+        nested::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- nested.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn count_down_direct(
+    total: &::std::cell::Cell<f64>,
+    step: f64,
+    from: f64,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    if from == 0.0 {
+        return Ok(js::Value::Undefined);
+    }
+    self::add_direct(&total, step, from)?;
+    self::count_down_direct(&total, step, from - 1.0)?;
+    Ok(js::Value::Undefined)
+}
+fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    total.set(total.get() + (x * step));
+    Ok(js::Value::Undefined)
+}
+fn sums_direct(count: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let total = ::std::cell::Cell::new(0.0);
+    let step = 2.0;
+    self::count_down_direct(&total, step, js::to_number(count)?)?;
+    return Ok(total.get());
+}
+fn early_direct(label: &js::Binding) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    Ok(self::later_direct(&label)?)
+}
+fn later_direct(label: &js::Binding) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    Ok(label.value())
+}
+fn kept_direct(argument_0: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let label = js::Binding::new(argument_0.clone());
+    let passed = js::Value::Object(
+        js::function_create(
+            js::FunctionKind::Method,
+            &js::key!("passed"),
+            0,
+            [&label],
+            |call| {
+                let [label] = call.captures();
+                Ok(label.value())
+            },
+        ),
+    );
+    return Ok(
+        js::Value::Object(
+            js::create_array_from_list([self::early_direct(&label)?, passed.clone()]),
+        ),
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

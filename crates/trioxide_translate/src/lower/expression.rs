@@ -645,6 +645,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::receiver({object}, {site})?")
             });
         }
+        arguments.extend(self.passed_captures(place));
         let operands = self.operands(&expressions);
         for index in 0..function.count() {
             let argument = operands.get(index).cloned();

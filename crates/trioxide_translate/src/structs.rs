@@ -2866,11 +2866,22 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let function = self.function.take();
+        let id = it.node_id.get();
+        let direct = self.here().direct.get(&id).filter(|it| !it.is_callback());
+        let function = std::mem::replace(&mut self.function, direct.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
-        walk::walk_arrow_function_expression(self, it);
+        let was_guarded = std::mem::replace(&mut self.is_guarded, false);
+        if direct.is_some_and(|it| it.can_complete) {
+            self.join(Slot::Result((self.module, id)), Ty::UNDEFINED);
+        }
+        self.visit_formal_parameters(&it.params);
+        match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
+            body => self.returned(Some(body.to_expression())),
+        }
         self.function = function;
         self.results = results;
+        self.is_guarded = was_guarded;
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
