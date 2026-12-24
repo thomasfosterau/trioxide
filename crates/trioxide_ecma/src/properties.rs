@@ -22,11 +22,14 @@ use crate::{
 /// An object with more properties has a map.
 const MAX_SHAPED: usize = 64;
 
-/// How many shapes one can lead to. More means that the keys are data.
+/// How many shapes one can lead to by keys that may be data. More means that they are.
 const MAX_NEXT: usize = 256;
 
-/// How many shapes there can be. They live as long as the thread.
+/// How many shapes there can be that such keys lead to. They live as long as the thread.
 const MAX_SHAPES: usize = 1 << 14;
+
+/// How many there can be with those that keys in the program's code lead to.
+const MAX_ALL_SHAPES: usize = 1 << 16;
 
 /// With more keys than this, finding one takes a hash table.
 const MAX_SEARCH: usize = 8;
@@ -42,6 +45,8 @@ pub(crate) struct Shape {
     next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
     /// The one of `next` that was used last, which is often the one needed.
     latest: Cell<Option<&'static Self>>,
+    /// How many of `next` came of keys that may be data.
+    from_data: Cell<usize>,
 }
 
 thread_local! {
@@ -75,6 +80,40 @@ impl Shape {
 
     /// The shape with one more property, unless it isn't worth sharing.
     pub(crate) fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
+        self.next(key, attributes, false)
+    }
+
+    /// [`with`](Self::with) a key that is in the program's code, so there are only so many.
+    pub(crate) fn with_fixed(
+        &self,
+        key: &PropertyKey,
+        attributes: Attributes,
+    ) -> Option<&'static Self> {
+        self.next(key, attributes, true)
+    }
+
+    /// The shape with these keys, which are in the program's code, all with plain values. `None`
+    /// if one is an array index or there twice, or if objects don't share their keys yet.
+    pub(crate) fn of(keys: &[PropertyKey]) -> Option<&'static Self> {
+        if !heap::is_started() {
+            return None;
+        }
+        let mut shape = EMPTY.with(|shape| *shape);
+        for key in keys {
+            if shape.position(key).is_some() {
+                return None;
+            }
+            shape = shape.with_fixed(key, Attributes::ALL)?;
+        }
+        Some(shape)
+    }
+
+    fn next(
+        &self,
+        key: &PropertyKey,
+        attributes: Attributes,
+        is_fixed: bool,
+    ) -> Option<&'static Self> {
         if matches!(key, PropertyKey::Index(_)) {
             return None;
         }
@@ -89,8 +128,16 @@ impl Shape {
             self.latest.set(Some(shape));
             return Some(shape);
         }
-        if self.keys.len() >= MAX_SHAPED || next.len() >= MAX_NEXT || SHAPES.get() >= MAX_SHAPES {
+        let has_room = if is_fixed {
+            SHAPES.get() < MAX_ALL_SHAPES
+        } else {
+            self.from_data.get() < MAX_NEXT && SHAPES.get() < MAX_SHAPES
+        };
+        if self.keys.len() >= MAX_SHAPED || !has_room {
             return None;
+        }
+        if !is_fixed {
+            self.from_data.set(self.from_data.get() + 1);
         }
         SHAPES.set(SHAPES.get() + 1);
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
@@ -103,6 +150,13 @@ impl Shape {
         next.insert(entry, shape);
         self.latest.set(Some(shape));
         Some(shape)
+    }
+
+    /// The values of an object of this shape, with space for those it is likely to get.
+    pub(crate) fn list_of(&self, values: impl Iterator<Item = Value>) -> Vec<Value> {
+        let mut list = Vec::with_capacity(self.len() + self.likely_more());
+        list.extend(values);
+        list
     }
 
     /// How many more properties objects of this shape are likely to get.
@@ -272,13 +326,11 @@ impl Properties {
     }
 
     /// The properties of `shape` with these values, as many as it has keys. More are likely.
-    pub(crate) fn with_values(shape: &'static Shape, values: &[Value]) -> Self {
+    pub(crate) fn with_values(shape: &'static Shape, values: Vec<Value>) -> Self {
         debug_assert_eq!(shape.len(), values.len());
-        let mut slots = Vec::with_capacity(values.len() + shape.likely_more());
-        slots.extend(values.iter().cloned().map(Slot::Data));
         Self {
             keys: Keys::Shared(shape),
-            slots,
+            slots: values.into_iter().map(Slot::Data).collect(),
             is_changed: false,
         }
     }
@@ -343,6 +395,24 @@ impl Properties {
     #[inline]
     pub(crate) fn slot_at(&self, position: usize) -> Option<&Slot> {
         self.slots.get(position)
+    }
+
+    /// The shape and the values in the order of its keys, if the object shares them, all are
+    /// data and no key is a Symbol.
+    pub(crate) fn copied(&self) -> Option<(&'static Shape, Vec<Value>)> {
+        let shape = self.shape()?;
+        let slots = shape.keys.iter().zip(&self.slots);
+        let is_plain = |(entry, slot): (&(PropertyKey, Attributes), &Slot)| {
+            matches!((&entry.0, slot), (PropertyKey::String(_), Slot::Data(_)))
+        };
+        if !slots.clone().all(is_plain) {
+            return None;
+        }
+        let values = slots.filter_map(|(_, slot)| match slot {
+            Slot::Data(value) => Some(value.clone()),
+            Slot::Accessor(_) => None,
+        });
+        Some((shape, shape.list_of(values)))
     }
 
     /// Whether the property at a position can be assigned.

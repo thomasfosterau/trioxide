@@ -501,6 +501,9 @@ pub fn copy_data_properties(
         return Ok(());
     }
     let from = to_object(source)?;
+    if target.copy_plain(&from, excluded) {
+        return Ok(());
+    }
     for key in from.own_property_keys()? {
         if excluded.contains(&key) {
             continue;

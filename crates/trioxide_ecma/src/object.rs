@@ -36,6 +36,13 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Makes every access look again for what it found in a prototype chain.
+#[cold]
+#[inline(never)]
+fn forget_chains() {
+    VERSION.set(VERSION.get() + 1);
+}
+
 pub(crate) struct Data {
     header: Header,
     /// `[[Prototype]]`.
@@ -54,7 +61,7 @@ impl Drop for Data {
     #[inline]
     fn drop(&mut self) {
         if self.is_watched.get() {
-            VERSION.set(VERSION.get() + 1);
+            forget_chains();
         }
         if heap::is_stack_deep() {
             heap::free_later(heap::Freed::Contents(Contents {
@@ -330,14 +337,17 @@ impl Object {
             prototype: RefCell::new(Some(prototype)),
             extensible: Cell::new(true),
             is_watched: Cell::new(false),
-            properties: RefCell::new(Properties::with_values(shape, values)),
+            properties: RefCell::new(Properties::with_values(
+                shape,
+                shape.list_of(values.iter().cloned()),
+            )),
             rare: RefCell::new(None),
             slots: Slots::Ordinary,
         }))
     }
 
     /// The shape, if the object shares its keys and has `count`.
-    pub(crate) fn shape_with(&self, count: usize) -> Option<&'static Shape> {
+    fn shape_with(&self, count: usize) -> Option<&'static Shape> {
         let shape = self.0.properties.borrow().shape()?;
         (shape.len() == count).then_some(shape)
     }
@@ -530,7 +540,44 @@ impl Object {
         for (key, value) in literal.keys().iter().zip(values) {
             self.define(key, value, Attributes::ALL);
         }
-        literal.set_shape(self.shape_with(N));
+    }
+
+    /// Copies the enumerable properties of `source`, if that can't run any code: if it is an
+    /// ordinary object without accessors or Symbols that shares its keys. Returns whether it is.
+    pub(crate) fn copy_plain(&self, source: &Self, excluded: &[PropertyKey]) -> bool {
+        if !matches!(source.slots(), Slots::Ordinary) || !matches!(self.slots(), Slots::Ordinary) {
+            return false;
+        }
+        let copies = {
+            let Some((shape, values)) = source.0.properties.borrow().copied() else {
+                return false;
+            };
+            let is_empty = self.shape_with(0).is_some();
+            let is_whole = is_empty
+                && excluded.is_empty()
+                && shape.entries().iter().all(|(_, it)| *it == Attributes::ALL);
+            if is_whole {
+                if self.strong_count() == 1 {
+                    // Nothing else can refer to the literal yet.
+                    self.0.header.renew();
+                } else {
+                    for value in &values {
+                        self.will_hold(value);
+                    }
+                }
+                *self.0.properties.borrow_mut() = Properties::with_values(shape, values);
+                return true;
+            }
+            let entries = shape.entries().iter().zip(values);
+            entries
+                .filter(|((key, it), _)| it.enumerable && !excluded.contains(key))
+                .map(|((key, _), value)| (key, value))
+                .collect::<Vec<_>>()
+        };
+        for (key, value) in copies {
+            self.literal_property(key.clone(), value);
+        }
+        true
     }
 
     /// Adds a property an object literal declares.
@@ -958,14 +1005,12 @@ impl Object {
         }
     }
 
-    /// Whether what an access found in an object with the same own keys is so for this one.
+    /// What the object's prototype chain is like now.
     #[inline]
-    fn is_there(&self, place: &Place) -> bool {
-        match place {
-            Place::Own { .. } => true,
-            Place::Inherited { chain, .. } | Place::Added { chain, .. } | Place::Missing(chain) => {
-                chain.version == VERSION.get() && chain.first == self.first_ancestor()
-            }
+    fn chain(&self) -> Chain {
+        Chain {
+            first: self.first_ancestor(),
+            version: VERSION.get(),
         }
     }
 
@@ -982,7 +1027,7 @@ impl Object {
     #[inline]
     fn changed(&self) {
         if self.0.is_watched.get() {
-            VERSION.set(VERSION.get() + 1);
+            forget_chains();
         }
     }
 
@@ -1015,7 +1060,7 @@ impl Object {
         }
         let properties = self.0.properties.borrow();
         let layout = properties.layout();
-        let place = match site.find(layout, |place| self.is_there(place)) {
+        let place = match site.find(layout, || self.chain()) {
             Some(place) => place,
             None => self.find_at(site, &properties)?,
         };
@@ -1027,7 +1072,7 @@ impl Object {
             Place::Inherited {
                 holder, position, ..
             } => {
-                // SAFETY: `is_there` checked the chain, so it still holds the object.
+                // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 match holder.properties.borrow().slot_at(position)? {
                     Slot::Data(value) => return Some(Ok(value.clone())),
@@ -1073,10 +1118,7 @@ impl Object {
             let further = object.0.prototype.borrow().clone();
             next = further;
         }
-        let chain = Chain {
-            first: self.first_ancestor(),
-            version: VERSION.get(),
-        };
+        let chain = self.chain();
         Some(match found {
             Some((holder, position)) => Place::Inherited {
                 chain,
@@ -1122,11 +1164,7 @@ impl Object {
             return false;
         }
         let mut properties = self.0.properties.borrow_mut();
-        let Some(Place::Own {
-            position,
-            is_writable: true,
-        }) = site.first(properties.layout())
-        else {
+        let Some(position) = site.first_writable(properties.layout()) else {
             return false;
         };
         match properties.value_at_mut(position) {
@@ -1152,7 +1190,7 @@ impl Object {
         let place = {
             let properties = self.0.properties.borrow();
             let layout = properties.layout();
-            let place = site.find(layout, |place| self.is_there(place));
+            let place = site.find(layout, || self.chain());
             match place.or_else(|| self.find_target_at(site, &properties)) {
                 Some(place) => place,
                 None => return Err(value),
@@ -1183,7 +1221,7 @@ impl Object {
             Place::Inherited {
                 holder, position, ..
             } => {
-                // SAFETY: `is_there` checked the chain, so it still holds the object.
+                // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 let setter = match holder.properties.borrow().slot_at(position) {
                     Some(Slot::Accessor(accessor)) if !accessor.1.is_undefined() => {
@@ -1216,14 +1254,14 @@ impl Object {
                         Slot::Accessor(_) => place,
                         Slot::Data(_) if holder.is_writable(position) => Place::Added {
                             chain,
-                            shape: properties.shape()?.with(&site.key, Attributes::ALL)?,
+                            shape: properties.shape()?.with_fixed(&site.key, Attributes::ALL)?,
                         },
                         Slot::Data(_) => return None,
                     }
                 }
                 Place::Missing(chain) => Place::Added {
                     chain,
-                    shape: properties.shape()?.with(&site.key, Attributes::ALL)?,
+                    shape: properties.shape()?.with_fixed(&site.key, Attributes::ALL)?,
                 },
                 _ => return None,
             },

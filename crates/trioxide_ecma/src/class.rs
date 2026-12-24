@@ -171,8 +171,7 @@ struct InstanceLayout {
 
 impl InstanceLayout {
     fn new(fields: &[FieldDefinition]) -> Option<Self> {
-        let object = Object::new();
-        let mut values = Vec::new();
+        let (mut keys, mut values) = (Vec::new(), Vec::new());
         for field in fields {
             let ElementName::Property(key) = &field.name else {
                 break;
@@ -180,15 +179,10 @@ impl InstanceLayout {
             if field.initializer.is_some() || field.decorated.is_some() {
                 break;
             }
-            object.literal_property(key.clone(), field.constant.clone());
-            // Not where a key is there twice, or can't be part of a shape.
-            let is_new = object.shape_with(values.len() + 1).is_some();
-            if !is_new {
-                return None;
-            }
+            keys.push(key.clone());
             values.push(field.constant.clone());
         }
-        let shape = object.shape_with(values.len())?;
+        let shape = Shape::of(&keys)?;
         (!values.is_empty()).then_some(Self { shape, values })
     }
 }
