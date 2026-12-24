@@ -965,6 +965,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `push`, `pop` and `shift`, and goes through it with `for`-`of`. All array literals that can end
   up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
+- An object literal makes a struct too if all its properties are `name: value`, and the module
+  only reads and assigns those of the object. All literals that can end up in one place are one
+  struct, with the properties of all of them. Printing an object, spreading or destructuring it,
+  computed keys, and passing it to a function that isn't called directly keep it an object. So
+  does any way for the program to change `Object.prototype`.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

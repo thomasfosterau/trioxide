@@ -14,6 +14,9 @@
 //! them. All literals that end up in the same place are one kind of list. What the module can do
 //! with a list is read and assign elements by number, read `length`, call the [`ListMethod`]s
 //! and go through it with `for`-`of`.
+//!
+//! Objects that literals make are followed like that too. Those that end up in the same place are
+//! one struct, with the properties of all of them. The module can read and assign those.
 
 use std::cell::{Cell, RefCell};
 
@@ -22,10 +25,10 @@ use oxc_ast::ast::{
     BinaryExpression, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
     ComputedMemberExpression, DoWhileStatement, Expression, ExpressionStatement, ForInStatement,
     ForOfStatement, ForStatement, ForStatementLeft, Function, IdentifierReference, IfStatement,
-    LogicalExpression, NewExpression, PrivateFieldExpression, Program, PropertyKey,
-    ReturnStatement, SimpleAssignmentTarget, Statement, StaticMemberExpression,
-    TaggedTemplateExpression, ThisExpression, TryStatement, UnaryExpression, UpdateExpression,
-    VariableDeclaration, VariableDeclarator, WhileStatement,
+    LogicalExpression, NewExpression, ObjectExpression, ObjectPropertyKind, PrivateFieldExpression,
+    Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, TaggedTemplateExpression, ThisExpression, TryStatement,
+    UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -54,8 +57,10 @@ pub struct InstanceType {
 #[derive(Debug)]
 pub struct Struct {
     pub name: String,
-    /// The variable of its class, which nothing else uses, or `None` for a list.
+    /// The variable of its class, which nothing else uses, or `None` for a list or literals.
     pub symbol: Option<SymbolId>,
+    /// Whether it is a list.
+    pub is_list: bool,
     /// Those of the class, or for a list one for all elements.
     pub fields: Vec<Field>,
     /// The function of its constructor, if it has one.
@@ -74,7 +79,7 @@ impl Struct {
     /// The type of the elements, for a list.
     pub fn element(&self) -> Option<InstanceType> {
         match self.fields.first()?.ty {
-            Type::Instance(ty) if self.symbol.is_none() => Some(ty),
+            Type::Instance(ty) if self.is_list => Some(ty),
             _ => None,
         }
     }
@@ -153,8 +158,8 @@ pub struct Context<'c, 'a> {
     pub private_id: PrivateIds<'c>,
     /// Whether an expression always evaluates to a Number.
     pub is_number: &'c dyn Fn(&Expression<'a>) -> bool,
-    /// Whether the program may change what arrays inherit.
-    pub can_change_arrays: bool,
+    /// Whether the program may change what arrays and other objects inherit.
+    pub can_change_prototypes: bool,
 }
 
 /// A class of the right form.
@@ -200,7 +205,7 @@ struct FieldSource<'a> {
 struct Ty {
     undefined: bool,
     null: bool,
-    /// An instance of this candidate, or a list of the kind with this number.
+    /// An instance of this candidate, or a list or object of the kind with this number.
     class: Option<usize>,
     /// Instances of different candidates, which are something else too. Another instance doesn't
     /// change that, so that a type only ever becomes wider.
@@ -284,6 +289,7 @@ impl Ty {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Slot {
     Variable(SymbolId),
+    /// A field of a candidate, or a property of a kind of object by the number of its name.
     Field(usize, usize),
     /// What a function returns.
     Result(NodeId),
@@ -522,13 +528,11 @@ fn static_key<'a>(
 pub fn find<'a>(program: &'a Program<'a>, context: &Context<'_, 'a>) -> (Structs, FieldValues<'a>) {
     let count = context.candidates.len();
     let mut literals = Literals::default();
-    if count > 0 && !context.can_change_arrays {
+    if !context.can_change_prototypes {
         literals.visit_program(program);
     }
-    let literals = literals.0;
-    let mut dropped = vec![false; count + literals.len()];
-    // Without classes there is nothing to make lists of.
-    while dropped[..count].contains(&false) {
+    let mut dropped = vec![false; count + literals.records.len()];
+    while dropped.contains(&false) {
         let mut walker = Walker::new(context, &literals, &mut dropped);
         walker.solve(program);
         if !walker.has_dropped {
@@ -538,32 +542,103 @@ pub fn find<'a>(program: &'a Program<'a>, context: &Context<'_, 'a>) -> (Structs
     (Structs::default(), Vec::new())
 }
 
-/// Numbers the array literals that could be lists.
+/// Numbers the array and object literals that could be lists and structs.
 #[derive(Default)]
-struct Literals(FxHashMap<NodeId, usize>);
+struct Literals<'a> {
+    by_node: FxHashMap<NodeId, usize>,
+    /// For each object literal the numbers of its properties' names, and `None` for arrays.
+    records: Vec<Option<Vec<usize>>>,
+    /// The names of properties.
+    names: Vec<&'a str>,
+    by_name: FxHashMap<&'a str, usize>,
+}
 
-impl<'a> Visit<'a> for Literals {
+impl<'a> Literals<'a> {
+    fn add(&mut self, node: NodeId, record: Option<Vec<usize>>) {
+        self.by_node.insert(node, self.records.len());
+        self.records.push(record);
+    }
+
+    /// The numbers of the properties' names, if they are all plain and different.
+    fn record(&mut self, it: &ObjectExpression<'a>) -> Option<Vec<usize>> {
+        let mut record = Vec::new();
+        for (name, _) in properties(it)? {
+            let next = self.names.len();
+            let number = *self.by_name.entry(name).or_insert(next);
+            if number == next {
+                self.names.push(name);
+            }
+            if record.contains(&number) {
+                return None;
+            }
+            record.push(number);
+        }
+        Some(record)
+    }
+}
+
+impl<'a> Visit<'a> for Literals<'a> {
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
         if it.elements.iter().all(|it| it.as_expression().is_some()) {
-            let index = self.0.len();
-            self.0.insert(it.node_id.get(), index);
+            self.add(it.node_id.get(), None);
         }
         walk::walk_array_expression(self, it);
     }
+
+    fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
+        if let Some(record) = self.record(it) {
+            self.add(it.node_id.get(), Some(record));
+        }
+        walk::walk_object_expression(self, it);
+    }
+}
+
+/// The properties of an object literal, if they are all `name: value` with names that
+/// `Object.prototype` doesn't have.
+pub fn properties<'e, 'a>(
+    it: &'e ObjectExpression<'a>,
+) -> Option<Vec<(&'a str, &'e Expression<'a>)>> {
+    let property = |property: &'e ObjectPropertyKind<'a>| match property {
+        ObjectPropertyKind::ObjectProperty(it) => match &it.key {
+            PropertyKey::StaticIdentifier(key) if !is_inherited(&key.name) => {
+                Some((key.name.as_str(), &it.value))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    it.properties.iter().map(property).collect()
+}
+
+/// Whether every object has a property with this name.
+fn is_inherited(name: &str) -> bool {
+    name.starts_with("__")
+        || matches!(
+            name,
+            "constructor"
+                | "hasOwnProperty"
+                | "isPrototypeOf"
+                | "propertyIsEnumerable"
+                | "toLocaleString"
+                | "toString"
+                | "valueOf"
+        )
 }
 
 /// Goes through the module, repeatedly, and through those functions of the candidates that it
 /// calls.
 struct Walker<'w, 'c, 'a> {
     context: &'w Context<'c, 'a>,
-    /// The array literals. Their numbers follow those of the candidates.
-    literals: &'w FxHashMap<NodeId, usize>,
-    /// For each literal, one of the same kind of list, or itself if it stands for the kind.
+    /// The array and object literals. Their numbers follow those of the candidates.
+    literals: &'w Literals<'a>,
+    /// For each literal, one of the same kind, or itself if it stands for the kind.
     kinds: RefCell<Vec<usize>>,
-    /// Whether kinds of lists turned out to be the same.
+    /// The properties of all objects of a kind, by the literal that stands for it.
+    records: RefCell<Vec<Option<Vec<usize>>>>,
+    /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The kinds of the literals that are evaluated, in order.
-    lists: Vec<usize>,
+    evaluated: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
     dropped: &'w mut Vec<bool>,
     has_dropped: bool,
@@ -589,7 +664,7 @@ struct Walker<'w, 'c, 'a> {
 impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn new(
         context: &'w Context<'c, 'a>,
-        literals: &'w FxHashMap<NodeId, usize>,
+        literals: &'w Literals<'a>,
         dropped: &'w mut Vec<bool>,
     ) -> Self {
         let by_symbol = context.candidates.iter().enumerate();
@@ -600,9 +675,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         Self {
             context,
             literals,
-            kinds: RefCell::new((0..literals.len()).collect()),
+            kinds: RefCell::new((0..literals.records.len()).collect()),
+            records: RefCell::new(literals.records.clone()),
             has_merged: Cell::new(false),
-            lists: Vec::new(),
+            evaluated: Vec::new(),
             dropped,
             has_dropped: false,
             by_symbol,
@@ -634,7 +710,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.pass(program);
     }
 
-    /// The number that stands for a class or kind of list.
+    /// The number that stands for a class or kind of literal.
     fn kind(&self, class: usize) -> usize {
         let Some(mut list) = class.checked_sub(self.context.candidates.len()) else {
             return class;
@@ -653,7 +729,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// The type of what is of one of two types. Lists are of the same kind then.
+    /// The type of what is of one of two types. Lists are of the same kind then, and objects.
     fn either(&self, a: Ty, b: Ty) -> Ty {
         let (a, b) = (self.canonical(a), self.canonical(b));
         let count = self.context.candidates.len();
@@ -661,7 +737,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && from != to
             && from >= count
             && to >= count
+            && self.is_list(from) == self.is_list(to)
         {
+            let mut records = self.records.borrow_mut();
+            if let Some(names) = records[from - count].take()
+                && let Some(all) = &mut records[to - count]
+            {
+                all.extend(
+                    names
+                        .into_iter()
+                        .filter(|name| !all.contains(name))
+                        .collect::<Vec<_>>(),
+                );
+            }
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             return self.canonical(a).join(b);
@@ -669,11 +757,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         a.join(b)
     }
 
-    /// Has the slots use the numbers that stand for kinds of lists, after some became the same.
+    /// Whether the kind with this number is one of lists, not of objects.
+    fn is_list(&self, kind: usize) -> bool {
+        let literal = kind.checked_sub(self.context.candidates.len());
+        literal.is_some_and(|literal| self.literals.records[literal].is_none())
+    }
+
+    /// The names of the properties of a kind of object.
+    fn names(&self, kind: usize) -> Option<Vec<usize>> {
+        let literal = kind.checked_sub(self.context.candidates.len())?;
+        self.records.borrow()[literal].clone()
+    }
+
+    /// Has the slots use the numbers that stand for kinds, after some became the same.
     fn merge_slots(&mut self) {
         for (slot, ty) in std::mem::take(&mut self.slots) {
             let slot = match slot {
                 Slot::Element(list) => Slot::Element(self.kind(list)),
+                Slot::Field(class, field) => Slot::Field(self.kind(class), field),
                 slot => slot,
             };
             self.join(slot, ty);
@@ -743,9 +844,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn finish(mut self) -> (Structs, FieldValues<'a>) {
         let mut ids: FxHashMap<usize, StructId> = FxHashMap::default();
-        self.lists.sort_unstable();
-        self.lists.dedup();
-        for &class in self.constructed.iter().chain(&self.lists) {
+        self.evaluated.sort_unstable();
+        self.evaluated.dedup();
+        for &class in self.constructed.iter().chain(&self.evaluated) {
             ids.insert(class, StructId(ids.len()));
         }
         // One that is never constructed has no instances.
@@ -780,6 +881,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     .as_ref()
                     .map_or_else(String::new, |id| id.name.to_string()),
                 symbol: Some(candidate.symbol),
+                is_list: false,
                 fields: fields.collect(),
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
@@ -788,16 +890,27 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 frames: candidate.frames().collect(),
             });
         }
-        for &list in &self.lists {
-            let ty = self.slot(Slot::Element(list));
+        for &kind in &self.evaluated {
+            let field = |name: &str, slot: Slot, other: Type| Field {
+                name: name.to_owned(),
+                ty: instance(self.slot(slot)).map_or(other, Type::Instance),
+                is_link: false,
+            };
+            let names = self.names(kind);
             structs.all.push(Struct {
-                name: "List".to_owned(),
+                name: if names.is_some() { "Object" } else { "List" }.to_owned(),
                 symbol: None,
-                fields: vec![Field {
-                    name: "elements".to_owned(),
-                    ty: instance(ty).map_or(Type::Any, Type::Instance),
-                    is_link: false,
-                }],
+                is_list: names.is_none(),
+                fields: match &names {
+                    Some(names) => names
+                        .iter()
+                        .map(|&name| {
+                            let slot = Slot::Field(kind, name);
+                            field(self.literals.names[name], slot, Type::Unknown)
+                        })
+                        .collect(),
+                    None => vec![field("elements", Slot::Element(kind), Type::Any)],
+                },
                 constructor: None,
                 methods: Vec::new(),
                 is_cyclic: false,
@@ -832,8 +945,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         structs.calls = self.calls;
         let values = self.values.into_iter();
-        let values = values.map(|(class, field, value)| (ids[&class], field, value));
-        (structs, values.collect())
+        let values = values.map(|(class, field, value)| {
+            let index = self
+                .records
+                .borrow()
+                .get(class.wrapping_sub(self.context.candidates.len()))
+                .and_then(Option::as_ref)
+                .and_then(|names| names.iter().position(|name| *name == field));
+            (ids[&class], index.unwrap_or(field), value)
+        });
+        let values = values.collect();
+        (structs, values)
     }
 
     fn drop_class(&mut self, class: Option<usize>) {
@@ -858,12 +980,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// `undefined`.
     fn list(&self, expression: &Expression<'a>) -> Option<usize> {
         let class = self.ty(expression).only()?;
-        (class >= self.context.candidates.len()).then_some(class)
+        self.is_list(class).then_some(class)
     }
 
-    /// The kind of list that a literal makes.
-    fn made(&self, it: &ArrayExpression<'a>) -> Option<usize> {
-        let literal = self.context.candidates.len() + self.literals.get(&it.node_id.get())?;
+    /// The kind of list or object that a literal makes.
+    fn made(&self, literal: NodeId) -> Option<usize> {
+        let literal = self.context.candidates.len() + self.literals.by_node.get(&literal)?;
         (!self.dropped[literal]).then(|| self.kind(literal))
     }
 
@@ -991,9 +1113,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// A field of a candidate, or `None` for other properties.
+    /// A field of a candidate or kind of object, or `None` for other properties.
     fn field(&self, it: Property<'_, 'a>) -> Option<(usize, usize)> {
         let class = self.ty(it.object).only()?;
+        if let Some(names) = self.names(class) {
+            let Key::Public(name) = it.key else {
+                return None;
+            };
+            let name = *self.literals.by_name.get(name)?;
+            return names.contains(&name).then_some((class, name));
+        }
         let field = self.context.candidates.get(class)?.field(it.key)?;
         Some((class, field))
     }
@@ -1071,7 +1200,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.ty_of_member(self.property(expression))
             }
             Expression::ComputedMemberExpression(it) => self.ty_of_element(it),
-            Expression::ArrayExpression(it) => self.made(it).map_or(Ty::OTHER, Ty::instance),
+            Expression::ArrayExpression(it) => {
+                self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
+            }
+            Expression::ObjectExpression(it) => {
+                self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
+            }
             Expression::CallExpression(it) => self.ty_of_call(it),
             Expression::NewExpression(it) => self.constructed(it).map_or(Ty::OTHER, Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
@@ -1143,9 +1277,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// The type of a property of `object`, or its result, if it isn't a candidate's: nothing, if
-    /// isn't known yet that `object` can be an object.
+    /// isn't known yet that `object` can be an object, or which properties it has.
     fn ty_of_unknown(&self, object: &Expression<'a>) -> Ty {
         let object = self.ty(object);
+        if object.only().is_some_and(|kind| self.names(kind).is_some()) {
+            return Ty::default();
+        }
         if object.class.is_some() || object.other {
             Ty::OTHER
         } else {
@@ -1217,6 +1354,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::PrivateFieldExpression(it) => self.walk_private(it),
             Expression::ComputedMemberExpression(it) => self.walk_element(it),
             Expression::ArrayExpression(it) => self.walk_array(it),
+            Expression::ObjectExpression(it) => self.walk_object(it),
             Expression::CallExpression(it) => self.walk_call(it),
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
@@ -1268,7 +1406,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.either(left, right).only().is_some()
     }
 
-    /// Goes through a property of a candidate or list, and returns whether it is one.
+    /// Goes through a property of a candidate, list or object, and returns whether it is one.
     fn walk_member(&mut self, it: Property<'_, 'a>) -> bool {
         let class = self.ty(it.object).only();
         if class.is_none() {
@@ -1299,7 +1437,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_array(&mut self, it: &ArrayExpression<'a>) {
-        let Some(list) = self.made(it) else {
+        let Some(list) = self.made(it.node_id.get()) else {
             walk::walk_array_expression(self, it);
             return;
         };
@@ -1307,10 +1445,33 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.flow(element, Slot::Element(list));
         }
         if self.is_checking {
-            self.lists.push(list);
+            self.evaluated.push(list);
             if self.slot(Slot::Element(list)).only().is_none() {
                 self.drop_class(Some(list));
             }
+        }
+    }
+
+    fn walk_object(&mut self, it: &ObjectExpression<'a>) {
+        let (Some(kind), Some(properties)) = (self.made(it.node_id.get()), properties(it)) else {
+            walk::walk_object_expression(self, it);
+            return;
+        };
+        for (name, value) in &properties {
+            let name = self.literals.by_name[name];
+            // What a value contains can make kinds the same.
+            self.flow(value, Slot::Field(self.kind(kind), name));
+        }
+        let kind = self.kind(kind);
+        for name in self.names(kind).unwrap_or_default() {
+            let is_given = |(given, _): &(&str, _)| *given == self.literals.names[name];
+            if !properties.iter().any(is_given) {
+                self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+                self.value(kind, name, Assigned::Undefined);
+            }
+        }
+        if self.is_checking {
+            self.evaluated.push(kind);
         }
     }
 

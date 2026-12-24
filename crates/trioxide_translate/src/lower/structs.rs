@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, BinaryExpression, CallExpression, Class, ClassElement,
-    ComputedMemberExpression, Expression, LogicalExpression, PropertyKey, StaticMemberExpression,
+    ComputedMemberExpression, Expression, LogicalExpression, ObjectExpression, PropertyKey,
+    StaticMemberExpression,
 };
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
 
@@ -12,7 +13,7 @@ use super::{Body, Ex, Lowerer, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
-    structs::{InstanceType, ListMethod, Struct, StructId},
+    structs::{InstanceType, ListMethod, Struct, StructId, properties},
 };
 
 /// Names that generated code or Rust's prelude gives a meaning.
@@ -126,9 +127,9 @@ impl ElementAccess {
 }
 
 impl<'a> Lowerer<'_, 'a> {
-    /// Declares the kinds of lists.
-    pub(super) fn list_structs(&self) -> String {
-        let mut out = String::new();
+    /// Declares the kinds of lists and of objects that literals make.
+    pub(super) fn literal_structs(&self) -> String {
+        let mut out = self.object_structs();
         let all = self.module.analysis.structs.all.iter();
         for (list, names) in all.zip(&self.struct_names) {
             let Some(element) = list.element() else {
@@ -410,13 +411,10 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
-    /// Lowers a class to a struct with functions for what the module calls of it. Nothing needs
-    /// an object for the class.
-    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId) {
-        let analysis = &self.module.analysis;
-        let structure = &analysis.structs.all[id.0];
-        let names = &self.struct_names[id.0];
-        let (name, new) = (names.name.clone(), names.new.clone());
+    /// Declares a struct, and gives the initial values of its fields too.
+    fn declare_struct(&self, id: StructId) -> (String, String) {
+        let (structure, names) = self.structure(id);
+        let name = &names.name;
         let mut fields = String::new();
         let mut initial = String::new();
         let mut links = String::new();
@@ -442,16 +440,126 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(fields, "{rust}: {ty},");
             let _ = write!(initial, "{rust}: ::std::default::Default::default(),");
         }
-        let _ = write!(self.items, "\nstruct {name} {{ {fields} }}\n");
+        let mut out = format!("\nstruct {name} {{ {fields} }}\n");
         if structure.is_cyclic {
             let _ = write!(
-                self.items,
+                out,
                 "\nimpl js::Cyclic for {name} {{
                     fn header(&self) -> &js::Header {{ &self.header }}
                     fn trace(&self, links: &mut js::Links<'_, '_>) {{ {links} }}
                 }}\n"
             );
         }
+        (out, initial)
+    }
+
+    /// Declares the structs for objects that literals make.
+    fn object_structs(&self) -> String {
+        let mut out = String::new();
+        for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
+            if structure.symbol.is_some() || structure.is_list {
+                continue;
+            }
+            let id = StructId(index);
+            let (declaration, initial) = self.declare_struct(id);
+            let names = &self.struct_names[index];
+            let (mut parameters, mut start) = (String::new(), String::new());
+            for index in 0..structure.fields.len() {
+                let access = self.field_access(id, index);
+                let ty = access.stored();
+                let _ = write!(parameters, "argument_{index}: {},", self.representation(ty));
+                let argument = match ty {
+                    Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
+                    Type::Number => Ex::number(format!("argument_{index}")),
+                    Type::Boolean => Ex::boolean(format!("argument_{index}")),
+                    _ => Ex::value(format!("argument_{index}")),
+                };
+                let _ = writeln!(start, "{}", access.set("this", &argument));
+            }
+            let (name, new) = (&names.name, &names.new);
+            let _ = write!(
+                out,
+                "{declaration}
+                fn {new}({parameters}) -> js::Instance<{name}> {{
+                    let this = js::Instance::new({name} {{ {initial} }}); {start} this
+                }}\n"
+            );
+        }
+        out
+    }
+
+    /// The field of an instance that isn't nullish.
+    fn field_access(&self, of: StructId, index: usize) -> FieldAccess {
+        let (structure, names) = self.structure(of);
+        let field = &structure.fields[index];
+        FieldAccess {
+            name: names.fields[index].clone(),
+            key: quote(&field.name),
+            object: InstanceType {
+                of,
+                is_nullable: false,
+            },
+            ty: field.ty,
+            is_link: field.is_link,
+        }
+    }
+
+    /// An object literal whose object is a struct.
+    pub(super) fn object_literal(&mut self, it: &ObjectExpression<'a>) -> Option<Ex> {
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let properties = properties(it)?;
+        let fields = self.structure(ty.of).0.fields.iter();
+        let positions: Vec<_> = fields
+            .map(|field| properties.iter().position(|(name, _)| *name == field.name))
+            .collect();
+        let mut values = vec![String::new(); properties.len()];
+        for (field, position) in positions.iter().enumerate() {
+            if let Some(position) = *position {
+                let stored = self.field_access(ty.of, field).stored();
+                let (name, value) = properties[position];
+                let key = format!("js::key!({})", quote(name));
+                values[position] = self.named(value, &key).represented_as(stored);
+            }
+        }
+        let is_in_order = positions
+            .iter()
+            .enumerate()
+            .all(|(field, position)| *position == Some(field));
+        let new = self.struct_names[ty.of.0].new.clone();
+        if is_in_order {
+            return Some(Ex::instance(
+                format!("self::{new}({})", values.join(", ")),
+                ty,
+            ));
+        }
+        // The values are evaluated in the literal's order.
+        let mut code = "{ ".to_owned();
+        let mut names = Vec::new();
+        for (index, value) in values.into_iter().enumerate() {
+            let name = self.temporary(&format!("value_{index}"));
+            let _ = write!(code, "let {name} = {value}; ");
+            names.push(name);
+        }
+        let arguments: Vec<_> = positions
+            .iter()
+            .map(|position| match position {
+                Some(position) => &names[*position],
+                None => "::std::default::Default::default()",
+            })
+            .collect();
+        let _ = write!(code, "self::{new}({}) }}", arguments.join(", "));
+        Some(Ex::instance(code, ty))
+    }
+
+    /// Lowers a class to a struct with functions for what the module calls of it. Nothing needs
+    /// an object for the class.
+    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId) {
+        let analysis = &self.module.analysis;
+        let structure = &analysis.structs.all[id.0];
+        let names = &self.struct_names[id.0];
+        let (name, new) = (names.name.clone(), names.new.clone());
+        let (declaration, initial) = self.declare_struct(id);
+        self.items.push_str(&declaration);
 
         let this = InstanceType {
             of: id,

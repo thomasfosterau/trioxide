@@ -1,4 +1,4 @@
-//! Whether a program can change what arrays inherit.
+//! Whether a program can change what arrays and other objects inherit.
 
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast::ast::{
@@ -12,7 +12,7 @@ use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 /// Whether a module can get hold of `Array.prototype` or `Object.prototype`, other than to read
 /// a property of theirs. Without them nothing can change how elements are read or iterated, or
 /// what `push` does.
-pub fn can_change_arrays(program: &Program<'_>, scoping: &Scoping) -> bool {
+pub fn can_change_prototypes(program: &Program<'_>, scoping: &Scoping) -> bool {
     let mut finder = Finder {
         scoping,
         found: false,
