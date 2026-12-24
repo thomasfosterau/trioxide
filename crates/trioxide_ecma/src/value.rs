@@ -34,6 +34,11 @@ impl Value {
         matches!(self, Self::Undefined | Self::Null)
     }
 
+    /// Whether the value is `null`.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
     /// Whether the value is `undefined`.
     pub fn is_undefined(&self) -> bool {
         matches!(self, Self::Undefined)

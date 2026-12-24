@@ -187,7 +187,7 @@ fn this_rules<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Rules> {
 }
 
 fn create(call: &Call<'_>) -> Completion<Rules> {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = match call.argument(1) {
         Value::Undefined => Value::Undefined,
         options => crate::to_object(&options)?.into(),
@@ -236,7 +236,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("select", 1, |call| {
             let own = this_rules(call, "Intl.PluralRules.prototype.select")?;
-            Ok(own.category(to_number(&call.argument(0))?).into())
+            Ok(own.category(to_number(call.borrowed(0))?).into())
         }),
         ("selectRange", 2, |call| {
             let own = this_rules(call, "Intl.PluralRules.prototype.selectRange")?;
@@ -248,8 +248,8 @@ pub(super) fn set_up(intl: &Object) {
             };
             read(0, "startRange")?;
             read(1, "endRange")?;
-            let start = to_number(&call.argument(0))?;
-            let end = to_number(&call.argument(1))?;
+            let start = to_number(call.borrowed(0))?;
+            let end = to_number(call.borrowed(1))?;
             for (value, name) in [(start, "startRange"), (end, "endRange")] {
                 if value.is_nan() {
                     return Err(error::range_error(&format!("Invalid {name} : NaN")));

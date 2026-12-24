@@ -203,7 +203,7 @@ pub(super) fn set_up(intl: &Object) {
     let constructor = define_class(intl, "Collator", prototype, |call| {
         let new_target = call.new_target.unwrap_or(call.function);
         let prototype = get_prototype_from_constructor(new_target, &prototypes().collator)?;
-        let collator = create(&call.argument(0), &call.argument(1))?;
+        let collator = create(call.borrowed(0), call.borrowed(1))?;
         let slots = Slots::Intl(Box::new(IntlSlots::Collator(collator)));
         Ok(Object::with_slots(Some(prototype), slots).into())
     });
@@ -230,8 +230,8 @@ pub(super) fn set_up(intl: &Object) {
         let collator = own.order.clone();
         let compare = own.compare.get_or_init(|| {
             closure(2, move |call| {
-                let x = to_string(&call.argument(0))?;
-                let y = to_string(&call.argument(1))?;
+                let x = to_string(call.borrowed(0))?;
+                let y = to_string(call.borrowed(1))?;
                 Ok(order(&collator, &x, &y).into())
             })
         });

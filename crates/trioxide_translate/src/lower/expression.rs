@@ -36,7 +36,10 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::BigIntLiteral(it) => {
                 Ex::value(format!("js::bigint!({})", quote(&it.value))).pure()
             }
-            Expression::StringLiteral(it) => Ex::value(js_string(it.value)).pure(),
+            Expression::StringLiteral(it) => Ex {
+                text: it.value.as_str().filter(|it| it.is_ascii()).map(quote),
+                ..Ex::value(js_string(it.value)).pure()
+            },
             Expression::RegExpLiteral(it) => {
                 let source = quote(&it.regex.pattern.text);
                 let flags = quote(&it.regex.flags.to_string());
@@ -290,11 +293,11 @@ impl<'a> Lowerer<'_, 'a> {
 
     pub(super) fn get_global(&self, name: &str) -> Ex {
         let function = if self.uses_host_globals() {
-            "get_host_global"
+            "host_global_at"
         } else {
-            "get_global"
+            "global_at"
         };
-        Ex::value(format!("js::{function}(&js::key!({}))?", quote(name)))
+        Ex::value(format!("js::{function}({})?", super::site(name)))
     }
 
     /// `ResolveThisBinding`.
@@ -579,20 +582,20 @@ impl<'a> Lowerer<'_, 'a> {
         );
         if !has_this && !it.optional {
             let mut function = self.expression(&it.callee);
-            let expressions: Vec<&Expression<'a>> = it
-                .arguments
-                .iter()
-                .map(|argument| match argument {
-                    oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
-                    argument => argument.to_expression(),
-                })
-                .collect();
+            let expressions: Vec<&Expression<'a>> =
+                it.arguments.iter().map(argument_expression).collect();
             self.keep(&mut function, &expressions);
-            let arguments = self.list(&it.arguments);
+            let arguments = self.arguments(&it.arguments);
             return Ex::value(format!(
-                "js::call_function({}, &{arguments}, {source})?",
+                "js::call_function({}, {arguments}, {source})?",
                 function.by_ref()
             ));
+        }
+        if !it.optional
+            && let Some(method) = self.called_method(it)
+        {
+            let arguments = self.arguments(&it.arguments);
+            return Ex::value(format!("{method}.call({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
         if it.optional {
@@ -602,10 +605,58 @@ impl<'a> Lowerer<'_, 'a> {
                 "{{ let {name} = {callee}; if {name}.function.is_nullish() {{ {stop} }} {name} }}"
             );
         }
-        let arguments = self.list(&it.arguments);
+        let arguments = self.arguments(&it.arguments);
         Ex::value(format!(
-            "js::evaluate_call(&{callee}, &{arguments}, {source})?"
+            "js::evaluate_call(&{callee}, {arguments}, {source})?"
         ))
+    }
+
+    /// The function of a method call, as a `js::Method`.
+    fn called_method(&mut self, it: &CallExpression<'a>) -> Option<String> {
+        let arguments: Vec<&Expression<'a>> =
+            it.arguments.iter().map(argument_expression).collect();
+        match &it.callee {
+            Expression::StaticMemberExpression(member)
+                if !matches!(member.object, Expression::Super(_)) =>
+            {
+                let mut object = self.object_of(&member.object, member.optional);
+                self.keep(&mut object, &arguments);
+                let site = super::site(&member.property.name);
+                Some(format!("js::Method::member({}, {site})?", object.by_ref()))
+            }
+            Expression::ComputedMemberExpression(member)
+                if !matches!(member.object, Expression::Super(_)) =>
+            {
+                let mut object = self.object_of(&member.object, member.optional);
+                let mut later = vec![&member.expression];
+                later.extend(arguments);
+                self.keep(&mut object, &later);
+                let property = self.expression(&member.expression).by_ref();
+                Some(format!(
+                    "js::Method::element({}, {property})?",
+                    object.by_ref()
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a call passes, as a `&[js::Value]`.
+    fn arguments(&mut self, arguments: &[oxc_ast::ast::Argument<'a>]) -> String {
+        if let [argument] = arguments
+            && let Some(expression) = argument.as_expression()
+        {
+            let value = self.expression(expression);
+            return if value.boxed.is_none()
+                && value.ty == Type::Any
+                && matches!(value.kind, Kind::Variable(_) | Kind::Reference)
+            {
+                format!("js::only({})", value.by_ref())
+            } else {
+                format!("&[{}]", value.owned())
+            };
+        }
+        format!("&{}", self.list(arguments))
     }
 
     /// A call of a Rust function.
@@ -1054,19 +1105,16 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
                 }
             }
-            UnaryOperator::Typeof => {
-                if let Expression::Identifier(id) = &it.argument
-                    && self.symbol(id).is_none()
-                    && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
-                {
-                    return Ex::value(format!(
-                        "js::typeof_global(&js::key!({}))?",
-                        quote(&id.name)
-                    ));
+            UnaryOperator::Typeof => match (self.typeof_operand(&it.argument), &it.argument) {
+                (None, Expression::Identifier(id)) => Ex::value(format!(
+                    "js::typeof_global(&js::key!({}))?",
+                    quote(&id.name)
+                )),
+                (value, _) => {
+                    let value = value.unwrap_or_else(Ex::undefined);
+                    Ex::value(format!("js::typeof_operator({})", value.by_ref()))
                 }
-                let value = self.expression(&it.argument);
-                Ex::value(format!("js::typeof_operator({})", value.by_ref()))
-            }
+            },
             UnaryOperator::Void => {
                 let mut code = "{ ".to_owned();
                 self.discard(&it.argument, &mut code);
@@ -1151,11 +1199,46 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.nullish_comparison(it) {
             return result;
         }
+        if let Some(result) = self.type_test(it) {
+            return result;
+        }
         let operands = self.operands(&[&it.left, &it.right]);
         let [left, right] = &operands[..] else {
             return Ex::undefined();
         };
         self.binary_operator(it.operator, left, right)
+    }
+
+    /// `typeof x === 'string'` and so on.
+    fn type_test(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        let is_negated = match it.operator {
+            BinaryOperator::StrictEquality | BinaryOperator::Equality => false,
+            BinaryOperator::StrictInequality | BinaryOperator::Inequality => true,
+            _ => return None,
+        };
+        let (Expression::UnaryExpression(of), Expression::StringLiteral(name)) =
+            (&it.left, &it.right)
+        else {
+            return None;
+        };
+        if of.operator != UnaryOperator::Typeof {
+            return None;
+        }
+        let value = self.typeof_operand(&of.argument)?;
+        let name = quote(name.value.as_str()?);
+        let not = if is_negated { "!" } else { "" };
+        Some(Ex::boolean(format!("{not}js::is_type({}, {name})", value.by_ref())).simple())
+    }
+
+    /// The operand of a `typeof`, unless that is a global, which may not exist.
+    fn typeof_operand(&mut self, argument: &Expression<'a>) -> Option<Ex> {
+        if let Expression::Identifier(id) = argument
+            && self.symbol(id).is_none()
+            && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
+        {
+            return None;
+        }
+        Some(self.expression(argument))
     }
 
     /// `x === undefined`, `x == null` and so on.
@@ -1188,14 +1271,20 @@ impl<'a> Lowerer<'_, 'a> {
                 left.operand()
             )));
         }
-        let left = Ex::value(left.owned());
-        Some(if !is_strict {
-            Ex::boolean(format!("{not}{}.is_nullish()", left.operand()))
+        let left =
+            if left.boxed.is_none() && matches!(left.kind, Kind::Variable(_) | Kind::Reference) {
+                left
+            } else {
+                Ex::value(left.owned())
+            };
+        let method = if !is_strict {
+            "is_nullish"
         } else if right_is_undefined {
-            Ex::boolean(format!("{not}{}.is_undefined()", left.operand()))
+            "is_undefined"
         } else {
-            Ex::boolean(format!("{not}matches!({}, js::Value::Null)", left.code)).simple()
-        })
+            "is_null"
+        };
+        Some(Ex::boolean(format!("{not}{}.{method}()", left.operand())))
     }
 
     /// `ApplyStringOrNumericBinaryOperator`, and the comparison operators.
@@ -1231,6 +1320,16 @@ impl<'a> Lowerer<'_, 'a> {
                     return Ex::boolean(native(if is_negated { "!=" } else { "==" }));
                 }
                 let not = if is_negated { "!" } else { "" };
+                if is_strict
+                    && let Some((value, text)) = right
+                        .text
+                        .as_ref()
+                        .map(|text| (left, text))
+                        .or_else(|| left.text.as_ref().map(|text| (right, text)))
+                {
+                    let test = format!("{not}js::is_text({}, {text})", value.by_ref());
+                    return Ex::boolean(test);
+                }
                 return Ex::boolean(if is_strict {
                     format!(
                         "{not}js::is_strictly_equal({}, {})",
@@ -1428,6 +1527,14 @@ pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
         ObjectMethodKind::Method => key.to_owned(),
         ObjectMethodKind::Get => format!("{key}.prefixed(\"get\")"),
         ObjectMethodKind::Set => format!("{key}.prefixed(\"set\")"),
+    }
+}
+
+/// The expression that an argument evaluates.
+fn argument_expression<'l, 'a>(argument: &'l oxc_ast::ast::Argument<'a>) -> &'l Expression<'a> {
+    match argument {
+        oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
+        argument => argument.to_expression(),
     }
 }
 

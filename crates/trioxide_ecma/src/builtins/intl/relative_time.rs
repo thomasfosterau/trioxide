@@ -91,8 +91,8 @@ fn read(call: &Call<'_>, method: &str) -> Completion<(Vec<Part>, &'static str)> 
     let Some(IntlSlots::RelativeTime(own)) = slots(call.this) else {
         return Err(incompatible_receiver(&method, call.this));
     };
-    let value = to_number(&call.argument(0))?;
-    let unit = to_string(&call.argument(1))?.to_string();
+    let value = to_number(call.borrowed(0))?;
+    let unit = to_string(call.borrowed(1))?.to_string();
     if !value.is_finite() {
         return Err(error::range_error(&format!(
             "Value need to be finite number for {method}()"
@@ -106,7 +106,7 @@ fn read(call: &Call<'_>, method: &str) -> Completion<(Vec<Part>, &'static str)> 
 }
 
 fn create(call: &Call<'_>) -> Completion<RelativeTimeFormat> {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = match call.argument(1) {
         Value::Undefined => Value::Undefined,
         Value::Null => {

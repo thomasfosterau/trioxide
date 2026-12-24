@@ -42,7 +42,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     constructor.methods(&[
         ("from", 1, from),
         ("fromAsync", 1, from_async),
-        ("isArray", 1, |call| Ok(is_array(&call.argument(0))?.into())),
+        ("isArray", 1, |call| Ok(is_array(call.borrowed(0))?.into())),
         ("of", 0, |call| {
             let array = construct_or_create(call.this, Some(call.arguments.len()))?;
             for (index, value) in call.arguments.iter().enumerate() {
@@ -61,7 +61,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     prototype.methods(&[
         ("at", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let relative = to_integer_or_infinity(&call.argument(0))?;
+            let relative = to_integer_or_infinity(call.borrowed(0))?;
             let index = if relative < 0.0 {
                 length_to_number(length) + relative
             } else {
@@ -82,8 +82,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("fill", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let start = relative_index(&call.argument(1), length, 0)?;
-            let end = relative_index(&call.argument(2), length, length)?;
+            let start = relative_index(call.borrowed(1), length, 0)?;
+            let end = relative_index(call.borrowed(2), length, length)?;
             for index in start..end {
                 set(&object, &PropertyKey::from_index(index), call.argument(0))?;
             }
@@ -96,7 +96,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let mut count = 0;
             for_each_present(&object, length, |index, value| {
                 let arguments = [value.clone(), index.into(), (&object).into()];
-                if to_boolean(&self::call(&predicate, &call.argument(1), &arguments)?) {
+                if to_boolean(&self::call(&predicate, call.borrowed(1), &arguments)?) {
                     append(&result, count, value)?;
                     count += 1;
                 }
@@ -129,7 +129,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let mut count = 0;
             for_each_present(&object, length, |index, value| {
                 let arguments = [value, index.into(), (&object).into()];
-                let mapped = self::call(&mapper, &call.argument(1), &arguments)?;
+                let mapped = self::call(&mapper, call.borrowed(1), &arguments)?;
                 if let Value::Object(inner) = &mapped
                     && is_array(&mapped)?
                 {
@@ -147,14 +147,14 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let callback = callback(call, 0)?;
             for_each_present(&object, length, |index, value| {
                 let arguments = [value, index.into(), (&object).into()];
-                self::call(&callback, &call.argument(1), &arguments)?;
+                self::call(&callback, call.borrowed(1), &arguments)?;
                 Ok(())
             })?;
             Ok(Value::Undefined)
         }),
         ("includes", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let start = relative_index(&call.argument(1), length, 0)?;
+            let start = relative_index(call.borrowed(1), length, 0)?;
             let search = call.argument(0);
             for index in start..length {
                 if same_value_zero(&at(&object, index)?, &search) {
@@ -165,7 +165,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("indexOf", 1, |call| {
             let (object, length) = this_array_like(call)?;
-            let start = relative_index(&call.argument(1), length, 0)?;
+            let start = relative_index(call.borrowed(1), length, 0)?;
             let search = call.argument(0);
             for index in start..length {
                 if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
@@ -215,7 +215,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let result = array_species_create(&object, length)?;
             for_each_present(&object, length, |index, value| {
                 let arguments = [value, index.into(), (&object).into()];
-                let mapped = self::call(&mapper, &call.argument(1), &arguments)?;
+                let mapped = self::call(&mapper, call.borrowed(1), &arguments)?;
                 create_data_property_or_throw(&result, &PropertyKey::from_index(index), mapped)
             })?;
             Ok(result.into())
@@ -293,8 +293,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("slice", 2, |call| {
             let (object, length) = this_array_like(call)?;
-            let start = relative_index(&call.argument(0), length, 0)?;
-            let end = relative_index(&call.argument(1), length, length)?.max(start);
+            let start = relative_index(call.borrowed(0), length, 0)?;
+            let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let result = array_species_create(&object, end - start)?;
             for index in start..end {
                 if let Some(value) = present(&object, index)? {
@@ -393,7 +393,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("with", 2, |call| {
             let (object, length) = this_array_like(call)?;
-            let relative = to_integer_or_infinity(&call.argument(0))?;
+            let relative = to_integer_or_infinity(call.borrowed(0))?;
             let index = if relative < 0.0 {
                 length_to_number(length) + relative
             } else {
@@ -608,7 +608,7 @@ fn from(call: &Call<'_>) -> Completion {
         _ => Some(callback(call, 1)?),
     };
     let map = |value: Value, index: usize| match &mapper {
-        Some(mapper) => self::call(mapper, &call.argument(2), &[value, index.into()]),
+        Some(mapper) => self::call(mapper, call.borrowed(2), &[value, index.into()]),
         None => Ok(value),
     };
     let method = get_method(&items, &Symbol::iterator().into())?;
@@ -716,9 +716,9 @@ fn concat(call: &Call<'_>) -> Completion {
 
 fn copy_within(call: &Call<'_>) -> Completion {
     let (object, length) = this_array_like(call)?;
-    let to = relative_index(&call.argument(0), length, 0)?;
-    let from = relative_index(&call.argument(1), length, 0)?;
-    let end = relative_index(&call.argument(2), length, length)?;
+    let to = relative_index(call.borrowed(0), length, 0)?;
+    let from = relative_index(call.borrowed(1), length, 0)?;
+    let end = relative_index(call.borrowed(2), length, length)?;
     let count = end.saturating_sub(from).min(length - to);
     let mut copy = |offset: usize| {
         let value = present(&object, from + offset)?;
@@ -747,7 +747,7 @@ fn find_with(call: &Call<'_>, _: Search, test: impl Fn(bool) -> bool) -> Complet
             let arguments = [value, index.into(), (&object).into()];
             if test(to_boolean(&self::call(
                 &predicate,
-                &call.argument(1),
+                call.borrowed(1),
                 &arguments,
             )?)) {
                 return Ok(Some(index));
@@ -769,7 +769,7 @@ fn find_any(call: &Call<'_>, from: Search) -> Completion<Option<(usize, Value)>>
         };
         let value = at(&object, index)?;
         let arguments = [value.clone(), index.into(), (&object).into()];
-        if to_boolean(&self::call(&predicate, &call.argument(1), &arguments)?) {
+        if to_boolean(&self::call(&predicate, call.borrowed(1), &arguments)?) {
             return Ok(Some((index, value)));
         }
     }
@@ -974,12 +974,12 @@ pub(crate) fn merge_sort<T>(
 
 /// Where `splice` starts, and how many elements it removes.
 fn splice_range(call: &Call<'_>, length: usize) -> Completion<(usize, usize)> {
-    let start = relative_index(&call.argument(0), length, 0)?;
+    let start = relative_index(call.borrowed(0), length, 0)?;
     let count = match call.arguments.len() {
         0 => 0,
         1 => length - start,
         _ => crate::number_to_index(
-            to_integer_or_infinity(&call.argument(1))?.clamp(0.0, length_to_number(length - start)),
+            to_integer_or_infinity(call.borrowed(1))?.clamp(0.0, length_to_number(length - start)),
         ),
     };
     Ok((start, count))

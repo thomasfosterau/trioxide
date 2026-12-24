@@ -167,55 +167,55 @@ pub fn evaluate() -> js::Completion<()> {
             })?;
         js::Value::Undefined
     };
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Number(seen),
-            'chain2: {
-                js::Value::Number(
-                    ({
-                        let base = found.clone();
-                        if base.is_nullish() {
-                            break 'chain2 js::Value::Undefined;
-                        }
-                        base.known()
-                    })
-                        .y
-                        .get(),
-                )
-            },
-            js::Value::Number({
-                let initial = 0.0;
-                widths
-                    .reduce(
-                        initial,
-                        |
-                            argument_0: f64,
-                            argument_1: js::OptionalNumber,
-                            _: f64,
-                        | -> js::Completion<f64> {
-                            let a_2 = argument_0;
-                            let b_2 = argument_1.number();
-                            Ok(a_2 + b_2)
-                        },
-                    )?
-            }),
-            {
-                widths
-                    .map_to_values(|
-                        argument_0: js::OptionalNumber,
-                        _: f64,
-                    | -> js::Completion<js::Value> {
-                        let it = argument_0.number();
-                        Ok({
-                            let mut text = js::StringBuilder::default();
-                            text.push(&js::number_to_string(it));
-                            js::Value::String(text.finish())
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::Number(seen),
+                'chain2: {
+                    js::Value::Number(
+                        ({
+                            let base = found.clone();
+                            if base.is_nullish() {
+                                break 'chain2 js::Value::Undefined;
+                            }
+                            base.known()
                         })
-                    })?
-            },
-        ],
-        "console.log",
-    )?;
+                            .y
+                            .get(),
+                    )
+                },
+                js::Value::Number({
+                    let initial = 0.0;
+                    widths
+                        .reduce(
+                            initial,
+                            |
+                                argument_0: f64,
+                                argument_1: js::OptionalNumber,
+                                _: f64,
+                            | -> js::Completion<f64> {
+                                let a_2 = argument_0;
+                                let b_2 = argument_1.number();
+                                Ok(a_2 + b_2)
+                            },
+                        )?
+                }),
+                {
+                    widths
+                        .map_to_values(|
+                            argument_0: js::OptionalNumber,
+                            _: f64,
+                        | -> js::Completion<js::Value> {
+                            let it = argument_0.number();
+                            Ok({
+                                let mut text = js::StringBuilder::default();
+                                text.push(&js::number_to_string(it));
+                                js::Value::String(text.finish())
+                            })
+                        })?
+                },
+            ],
+            "console.log",
+        )?;
     Ok(())
 }

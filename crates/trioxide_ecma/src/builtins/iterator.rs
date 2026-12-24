@@ -511,12 +511,12 @@ fn this_and_limit(call: &Call<'_>) -> Completion<(Iterator, f64)> {
         ));
     }
     let limit = (|| {
-        let limit = to_number(&call.argument(0))?;
+        let limit = to_number(call.borrowed(0))?;
         let integer = to_integer_or_infinity(&limit.into())?;
         if limit.is_nan() || integer < 0.0 {
             return Err(error::range_error(&format!(
                 "{} must be positive",
-                crate::to_string(&call.argument(0))?
+                crate::to_string(call.borrowed(0))?
             )));
         }
         Ok(integer)

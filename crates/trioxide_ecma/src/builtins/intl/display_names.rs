@@ -214,7 +214,7 @@ impl DisplayNames {
 }
 
 fn create(call: &Call<'_>) -> Completion<DisplayNames> {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = call.argument(1);
     if options.as_object().is_none() {
         return Err(error::type_error("invalid_argument"));
@@ -288,7 +288,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("of", 1, |call| {
             let own = this_names(call, "Intl.DisplayNames.prototype.of")?;
-            own.of(&to_string(&call.argument(0))?.to_string())
+            own.of(&to_string(call.borrowed(0))?.to_string())
         }),
     ]);
 }

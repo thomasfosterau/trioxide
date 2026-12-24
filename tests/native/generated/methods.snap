@@ -69,29 +69,29 @@ fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion
     let _depth = js::Depth::enter()?;
     let this = js::Binding::new(this.clone());
     return Ok(
-        js::evaluate_call(
-            &js::Callee::member(factors.clone(), js::site!("map"))?,
-            &[
-                js::Value::Object(
-                    js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        1,
-                        [&this],
-                        |call| {
-                            let [this] = call.captures();
-                            let factor = js::to_number(&call.argument(0))?;
-                            Ok(
-                                js::Value::Number(
-                                    factor * js::get_number_at(&this.value(), js::site!("x"))?,
-                                ),
-                            )
-                        },
+        js::Method::member(factors, js::site!("map"))?
+            .call(
+                &[
+                    js::Value::Object(
+                        js::function_create(
+                            js::FunctionKind::Method,
+                            &js::key!(""),
+                            1,
+                            [&this],
+                            |call| {
+                                let [this] = call.captures();
+                                let factor = js::to_number(&call.argument(0))?;
+                                Ok(
+                                    js::Value::Number(
+                                        factor * js::get_number_at(&this.value(), js::site!("x"))?,
+                                    ),
+                                )
+                            },
+                        ),
                     ),
-                ),
-            ],
-            "factors.map",
-        )?,
+                ],
+                "factors.map",
+            )?,
     );
 }
 /// Creates the module's functions.
@@ -213,45 +213,42 @@ pub fn evaluate() -> js::Completion<()> {
         while let Some(value) = iterator.next() {
             let vector_2 = value;
             if let Err(js::Throw(error_2)) = (|| -> js::Completion<()> {
-                js::evaluate_call(
-                    &js::Callee::member(
-                        js::get_global(&js::key!("console"))?,
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
                         js::site!("log"),
-                    )?,
-                    &[
-                        js::Value::Number(
-                            self::vector_length_direct(
-                                js::receiver(&vector_2, js::site!("length"))?,
-                            )?,
-                        ),
-                        self::vector_scaled_direct(
-                            js::receiver(&vector_2, js::site!("scaled"))?,
-                            &js::Value::Object(
-                                js::create_array_from_list([
-                                    js::Value::Number(1.0),
-                                    js::Value::Number(2.0),
-                                ]),
+                    )?
+                    .call(
+                        &[
+                            js::Value::Number(
+                                self::vector_length_direct(
+                                    js::receiver(&vector_2, js::site!("length"))?,
+                                )?,
                             ),
-                        )?,
-                        js::evaluate_call(
-                            &js::Callee::member(vector_2.clone(), js::site!("all"))?,
-                            &[js::Value::Number(1.0)],
-                            "vector.all",
-                        )?,
-                    ],
-                    "console.log",
-                )?;
+                            self::vector_scaled_direct(
+                                js::receiver(&vector_2, js::site!("scaled"))?,
+                                &js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::Value::Number(1.0),
+                                        js::Value::Number(2.0),
+                                    ]),
+                                ),
+                            )?,
+                            js::Method::member(&vector_2, js::site!("all"))?
+                                .call(&[js::Value::Number(1.0)], "vector.all")?,
+                        ],
+                        "console.log",
+                    )?;
                 Ok(())
             })() {
                 let error = error_2;
-                js::evaluate_call(
-                    &js::Callee::member(
-                        js::get_global(&js::key!("console"))?,
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
                         js::site!("log"),
-                    )?,
-                    &[js::get_v_at(&error, js::site!("message"))?],
-                    "console.log",
-                )?;
+                    )?
+                    .call(
+                        &[js::get_v_at(&error, js::site!("message"))?],
+                        "console.log",
+                    )?;
             }
         }
     }

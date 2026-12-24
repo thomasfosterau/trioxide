@@ -130,7 +130,7 @@ fn this_format<'v>(call: &Call<'v>, method: &str) -> Completion<&'v ListFormat> 
 }
 
 fn create(call: &Call<'_>) -> Completion<ListFormat> {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = options_object(call.argument(1))?;
     locale_matcher(&options, NAME)?;
     let kinds = ["conjunction", "disjunction", "unit"];
@@ -182,14 +182,14 @@ pub(super) fn set_up(intl: &Object) {
         ("format", 1, |call| {
             let own = this_format(call, "Intl.ListFormat.prototype.format")?;
             let mut text = StringBuilder::default();
-            for (_, part) in own.parts(&strings(&call.argument(0))?) {
+            for (_, part) in own.parts(&strings(call.borrowed(0))?) {
                 text.push(&part);
             }
             Ok(text.finish().into())
         }),
         ("formatToParts", 1, |call| {
             let own = this_format(call, "Intl.ListFormat.prototype.formatToParts")?;
-            let parts = own.parts(&strings(&call.argument(0))?);
+            let parts = own.parts(&strings(call.borrowed(0))?);
             let parts = parts.into_iter().map(|(is_element, text)| {
                 let kind = if is_element { "element" } else { "literal" };
                 record(&[("type", kind.into()), ("value", text.into())])

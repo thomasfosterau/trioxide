@@ -43,6 +43,8 @@ struct Ex {
     is_pure: bool,
     /// The `js::Value` that a proven Number or Boolean is taken out of.
     boxed: Option<Box<Ex>>,
+    /// The Rust literal of a String literal of only ASCII characters.
+    text: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +67,7 @@ impl Ex {
             is_simple: true,
             is_pure: false,
             boxed: None,
+            text: None,
         }
     }
 
@@ -661,6 +664,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 is_pure: variable.storage == Storage::Constant
                     || !self.module.scoping.symbol_is_mutated(symbol),
                 boxed: None,
+                text: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,

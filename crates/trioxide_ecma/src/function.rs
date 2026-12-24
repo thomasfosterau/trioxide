@@ -35,6 +35,13 @@ impl Call<'_> {
         self.arguments.get(index).cloned().unwrap_or_default()
     }
 
+    /// The argument at `index` where it is, or `undefined`.
+    #[inline]
+    pub(crate) fn borrowed(&self, index: usize) -> &Value {
+        const UNDEFINED: &Value = &Value::Undefined;
+        self.arguments.get(index).unwrap_or(UNDEFINED)
+    }
+
     /// The arguments from `index` on, for a rest parameter.
     pub fn rest(&self, index: usize) -> Value {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()

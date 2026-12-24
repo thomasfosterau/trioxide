@@ -43,7 +43,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(matches!(call.argument(0), Value::Number(x) if x.is_finite()).into())
         }),
         ("isInteger", 1, |call| {
-            Ok(is_integral_number(&call.argument(0)).into())
+            Ok(is_integral_number(call.borrowed(0)).into())
         }),
         ("isNaN", 1, |call| {
             Ok(matches!(call.argument(0), Value::Number(x) if x.is_nan()).into())
@@ -65,7 +65,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     prototype.methods(&[
         ("toExponential", 1, |call| {
             let x = this_number(call.this)?;
-            let digits = to_integer_or_infinity(&call.argument(0))?;
+            let digits = to_integer_or_infinity(call.borrowed(0))?;
             if !x.is_finite() {
                 return Ok(number_to_string(x).into());
             }
@@ -85,7 +85,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("toFixed", 1, |call| {
             let x = this_number(call.this)?;
-            let digits = to_integer_or_infinity(&call.argument(0))?;
+            let digits = to_integer_or_infinity(call.borrowed(0))?;
             if !(0.0..=100.0).contains(&digits) {
                 return Err(error::range_error(
                     "toFixed() digits argument must be between 0 and 100",
@@ -103,8 +103,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
             #[cfg(feature = "intl")]
             return super::intl::to_locale_string(
                 &number.into(),
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             );
             #[cfg(not(feature = "intl"))]
             Ok(to_locale_string(number).into())
@@ -114,7 +114,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if call.argument(0).is_undefined() {
                 return Ok(number_to_string(x).into());
             }
-            let precision = to_integer_or_infinity(&call.argument(0))?;
+            let precision = to_integer_or_infinity(call.borrowed(0))?;
             if !x.is_finite() {
                 return Ok(number_to_string(x).into());
             }
@@ -140,7 +140,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("toString", 1, |call| {
             let x = this_number(call.this)?;
-            let radix = radix_argument(&call.argument(0))?;
+            let radix = radix_argument(call.borrowed(0))?;
             Ok(if radix == 10 || !x.is_finite() {
                 number_to_string(x)
             } else {

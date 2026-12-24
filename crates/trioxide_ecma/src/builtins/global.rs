@@ -14,10 +14,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
     global.define("Infinity", f64::INFINITY.into(), Attributes::NONE);
     global.methods(&[
         ("isFinite", 1, |call| {
-            Ok(to_number(&call.argument(0))?.is_finite().into())
+            Ok(to_number(call.borrowed(0))?.is_finite().into())
         }),
         ("isNaN", 1, |call| {
-            Ok(to_number(&call.argument(0))?.is_nan().into())
+            Ok(to_number(call.borrowed(0))?.is_nan().into())
         }),
         ("decodeURI", 1, |call| decode(call, b";/?:@&=+$,#")),
         ("decodeURIComponent", 1, |call| decode(call, b"")),
@@ -25,7 +25,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("encodeURIComponent", 1, |call| encode(call, b"-_.!~*'()")),
         ("escape", 1, |call| {
             let mut text = StringBuilder::default();
-            for unit in to_string(&call.argument(0))?.to_units() {
+            for unit in to_string(call.borrowed(0))?.to_units() {
                 match u8::try_from(unit) {
                     Ok(byte) if byte.is_ascii_alphanumeric() || b"@*_+-./".contains(&byte) => {
                         text.push_unit(unit);
@@ -37,7 +37,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(text.finish().into())
         }),
         ("unescape", 1, |call| {
-            let units = to_string(&call.argument(0))?.to_units();
+            let units = to_string(call.borrowed(0))?.to_units();
             let mut text = StringBuilder::default();
             let mut index = 0;
             while index < units.len() {
@@ -69,13 +69,13 @@ pub(super) fn set_up(realm: &Intrinsics) {
 pub(super) fn number_parser(name: &str) -> (u32, Code) {
     if name == "parseFloat" {
         return (1, |call| {
-            let text = to_string(&call.argument(0))?;
+            let text = to_string(call.borrowed(0))?;
             Ok(parse_float(&text).into())
         });
     }
     (2, |call| {
-        let text = to_string(&call.argument(0))?;
-        Ok(parse_int(&text, to_int32(&call.argument(1))?).into())
+        let text = to_string(call.borrowed(0))?;
+        Ok(parse_int(&text, to_int32(call.borrowed(1))?).into())
     })
 }
 
@@ -175,7 +175,7 @@ fn hex(units: &[u16], start: usize, count: usize) -> Option<u16> {
 
 /// `Encode`.
 fn encode(call: &Call<'_>, unescaped: &[u8]) -> Completion {
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let mut encoded = String::new();
     for c in char::decode_utf16(text.to_units()) {
         let Ok(c) = c else {
@@ -194,7 +194,7 @@ fn encode(call: &Call<'_>, unescaped: &[u8]) -> Completion {
 
 /// `Decode`.
 fn decode(call: &Call<'_>, preserved: &[u8]) -> Completion {
-    let units = to_string(&call.argument(0))?.to_units();
+    let units = to_string(call.borrowed(0))?.to_units();
     let mut text = StringBuilder::default();
     let mut index = 0;
     while index < units.len() {

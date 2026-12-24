@@ -416,7 +416,7 @@ fn locale_matcher(options: &Value, service: &str) -> Completion<()> {
 
 /// `FilterLocales`, as `supportedLocalesOf` of a service.
 fn supported_locales_of(call: &Call<'_>, service: Service, name: &str) -> Completion {
-    let requested = canonicalize_locale_list(&call.argument(0))?;
+    let requested = canonicalize_locale_list(call.borrowed(0))?;
     let options = match call.argument(1) {
         Value::Undefined => Value::Undefined,
         options => to_object(&options)?.into(),
@@ -464,12 +464,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
     intl.to_string_tag("Intl");
     intl.methods(&[
         ("getCanonicalLocales", 1, |call| {
-            let locales = canonicalize_locale_list(&call.argument(0))?;
+            let locales = canonicalize_locale_list(call.borrowed(0))?;
             let tags = locales.iter().map(|locale| Value::from(locale.to_string()));
             Ok(create_array_from_list(tags).into())
         }),
         ("supportedValuesOf", 1, |call| {
-            let key = to_string(&call.argument(0))?.to_string();
+            let key = to_string(call.borrowed(0))?.to_string();
             let values = data::find("und", &format!("values {key}"))
                 .ok_or_else(|| error::range_error(&format!("Invalid key : {key}")))?;
             let values = values.split(data::FIELD).map(Value::from);

@@ -462,7 +462,7 @@ fn set(call: &Call<'_>, start: usize, count: usize, is_local: bool) -> Completio
     let time = cell.get();
     let mut values = Vec::new();
     for index in 0..count.min(call.arguments.len().max(1)) {
-        values.push(to_number(&call.argument(index))?);
+        values.push(to_number(call.borrowed(index))?);
     }
     // Only a year can make an invalid date valid.
     let time = if time.is_nan() && start == 0 {
@@ -541,7 +541,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     constructor.methods(&[
         ("now", 0, |_| Ok(now().into())),
         ("parse", 1, |call| {
-            Ok(parse(&to_string(&call.argument(0))?.to_string()).into())
+            Ok(parse(&to_string(call.borrowed(0))?.to_string()).into())
         }),
         ("UTC", 7, |call| Ok(time_clip(from_arguments(call)?).into())),
     ]);
@@ -554,7 +554,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("setYear", 1, |call| {
             let cell = this_slot(call.this)?;
-            let year = make_full_year(to_number(&call.argument(0))?);
+            let year = make_full_year(to_number(call.borrowed(0))?);
             let time = cell.get();
             let mut parts = fields(if time.is_nan() { 0.0 } else { local_time(time) }).as_array();
             parts[0] = year;
@@ -564,7 +564,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("setTime", 1, |call| {
             let cell = this_slot(call.this)?;
-            let time = time_clip(to_number(&call.argument(0))?);
+            let time = time_clip(to_number(call.borrowed(0))?);
             cell.set(time);
             Ok(time.into())
         }),

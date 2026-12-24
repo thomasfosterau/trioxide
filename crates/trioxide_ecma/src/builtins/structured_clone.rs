@@ -381,7 +381,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             ));
         }
         let transfer = transfer_option(call)?;
-        Ok(structured_clone(&call.argument(0), &transfer, None)?.0)
+        Ok(structured_clone(call.borrowed(0), &transfer, None)?.0)
     })]);
 }
 

@@ -47,14 +47,11 @@ fn box_constructor_direct(
     label: &js::Value,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    if matches!(item.clone(), js::Value::Null) {
+    if item.is_null() {
         return Ok(js::Value::Undefined);
     }
-    js::evaluate_call(
-        &js::Callee::member(js::get_v_at(this, js::site!("items"))?, js::site!("push"))?,
-        &[item.clone()],
-        "this.items.push",
-    )?;
+    js::Method::member(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
+        .call(js::only(item), "this.items.push")?;
     js::put_value_at(
         this,
         js::site!("label"),
@@ -213,20 +210,20 @@ pub fn evaluate() -> js::Completion<()> {
             self::box_new(&BOX.value(), &js::Value::Null, &js::Value::Undefined)?,
         ]),
     );
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            shapes.clone(),
-            js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
-            js::evaluate_new(&child, &[], "Child")?,
-            js::evaluate_new(&counts, &[], "Counts")?,
-            js::evaluate_new(
-                &self::pick_direct(x > 1.0)?,
-                &[js::Value::Number(1.0), js::Value::Number(2.0)],
-                "pick(...)",
-            )?,
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                shapes.clone(),
+                js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
+                js::evaluate_new(&child, &[], "Child")?,
+                js::evaluate_new(&counts, &[], "Counts")?,
+                js::evaluate_new(
+                    &self::pick_direct(x > 1.0)?,
+                    &[js::Value::Number(1.0), js::Value::Number(2.0)],
+                    "pick(...)",
+                )?,
+            ],
+            "console.log",
+        )?;
     Ok(())
 }
