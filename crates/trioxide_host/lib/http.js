@@ -29,6 +29,9 @@ import {
 import { provided, required } from 'internal/optional';
 import { is_header_value, parser as createParser } from 'native:http';
 
+/** Of a response, when it began, if something observes that */
+const kStartTime = Symbol('kStartTime');
+
 export { IncomingMessage, OutgoingMessage, validateHeaderName, validateHeaderValue };
 
 export const maxHeaderSize = 16 * 1024;
@@ -117,6 +120,7 @@ export function ServerResponse(req, options) {
     this.useChunkedEncodingByDefault = hasChunked(req.headers.te ?? '');
     this.shouldKeepAlive = false;
   }
+  if (provided('timeline')?.isObserved('http')) this[kStartTime] = performance.now();
 }
 
 inherit(ServerResponse, OutgoingMessage, {
@@ -163,6 +167,16 @@ inherit(ServerResponse, OutgoingMessage, {
   },
   _implicitHeader() {
     this.writeHead(this.statusCode);
+  },
+  _finish() {
+    if (this[kStartTime] !== undefined) {
+      const { req, statusCode, statusMessage } = this;
+      provided('timeline').finish('HttpRequest', 'http', this[kStartTime], {
+        req: { method: req.method, url: req.url, headers: req.headers },
+        res: { statusCode, statusMessage, headers: this.getHeaders() },
+      });
+    }
+    OutgoingMessage.prototype._finish.call(this);
   },
   writeHead(statusCode, reason, headers) {
     if (this._header) throw headersSent('write');

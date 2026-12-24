@@ -50,6 +50,7 @@ some text
 some text
 hello
 186,120,22,191 36
+true a false
 true
 3
 `,

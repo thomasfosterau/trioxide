@@ -433,6 +433,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "global.rs",
         include_str!("../../trioxide_host/src/global.rs"),
     ),
+    (
+        "histogram.rs",
+        include_str!("../../trioxide_host/src/histogram.rs"),
+    ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     (
@@ -442,6 +446,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "messaging.rs",
         include_str!("../../trioxide_host/src/messaging.rs"),
+    ),
+    (
+        "performance.rs",
+        include_str!("../../trioxide_host/src/performance.rs"),
     ),
     (
         "reactor.rs",

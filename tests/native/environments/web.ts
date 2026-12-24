@@ -19,6 +19,9 @@ console.log(await fetch("data:text/plain,hello").then((response) => response.tex
 const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"));
 console.log(new Uint8Array(digest).slice(0, 4).join(), crypto.randomUUID().length);
 
+// What defines a global can bring others along, which aren't there either.
+console.log(performance instanceof Performance, performance.mark("a").name, "PerformanceMark" in globalThis);
+
 // What a callback of the library is given is the program's global object too.
 new Headers({ a: "b" }).forEach(function (this: unknown) {
   console.log(this === globalThis);

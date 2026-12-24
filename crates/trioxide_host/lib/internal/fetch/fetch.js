@@ -7,6 +7,7 @@ import { HeaderList } from 'internal/fetch/headers';
 import { parseType, serializeType } from 'internal/fetch/mime';
 import { Request, requestOf } from 'internal/fetch/request';
 import { REDIRECTS, createResponse, createState } from 'internal/fetch/response';
+import { provided } from 'internal/optional';
 import { ReadableStream, readableOf } from 'internal/streams/readable';
 import { decoder } from 'native:decode';
 import { digest } from 'native:digest';
@@ -92,8 +93,12 @@ class Run {
   #reason;
   #exchange;
   #controller;
+  #response;
+  #isReported = false;
   /** Lets go of a response's body. */
   #discard;
+  /** When things happened, if the program has a timeline for it */
+  #timing = timingInfo();
 
   constructor(request) {
     this.#urls = [request.url];
@@ -122,7 +127,24 @@ class Run {
     if (this.#request.method === 'HEAD' || NULL_BODY.includes(response.status)) response.body = null;
     if (this.#tainting === 'opaque') response = createState({ type: 'opaque', status: 0 });
     if (this.#request.integrity) response = await this.#verify(response);
+    this.#response = response;
+    // A body with a hash was read already.
+    if (response.body === null || this.#request.integrity) this.#report();
     return { response };
+  }
+
+  /** Adds the response to the timeline, once all of it is there. */
+  #report() {
+    const [url] = this.#urls;
+    const info = this.#timing;
+    if (info === undefined || this.#response === undefined || this.#isReported) return;
+    const { type } = this.#response;
+    if (!isHttp(url) || type === 'error' || type === 'opaque') return;
+    this.#isReported = true;
+    queueMicrotask(() => {
+      info.endTime = performance.now();
+      provided('markResourceTiming')(info, url.href, 'fetch', globalThis, '');
+    });
   }
 
   abort(reason) {
@@ -237,6 +259,12 @@ class Run {
     }
     if (request.body !== null) request.body = extractBody(request.body.source).body;
     this.#urls.push(url);
+    const timing = this.#timing;
+    if (timing !== undefined) {
+      timing.redirectEndTime = performance.now();
+      timing.postRedirectStartTime = timing.redirectEndTime;
+      timing.redirectStartTime ||= timing.startTime;
+    }
     const policy = policyOf(response.headers);
     if (policy !== undefined) request.referrerPolicy = policy;
     return this.#fetch();
@@ -312,12 +340,16 @@ class Run {
         method,
         headers: Object.entries(this.#headers().toObject()),
         body: body === null ? null : body.stream,
+        onStart: () => {
+          if (this.#timing !== undefined) startExchange(this.#timing);
+        },
       });
       this.#exchange = exchange;
       received = await exchange.response;
     } catch (error) {
       return networkError(error);
     }
+    if (this.#timing !== undefined) this.#timing.finalNetworkResponseStartTime = performance.now();
     const { status, statusText, headers: raw, body: incoming } = received;
     const headers = new HeaderList();
     for (let i = 0; i < raw.length; i += 2) headers.append(raw[i].toLowerCase(), raw[i + 1]);
@@ -331,7 +363,7 @@ class Run {
     if (status === 407) return networkError('proxy authentication required');
     let next;
     try {
-      next = decoded(incoming, codingsOf(headers));
+      next = decoded(incoming, codingsOf(headers), this.#timing);
     } catch (error) {
       exchange.abort(error);
       return networkError(error);
@@ -361,8 +393,10 @@ class Run {
           if (bytes === undefined) {
             controller.close();
             controller.byobRequest?.respond(0);
+            this.#report();
             return;
           }
+          if (this.#timing !== undefined) this.#timing.decodedBodySize += bytes.byteLength;
           if (bytes.byteLength > 0) controller.enqueue(bytes);
           if (bytes.byteLength > 0 && controller.desiredSize <= 0) return;
         }
@@ -414,11 +448,45 @@ function codingsOf(headers) {
   return decoders.includes(undefined) ? [] : decoders;
 }
 
+/** The "fetch timing info" of a fetch that starts now, if `performance` can report it. */
+function timingInfo() {
+  if (provided('markResourceTiming') === undefined) return undefined;
+  const startTime = performance.now();
+  return {
+    startTime,
+    redirectStartTime: 0,
+    redirectEndTime: 0,
+    postRedirectStartTime: startTime,
+    finalServiceWorkerStartTime: 0,
+    finalNetworkResponseStartTime: 0,
+    finalNetworkRequestStartTime: 0,
+    endTime: 0,
+    encodedBodySize: 0,
+    decodedBodySize: 0,
+    finalConnectionTimingInfo: null,
+  };
+}
+
+/** Like undici's it doesn't say how long it took to connect. */
+function startExchange(timing) {
+  const { postRedirectStartTime: time } = timing;
+  timing.finalConnectionTimingInfo = {
+    domainLookupStartTime: time,
+    domainLookupEndTime: time,
+    connectionStartTime: time,
+    connectionEndTime: time,
+    secureConnectionStartTime: time,
+    ALPNNegotiatedProtocol: undefined,
+  };
+  timing.finalNetworkRequestStartTime = performance.now();
+}
+
 /** A function that gives a body's next bytes. */
-function decoded(incoming, decoders) {
+function decoded(incoming, decoders, timing) {
   return async () => {
     let bytes = await incoming.next();
     if (bytes === undefined) return undefined;
+    if (timing !== undefined) timing.encodedBodySize += bytes.byteLength;
     for (const decode of decoders) {
       bytes = decode(bytes);
       if (typeof bytes === 'string') throw decodingError(bytes);

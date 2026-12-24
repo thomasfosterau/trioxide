@@ -318,6 +318,7 @@ class Connection {
   async #start() {
     const exchange = this.#exchange;
     exchange.isStarted = true;
+    exchange.onStart();
     const { head, length, expectsPayload, body, isReset } = exchange;
     this.#keepAlive = IDLE_TIMEOUT;
     this.#isLast = isReset;
@@ -545,7 +546,8 @@ class Exchange {
   isStarted = false;
   incoming;
 
-  constructor({ url, method, headers, body }) {
+  constructor({ url, method, headers, body, onStart }) {
+    this.onStart = onStart;
     this.#url = url;
     this.isHead = method === 'HEAD';
     this.body = body;
@@ -628,10 +630,10 @@ function readHeaders(headers) {
 }
 
 /**
- * Sends `{ url, method, headers, body }`, where the headers are names and values and the body is
- * an asynchronous iterable or `null`. Returns `{ response, abort }`: a promise for `{ status,
- * statusText, headers, body }`, whose headers are names and values in turn, and a function that
- * gives up with an error.
+ * Sends `{ url, method, headers, body, onStart }`, where the headers are names and values, the body
+ * is an asynchronous iterable or `null` and `onStart` is called once there's a connection. Returns
+ * `{ response, abort }`: a promise for `{ status, statusText, headers, body }`, whose headers are
+ * names and values in turn, and a function that gives up with an error.
  */
 export function send(request) {
   const exchange = new Exchange(request);
