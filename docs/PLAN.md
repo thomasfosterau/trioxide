@@ -939,6 +939,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.
+- A call of a function that another module exports is direct as well (`crate::math::add_direct`),
+  if neither module is in an import cycle, so that the function's module has been evaluated.
 - An export that no other module imports is a variable like any other: only the program itself
   can import from its modules, the entry included.
 - A function made at the top level can run no earlier than the next statement that calls

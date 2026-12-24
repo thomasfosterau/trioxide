@@ -554,6 +554,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.direct_call(it) {
             return call;
         }
+        if let Some(call) = self.imported_call(it) {
+            return call;
+        }
         if let Some(call) = self.list_call(it) {
             return call;
         }
@@ -647,12 +650,27 @@ impl<'a> Lowerer<'_, 'a> {
             arguments.push(self.passed(function, index, &argument));
         }
         let code = format!("self::{name}({})?", arguments.join(", "));
-        Some(match function.returns {
-            Type::Number => Ex::number(code).simple(),
-            Type::Boolean => Ex::boolean(code).simple(),
-            Type::Instance(ty) => Ex::instance(code, ty),
-            _ => Ex::value(code),
-        })
+        Some(returned(function.returns, code))
+    }
+
+    /// A call of a Rust function of another module.
+    fn imported_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let id = self.module.analysis.imported_calls.get(&it.node_id.get())?;
+        let module = self.graph.module(id.module);
+        let name = self.imported_functions.get(&(id.module, id.function))?;
+        let function = &module.analysis.direct[&id.function];
+        let expressions = it.arguments.iter();
+        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let operands = self.operands(&expressions);
+        let arguments: Vec<String> = (0..function.count())
+            .map(|index| {
+                let argument = operands.get(index).cloned();
+                let argument = argument.unwrap_or_else(Ex::undefined);
+                Self::passed_to(&module.analysis, function, index, &argument)
+            })
+            .collect();
+        let code = format!("crate::{}::{name}({})?", module.name, arguments.join(", "));
+        Some(returned(function.returns, code))
     }
 
     fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {
@@ -1392,4 +1410,14 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 /// The name of a private member with its `#`, as structs' fields have it.
 pub(super) fn private_key(it: &PrivateFieldExpression<'_>) -> String {
     format!("#{}", it.field.name)
+}
+
+/// What a Rust function returned.
+fn returned(ty: Type, code: String) -> Ex {
+    match ty {
+        Type::Number => Ex::number(code).simple(),
+        Type::Boolean => Ex::boolean(code).simple(),
+        Type::Instance(ty) => Ex::instance(code, ty),
+        _ => Ex::value(code),
+    }
 }

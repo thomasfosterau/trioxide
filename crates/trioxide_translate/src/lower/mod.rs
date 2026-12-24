@@ -305,6 +305,8 @@ struct Lowerer<'g, 'a> {
     item_names: crate::names::Names,
     /// The Rust functions that direct calls call.
     direct_names: FxHashMap<NodeId, String>,
+    /// Those that other modules call.
+    imported_functions: &'g FxHashMap<(ModuleId, NodeId), String>,
     /// Those that make an instance and call its constructor, by the constructor.
     new_names: FxHashMap<NodeId, String>,
     /// Names of the structs.
@@ -373,6 +375,7 @@ pub fn program(
         };
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    let imported_functions = function::imported(graph);
     for module in &graph.0 {
         let mut lowerer = Lowerer {
             graph,
@@ -392,6 +395,7 @@ pub fn program(
             items: String::new(),
             item_names: crate::names::Names::default(),
             direct_names: FxHashMap::default(),
+            imported_functions: &imported_functions,
             new_names: FxHashMap::default(),
             struct_names: Vec::new(),
             struct_frames: FxHashMap::default(),

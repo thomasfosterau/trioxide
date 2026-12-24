@@ -9,8 +9,15 @@ use oxc_ast::ast::{
 use oxc_semantic::SymbolFlags;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
+use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_common::ModuleId;
+
 use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
-use crate::analysis::{Capture, Direct, FrameId, PROGRAM, Storage, Type};
+use crate::{
+    analysis::{Analysis, Capture, Direct, FrameId, PROGRAM, Storage, Type},
+    module::Graph,
+    names::Names,
+};
 
 /// What a function runs.
 #[derive(Clone, Copy)]
@@ -25,7 +32,7 @@ struct Saved {
     frame: FrameId,
     body: Body,
     jumps: Vec<Jump>,
-    generated: crate::names::Names,
+    generated: Names,
     next_id: u32,
 }
 
@@ -478,23 +485,23 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Chooses the names of the Rust functions that direct calls call.
     pub(super) fn name_direct(&mut self) {
-        let mut functions: Vec<(&NodeId, &Direct)> = self.module.analysis.direct.iter().collect();
-        functions.sort_unstable_by_key(|(id, _)| **id);
-        for (id, function) in functions {
-            let name = format!("{}_direct", function.name);
-            let name = self.item_names.variable(&name);
-            self.direct_names.insert(*id, name);
-            if function.is_constructor {
-                let class = function.name.trim_end_matches(" constructor");
-                let name = self.item_names.variable(&format!("{class}_new"));
-                self.new_names.insert(*id, name);
-            }
-        }
+        let (direct, new) = direct_names(&self.module.analysis, &mut self.item_names);
+        self.direct_names = direct;
+        self.new_names = new;
     }
 
     /// Code for an argument of a direct call.
     pub(super) fn passed(&self, function: &Direct, index: usize, argument: &Ex) -> String {
-        let analysis = &self.module.analysis;
+        Self::passed_to(&self.module.analysis, function, index, argument)
+    }
+
+    /// Code for an argument of a direct call of a function in the module that `analysis` is of.
+    pub(super) fn passed_to(
+        analysis: &Analysis,
+        function: &Direct,
+        index: usize,
+        argument: &Ex,
+    ) -> String {
         let (symbol, ty) = analysis.parameter(function, index);
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
@@ -577,9 +584,15 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Any | Type::Unknown => String::new(),
             ty => format!("<{}>", self.representation(ty)),
         };
+        let id = (self.module.id, it.node_id.get());
+        let public = if self.imported_functions.contains_key(&id) {
+            "pub "
+        } else {
+            ""
+        };
         let _ = write!(
             self.items,
-            "\nfn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
+            "\n{public}fn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
             signature.join(", ")
         );
     }
@@ -681,4 +694,42 @@ pub(super) fn length(params: &FormalParameters<'_>) -> usize {
         .iter()
         .take_while(|item| item.initializer.is_none())
         .count()
+}
+
+/// The names of the Rust functions that direct calls call, and of those that make an instance
+/// and call its constructor. `names` are the module's, without any so far.
+fn direct_names(
+    analysis: &Analysis,
+    names: &mut Names,
+) -> (FxHashMap<NodeId, String>, FxHashMap<NodeId, String>) {
+    let mut functions: Vec<(&NodeId, &Direct)> = analysis.direct.iter().collect();
+    functions.sort_unstable_by_key(|(id, _)| **id);
+    let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
+    for (id, function) in functions {
+        direct.insert(*id, names.variable(&format!("{}_direct", function.name)));
+        if function.is_constructor {
+            let class = function.name.trim_end_matches(" constructor");
+            new.insert(*id, names.variable(&format!("{class}_new")));
+        }
+    }
+    (direct, new)
+}
+
+/// The names of the functions that other modules than their own call directly.
+pub(super) fn imported(graph: &Graph<'_>) -> FxHashMap<(ModuleId, NodeId), String> {
+    let calls = graph
+        .0
+        .iter()
+        .flat_map(|it| it.analysis.imported_calls.values());
+    let called: FxHashSet<_> = calls.map(|it| (it.module, it.function)).collect();
+    let modules: FxHashSet<_> = called.iter().map(|(module, _)| *module).collect();
+    let names = modules.into_iter().flat_map(|id| {
+        let (names, _) = direct_names(&graph.module(id).analysis, &mut Names::default());
+        names
+            .into_iter()
+            .map(move |(function, name)| ((id, function), name))
+    });
+    names
+        .filter(|(function, _)| called.contains(function))
+        .collect()
 }
