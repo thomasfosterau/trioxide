@@ -1,33 +1,64 @@
-// `tls.connect`, for `node:https`.
+// `tls.connect`.
 
-import { TLSSocket } from 'internal/tls/socket';
-import { checkSupported, checked, pem, versions } from 'internal/tls/options';
+import { _normalize } from 'net';
+import { checkFunction } from 'internal/errors';
+import { provided } from 'internal/optional';
+import { contextOf, checked, protocolsOf } from 'internal/tls/options';
+import { TLSSocket, factories } from 'internal/tls/socket';
 import { client_socket } from 'native:tls';
 
-function createFilter(options, rejects) {
-  checkSupported(options);
-  const host = options.servername || options.host || 'localhost';
-  const protocols = Array.isArray(options.ALPNProtocols) ? options.ALPNProtocols : [];
-  const [hasTls12, hasTls13] = versions(options);
+const hostOf = ({ servername, host, socket }) => servername || host || socket?._host || 'localhost';
+
+/** The functions of a connection to a server. */
+function openSession(options, checksName) {
+  const { ca, identities: [cert, key], suites, versions } = contextOf(options);
+  const protocols = protocolsOf(options.ALPNProtocols);
   return checked(client_socket(
-    host, pem(options.ca), !rejects, protocols, pem(options.cert), pem(options.key), hasTls12, hasTls13,
+    hostOf(options), ca, protocols, cert, key, ...versions, checksName, suites, Boolean(options.servername),
   ));
 }
+factories.client = (options) => openSession(options, true);
 
-export function connect(options) {
+export function connect(...args) {
+  const [first, callback] = _normalize(args);
+  const more = args.slice(1).find((it) => it !== null && typeof it === 'object');
+  const options = { ...first, ...more };
+  const { allowHalfOpen, checkServerIdentity, highWaterMark, signal } = options;
+  if (checkServerIdentity !== undefined) checkFunction(checkServerIdentity, 'options.checkServerIdentity');
+  const isOwnCheck =
+    checkServerIdentity !== undefined && checkServerIdentity !== provided('certificates')?.checkServerIdentity;
   const rejects = options.rejectUnauthorized !== false && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== '0';
-  const { allowHalfOpen, highWaterMark, signal } = options;
-  const socket = new TLSSocket({ allowHalfOpen, highWaterMark, signal }, createFilter(options, rejects));
+  const session = openSession(options, !isOwnCheck);
+  const socket = new TLSSocket(options.socket, { allowHalfOpen, highWaterMark, signal, session, ca: options.ca });
   socket._rejectUnauthorized = rejects;
-  socket.once('connect', () => socket._startHandshake());
+  if (callback !== null) socket.once('secureConnect', callback);
+  // The server gets the end of the handshake only if this side agrees to the connection.
+  socket._agrees = () => {
+    let error = socket._problem;
+    if (isOwnCheck && error === null) {
+      try {
+        error = checkServerIdentity(hostOf(options), socket.getPeerCertificate(true));
+      } catch (thrown) {
+        socket.destroy(thrown);
+        return false;
+      }
+    }
+    socket.authorized = !error;
+    if (error) {
+      socket.authorizationError = error.code || error.message;
+      if (rejects) socket.destroy(error);
+    }
+    return !socket.destroyed;
+  };
   socket.once('secure', () => socket.emit('secureConnect'));
-  socket.on('end', () => {
+  socket.prependListener('end', () => {
     if (!socket.secureConnecting || socket._hadError) return;
     socket._hadError = true;
     const message = 'Client network socket disconnected before secure TLS connection was established';
     const { path, host, port, localAddress } = options;
     socket.destroy(Object.assign(new Error(message), { code: 'ECONNRESET', path, host, port, localAddress }));
   });
+  if (options.socket) return socket;
   if (options.timeout) socket.setTimeout(options.timeout);
   return socket.connect(options);
 }

@@ -81,8 +81,11 @@ const MODULES: &[Source] = sources![
     "internal/streams/readable",
     "internal/streams/transform",
     "internal/streams/writable",
+    "internal/tls/certificates",
     "internal/tls/client",
     "internal/tls/options",
+    "internal/tls/passphrase",
+    "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
     "internal/x509",
@@ -96,6 +99,7 @@ const MODULES: &[Source] = sources![
     "string_decoder",
     "timers",
     "timers/promises",
+    "tls",
     "url",
     "util",
 ];
@@ -124,6 +128,26 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/cp", &["cp"]),
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "stream/web", &["readableWebStream"]),
+    (
+        "internal/tls/certificates",
+        "internal/crypto/x509",
+        &["getPeerX509Certificate", "getX509Certificate"],
+    ),
+    (
+        "internal/tls/options",
+        "internal/tls/passphrase",
+        &["passphrase"],
+    ),
+    (
+        "internal/tls/socket",
+        "internal/tls/certificates",
+        CERTIFICATES,
+    ),
+    (
+        "tls",
+        "internal/tls/roots",
+        &["getCACertificates", "rootCertificates"],
+    ),
 ];
 /// Like [`OPTIONAL`], but for names too common to look for anywhere: the program has to take one
 /// of these exports from the module.
@@ -143,6 +167,19 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "internal/https/server",
         &["Server", "createServer"],
     ),
+    (
+        "tls",
+        "internal/tls/server",
+        &["Server", "TLSSocket", "createServer"],
+    ),
+];
+/// What tells more of the certificates of a TLS connection.
+const CERTIFICATES: &[&str] = &[
+    "checkServerIdentity",
+    "getCertificate",
+    "getPeerCertificate",
+    "getPeerX509Certificate",
+    "getX509Certificate",
 ];
 /// What `node:crypto` does with asymmetric keys.
 const ASYMMETRIC: &[&str] = &[

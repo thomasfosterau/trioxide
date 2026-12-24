@@ -55,11 +55,12 @@ subtle = { version = "=2.6.1", default-features = false, optional = true }
 tokio = { version = "=1.55.0", features = ["rt", "time"], optional = true }
 trioxide_ecma.workspace = true
 url = { version = "=2.5.9", optional = true }
+webpki-root-certs = { version = "=1.0.12", optional = true }
 webpki-roots = { version = "=1.0.12", optional = true }
 x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
 
 [features]
-default = ["asymmetric", "buffer", "crypto", "decode", "digest", "fs", "global", "http", "tcp", "tls", "url", "util", "x509", "zlib"]
+default = ["asymmetric", "buffer", "crypto", "decode", "digest", "fs", "global", "http", "roots", "tcp", "tls", "url", "util", "x509", "zlib"]
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
     "dep:pkcs8", "dep:rsa", "dep:sec1", "dep:x25519-dalek",
@@ -77,6 +78,7 @@ fs = ["dep:rustix", "reactor"]
 global = []
 http = ["dep:httparse", "dep:jiff"]
 reactor = ["dep:tokio"]
+roots = ["dep:webpki-root-certs", "tls"]
 tcp = ["dep:socket2", "reactor", "tokio/net", "tokio/sync"]
 tls = ["dep:rustls", "dep:webpki-roots"]
 url = ["dep:url"]

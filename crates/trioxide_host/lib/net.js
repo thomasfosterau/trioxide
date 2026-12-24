@@ -140,7 +140,7 @@ function stopReading(socket) {
   socket[kReading] = false;
   read_stop(socket[kHandle]);
 }
-export { startReading as _startReading, stopReading as _stopReading };
+export { normalize as _normalize, refresh as _refresh, startReading as _startReading, stopReading as _stopReading };
 
 /** Whether something arrived that the program doesn't know of yet, even if it's the end. */
 export const _hasPending = (socket) => socket[kHandle] !== null && has_pending(socket[kHandle]);

@@ -1,31 +1,100 @@
-// `tls.Server`, for `node:https`: a server of `net` whose sockets are encrypted.
+// `tls.Server`: a server of `net` whose sockets are encrypted.
 
-import { invalidArgumentType, codedError } from 'internal/errors';
-import { TLSSocket } from 'internal/tls/socket';
-import { checkSupported, checked, pem, versions } from 'internal/tls/options';
-import { server_context } from 'native:tls';
+import { Server as NetServer } from 'net';
+import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
+import { provide } from 'internal/optional';
+import { SecureContext, checked, contextOf, held, protocolsOf } from 'internal/tls/options';
+import { TLSSocket, factories } from 'internal/tls/socket';
+import { client_hello, server_context } from 'native:tls';
 
 const { clearTimeout, setTimeout } = globalThis;
 
-/** Certificates and their keys in turn. There can be several, of different algorithms. */
-function identities({ cert, key }) {
-  if (!cert || !key) return [];
-  const [certificates, keys] = [cert, key].map((it) => (Array.isArray(it) ? it : [it]));
-  // Several certificates with one key are a chain.
-  if (keys.length !== certificates.length) return [pem(certificates), pem(keys)];
-  return certificates.flatMap((certificate, index) => {
-    const own = keys[index];
-    return [pem(certificate), pem(own?.pem ?? own)];
+/** What nobody's protocol is, so that a client which asks for any is turned away. */
+const NO_PROTOCOL = '\0';
+
+/** The functions that accept connections and that add hosts. */
+function serve(context, { requestCert, rejectUnauthorized, ALPNProtocols }) {
+  const { ca, identities, prefersOwn, suites, versions } = context;
+  const protocols = protocolsOf(ALPNProtocols);
+  return checked(server_context(
+    identities, ca, Boolean(requestCert), Boolean(rejectUnauthorized), protocols, ...versions, suites, prefersOwn,
+  ));
+}
+
+/** Asks the callbacks of the program for the certificates and the protocol of a connection. */
+function choose({ SNICallback, ALPNCallback }, socket, servername, protocols, done) {
+  const finish = (context) => {
+    if (!ALPNCallback || protocols === undefined) {
+      done(context);
+      return;
+    }
+    const protocol = ALPNCallback.call(socket, { servername: servername ?? false, protocols });
+    if (protocol !== undefined && !protocols.includes(protocol)) {
+      const message =
+        `ALPN callback returned a value (${protocol}) that did not match any of the client's ` +
+        `offered protocols (${protocols.join(', ')})`;
+      throw codedError(TypeError, 'ERR_TLS_ALPN_CALLBACK_INVALID_RESULT', message);
+    }
+    done(context, protocol ?? NO_PROTOCOL);
+  };
+  const attempt = (action) => {
+    try {
+      action();
+    } catch (error) {
+      socket.destroy(error);
+    }
+  };
+  if (!SNICallback || !servername) {
+    attempt(finish);
+    return;
+  }
+  let isOver = false;
+  attempt(() => {
+    SNICallback.call(socket, servername, (error, context) => {
+      if (isOver) {
+        socket.destroy(codedError(Error, 'ERR_MULTIPLE_CALLBACK', 'Callback called multiple times'));
+        return;
+      }
+      isOver = true;
+      if (error) socket.destroy(error);
+      else if (!socket.destroyed) attempt(() => finish(context ? held(context) : undefined));
+    });
   });
+}
+
+/** The functions of one connection, or what finds them out. */
+function openSession(accept, callbacks) {
+  if (!callbacks.SNICallback && !callbacks.ALPNCallback) return checked(accept());
+  return { read: client_hello(), accept, choose: (...args) => choose(callbacks, ...args) };
+}
+factories.server = (options) => {
+  checkCallbacks(options);
+  const [accept] = serve(contextOf(options), options);
+  return openSession(accept, options);
+};
+
+function checkCallbacks({ SNICallback, ALPNCallback, ALPNProtocols }) {
+  if (ALPNCallback && ALPNProtocols) {
+    throw codedError(
+      TypeError,
+      'ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS',
+      'The ALPNCallback and ALPNProtocols TLS options are mutually exclusive',
+    );
+  }
+  if (SNICallback) checkFunction(SNICallback, 'options.SNICallback');
+  if (ALPNCallback) checkFunction(ALPNCallback, 'options.ALPNCallback');
 }
 
 const connectionReset = () => Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
 
 /** Sets up a server for TLS, before the constructor of `net` runs. */
 export function initialize(server, options) {
+  checkCallbacks(options);
   server.requestCert = options.requestCert === true;
   server.rejectUnauthorized = options.rejectUnauthorized !== false;
   server.ALPNProtocols = options.ALPNProtocols;
+  server.ALPNCallback = options.ALPNCallback;
+  server._SNICallback = options.SNICallback;
   server._handshakeTimeout = options.handshakeTimeout || 120_000;
   if (typeof server._handshakeTimeout !== 'number') {
     throw invalidArgumentType('options.handshakeTimeout', 'of type number', options.handshakeTimeout);
@@ -39,15 +108,14 @@ export const members = {
     if (options === null || typeof options !== 'object') {
       throw invalidArgumentType('options', 'of type object', options);
     }
-    checkSupported(options);
-    for (const name of ['key', 'cert', 'ca', 'minVersion', 'maxVersion']) this[name] = options[name] || undefined;
-    const [accept, add] = checked(server_context(
-      identities(options), pem(options.ca), this.requestCert, this.rejectUnauthorized, this.ALPNProtocols ?? [],
-      ...versions(options),
-    ));
+    const context = new SecureContext({ ...options, honorCipherOrder: options.honorCipherOrder ?? true });
+    for (const name of ['key', 'cert', 'ca', 'ciphers', 'passphrase', 'minVersion', 'maxVersion']) {
+      this[name] = options[name] || undefined;
+    }
+    const [accept, add] = serve(held(context), this);
     this._accept = accept;
     this._addHost = add;
-    for (const [name, own] of this._hosts) checked(add(name, own));
+    for (const [name, { ca, identities }] of this._hosts) checked(add(name, identities, ca));
   },
   addContext(name, context) {
     if (!name) {
@@ -57,15 +125,14 @@ export const members = {
         '"servername" is required parameter for Server.addContext',
       );
     }
-    checkSupported(context);
-    // They are those of the server.
-    checkSupported(context, ['ca', 'minVersion', 'maxVersion']);
-    const own = identities(context);
-    checked(this._addHost(name, own));
+    const own = held(context instanceof SecureContext ? context : new SecureContext(context));
+    checked(this._addHost(name, own.identities, own.ca));
     this._hosts.push([name, own]);
   },
   _createSocket(options) {
-    const socket = new TLSSocket(options, this._accept(), true);
+    const { requestCert, ca, ALPNCallback, _SNICallback: SNICallback } = this;
+    const session = openSession(this._accept, { SNICallback, ALPNCallback });
+    const socket = new TLSSocket(undefined, { ...options, session, isServer: true, requestCert, ca });
     socket._rejectUnauthorized = this.rejectUnauthorized;
     let isOver = false;
     const timer = setTimeout(() => {
@@ -86,12 +153,13 @@ export const members = {
     });
     socket.once('secure', () => {
       clearTimeout(timer);
-      if (!this.requestCert) {
-        socket.authorized = false;
-        socket.authorizationError = null;
-      } else if (!socket.authorized && this.rejectUnauthorized) {
-        socket.destroy();
-        return;
+      if (requestCert) {
+        socket.authorized = socket._problem === null;
+        if (!socket.authorized) socket.authorizationError = socket._problem.code;
+        if (!socket.authorized && this.rejectUnauthorized) {
+          socket.destroy();
+          return;
+        }
       }
       isOver = true;
       this.emit('secureConnection', socket);
@@ -99,3 +167,19 @@ export const members = {
     return socket;
   },
 };
+
+export function Server(options, listener) {
+  if (!(this instanceof Server)) return new Server(options, listener);
+  let [own, onConnection] = [options, listener];
+  if (typeof options === 'function') [own, onConnection] = [{}, options];
+  else if (options == null) own = {};
+  else if (typeof options !== 'object') throw invalidArgumentType('options', 'of type object', options);
+  NetServer.call(this, own);
+  initialize(this, own);
+  if (onConnection) this.on('secureConnection', onConnection);
+}
+Object.setPrototypeOf(Server.prototype, NetServer.prototype);
+Object.setPrototypeOf(Server, NetServer);
+Object.defineProperties(Server.prototype, Object.getOwnPropertyDescriptors(members));
+
+provide('tlsServer', { Server, createServer: (options, listener) => new Server(options, listener) });

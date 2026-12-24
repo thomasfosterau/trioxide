@@ -1049,10 +1049,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
   `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
   `https`, `net`, `path` (without the experimental `matchesGlob`), `stream`, `string_decoder`,
-  `timers`, `url` and `util`, and only those a program reaches are translated and linked with it.
+  `timers`, `tls`, `url` and `util`, and only those a program reaches are translated and linked
+  with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
-  for the client of `node:http` and either side of `node:https`, takes one of its exports
+  for the client of `node:http`, either side of `node:https` and parts of `node:tls`, takes one of its exports
   (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
@@ -1086,9 +1087,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
   P-521 and secp256k1, Ed25519 and X25519 are a part of their own (`native:asymmetric`), in which
   a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Missing are `DiffieHellman`, DSA,
-  keys of type `rsa-pss`, Ed448, X448, certificates, encrypted keys in PKCS#1 or SEC 1, and RSA
+  keys of type `rsa-pss`, Ed448, X448, encrypted keys in PKCS#1 or SEC 1, and RSA
   keys below 1024 or above 8192 bits. `crypto.subtle` says that it doesn't know the algorithms
-  that are missing.
+  that are missing. `X509Certificate` has its own reader of DER (`x509.rs`).
+- `node:tls` (`lib/internal/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is
+  rustls: it takes what arrived and what the program sends, and returns what to send and what the
+  program gets. So it works over any stream. A certificate that is wrong doesn't end the handshake:
+  JavaScript decides, as in Node. Callbacks that choose certificates or protocols run between the
+  client's first message and the rest. Missing are TLS below 1.2, pre-shared keys, `pfx`, `crl`,
+  `sigalgs`, renegotiation, and resuming sessions by hand; options that aren't there throw.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
@@ -1104,7 +1111,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`, `node:tls`, Unix sockets,
+  to. Not supported yet: `eval` and `new Function`, `with`, Unix sockets,
   Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks

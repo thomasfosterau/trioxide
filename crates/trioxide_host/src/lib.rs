@@ -26,6 +26,8 @@ pub mod global;
 pub mod http;
 #[cfg(feature = "reactor")]
 mod reactor;
+#[cfg(feature = "roots")]
+pub mod roots;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "tls")]

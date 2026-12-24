@@ -8,7 +8,7 @@ use rustls::{
     client::danger::HandshakeSignatureValid,
     pki_types::{CertificateDer, PrivateKeyDer, UnixTime, pem::PemObject},
     server::{
-        ClientHello, ResolvesServerCert, WebPkiClientVerifier,
+        Accepted, Acceptor, ClientHello, ResolvesServerCert, WebPkiClientVerifier,
         danger::{ClientCertVerified, ClientCertVerifier},
     },
     sign::CertifiedKey,
@@ -16,7 +16,8 @@ use rustls::{
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
 use super::{
-    certificates, exchange, is_authority, mismatched, no_pem, protocols, provider, versions,
+    Session, certificates, complete, functions, is_authority, mismatched, no_pem, protocols,
+    provider, provider_with, versions,
 };
 
 /// The certificates of a host, of different algorithms.
@@ -29,8 +30,8 @@ struct Hosts {
     default: Identities,
 }
 
-impl ResolvesServerCert for Hosts {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+impl Hosts {
+    fn choose(&self, hello: &ClientHello<'_>) -> Option<&Arc<CertifiedKey>> {
         let own = hello.server_name().and_then(|name| {
             let mut others = self.others.iter().rev();
             others.find(|(pattern, _)| matches(pattern.as_bytes(), name.as_bytes()))
@@ -39,10 +40,26 @@ impl ResolvesServerCert for Hosts {
         // The client says which algorithms it prefers.
         hello.signature_schemes().iter().find_map(|&scheme| {
             let mut identities = identities.iter();
-            identities
-                .find(|it| it.key.choose_scheme(&[scheme]).is_some())
-                .cloned()
+            identities.find(|it| it.key.choose_scheme(&[scheme]).is_some())
         })
+    }
+}
+
+thread_local! {
+    /// The certificates that were chosen last, until their connection takes them.
+    static SHOWN: RefCell<Option<Arc<CertifiedKey>>> = const { RefCell::new(None) };
+}
+
+/// The certificates of the server that were chosen while a connection got data.
+pub(super) fn take_shown() -> Option<Vec<CertificateDer<'static>>> {
+    SHOWN.take().map(|identity| identity.cert.clone())
+}
+
+impl ResolvesServerCert for Hosts {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let identity = self.choose(&hello).cloned();
+        SHOWN.set(identity.clone());
+        identity
     }
 }
 
@@ -131,13 +148,17 @@ impl ClientCertVerifier for Clients {
 }
 
 /// `server_context(identities, authorities, asksForCertificate, refuses, protocols, hasTls12,
-/// hasTls13)`: two functions. The first takes a connection and returns what [`super::client`]
-/// does. The second, `add(host, identities)`, sets the certificates of a host, whose name can have
-/// `*`. Identities are certificates and keys in turn, as PEM, like the authorities that a client's
-/// certificate can be of, or `undefined`. `refuses` is whether a client without a good one is
+/// hasTls13, suites, prefersOwn)`: two functions. The first, `accept(identities, protocol,
+/// authorities)`, takes a connection and returns its functions, as [`super::client_socket`] does.
+/// Certificates, with the authorities that complete them, and a protocol can be given for this
+/// connection alone. The second, `add(host, identities, authorities)`, sets the certificates of a
+/// host, whose name can have `*`. `prefersOwn` is whether the order of the cipher suites counts rather
+/// than the client's. Identities are certificates and keys in turn, as PEM, like the authorities that
+/// a client's certificate can be of, or `undefined`. `refuses` is whether a client without a good one is
 /// turned away. A problem with the arguments is returned as its code and message.
 pub fn server_context(call: &Call<'_>) -> Completion {
-    let default = match identities(&call.argument(0))? {
+    let authorities = own_authorities(call, 1)?;
+    let default = match identities(&call.argument(0), authorities.as_deref())? {
         Ok(identities) => identities,
         Err(failure) => return Ok(failure),
     };
@@ -145,11 +166,11 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     let clients = if js::to_boolean(&call.argument(2)) {
         let mut roots = RootCertStore::empty();
         let mut trusted = Vec::new();
-        if call.argument(1).is_undefined() {
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if let Some(authorities) = authorities {
+            roots.add_parsable_certificates(authorities.iter().cloned());
+            trusted = authorities;
         } else {
-            trusted = certificates(&crate::text(call, 1)?.to_string());
-            roots.add_parsable_certificates(trusted.iter().cloned());
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         }
         let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider());
         match verifier.build() {
@@ -163,7 +184,7 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     } else {
         None
     };
-    let builder = ServerConfig::builder_with_provider(provider())
+    let builder = ServerConfig::builder_with_provider(provider_with(&call.argument(7))?)
         .with_protocol_versions(&versions(&call.argument(5), &call.argument(6)));
     let builder = match builder {
         Ok(builder) => builder,
@@ -179,20 +200,40 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     };
     let mut config = builder.with_cert_resolver(Arc::new(hosts.clone()));
     config.alpn_protocols = protocols(&call.argument(4))?;
+    config.ignore_client_order = js::to_boolean(&call.argument(8));
     let config = Rc::new(RefCell::new(Arc::new(config)));
     let own = config.clone();
-    let accept = js::native_closure("accept", move |_| {
-        let connection = ServerConnection::new(own.borrow().clone()).map(Connection::from);
+    let accept = js::native_closure("accept", move |call| {
+        let mut config = own.borrow().clone();
+        if !call.argument(0).is_undefined() {
+            let default = match identities(&call.argument(0), own_authorities(call, 2)?.as_deref())?
+            {
+                Ok(identities) => identities,
+                Err(failure) => return Ok(failure),
+            };
+            let hosts = Hosts {
+                others: Vec::new(),
+                default,
+            };
+            Arc::make_mut(&mut config).cert_resolver = Arc::new(hosts);
+        }
+        if !call.argument(1).is_undefined() {
+            let protocol = crate::text(call, 1)?.to_string().into_bytes();
+            Arc::make_mut(&mut config).alpn_protocols = vec![protocol];
+        }
+        let connection = ServerConnection::new(config).map(Connection::from);
+        let session = Session::new(String::new(), connection);
         let clients = clients.clone();
         let refuses = refuses && clients.is_some();
-        Ok(exchange(String::new(), connection, refuses, move |it| {
+        Ok(functions(&session, refuses, move |it| {
             clients.as_ref()?.judge(it)
         }))
     });
     let hosts = RefCell::new(std::mem::take(&mut hosts));
     let add = js::native_closure("add", move |call| {
         let host = crate::text(call, 0)?.to_string();
-        let identities = match identities(&call.argument(1))? {
+        let identities = match identities(&call.argument(1), own_authorities(call, 2)?.as_deref())?
+        {
             Ok(identities) => identities,
             Err(failure) => return Ok(failure),
         };
@@ -206,12 +247,61 @@ pub fn server_context(call: &Call<'_>) -> Completion {
     Ok(js::create_array_from_list([accept, add]).into())
 }
 
-/// Reads certificates and keys, or returns what is wrong with them.
-fn identities(list: &Value) -> Completion<Result<Identities, Value>> {
+/// The authorities in an argument, unless it's `undefined`.
+fn own_authorities(
+    call: &Call<'_>,
+    index: usize,
+) -> Completion<Option<Vec<CertificateDer<'static>>>> {
+    if call.argument(index).is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(certificates(&crate::text(call, index)?.to_string())))
+}
+
+/// `client_hello()`: a function that takes what arrived until it has seen what a client asks for. It
+/// returns the name of the host and the list of protocols, each maybe `undefined`, and `undefined`
+/// until it knows. A connection gets the same data afterwards, which also finds out what is wrong
+/// with it.
+pub fn client_hello(_call: &Call<'_>) -> Completion {
+    let acceptor = RefCell::new(Acceptor::default());
+    Ok(js::native_closure("read", move |call| {
+        let mut acceptor = acceptor.borrow_mut();
+        let read = js::with_bytes(&call.argument(0), |mut bytes| {
+            while !bytes.is_empty() {
+                if !matches!(acceptor.read_tls(&mut bytes), Ok(1..)) {
+                    break;
+                }
+            }
+        });
+        let accepted = match (read, acceptor.accept()) {
+            (Some(()), Ok(None)) => return Ok(Value::Undefined),
+            (_, accepted) => accepted.ok().flatten(),
+        };
+        let hello = accepted.as_ref().map(Accepted::client_hello);
+        let name = hello.as_ref().and_then(ClientHello::server_name);
+        let protocols = hello.as_ref().and_then(ClientHello::alpn).map(|list| {
+            let names = list.map(|name| Value::from(&*String::from_utf8_lossy(name)));
+            js::create_array_from_list(names).into()
+        });
+        Ok(js::create_array_from_list([
+            name.map_or(Value::Undefined, Value::from),
+            protocols.unwrap_or(Value::Undefined),
+        ])
+        .into())
+    }))
+}
+
+/// Reads certificates and keys, or returns what is wrong with them. The authorities are those that
+/// can complete a chain.
+pub(super) fn identities(
+    list: &Value,
+    authorities: Option<&[CertificateDer<'static>]>,
+) -> Completion<Result<Identities, Value>> {
     let mut identities = Vec::new();
     for pair in js::create_list_from_array_like(list)?.chunks(2) {
         let [chain, key] = pair else { continue };
-        let chain = certificates(&js::to_string(chain)?.to_string());
+        let mut chain = certificates(&js::to_string(chain)?.to_string());
+        complete(&mut chain, authorities);
         let key = PrivateKeyDer::from_pem_slice(js::to_string(key)?.to_string().as_bytes());
         let (false, Ok(key)) = (chain.is_empty(), key) else {
             return Ok(Err(no_pem()));

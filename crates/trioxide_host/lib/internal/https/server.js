@@ -15,7 +15,8 @@ function Server(options, listener) {
   else if (options == null) own = {};
   else if (typeof options !== 'object') throw invalidArgumentType('options', 'of type object', options);
   NetServer.call(this, { noDelay: true, ...own });
-  initialize(this, { ALPNProtocols: ['http/1.1'], ...own });
+  const { ALPNProtocols, ALPNCallback } = own;
+  initialize(this, { ...own, ALPNProtocols: ALPNProtocols || (ALPNCallback ? undefined : ['http/1.1']) });
   _serve(this, own, 'secureConnection');
   if (onRequest) this.on('request', onRequest);
   this.on('tlsClientError', (error, socket) => {
