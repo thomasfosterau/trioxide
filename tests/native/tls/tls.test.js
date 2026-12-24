@@ -67,7 +67,7 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  await Promise.all(['client', 'request', 'server'].map(async (name) => {
+  await Promise.all(['client', 'request', 'server', 'module'].map(async (name) => {
     const source = path.join(here, `${name}.ts`);
     writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
     await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
@@ -79,6 +79,7 @@ before(async () => {
   certify('self', 'localhost', false);
   certify('person', 'someone', true);
   certify('elliptic', 'localhost', true, ['ec', '-pkeyopt', 'ec_paramgen_curve:P-384']);
+  openssl('pkcs8', '-topk8', '-in', 'localhost.key', '-passout', 'pass:secret', '-out', 'locked.key');
   const right = await serve('localhost');
   urls = [
     `${right}/`, `${right}/big`, `${right}/redirect`, right.replace('localhost', '127.0.0.1'),
@@ -243,4 +244,15 @@ test('servers of node:https', async () => {
   assert.deepEqual(native, node);
   assert.equal(node.code, 0);
   assert.equal(node.seen[0][1], 200);
+});
+
+test('node:tls', async () => {
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const lines = await compare(path.join(out, 'ca.pem'), 'module', {
+    CA: read('ca.pem'), CERT: read('localhost.pem'), KEY: read('localhost.key'), LOCKED_KEY: read('locked.key'),
+    EC_CERT: read('elliptic.pem'), EC_KEY: read('elliptic.key'), OTHER_CERT: read('other.pem'),
+    OTHER_KEY: read('other.key'), PERSON: read('person.pem'), PERSON_KEY: read('person.key'), SELF: read('self.pem'),
+    SELF_KEY: read('self.key'),
+  });
+  assert.equal(lines[0], 'TLSv1.3 {');
 });

@@ -26,6 +26,8 @@ pub mod global;
 pub mod http;
 #[cfg(feature = "reactor")]
 mod reactor;
+#[cfg(feature = "roots")]
+pub mod roots;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "tls")]
@@ -34,6 +36,8 @@ pub mod tls;
 pub mod url;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "x509")]
+pub mod x509;
 #[cfg(feature = "zlib")]
 pub mod zlib;
 

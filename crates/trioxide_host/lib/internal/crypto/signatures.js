@@ -124,7 +124,7 @@ function sign(algorithm, data, options, callback) {
   );
 }
 
-function verify(algorithm, data, options, signature, callback) {
+export function verify(algorithm, data, options, signature, callback) {
   checkOneShot(algorithm, callback);
   const bytes = toBytes(data, 'data');
   const scheme = schemeOf(options);

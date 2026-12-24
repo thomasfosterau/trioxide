@@ -1,15 +1,39 @@
-// `tls.TLSSocket`, for `node:https`: a socket whose data goes through a filter that encrypts and
-// decrypts it.
+// `tls.TLSSocket`: a socket whose data goes through a filter that encrypts and decrypts it. What it
+// encrypts goes to a connection of its own, or to another stream.
 
-import { Socket, _stopReading, kConsume } from 'net';
+import { Socket, _refresh, _stopReading, kConsume } from 'net';
+import { checkString, codedError, invalidArgumentType } from 'internal/errors';
+import { required } from 'internal/optional';
+import { SUITES, checked, unsupported } from 'internal/tls/options';
 
 const kFilter = Symbol('kFilter');
+const kAbout = Symbol('kAbout');
+const kHello = Symbol('kHello');
+const kInner = Symbol('kInner');
 const kPlain = Symbol('kPlain');
 
+/** What makes the functions of a connection for each side, once its part of the module is there. */
+export const factories = { __proto__: null, client: undefined, server: undefined };
+
+const OPENSSL_NAMES = new Map(SUITES.map(([name, standard]) => [standard, name]));
+const GROUPS = { __proto__: null, X25519: ['X25519', 253], secp256r1: ['prime256v1', 256], secp384r1: ['secp384r1', 384] };
+
 export class TLSSocket extends Socket {
-  constructor(options, filter, isServer = false) {
-    super(options);
-    this[kFilter] = filter;
+  /** `session`, which only the library gives, are the connection's functions if they exist. */
+  constructor(inner, options = {}) {
+    const { allowHalfOpen, highWaterMark, signal, handle, pauseOnCreate, session, isServer = false } = options;
+    const own = session ?? factories[isServer ? 'server' : 'client'](options);
+    super({
+      allowHalfOpen: inner ? inner.allowHalfOpen : allowHalfOpen,
+      highWaterMark,
+      signal,
+      ...(handle === undefined ? {} : { handle, pauseOnCreate }),
+    });
+    const isReady = Array.isArray(own);
+    this[kFilter] = isReady ? own[0] : null;
+    this[kAbout] = isReady ? own[1] : null;
+    this[kHello] = isReady ? null : { ...own, chunks: [], isChoosing: false };
+    this[kInner] = null;
     this[kPlain] = null;
     this.encrypted = true;
     this.authorized = false;
@@ -18,7 +42,14 @@ export class TLSSocket extends Socket {
     this.servername = null;
     this.secureConnecting = true;
     this._isServer = isServer;
+    this._requestCert = !isServer || Boolean(options.requestCert);
+    this._authorities = options.ca ?? options.secureContext;
     this._version = null;
+    // What is wrong with the other side's certificate, and what decides whether to go on
+    this._problem = null;
+    this._agrees = undefined;
+    if (inner) adopt(this, inner);
+    else if (!isServer) this.once('connect', () => decrypt(this, undefined));
   }
 
   // `net` gives what arrives to this function, and `node:http` sets the one that gets the rest.
@@ -30,8 +61,10 @@ export class TLSSocket extends Socket {
     this[kPlain] = consume;
   }
 
-  _startHandshake() {
-    decrypt(this, undefined);
+  _read(size) {
+    // The constructor of a socket reads before there is anything else.
+    if (!this[kInner]) super._read(size);
+    else this[kInner].resume();
   }
 
   _write(chunk, encoding, callback) {
@@ -45,13 +78,191 @@ export class TLSSocket extends Socket {
   _final(callback) {
     encrypt(this, [], true, (error) => {
       if (error || this.destroyed) callback(error);
-      else super._final(callback);
+      else if (this[kInner] === null) super._final(callback);
+      else {
+        this[kInner].end();
+        callback();
+      }
     });
   }
 
-  getProtocol() {
-    return this._version;
+  _destroy(error, callback) {
+    this[kInner]?.destroy();
+    super._destroy(error, callback);
   }
+
+  get pending() {
+    return this[kInner] === null ? super.pending : this.connecting;
+  }
+
+  getProtocol() {
+    return this.destroyed ? null : this._version;
+  }
+
+  /** Everything the native side can tell: see `about` in `tls.rs`. */
+  _about() {
+    return this.destroyed || this[kAbout] === null ? undefined : this[kAbout]();
+  }
+
+  getCipher() {
+    const standardName = this._about()?.[2];
+    if (standardName === undefined) return this.destroyed ? null : {};
+    const version = standardName.includes('_WITH_') ? 'TLSv1.2' : 'TLSv1.3';
+    return { name: OPENSSL_NAMES.get(standardName), standardName, version };
+  }
+
+  getEphemeralKeyInfo() {
+    if (this.destroyed || this._isServer) return null;
+    // Node only knows it for TLS 1.2.
+    const group = this._version === 'TLSv1.2' ? GROUPS[this._about()[3]] : undefined;
+    return group === undefined ? {} : { type: 'ECDH', name: group[0], size: group[1] };
+  }
+
+  getPeerCertificate(isDetailed) {
+    if (this.destroyed) return null;
+    return certificates('getPeerCertificate').describe(this, 0, isDetailed);
+  }
+
+  getCertificate() {
+    if (this.destroyed) return null;
+    return certificates('getCertificate').describe(this, 1, true);
+  }
+
+  getPeerX509Certificate() {
+    return this.destroyed ? undefined : certificates('getPeerX509Certificate').create(this, 0);
+  }
+
+  getX509Certificate() {
+    return this.destroyed ? undefined : certificates('getX509Certificate').create(this, 1);
+  }
+
+  isSessionReused() {
+    return this.destroyed ? null : this._about()?.[4] === true;
+  }
+
+  // Connections can't be resumed by hand, so there is nothing to keep of them.
+  getSession() {
+    return this.destroyed ? null : undefined;
+  }
+
+  getTLSTicket() {
+    return this.destroyed ? null : undefined;
+  }
+
+  setSession() {}
+
+  exportKeyingMaterial(length, label, context) {
+    if (typeof length !== 'number') throw invalidArgumentType('length', 'of type number', length);
+    checkString(label, 'label');
+    if (context !== undefined && !ArrayBuffer.isView(context)) {
+      throw invalidArgumentType('context', 'an instance of Buffer, TypedArray, or DataView', context);
+    }
+    if (this.secureConnecting || this.destroyed) {
+      throw codedError(Error, 'ERR_TLS_INVALID_STATE', 'TLS socket connection must be securely established');
+    }
+    return this[kAbout](length, label, context);
+  }
+
+  getFinished() {
+    throw unsupported('tlsSocket.getFinished()');
+  }
+
+  getPeerFinished() {
+    throw unsupported('tlsSocket.getPeerFinished()');
+  }
+
+  getSharedSigalgs() {
+    throw unsupported('tlsSocket.getSharedSigalgs()');
+  }
+
+  setKeyCert() {
+    throw unsupported('tlsSocket.setKeyCert()');
+  }
+
+  setServername(name) {
+    checkString(name, 'name');
+    if (this._isServer) {
+      throw codedError(Error, 'ERR_TLS_SNI_FROM_SERVER', 'Cannot issue SNI from a TLS server-side socket');
+    }
+    throw unsupported('tlsSocket.setServername()');
+  }
+
+  /** Says whether the size is used, which only matters for how soon data arrives. */
+  setMaxSendFragment() {
+    return false;
+  }
+
+  renegotiate(options, callback) {
+    if (callback) process.nextTick(callback, unsupported('Renegotiation'));
+    return false;
+  }
+
+  // Nobody can renegotiate.
+  disableRenegotiation() {}
+}
+
+for (const name of ['ref', 'unref', 'setNoDelay', 'setKeepAlive']) {
+  TLSSocket.prototype[name] = function (...args) {
+    if (this[kInner] === null) return Socket.prototype[name].apply(this, args);
+    this[kInner][name]?.(...args);
+    return this;
+  };
+}
+
+const certificates = (name) => required('certificates', `${name}() of tls.TLSSocket`);
+
+/** Puts a socket on top of another stream. */
+function adopt(socket, inner) {
+  socket[kInner] = inner;
+  socket.connecting = inner.connecting === true;
+  Object.defineProperty(socket, '_names', {
+    get: () => ({
+      local: [inner.localAddress, inner.localPort, inner.localFamily],
+      peer: [inner.remoteAddress, inner.remotePort, inner.remoteFamily],
+    }),
+    set() {},
+    configurable: true,
+  });
+  inner.on('error', (error) => socket.destroy(error));
+  inner.on('close', () => socket.destroy());
+  // The program can still add its listeners.
+  const start = () => {
+    if (socket.destroyed) return;
+    inner.on('data', (data) => {
+      _refresh(socket);
+      if (!socket.destroyed) decrypt(socket, data);
+    });
+    inner.on('end', () => {
+      if (socket.destroyed) return;
+      socket.push(null);
+      socket.read(0);
+    });
+    inner.resume();
+    if (!socket._isServer) decrypt(socket, undefined);
+  };
+  if (!socket.connecting) process.nextTick(start);
+  else {
+    inner.once('connect', () => {
+      socket.connecting = false;
+      socket.emit('connect');
+      start();
+    });
+  }
+}
+
+/** Sends what is encrypted already. */
+function deliver(socket, output, callback) {
+  const inner = socket[kInner];
+  if (inner === null) Socket.prototype._write.call(socket, output, undefined, callback);
+  else {
+    _refresh(socket);
+    inner.write(output, callback);
+  }
+}
+
+function stopReading(socket) {
+  if (socket[kInner] === null) _stopReading(socket);
+  else socket[kInner].pause();
 }
 
 function receive(data) {
@@ -59,14 +270,18 @@ function receive(data) {
 }
 
 function encrypt(socket, data, isLast, callback) {
+  // A socket that was refused is destroyed before it could send anything.
+  if (socket.destroyed) {
+    callback();
+    return;
+  }
   if (socket.secureConnecting) {
-    if (socket.destroyed) callback();
-    else socket.once('secure', () => encrypt(socket, data, isLast, callback));
+    socket.once('secure', () => encrypt(socket, data, isLast, callback));
     return;
   }
   const [output] = socket[kFilter](undefined, data, isLast);
   if (output === undefined) callback();
-  else Socket.prototype._write.call(socket, output, undefined, callback);
+  else deliver(socket, output, callback);
 }
 
 /** The error of a handshake or a connection that failed. */
@@ -86,10 +301,44 @@ function failure(socket, code, message, data) {
   return Object.assign(new Error(reason), { library: 'SSL routines', reason, code: own });
 }
 
+/** Waits until it's known what a client asks for, and then for a callback of the program that chooses
+ * the certificates and the protocol. */
+function greet(socket, data) {
+  const hello = socket[kHello];
+  hello.chunks.push(data);
+  if (hello.isChoosing) return;
+  const wish = hello.read(data);
+  if (wish === undefined) return;
+  hello.isChoosing = true;
+  stopReading(socket);
+  hello.choose(socket, ...wish, (context, protocol) => {
+    socket[kHello] = null;
+    [socket[kFilter], socket[kAbout]] = checked(hello.accept(context?.identities, protocol, context?.ca));
+    for (const chunk of hello.chunks) {
+      if (!socket.destroyed) decrypt(socket, chunk);
+    }
+    if (!socket.destroyed) socket._read();
+  });
+}
+
 function decrypt(socket, data) {
-  const [output, plain, isSecure, code, message, hasEnded, version, protocol, problem, name] = socket[kFilter](data);
+  if (socket[kHello] !== null) {
+    greet(socket, data);
+    return;
+  }
+  const [output, plain, isSecure, code, message, hasEnded, ...details] = socket[kFilter](data);
+  const isNew = isSecure && socket.secureConnecting;
+  if (isNew) {
+    const [version, protocol, problem, name, reason] = details;
+    socket._version = version;
+    socket.alpnProtocol = protocol ?? false;
+    if (socket._isServer) socket.servername = name ?? false;
+    if (problem !== undefined) socket._problem = Object.assign(new Error(reason), { code: problem });
+    if (socket._agrees?.() === false) return;
+    socket.secureConnecting = false;
+  }
   if (output !== undefined) {
-    Socket.prototype._write.call(socket, output, undefined, (error) => {
+    deliver(socket, output, (error) => {
       if (error) socket.destroy(error);
     });
   }
@@ -97,20 +346,12 @@ function decrypt(socket, data) {
     socket.destroy(failure(socket, code, message, data));
     return;
   }
-  if (isSecure && socket.secureConnecting) {
-    socket.secureConnecting = false;
-    socket._version = version;
-    socket.alpnProtocol = protocol ?? false;
-    if (socket._isServer) socket.servername = name ?? false;
-    socket.authorized = problem === undefined;
-    if (problem !== undefined) socket.authorizationError = problem;
-    socket.emit('secure');
-  }
+  if (isNew) socket.emit('secure');
   if (socket.destroyed) return;
   if (plain !== undefined) {
     const chunk = Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength);
     if (socket[kPlain] !== null) socket[kPlain](chunk);
-    else if (!socket.push(chunk)) _stopReading(socket);
+    else if (!socket.push(chunk)) stopReading(socket);
   }
   if (hasEnded && !socket.destroyed) {
     socket.push(null);
