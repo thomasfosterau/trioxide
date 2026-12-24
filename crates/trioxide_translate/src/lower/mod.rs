@@ -7,7 +7,7 @@ mod function;
 mod statement;
 mod structs;
 
-use std::fmt::Write as _;
+use std::{cell::RefCell, fmt::Write as _};
 
 use oxc_ast::ast::{
     Argument, Expression, IdentifierReference, PropertyKey as AstPropertyKey, Statement,
@@ -311,6 +311,10 @@ struct Lowerer<'g, 'a> {
     struct_names: Vec<structs::StructNames>,
     /// The frames whose `this` is an instance of a struct.
     struct_frames: FxHashMap<FrameId, crate::structs::StructId>,
+    /// The private names of the classes without objects, with their values.
+    unused_private_names: Vec<(usize, String)>,
+    /// The private names that code uses.
+    used_private_names: RefCell<FxHashSet<usize>>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -391,6 +395,8 @@ pub fn program(
             new_names: FxHashMap::default(),
             struct_names: Vec::new(),
             struct_frames: FxHashMap::default(),
+            unused_private_names: Vec::new(),
+            used_private_names: RefCell::default(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
             uses_import_meta: false,
@@ -749,7 +755,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     fn private_name(&self, node: NodeId) -> String {
         match self.module.analysis.private_references.get(&node) {
-            Some(&id) => format!("{}.private_name()", self.name(Capture::Private(id))),
+            Some(&id) => {
+                self.used_private_names.borrow_mut().insert(id);
+                format!("{}.private_name()", self.name(Capture::Private(id)))
+            }
             None => "unresolved".to_owned(),
         }
     }
@@ -767,6 +776,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
 
+        // Most have no uses, but `undefined.#name` and those on other objects throw.
+        let used = self.used_private_names.take();
+        self.unused_private_names.retain(|(id, value)| {
+            let is_used = used.contains(id);
+            if is_used {
+                let name = &module.analysis.statics[&Capture::Private(*id)];
+                evaluate.insert_str(0, &format!("{name}.initialize({value});\n"));
+            }
+            !is_used
+        });
+
         let mut bindings: Vec<&String> = module
             .analysis
             .statics
@@ -778,6 +798,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                             && !matches!(variable.ty, Type::Instance(_))
                     }) && self.module.analysis.needs_object(*symbol)
                         && !self.module.analysis.structs.is_class(*symbol)
+                }
+                Capture::Private(id) => {
+                    let mut unused = self.unused_private_names.iter();
+                    !unused.any(|(unused, _)| unused == id)
                 }
                 _ => true,
             })

@@ -504,7 +504,22 @@ fn find_private(
         .as_object()
         .and_then(|object| Some((object.clone(), object.private_element(name)?)))
         .ok_or_else(|| {
-            if let Some(receiver) = name.receiver() {
+            let receiver = name.receiver();
+            // V8 finds methods by a property that is called like the class.
+            let class = receiver
+                .as_deref()
+                .map(|it| it.strip_prefix("an instance of class "));
+            if value.is_nullish()
+                && let Some(key) = class.unwrap_or(Some(&name.text()))
+            {
+                let value = error::describe(value);
+                return error::type_error(&if action == "write" && receiver.is_none() {
+                    format!("Cannot set properties of {value} (setting '{key}')")
+                } else {
+                    format!("Cannot read properties of {value} (reading '{key}')")
+                });
+            }
+            if let Some(receiver) = receiver {
                 return error::type_error(&format!("Receiver must be {receiver}"));
             }
             let preposition = if action == "write" { "to" } else { "from" };

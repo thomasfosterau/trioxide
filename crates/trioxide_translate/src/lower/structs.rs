@@ -389,9 +389,13 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// The field of an instance that a member expression names.
-    pub(super) fn instance_field(&self, it: &StaticMemberExpression<'a>) -> Option<FieldAccess> {
-        let (object, field) = self.module.analysis.struct_field(it)?;
+    /// The field `name` of the instance that `object` evaluates to.
+    pub(super) fn instance_field(
+        &self,
+        object: &Expression<'a>,
+        name: &str,
+    ) -> Option<FieldAccess> {
+        let (object, field) = self.module.analysis.struct_field(object, name)?;
         let (structure, names) = self.structure(object.of);
         let index = structure
             .fields
@@ -456,12 +460,13 @@ impl<'a> Lowerer<'_, 'a> {
         let mut start = String::new();
         for element in &it.body.body {
             if let ClassElement::PropertyDefinition(property) = element
-                && let PropertyKey::StaticIdentifier(key) = &property.key
+                && let Some(key) = match &property.key {
+                    PropertyKey::StaticIdentifier(key) => Some(key.name.to_string()),
+                    PropertyKey::PrivateIdentifier(key) => Some(format!("#{}", key.name)),
+                    _ => None,
+                }
                 && let Some(initializer) = &property.value
-                && let Some(index) = structure
-                    .fields
-                    .iter()
-                    .position(|field| *field.name == *key.name)
+                && let Some(index) = structure.fields.iter().position(|field| field.name == key)
             {
                 let field = &structure.fields[index];
                 let access = FieldAccess {
@@ -476,7 +481,7 @@ impl<'a> Lowerer<'_, 'a> {
                     receiver: Some(Type::Instance(this)),
                     ..Body::PLAIN
                 };
-                let key = format!("js::key!({})", quote(&key.name));
+                let key = format!("js::key!({})", quote(&key));
                 let shares_this = analysis.frames[frame.0].shared.contains(&Capture::This);
                 let mut value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 if shares_this {
