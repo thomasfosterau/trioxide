@@ -1051,10 +1051,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
-- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
-  `https`, `net`, `path` (without the experimental `matchesGlob`), `perf_hooks`, `stream`,
-  `string_decoder`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a program reaches are translated and linked
+- Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:async_hooks`,
+  `buffer`, `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and `openAsBlob`), `http`,
+  `https`, `net`, `path` (without the experimental `matchesGlob`), `perf_hooks`, `process`,
+  `stream`, `string_decoder`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a program reaches are translated and linked
   with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
@@ -1111,6 +1111,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   for resources, something observes them. Histograms count as HdrHistogram does (`histogram.rs`),
   and the event loop keeps the few numbers that `eventLoopUtilization` needs. There are no entries of
   type `gc`, `dns` and `http2`.
+- `node:async_hooks` has `AsyncLocalStorage` and `AsyncResource`, but not `createHook` or the ids of
+  resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
+  jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost
+  nothing while there is none.
+- `process` is the runtime's own and only has what most programs read (`OWN_MEMBERS` in
+  `library.rs`), unless something uses more of it: then it is the one of `node:process`, an
+  emitter with `exit`, `beforeExit`, signals and unhandled errors.
 - `node:fs` describes each operation once (`lib/internal/fs/operations.js`): its arguments and the
   function of `native:fs` that does it. The program waits for it, or Tokio does it on one of four
   threads, as in libuv, and calls back or settles a promise. An operation of several steps, such

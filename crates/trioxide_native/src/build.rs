@@ -245,6 +245,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/completion.rs"),
     ),
     (
+        "context.rs",
+        include_str!("../../trioxide_ecma/src/context.rs"),
+    ),
+    (
         "coroutine.rs",
         include_str!("../../trioxide_ecma/src/coroutine.rs"),
     ),
@@ -375,6 +379,10 @@ const ECMA_DATA: &[(&str, &str, &[u8])] = &[
 /// `trioxide_host`'s sources. A test checks the list matches `crates/trioxide_host/src`.
 const HOST_SOURCES: &[(&str, &str)] = &[
     (
+        "async_context.rs",
+        include_str!("../../trioxide_host/src/async_context.rs"),
+    ),
+    (
         "asymmetric.rs",
         include_str!("../../trioxide_host/src/asymmetric.rs"),
     ),
@@ -450,6 +458,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "performance.rs",
         include_str!("../../trioxide_host/src/performance.rs"),
+    ),
+    (
+        "process.rs",
+        include_str!("../../trioxide_host/src/process.rs"),
     ),
     (
         "reactor.rs",
