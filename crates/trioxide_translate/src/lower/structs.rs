@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    BinaryExpression, Class, ClassElement, Expression, LogicalExpression, PropertyKey,
-    StaticMemberExpression,
+    ArrayExpression, BinaryExpression, CallExpression, Class, ClassElement,
+    ComputedMemberExpression, Expression, LogicalExpression, PropertyKey, StaticMemberExpression,
 };
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
 
@@ -12,7 +12,7 @@ use super::{Body, Ex, Lowerer, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
-    structs::{InstanceType, Struct, StructId},
+    structs::{InstanceType, ListMethod, Struct, StructId},
 };
 
 /// Names that generated code or Rust's prelude gives a meaning.
@@ -96,7 +96,162 @@ pub(super) fn stored(ty: Type) -> Type {
     }
 }
 
+/// How a member expression names an element of a list.
+pub(super) struct ElementAccess {
+    pub list: InstanceType,
+    pub element: InstanceType,
+    /// The index, as an `f64`.
+    pub index: String,
+}
+
+impl ElementAccess {
+    /// Reads the element of `list`, code that can be the receiver of a method.
+    fn get(&self, list: &str) -> Ex {
+        let index = &self.index;
+        let check = if self.list.is_nullable { "?" } else { "" };
+        let element = InstanceType {
+            is_nullable: true,
+            ..self.element
+        };
+        Ex::instance(format!("{list}.at({index}){check}"), element)
+    }
+
+    /// Assigns the element, as a statement.
+    pub fn set(&self, list: &str, value: &Ex) -> String {
+        let index = &self.index;
+        let check = if self.list.is_nullable { "?" } else { "" };
+        let value = value.represented_as(stored(Type::Instance(self.element)));
+        format!("{list}.set_at({index}, {value}){check};")
+    }
+}
+
 impl<'a> Lowerer<'_, 'a> {
+    /// Declares the kinds of lists.
+    pub(super) fn list_structs(&self) -> String {
+        let mut out = String::new();
+        let all = self.module.analysis.structs.all.iter();
+        for (list, names) in all.zip(&self.struct_names) {
+            let Some(element) = list.element() else {
+                continue;
+            };
+            let (name, elements, new) = (&names.name, &names.fields[0], &names.new);
+            let element = &self.structure(element.of).1.name;
+            let is_cyclic = list.is_cyclic;
+            let (header, header_value) = if is_cyclic {
+                ("header: js::Header,", "header: js::Header::new(),")
+            } else {
+                ("", "")
+            };
+            // The collector follows the elements only if they can lead back to the list.
+            let notes = if is_cyclic {
+                format!(
+                    "fn is_newer(&self, value: &js::Nullable<{element}>) -> bool {{ js::is_newer(self, value) }}
+                    fn added(list: &js::Instance<Self>, is_newer: bool) {{ js::added(list, is_newer); }}"
+                )
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                out,
+                "\nstruct {name} {{ {header} {elements}: js::Elements<{element}> }}
+
+                impl js::List for {name} {{
+                    type Element = {element};
+                    fn elements(&self) -> &js::Elements<{element}> {{ &self.{elements} }}
+                    {notes}
+                }}
+
+                fn {new}<const N: usize>(elements: [js::Nullable<{element}>; N]) -> js::Instance<{name}> {{
+                    js::Instance::new({name} {{ {header_value} {elements}: js::Elements::new(elements) }})
+                }}\n"
+            );
+            if is_cyclic {
+                let _ = write!(
+                    out,
+                    "\nimpl js::Cyclic for {name} {{
+                        fn header(&self) -> &js::Header {{ &self.header }}
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.elements(&self.{elements}); }}
+                    }}\n"
+                );
+            }
+        }
+        out
+    }
+
+    /// An array literal that is a list.
+    pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let (list, names) = self.structure(ty.of);
+        let element = list.element()?;
+        let new = names.new.clone();
+        let elements = it.elements.iter();
+        let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
+        let elements = self.list_values(&elements, element);
+        Some(Ex::instance(format!("self::{new}([{elements}])"), ty))
+    }
+
+    /// Values for a list, in the representation that stores them.
+    fn list_values(&mut self, values: &[&Expression<'a>], element: InstanceType) -> String {
+        let stored = stored(Type::Instance(element));
+        let values = self.operands(values);
+        let values: Vec<String> = values.iter().map(|it| it.represented_as(stored)).collect();
+        values.join(", ")
+    }
+
+    /// `list[index]`.
+    pub(super) fn list_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let (mut list, element) = self.module.analysis.list(&it.object)?;
+        list.is_nullable &= !it.optional;
+        let mut object = self.object_of(&it.object, it.optional);
+        self.keep(&mut object, &[&it.expression]);
+        let index = self.expression(&it.expression).to_number();
+        let access = ElementAccess {
+            list,
+            element,
+            index,
+        };
+        Some(access.get(&object.operand()))
+    }
+
+    /// `list.length`.
+    pub(super) fn list_length(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        self.module.analysis.list(&it.object)?;
+        let object = self.object_of(&it.object, it.optional);
+        let list = method_receiver(&object, &it.property.name);
+        Some(Ex::number(format!("{list}.length()")).simple())
+    }
+
+    /// A call of a list's method.
+    pub(super) fn list_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (_, method) = self.module.analysis.list_call(it)?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (_, element) = self.module.analysis.list(&member.object)?;
+        let arguments = it.arguments.iter();
+        let arguments: Vec<_> = arguments.filter_map(|it| it.as_expression()).collect();
+        let mut object = self.object_of(&member.object, member.optional);
+        self.keep(&mut object, &arguments);
+        let list = method_receiver(&object, &member.property.name);
+        let element = InstanceType {
+            is_nullable: true,
+            ..element
+        };
+        Some(match method {
+            ListMethod::Push => {
+                let values = self.list_values(&arguments, element);
+                let push = if arguments.len() == 1 {
+                    format!("push({values})")
+                } else {
+                    format!("push_all([{values}])")
+                };
+                Ex::number(format!("{list}.{push}?")).simple()
+            }
+            ListMethod::Pop => Ex::instance(format!("{list}.pop()"), element),
+            ListMethod::Shift => Ex::instance(format!("{list}.shift()"), element),
+        })
+    }
+
     /// Chooses the names of the module's structs.
     pub(super) fn name_structs(&mut self) {
         for it in &self.module.analysis.structs.all {
@@ -512,6 +667,14 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             Ex::boolean(format!("{not}({left}).is_loosely_equal({right})"))
         })
+    }
+}
+
+/// The object of a method call on a list, as code that can be the receiver in Rust.
+fn method_receiver(object: &Ex, name: &str) -> String {
+    match object.ty {
+        Type::Instance(ty) if ty.is_nullable => receiver(object, name),
+        _ => object.operand(),
     }
 }
 

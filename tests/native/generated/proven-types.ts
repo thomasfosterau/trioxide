@@ -1,6 +1,8 @@
 /** Types the whole-program analysis proves: Rust numbers instead of `js::Value`s. */
 
 class Account {
+  // Keeps it from being a struct.
+  static kind = "account";
   balance = 0;
   open = true;
   owner: string;

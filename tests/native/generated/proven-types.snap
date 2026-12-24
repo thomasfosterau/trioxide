@@ -126,6 +126,9 @@ pub fn evaluate() -> js::Completion<()> {
             )?;
         }
         js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
+        js::FieldDefinition::new(js::key!("kind"), None)
+            .constant(js::string!("account"))
+            .define(&constructor)?;
         js::Value::Object(constructor)
     };
     let accounts = js::Value::Object(

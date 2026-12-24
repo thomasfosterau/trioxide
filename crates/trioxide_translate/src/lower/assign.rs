@@ -19,7 +19,7 @@ use oxc_syntax::{
 
 use super::{
     Destructured, Ex, Kind, Lowerer, quote,
-    structs::{self, FieldAccess},
+    structs::{self, ElementAccess, FieldAccess},
 };
 use crate::{
     analysis::{Capture, Storage, Type},
@@ -39,6 +39,8 @@ pub(super) enum Place {
     Private(String, String),
     /// A field of an instance, by a reference to that.
     Field(String, FieldAccess),
+    /// An element of a list, by a reference to that.
+    ListElement(String, ElementAccess),
     Unsupported,
 }
 
@@ -171,6 +173,17 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut all = vec![&it.expression];
                 all.extend(later);
                 let object = self.part("object", &it.object, &all, out);
+                if let Some((list, element)) = self.module.analysis.list(&it.object) {
+                    let number = self.expression(&it.expression).to_number();
+                    let index = self.temporary("index");
+                    let _ = write!(out, "let {index} = {number};");
+                    let access = ElementAccess {
+                        list,
+                        element,
+                        index,
+                    };
+                    return Place::ListElement(format!("({object})"), access);
+                }
                 let mut property = self.part("property", &it.expression, later, out);
                 if is_read && self.type_of(&it.expression) != Type::Number {
                     let name = self.temporary("property");
@@ -230,7 +243,8 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, {name})?"))
             }
             Place::Field(object, field) => field.get(object),
-            Place::Unsupported => Ex::undefined(),
+            // Only plain assignments have these.
+            Place::ListElement(..) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -239,6 +253,9 @@ impl<'a> Lowerer<'_, 'a> {
     fn put(&mut self, place: &Place, value: &Ex) -> String {
         if let Place::Field(object, field) = place {
             return field.set(object, value);
+        }
+        if let Place::ListElement(object, element) = place {
+            return element.set(object, value);
         }
         let owned = value.owned();
         match place {
@@ -255,7 +272,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::put_super({base}, {key}, {owned}, {this})?;")
             }
             Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
-            Place::Field(..) | Place::Unsupported => String::new(),
+            Place::Field(..) | Place::ListElement(..) | Place::Unsupported => String::new(),
         }
     }
 

@@ -111,6 +111,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) = self.instance_field(it) {
                     return self.field_of(it, field);
                 }
+                if let Some(length) = self.list_length(it) {
+                    return length;
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
                 Ex::property(&object, &site, self.type_of(expression))
@@ -119,6 +122,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     let property = self.expression(&it.expression).by_ref();
                     return self.super_property(&format!("js::to_property_key({property})?"));
+                }
+                if let Some(element) = self.list_element(it) {
+                    return element;
                 }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
@@ -330,7 +336,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The object of a member expression, which ends an optional chain if `?.` follows it and
     /// it is nullish.
-    fn object_of(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
+    pub(super) fn object_of(&mut self, object: &Expression<'a>, optional: bool) -> Ex {
         let value = self.expression(object);
         if !optional {
             return value;
@@ -388,7 +394,7 @@ impl<'a> Lowerer<'_, 'a> {
             element => match element.as_member_expression() {
                 Some(member) => {
                     let member = this.member(member);
-                    member.owned()
+                    member.represented_as(ty)
                 }
                 None => Ex::undefined().code,
             },
@@ -412,6 +418,9 @@ impl<'a> Lowerer<'_, 'a> {
         use oxc_ast::ast::MemberExpression;
         match member {
             MemberExpression::StaticMemberExpression(it) => {
+                if let Some(length) = self.list_length(it) {
+                    return length;
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::value(format!(
                     "js::get_v_at({object}, {})?",
@@ -419,6 +428,9 @@ impl<'a> Lowerer<'_, 'a> {
                 ))
             }
             MemberExpression::ComputedMemberExpression(it) => {
+                if let Some(element) = self.list_element(it) {
+                    return element;
+                }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
                 let property = self.expression(&it.expression).by_ref();
@@ -534,6 +546,9 @@ impl<'a> Lowerer<'_, 'a> {
             return self.unsupported(it.span, "eval can't be compiled ahead of time");
         }
         if let Some(call) = self.direct_call(it) {
+            return call;
+        }
+        if let Some(call) = self.list_call(it) {
             return call;
         }
         let source = quote(&self.describe(&it.callee));
@@ -759,6 +774,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn array(&mut self, it: &ArrayExpression<'a>) -> Ex {
+        if let Some(list) = self.list_literal(it) {
+            return list;
+        }
         let has_spread = it
             .elements
             .iter()
