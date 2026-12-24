@@ -9,7 +9,7 @@ use crate::{
     Completion, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
     get_v, key, known_number,
-    object::Data,
+    object::{Data, Special},
     operations::prototype_of_primitive,
     properties::{Layout, Shape},
     put_value,
@@ -23,8 +23,8 @@ const MORE: usize = 3;
 pub struct Site {
     pub(crate) key: PropertyKey,
     pub(crate) is_length: bool,
-    /// Whether typed arrays take the key for an index.
-    pub(crate) is_numeric: bool,
+    /// The kinds of keys that this is among.
+    pub(crate) special: Special,
     first: Entry,
     /// What it found in objects of other kinds than the first.
     more: OnceCell<Box<[Entry; MORE]>>,
@@ -187,9 +187,10 @@ impl Site {
 
     /// The access to the property under `key`, which must not be an array index.
     pub(crate) fn of(key: PropertyKey) -> &'static Self {
+        let is_length = key == key!("length");
         crate::lasting::keep(Self {
-            is_length: key == key!("length"),
-            is_numeric: numeric_index(&key).is_some(),
+            is_length,
+            special: Special::of_key(is_length, numeric_index(&key).is_some()),
             key,
             first: Entry::default(),
             more: OnceCell::new(),

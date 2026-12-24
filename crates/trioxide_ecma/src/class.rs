@@ -526,6 +526,11 @@ fn find_private(
 
 /// `PrivateGet`.
 pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(field) = object.private_field(name)
+    {
+        return Ok(field);
+    }
     match find_private(value, name, "read")?.1 {
         PrivateElement::Field(value) | PrivateElement::Method(value) => Ok(value),
         PrivateElement::Accessor(Value::Undefined, _) => Err(error::type_error(&format!(
@@ -538,6 +543,13 @@ pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
 
 /// `PrivateSet`.
 pub fn private_set(target: &Value, name: &PrivateName, value: Value) -> Completion<()> {
+    let value = match target {
+        Value::Object(object) => match object.replace_private_field(name, value) {
+            Ok(()) => return Ok(()),
+            Err(value) => value,
+        },
+        _ => value,
+    };
     let (object, element) = find_private(target, name, "write")?;
     match element {
         PrivateElement::Field(_) => {

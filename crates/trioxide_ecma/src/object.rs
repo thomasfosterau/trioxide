@@ -36,6 +36,36 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Kinds of keys whose properties an object may have elsewhere than in its [`Properties`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Special(u8);
+
+impl Special {
+    const NONE: Self = Self(0);
+    pub(crate) const LENGTH: Self = Self(1);
+    /// What a typed array takes for an index.
+    pub(crate) const NUMERIC: Self = Self(2);
+    const ANY: Self = Self(4);
+
+    fn of(slots: &Slots) -> Self {
+        match slots {
+            // Only their indices and `length` are special, and a site's key is no index.
+            Slots::Array(_) | Slots::String(_) => Self::LENGTH,
+            Slots::TypedArray(_) => Self::NUMERIC,
+            // Functions get their first properties when they are needed.
+            Slots::Function(_) | Slots::Proxy(_) | Slots::Namespace(_) => Self::ANY,
+            _ => Self::NONE,
+        }
+    }
+
+    /// Those that a key can be among.
+    pub(crate) const fn of_key(is_length: bool, is_numeric: bool) -> Self {
+        let length = if is_length { Self::LENGTH.0 } else { 0 };
+        let numeric = if is_numeric { Self::NUMERIC.0 } else { 0 };
+        Self(Self::ANY.0 | length | numeric)
+    }
+}
+
 /// Makes every access look again for what it found in a prototype chain.
 #[cold]
 #[inline(never)]
@@ -51,6 +81,8 @@ pub(crate) struct Data {
     extensible: Cell<bool>,
     /// Whether an access found something by way of the object, as one in a prototype chain.
     is_watched: Cell<bool>,
+    /// Which properties aren't, or not yet, in `properties`.
+    special: Cell<Special>,
     properties: RefCell<Properties>,
     rare: RefCell<Option<Box<Rare>>>,
     slots: Slots,
@@ -296,6 +328,7 @@ impl Object {
             prototype: RefCell::new(prototype),
             extensible: Cell::new(true),
             is_watched: Cell::new(false),
+            special: Cell::new(Special::of(&slots)),
             properties: RefCell::new(Properties::new()),
             rare: RefCell::new(None),
             slots,
@@ -324,6 +357,7 @@ impl Object {
             prototype: RefCell::new(Some(crate::realm::intrinsics().object_prototype.clone())),
             extensible: Cell::new(true),
             is_watched: Cell::new(false),
+            special: Cell::new(Special::NONE),
             properties: RefCell::new(Properties::with_shape(shape, values)),
             rare: RefCell::new(None),
             slots: Slots::Ordinary,
@@ -337,6 +371,7 @@ impl Object {
             prototype: RefCell::new(Some(prototype)),
             extensible: Cell::new(true),
             is_watched: Cell::new(false),
+            special: Cell::new(Special::NONE),
             properties: RefCell::new(Properties::with_values(
                 shape,
                 shape.list_of(values.iter().cloned()),
@@ -621,6 +656,38 @@ impl Object {
             .iter()
             .find(|(own, _)| own == name)
             .map(|(_, element)| element.clone())
+    }
+
+    /// What a private field holds, if the object has it and it is one.
+    #[inline]
+    pub(crate) fn private_field(&self, name: &PrivateName) -> Option<Value> {
+        let rare = self.0.rare.borrow();
+        let elements = &rare.as_ref()?.private;
+        match elements.iter().find(|(own, _)| own == name)? {
+            (_, PrivateElement::Field(value)) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// Assigns a private field, or gives the value back if there is none.
+    pub(crate) fn replace_private_field(
+        &self,
+        name: &PrivateName,
+        value: Value,
+    ) -> Result<(), Value> {
+        self.will_hold(&value);
+        let mut rare = self.0.rare.borrow_mut();
+        let elements = rare.as_mut().map(|rare| &mut rare.private);
+        match elements.and_then(|it| it.iter_mut().find(|(own, _)| own == name)) {
+            Some((_, PrivateElement::Field(own))) => {
+                let old = std::mem::replace(own, value);
+                // Freeing the old value can run into this object again.
+                drop(rare);
+                drop(old);
+                Ok(())
+            }
+            _ => Err(value),
+        }
     }
 
     /// Adds or replaces an element of `[[PrivateElements]]`.
@@ -992,17 +1059,29 @@ impl Object {
     /// [`Properties`] or none.
     #[inline]
     fn is_plain(&self, site: &Site) -> bool {
-        match self.slots() {
-            Slots::Function(function) => {
-                function.materialize(self);
-                true
-            }
-            // Only their indices and `length` are special, and a site's key is no index.
-            Slots::Array(_) | Slots::String(_) => !site.is_length,
-            Slots::TypedArray(_) => !site.is_numeric,
-            Slots::Proxy(_) | Slots::Namespace(_) => false,
-            _ => true,
-        }
+        self.0.special.get().0 & site.special.0 == 0 || self.becomes_plain()
+    }
+
+    #[cold]
+    fn becomes_plain(&self) -> bool {
+        let Slots::Function(function) = self.slots() else {
+            return false;
+        };
+        function.materialize(self);
+        self.0.special.set(Special::NONE);
+        true
+    }
+
+    /// The object's properties, to read one of plain values.
+    ///
+    /// # Safety
+    ///
+    /// Nothing may change them while the reference is used, as anything that runs or frees can.
+    #[inline]
+    unsafe fn properties(&self) -> &Properties {
+        // SAFETY: nothing is changing them now, or this would panic, and nothing will.
+        let properties = unsafe { self.0.properties.try_borrow_unguarded() };
+        properties.expect("nothing reads properties while they change")
     }
 
     /// What the object's prototype chain is like now.
@@ -1058,11 +1137,12 @@ impl Object {
         if !self.is_plain(site) {
             return None;
         }
-        let properties = self.0.properties.borrow();
-        let layout = properties.layout();
-        let place = match site.find(layout, || self.chain()) {
+        // SAFETY: neither looking for a property nor cloning a value changes any, and a getter
+        // runs after this was last used.
+        let properties = unsafe { self.properties() };
+        let place = match site.find(properties.layout(), || self.chain()) {
             Some(place) => place,
-            None => self.find_at(site, &properties)?,
+            None => self.find_at(site, properties)?,
         };
         let getter = match place {
             Place::Own { position, .. } => match properties.slot_at(position)? {
@@ -1074,7 +1154,9 @@ impl Object {
             } => {
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
-                match holder.properties.borrow().slot_at(position)? {
+                // SAFETY: as above.
+                let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+                match properties.slot_at(position)? {
                     Slot::Data(value) => return Some(Ok(value.clone())),
                     Slot::Accessor(accessor) => accessor.0.clone(),
                 }
@@ -1082,7 +1164,6 @@ impl Object {
             Place::Missing(_) => return Some(Ok(Value::Undefined)),
             Place::Added { .. } => return None,
         };
-        drop(properties);
         Some(match getter {
             Value::Undefined => Ok(Value::Undefined),
             getter => crate::call(&getter, receiver, &[]),
@@ -1133,10 +1214,11 @@ impl Object {
     /// data property. Most are, so this comes before [`get_at`](Self::get_at).
     #[inline]
     pub(crate) fn own_at(&self, site: &Site) -> Option<Value> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if self.0.special.get().0 & site.special.0 != 0 {
             return None;
         }
-        let properties = self.0.properties.borrow();
+        // SAFETY: cloning a value changes no object.
+        let properties = unsafe { self.properties() };
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(value) => Some(value.clone()),
             Slot::Accessor(_) => None,
@@ -1184,7 +1266,7 @@ impl Object {
         value: Value,
         receiver: &Value,
     ) -> Result<Completion<()>, Value> {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !self.is_plain(site) {
             return Err(value);
         }
         let place = {
