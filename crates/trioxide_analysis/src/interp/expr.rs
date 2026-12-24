@@ -1933,15 +1933,14 @@ impl<'a> Cx<'_, '_, 'a> {
                 is_static,
             )
         {
-            let value = match getter {
-                Accessor::Unit(getter) => self.call_unit_as_getter(getter, receiver, node),
-                _ => {
-                    // Reading a private setter throws.
-                    if name.starts_with('#') {
-                        self.always(EffectKind::Throws);
-                    }
-                    Val::proven(Type::Undefined)
+            let value = if let Accessor::Unit(getter) = getter {
+                self.call_unit_as_getter(getter, receiver, node)
+            } else {
+                // Reading a private setter throws.
+                if name.starts_with('#') {
+                    self.always(EffectKind::Throws);
                 }
+                Val::proven(Type::Undefined)
             };
             // A field may define an own property of the same name, shadowing the accessor
             // (`useDefineForClassFields`).
