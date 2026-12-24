@@ -51,6 +51,7 @@ pub use self::families::Families;
 use self::families::{Target, super_call};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
+    intrinsics::Changes,
     module::Variable,
 };
 
@@ -351,7 +352,7 @@ pub struct Context<'c, 'a> {
     /// What [`find`] finds out about those that extend each other.
     pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
-    pub can_change_prototypes: bool,
+    pub changes: Changes,
 }
 
 /// What is known of the rest of a module.
@@ -965,7 +966,7 @@ fn find_in<'a>(
 ) {
     let count = context.candidates.len();
     let mut literals = Literals::default();
-    if !context.can_change_prototypes {
+    if !context.changes.arrays {
         for &module in modules {
             literals.module = module;
             literals.visit_program(context.modules[module].program);
@@ -3174,7 +3175,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             return;
         }
         if let Some(symbol) = variable {
-            if ty == Ty::STRING {
+            if ty == Ty::STRING && !self.context.changes.strings {
                 self.join(Slot::Variable(symbol), ty);
             } else if ty.class.is_some() || ty.has_others() {
                 self.join(Slot::Variable(symbol), Ty::OTHER);

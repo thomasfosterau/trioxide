@@ -2,28 +2,61 @@
 
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast::ast::{
-    CallExpression, Expression, IdentifierReference, NewExpression, Program,
+    CallExpression, Expression, IdentifierReference, NewExpression, Program, PropertyKey,
     StaticMemberExpression, StringLiteral, UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 
-/// Whether a module can get hold of `Array.prototype` or `Object.prototype`, other than to read
-/// a property of theirs. Without them nothing can change how elements are read or iterated, or
-/// what `push` does.
-pub fn can_change_prototypes(program: &Program<'_>, scoping: &Scoping) -> bool {
-    let mut finder = Finder {
-        scoping,
-        found: false,
-    };
-    finder.visit_program(program);
-    finder.found
+/// Which prototypes a program can change.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Changes {
+    /// Whether a module can get hold of `Array.prototype` or `Object.prototype`, other than to
+    /// read a property of theirs. Without them nothing can change how elements are read or
+    /// iterated, or what `push` does.
+    pub arrays: bool,
+    /// The same of `String.prototype`, which says what iterating over a String gives.
+    pub strings: bool,
+}
+
+impl Changes {
+    /// What a module can change.
+    pub fn of(program: &Program<'_>, scoping: &Scoping) -> Self {
+        let mut finder = Finder {
+            scoping,
+            found: false,
+            string: false,
+            prototype: false,
+            string_prototype: false,
+        };
+        finder.visit_program(program);
+        let strings = finder.string_prototype || finder.string && finder.prototype;
+        Self {
+            arrays: finder.found,
+            strings: finder.found || strings,
+        }
+    }
+
+    /// What either of two modules can change.
+    pub fn join(self, other: Self) -> Self {
+        Self {
+            arrays: self.arrays || other.arrays,
+            strings: self.strings || other.strings,
+        }
+    }
 }
 
 struct Finder<'s> {
     scoping: &'s Scoping,
+    /// Whether it gets hold of `Array.prototype` or `Object.prototype`.
     found: bool,
+    /// Whether it uses `String` as a value.
+    string: bool,
+    /// Whether it reads the `prototype` of something else than a global.
+    prototype: bool,
+    /// Whether it gets hold of `String.prototype` by that name.
+    string_prototype: bool,
 }
 
 impl Finder<'_> {
@@ -36,10 +69,22 @@ impl Finder<'_> {
         (reference.symbol_id().is_none() && is_global(&id.name)).then_some(id.name.as_str())
     }
 
-    /// `Array.prototype` or `Object.prototype`.
+    /// Whether this is the global `String`.
+    fn is_string(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if id.name == "String" && self.is_unresolved(id))
+    }
+
+    fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
+        let reference = id.reference_id.get();
+        reference.is_none_or(|it| self.scoping.get_reference(it).symbol_id().is_none())
+    }
+
+    /// `Array.prototype`, `Object.prototype` or `String.prototype`.
     fn is_prototype(&self, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::StaticMemberExpression(it)
-            if it.property.name == "prototype" && self.global(&it.object).is_some())
+            if it.property.name == "prototype"
+                && (self.global(&it.object).is_some() || self.is_string(&it.object)))
     }
 }
 
@@ -83,13 +128,16 @@ impl<'a> Visit<'a> for Finder<'_> {
         self.found |= is_way(name);
         if self.global(&it.object).is_some() {
             self.found |= name == "prototype";
+        } else if self.is_string(&it.object) {
+            self.string_prototype |= name == "prototype";
         } else {
+            self.prototype |= name == "prototype";
             self.visit_expression(&it.object);
         }
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        if self.global(&it.callee).is_none() {
+        if self.global(&it.callee).is_none() && !self.is_string(&it.callee) {
             self.visit_expression(&it.callee);
         }
         self.visit_arguments(&it.arguments);
@@ -110,11 +158,16 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        let symbol = it.reference_id.get().and_then(|reference| {
-            let reference = self.scoping.get_reference(reference);
-            reference.symbol_id()
-        });
-        self.found |= symbol.is_none() && is_global(&it.name);
+        if self.is_unresolved(it) {
+            self.found |= is_global(&it.name);
+            self.string |= it.name == "String";
+        }
+    }
+
+    fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
+        // `const { prototype } = String`.
+        self.prototype |= it.is_specific_static_name("prototype");
+        walk::walk_property_key(self, it);
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {

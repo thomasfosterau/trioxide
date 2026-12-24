@@ -32,6 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     facts::Known,
+    intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
     structs::{
@@ -1380,12 +1381,12 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
 }
 
 /// Analyses every module. `links` and `known` are in the order of the modules, and
-/// `can_change_prototypes` says whether the program may change what arrays inherit.
+/// `changes` says what the program may change of what arrays and strings inherit.
 pub fn analyse(
     graph: &Graph<'_>,
     links: &[Links],
     known: Vec<Known>,
-    can_change_prototypes: bool,
+    changes: Changes,
 ) -> Vec<Analysis> {
     let mut drafts: Vec<Draft<'_, '_>> = graph
         .0
@@ -1407,7 +1408,7 @@ pub fn analyse(
                 draft.find_variables();
             }
         }
-        let (structs, found) = find_structs(graph, &drafts, can_change_prototypes);
+        let (structs, found) = find_structs(graph, &drafts, changes);
         // Those that something else than a list's method calls need objects after all.
         let mut is_done = true;
         for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
@@ -1936,7 +1937,7 @@ impl Analysis {
 fn find_structs<'a>(
     graph: &Graph<'a>,
     drafts: &[Draft<'_, 'a>],
-    can_change_prototypes: bool,
+    changes: Changes,
 ) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let mut candidates = Vec::new();
     let mut modules = Vec::new();
@@ -1997,7 +1998,9 @@ fn find_structs<'a>(
                 {
                     return Some(Primitive::Number);
                 }
-                draft.known.primitive(expression.node_id())
+                // The facts take the methods of strings to be those of the language.
+                let known = (!changes.strings).then(|| draft.known.primitive(expression.node_id()));
+                known.flatten()
             }),
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
@@ -2009,7 +2012,7 @@ fn find_structs<'a>(
         modules,
         candidates,
         families: structs::Families::default(),
-        can_change_prototypes,
+        changes,
     })
 }
 
