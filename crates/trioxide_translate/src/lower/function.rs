@@ -263,6 +263,14 @@ impl<'a> Lowerer<'_, 'a> {
                 Capture::ActiveFunction => ("active_function", "call.function.into()"),
                 _ => continue,
             };
+            if *shared == Capture::This
+                && let Some(ty) = self.receiver_of(self.frame)
+            {
+                let holding = self.holding(ty, "holding");
+                let value = format!("js::Nullable::Object({value})");
+                let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
+                continue;
+            }
             let _ = writeln!(out, "let {name} = js::Binding::new({value});");
         }
         if let Some(symbol) = own_name
@@ -351,9 +359,14 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let name = self.name(Capture::Symbol(symbol));
             let _ = match (variable.storage, variable.ty) {
-                (Storage::Constant, _) => Ok(()),
+                // One for instances is empty until its first declaration, which runs before
+                // anything uses it.
+                (Storage::Constant, _) | (Storage::Static, Type::Instance(_)) => Ok(()),
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
+                }
+                (Storage::Shared, Type::Instance(_)) => {
+                    writeln!(out, "let {name} = js::Binding::uninitialized();")
                 }
                 (Storage::Shared, _) => {
                     writeln!(out, "let {name} = js::Binding::new(js::Value::Undefined);")
@@ -551,6 +564,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     Ex::value(name.clone())
                 };
+                let value = Ex { ty, ..value };
                 this.declare_early(symbol, &mut out);
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));

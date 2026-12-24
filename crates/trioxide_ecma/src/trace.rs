@@ -40,6 +40,10 @@ pub(crate) enum Tracer<'a> {
 }
 
 impl Tracer<'_> {
+    pub(crate) fn instance(&mut self, instance: &dyn Counted) {
+        self.reference(Reference::Instance(instance));
+    }
+
     fn reference(&mut self, reference: Reference<'_>) {
         if let Self::Visit(visit) = self {
             visit(reference);

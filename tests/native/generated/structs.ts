@@ -31,6 +31,22 @@ class Listed {
   constructor(readonly x: number) {}
 }
 
+// In a top-level variable that a function uses, and in a closure that a field of it can hold.
+class Counter {
+  count = 0;
+  changed: ((count: number) => void) | null = null;
+  later(): () => number {
+    return () => ++this.count;
+  }
+}
+const counter = new Counter();
+function increment(): number {
+  const own = new Counter();
+  own.changed = () => own.count++;
+  return ++counter.count;
+}
+console.log(increment(), counter.later());
+
 const root = new Tree(5);
 root.insert(3).leaf = new Leaf('three');
 const three = find(root, 3);

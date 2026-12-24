@@ -10,7 +10,7 @@ use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
 
 use super::{Body, Ex, Lowerer, quote};
 use crate::{
-    analysis::Type,
+    analysis::{Capture, FrameId, Storage, Type},
     names::Names,
     structs::{InstanceType, Struct, StructId},
 };
@@ -59,9 +59,14 @@ impl FieldAccess {
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
+        let link = if matches!(self.ty, Type::Instance(_)) {
+            "link"
+        } else {
+            "link_value"
+        };
         let assign = |receiver: &str, value: &str| {
             if self.is_link {
-                format!("{receiver}.link(|it| &it.{}, {value});", self.name)
+                format!("{receiver}.{link}(|it| &it.{}, {value});", self.name)
             } else {
                 format!("{receiver}.{}.set({value});", self.name)
             }
@@ -80,7 +85,8 @@ impl FieldAccess {
     }
 }
 
-fn stored(ty: Type) -> Type {
+/// The type of what a field or shared variable stores, which can start without an instance.
+pub(super) fn stored(ty: Type) -> Type {
     match ty {
         Type::Instance(ty) => Type::Instance(InstanceType {
             is_nullable: true,
@@ -117,8 +123,91 @@ impl<'a> Lowerer<'_, 'a> {
                     .collect(),
                 new: self.item_names.variable(&format!("{}_new", it.name)),
             };
+            let id = StructId(self.struct_names.len());
             self.struct_names.push(names);
+            let frames = it.frames.iter();
+            let frame_of = &self.module.analysis.frame_of;
+            self.struct_frames
+                .extend(frames.map(|node| (frame_of[node], id)));
         }
+    }
+
+    /// Declares the top-level variables that hold instances and functions use.
+    pub(super) fn instance_variables(&self) -> String {
+        let analysis = &self.module.analysis;
+        let mut all: Vec<_> = analysis
+            .structs
+            .variables
+            .iter()
+            .filter(|(symbol, _)| {
+                self.variable(**symbol)
+                    .is_some_and(|variable| variable.storage == Storage::Static)
+            })
+            .map(|(symbol, ty)| {
+                let name = self.name(Capture::Symbol(*symbol));
+                (name, &self.structure(ty.of).1.name)
+            })
+            .collect();
+        if all.is_empty() {
+            return String::new();
+        }
+        all.sort_unstable();
+        let mut out = "\njs::instance_environment! {".to_owned();
+        for (name, of) in all {
+            let _ = write!(out, "{name}: {of},");
+        }
+        out.push_str("}\n");
+        out
+    }
+
+    /// The method of a binding that is called `name` for instances that can't be in a cycle.
+    pub(super) fn holding(&self, ty: InstanceType, name: &str) -> String {
+        let (structure, names) = self.structure(ty.of);
+        let suffix = if structure.is_cyclic { "_cyclic" } else { "" };
+        format!("{name}{suffix}::<{}>", names.name)
+    }
+
+    /// Reads a variable that functions use and that holds instances.
+    pub(super) fn read_instance(
+        &self,
+        name: &str,
+        js_name: &str,
+        storage: Storage,
+        ty: InstanceType,
+    ) -> Ex {
+        let of = &self.structure(ty.of).1.name;
+        let key = quote(js_name);
+        let code = match (storage, ty.is_nullable) {
+            (Storage::Static, true) => format!("{name}.with(js::InstanceVariable::get)"),
+            (Storage::Static, false) => format!("{name}.with(|it| it.known({key}))?"),
+            (_, true) => format!("{name}.instance::<{of}>()"),
+            (_, false) => format!("{name}.known_instance::<{of}>({key})?"),
+        };
+        Ex::instance(code, ty)
+    }
+
+    /// Assigns or initialises such a variable, as a statement.
+    pub(super) fn write_instance(
+        &self,
+        name: &str,
+        storage: Storage,
+        ty: InstanceType,
+        value: &Ex,
+    ) -> String {
+        let value = value.represented_as(stored(Type::Instance(ty)));
+        if storage == Storage::Static {
+            format!("{{ let value = {value}; {name}.with(|it| it.set(value)); }}")
+        } else {
+            format!("{name}.{}({value});", self.holding(ty, "hold"))
+        }
+    }
+
+    /// The class of `this` in a frame, if that is a struct's.
+    pub(super) fn receiver_of(&self, frame: FrameId) -> Option<InstanceType> {
+        self.struct_frames.get(&frame).map(|&of| InstanceType {
+            of,
+            is_nullable: false,
+        })
     }
 
     fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
@@ -185,6 +274,10 @@ impl<'a> Lowerer<'_, 'a> {
                     let _ = write!(links, "links.link(&self.{rust});");
                     format!("js::Link<{}>", self.struct_names[ty.of.0].name)
                 }
+                _ if field.is_link => {
+                    let _ = write!(links, "links.value(&self.{rust});");
+                    "js::ValueLink".to_owned()
+                }
                 ty => format!("js::Field<{}>", self.representation(stored(ty))),
             };
             let _ = write!(fields, "{rust}: {ty},");
@@ -229,7 +322,19 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Body::PLAIN
                 };
                 let key = format!("js::key!({})", quote(&key.name));
-                let value = self.in_function(frame, body, |this| this.named(initializer, &key));
+                let shares_this = analysis.frames[frame.0].shared.contains(&Capture::This);
+                let mut value = self.in_function(frame, body, |this| this.named(initializer, &key));
+                if shares_this {
+                    let binding = self.holding(this, "holding");
+                    let ty = value.ty;
+                    value = Ex {
+                        ty,
+                        ..Ex::value(format!(
+                            "{{ let this = js::Binding::{binding}(js::Nullable::Object(this.clone())); {} }}",
+                            value.represented_as(ty)
+                        ))
+                    };
+                }
                 let _ = writeln!(start, "{}", access.set("this", &value));
             }
         }

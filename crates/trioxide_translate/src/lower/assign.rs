@@ -17,7 +17,10 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Destructured, Ex, Kind, Lowerer, quote, structs::FieldAccess};
+use super::{
+    Destructured, Ex, Kind, Lowerer, quote,
+    structs::{self, FieldAccess},
+};
 use crate::{
     analysis::{Capture, Storage, Type},
     structs::InstanceType,
@@ -63,6 +66,9 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Constant | Storage::Local => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
+            Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
+                self.write_instance(&name, variable.storage, ty, value)
+            }
             _ if variable.is_checked => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
@@ -95,8 +101,21 @@ impl<'a> Lowerer<'_, 'a> {
                     value.represented_as(variable.ty)
                 )
             }
+            Storage::Shared
+                if let Type::Instance(ty) = variable.ty
+                    && !variable.is_early
+                    && !self.is_hoisted(symbol) =>
+            {
+                let value = value.represented_as(structs::stored(Type::Instance(ty)));
+                let holding = self.holding(ty, "holding");
+                writeln!(out, "let {name} = js::Binding::{holding}({value});")
+            }
             Storage::Shared if !variable.is_early && !self.is_hoisted(symbol) => {
                 writeln!(out, "let {name} = js::Binding::new({});", value.owned())
+            }
+            Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
+                let write = self.write_instance(&name, variable.storage, ty, value);
+                writeln!(out, "{write}")
             }
             Storage::Shared | Storage::Static => {
                 writeln!(out, "{name}.initialize({});", value.owned())
