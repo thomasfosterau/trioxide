@@ -85,7 +85,7 @@ pub use self::{
     heap::Header,
     host::{EventSource, has_events, queue_event, run, set_event_source},
     inspect::{format, inspect, inspect_with_options},
-    instance::{Cyclic, Field, Instance, Link, Links, Nullable},
+    instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     literal::{Literal, object_literal},
     module::{

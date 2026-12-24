@@ -5,6 +5,7 @@
 //! [`Binding`]s, which every closure over the variable shares.
 
 use std::{
+    any::Any,
     cell::RefCell,
     rc::{Rc, Weak},
     thread::LocalKey,
@@ -13,7 +14,8 @@ use std::{
 use crate::{
     Completion, PrivateName, Throw, Value, error,
     heap::{self, Header},
-    trace::{Reference, Tracer},
+    instance::{Cyclic, Instance, Nullable},
+    trace::{Reference, Trace, Tracer},
 };
 
 /// A binding several functions can share.
@@ -23,7 +25,40 @@ pub struct Binding(Rc<Data>);
 #[derive(Debug)]
 struct Data {
     header: Header,
-    value: RefCell<Option<Value>>,
+    value: RefCell<Option<Held>>,
+}
+
+/// What a binding holds.
+#[derive(Debug, Clone)]
+enum Held {
+    Value(Value),
+    /// The instance of a class that can't lead back to the binding.
+    Instance(Rc<dyn Any>),
+    /// One that can.
+    Cyclic(Rc<dyn Cyclic>),
+}
+
+impl Held {
+    /// The value of a binding for values.
+    #[inline]
+    fn value(&self) -> &Value {
+        match self {
+            Self::Value(value) => value,
+            Self::Instance(_) | Self::Cyclic(_) => {
+                unreachable!("the compiler keeps instances out of values")
+            }
+        }
+    }
+}
+
+impl Trace for Held {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Value(value) => value.trace(tracer),
+            Self::Instance(_) => {}
+            Self::Cyclic(instance) => tracer.instance(instance),
+        }
+    }
 }
 
 /// A reference that doesn't keep its binding alive.
@@ -39,7 +74,7 @@ impl Binding {
     fn with(value: Option<Value>) -> Self {
         Self(Rc::new(Data {
             header: Header::new(),
-            value: RefCell::new(value),
+            value: RefCell::new(value.map(Held::Value)),
         }))
     }
 
@@ -81,20 +116,86 @@ impl Binding {
             // Nothing captured the binding yet.
             self.0.header.renew();
         }
-        *self.0.value.borrow_mut() = Some(value);
+        let _old = self.0.value.replace(Some(Held::Value(value)));
+    }
+
+    /// Initialises or assigns a binding for instances of a class that can't lead back to it.
+    pub fn hold<T: 'static>(&self, value: Nullable<T>) {
+        let held = match value {
+            Nullable::Object(instance) => Held::Instance(instance.0),
+            other => Held::Value(other.nullish()),
+        };
+        let _old = self.0.value.replace(Some(held));
+    }
+
+    /// Initialises or assigns a binding for instances of a class that can.
+    pub fn hold_cyclic<T: Cyclic>(&self, value: Nullable<T>) {
+        let held = match value {
+            Nullable::Object(instance) => {
+                if self.0.header.is_older_than_node(instance.header()) {
+                    if self.strong_count() > 1 {
+                        heap::add_candidate(Reference::Binding(self));
+                    } else {
+                        self.0.header.renew();
+                    }
+                }
+                Held::Cyclic(instance.0)
+            }
+            other => Held::Value(other.nullish()),
+        };
+        let _old = self.0.value.replace(Some(held));
+    }
+
+    /// A binding that starts with an instance, as `hold` holds it.
+    pub fn holding<T: 'static>(value: Nullable<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold(value);
+        binding
+    }
+
+    /// A binding that starts with an instance, as `hold_cyclic` holds it.
+    pub fn holding_cyclic<T: Cyclic>(value: Nullable<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold_cyclic(value);
+        binding
+    }
+
+    /// The value of a binding for instances, or `undefined` before it has one.
+    pub fn instance<T: 'static>(&self) -> Nullable<T> {
+        let instance: Rc<dyn Any> = match &*self.0.value.borrow() {
+            None => return Nullable::Undefined,
+            Some(Held::Value(value)) => return Nullable::from_nullish(value),
+            Some(Held::Instance(instance)) => instance.clone(),
+            Some(Held::Cyclic(instance)) => instance.clone(),
+        };
+        match instance.downcast() {
+            Ok(instance) => Nullable::Object(Instance(instance)),
+            Err(_) => unreachable!("the compiler knows the binding's class"),
+        }
+    }
+
+    /// As `instance`, for a binding called `name` that always holds an instance once it is
+    /// initialised. Throws a `ReferenceError` before that.
+    pub fn known_instance<T: 'static>(&self, name: &str) -> Completion<Instance<T>> {
+        match self.instance() {
+            Nullable::Object(instance) => Ok(instance),
+            _ => Err(uninitialized(name)),
+        }
     }
 
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
     pub fn get(&self, name: &str) -> Completion {
         match &*self.0.value.borrow() {
-            Some(value) => Ok(value.clone()),
+            Some(held) => Ok(held.value().clone()),
             None => Err(uninitialized(name)),
         }
     }
 
     /// The value of a binding the compiler knows is initialised.
     pub fn value(&self) -> Value {
-        self.0.value.borrow().clone().unwrap_or_default()
+        let held = self.0.value.borrow();
+        held.as_ref()
+            .map_or(Value::Undefined, |held| held.value().clone())
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
@@ -104,7 +205,8 @@ impl Binding {
         if slot.is_none() {
             return Err(uninitialized(name));
         }
-        *slot = Some(value);
+        let _old = slot.replace(Held::Value(value));
+        drop(slot);
         Ok(())
     }
 
@@ -122,7 +224,9 @@ impl Binding {
     /// value.
     #[must_use]
     pub fn copy(&self) -> Self {
-        Self::with(self.0.value.borrow().clone())
+        let copy = Self::with(None);
+        copy.0.value.replace(self.0.value.borrow().clone());
+        copy
     }
 
     /// `BindThisValue`, for the `this` of a derived class's constructor.
@@ -134,13 +238,15 @@ impl Binding {
         }
         // Not `initialize`: an arrow function that captured `this` can call `super`.
         self.will_hold(&this);
-        *self.0.value.borrow_mut() = Some(this.clone());
+        self.0.value.replace(Some(Held::Value(this.clone())));
         Ok(this)
     }
 
     /// `GetThisBinding` in a derived class's constructor.
     pub fn this(&self) -> Completion {
-        self.0.value.borrow().clone().ok_or_else(|| {
+        let held = self.0.value.borrow();
+        let this = held.as_ref().map(|held| held.value().clone());
+        this.ok_or_else(|| {
             error::reference_error(
                 "Must call super constructor in derived class before accessing 'this' or \
                  returning from derived constructor",
@@ -149,7 +255,8 @@ impl Binding {
     }
 }
 
-fn uninitialized(name: &str) -> Throw {
+#[cold]
+pub(crate) fn uninitialized(name: &str) -> Throw {
     error::reference_error(&format!("Cannot access '{name}' before initialization"))
 }
 

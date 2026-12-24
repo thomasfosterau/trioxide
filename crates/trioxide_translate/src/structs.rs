@@ -1,7 +1,7 @@
 //! Which classes can be Rust structs.
 //!
 //! This follows the instances of a class through the module. If they only ever go where their
-//! type is known (variables on the stack, parameters and results of functions that are only
+//! type is known (variables, parameters and results of functions that are only
 //! called directly, and fields of other such classes), and the module only reads and assigns
 //! their declared fields, calls their methods and compares them, then nothing can tell that
 //! they aren't objects.
@@ -53,8 +53,12 @@ pub struct Struct {
     pub constructor: Option<NodeId>,
     /// The functions of the methods that are called.
     pub methods: Vec<NodeId>,
-    /// Whether its instances can refer to each other in a cycle.
+    /// Whether its instances can be part of a cycle.
     pub is_cyclic: bool,
+    /// Whether closures can hold its instances.
+    pub is_captured: bool,
+    /// The functions and field definitions in which `this` is an instance.
+    pub frames: Vec<NodeId>,
 }
 
 #[derive(Debug)]
@@ -104,6 +108,10 @@ pub struct Context<'c, 'a> {
     pub direct: &'c FxHashMap<NodeId, Direct>,
     pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
     pub candidates: Vec<Candidate<'a>>,
+    /// Whether closures share a variable.
+    pub is_shared: &'c dyn Fn(SymbolId) -> bool,
+    /// Whether they share the `this` of a function or field definition.
+    pub shares_this: &'c dyn Fn(NodeId) -> bool,
 }
 
 /// A class of the right form.
@@ -213,7 +221,8 @@ enum Slot {
 
 impl<'a> Candidate<'a> {
     /// The module's classes that could be structs, going by their declarations alone.
-    /// `is_simple_frame` says whether a method's or initialiser's `this` is only used directly.
+    /// `is_simple_frame` says whether a method or initialiser uses nothing else of its caller than
+    /// `this`.
     pub fn all(
         program: &'a Program<'a>,
         exported: &FxHashSet<SymbolId>,
@@ -228,16 +237,21 @@ impl<'a> Candidate<'a> {
                 _ => None,
             })
             .filter(|it| {
-                let functions = it.methods.iter().map(|(_, function)| *function);
-                let mut frames = functions
-                    .chain(it.constructor)
-                    .map(|function| function.node_id.get())
-                    .chain(it.initializers().map(|(_, definition, _)| definition));
                 !exported.contains(&it.symbol)
                     && !scoping.symbol_is_mutated(it.symbol)
-                    && frames.all(&is_simple_frame)
+                    && it.frames().all(&is_simple_frame)
             })
             .collect()
+    }
+
+    /// The functions and field definitions in which `this` is an instance.
+    fn frames(&self) -> impl Iterator<Item = NodeId> {
+        self.methods
+            .iter()
+            .map(|(_, function)| *function)
+            .chain(self.constructor)
+            .map(|function| function.node_id.get())
+            .chain(self.initializers().map(|(_, definition, _)| definition))
     }
 
     /// The initialisers of its fields, with the field's index and definition.
@@ -552,6 +566,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
                 is_cyclic: false,
+                is_captured: candidate.frames().any(|it| (self.context.shares_this)(it)),
+                frames: candidate.frames().collect(),
             });
         }
         for &class in self.by_symbol.values() {
@@ -561,11 +577,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 structs.unused.insert(node, candidate.symbol);
             }
         }
-        structs.find_cycles();
         for (slot, ty) in &self.slots {
             let Some(ty) = instance(*ty) else { continue };
             match slot {
                 Slot::Variable(symbol) => {
+                    structs.all[ty.of.0].is_captured |= (self.context.is_shared)(*symbol);
                     structs.variables.insert(*symbol, ty);
                 }
                 Slot::Result(function) => {
@@ -1083,10 +1099,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let this = self.this.take();
         let function = self.function.take();
         walk::walk_arrow_function_expression(self, it);
-        self.this = this;
         self.function = function;
     }
 
@@ -1204,12 +1218,23 @@ impl Structs {
             || self.unused.values().any(|unused| *unused == symbol)
     }
 
-    /// Finds the fields that can lead back to their instance.
-    fn find_cycles(&mut self) {
+    /// Finds the fields that can lead back to their instance, once all have their types.
+    pub fn find_cycles(&mut self) {
+        // Values can lead to closures, and those to what they hold.
+        let values = self.all.len();
+        let target = |field: &Field| match field.ty {
+            Type::Instance(ty) => Some(ty.of.0),
+            Type::Any | Type::Unknown => Some(values),
+            Type::Number | Type::Boolean => None,
+        };
+        let captured = self.all.iter().enumerate();
+        let captured = captured.filter(|(_, it)| it.is_captured);
+        let captured = captured.map(|(index, _)| index).collect();
         let targets: Vec<Vec<usize>> = self
             .all
             .iter()
-            .map(|it| it.fields.iter().filter_map(Field::target).collect())
+            .map(|it| it.fields.iter().filter_map(target).collect())
+            .chain([captured])
             .collect();
         let reaches = |from: usize, to: usize| {
             let mut seen = vec![false; targets.len()];
@@ -1226,19 +1251,9 @@ impl Structs {
         };
         for (index, it) in self.all.iter_mut().enumerate() {
             for field in &mut it.fields {
-                field.is_link = field.target().is_some_and(|target| reaches(target, index));
+                field.is_link = target(field).is_some_and(|target| reaches(target, index));
                 it.is_cyclic |= field.is_link;
             }
-        }
-    }
-}
-
-impl Field {
-    /// The struct of the instance it holds.
-    fn target(&self) -> Option<usize> {
-        match self.ty {
-            Type::Instance(ty) => Some(ty.of.0),
-            _ => None,
         }
     }
 }

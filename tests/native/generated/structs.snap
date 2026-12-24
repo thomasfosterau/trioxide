@@ -21,6 +21,9 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+js::instance_environment! {
+    COUNTER_2 : Counter,
+}
 fn find_direct(
     tree: &js::Instance<Tree>,
     key: f64,
@@ -35,6 +38,44 @@ fn find_direct(
         };
     }
     return Ok(node.clone());
+}
+fn increment_direct() -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let own = js::Binding::holding_cyclic::<
+        Counter,
+    >(js::Nullable::Object(self::counter_new()?));
+    {
+        let object = own.known_instance::<Counter>("own")?;
+        (&object)
+            .link_value(
+                |it| &it.changed,
+                js::Value::Object(
+                    js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        0,
+                        [&own],
+                        |call| {
+                            let [own] = call.captures();
+                            Ok(
+                                js::Value::Number({
+                                    let object = own.known_instance::<Counter>("own")?;
+                                    let old = (&object).count.get();
+                                    (&object).count.set(old + 1.0);
+                                    old
+                                }),
+                            )
+                        },
+                    ),
+                ),
+            );
+    }
+    return Ok({
+        let object = COUNTER_2.with(|it| it.known("counter"))?;
+        let old = (&object).count.get();
+        (&object).count.set(old + 1.0);
+        old + 1.0
+    });
 }
 struct Leaf {
     name: js::Field<js::Value>,
@@ -149,6 +190,56 @@ fn listed_constructor_direct(this: &js::Value, x: &js::Value) -> js::Completion 
 fn listed_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
     js::construct_with(class, |this| self::listed_constructor_direct(this, argument_0))
 }
+struct Counter {
+    header: js::Header,
+    count: ::std::cell::Cell<f64>,
+    changed: js::ValueLink,
+}
+impl js::Cyclic for Counter {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.value(&self.changed);
+    }
+}
+fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let this = js::Binding::holding_cyclic::<
+        Counter,
+    >(js::Nullable::Object(this.clone()));
+    return Ok(
+        js::Value::Object(
+            js::function_create(
+                js::FunctionKind::Method,
+                &js::key!(""),
+                0,
+                [&this],
+                |call| {
+                    let [this] = call.captures();
+                    Ok(
+                        js::Value::Number({
+                            let object = this.known_instance::<Counter>("this")?;
+                            let old = (&object).count.get();
+                            (&object).count.set(old + 1.0);
+                            old + 1.0
+                        }),
+                    )
+                },
+            ),
+        ),
+    );
+}
+fn counter_new() -> js::Completion<js::Instance<Counter>> {
+    let this = js::Instance::new(Counter {
+        header: js::Header::new(),
+        count: ::std::default::Default::default(),
+        changed: ::std::default::Default::default(),
+    });
+    this.count.set(0.0);
+    this.link_value(|it| &it.changed, js::Value::Null);
+    Ok(this)
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -169,6 +260,18 @@ pub fn evaluate() -> js::Completion<()> {
         js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
         js::Value::Object(constructor)
     };
+    {
+        let value = js::Nullable::Object(self::counter_new()?);
+        COUNTER_2.with(|it| it.set(value));
+    }
+    js::evaluate_call(
+        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
+        &[
+            js::Value::Number(self::increment_direct()?),
+            self::counter_later_direct(&COUNTER_2.with(|it| it.known("counter"))?)?,
+        ],
+        "console.log",
+    )?;
     let root = self::tree_new_2(5.0)?;
     {
         let object = self::tree_insert_direct(&root, 3.0)?;

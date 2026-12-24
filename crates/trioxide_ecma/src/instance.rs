@@ -8,17 +8,18 @@
 //! cycle has a [`Header`] among its fields, and [`Link`]s for those that can be part of one, for
 //! the collector (`heap.rs`).
 
-use std::{any::Any, cell::Cell, ops::Deref, rc::Rc};
+use std::{any::Any, cell::Cell, mem::ManuallyDrop, ops::Deref, rc::Rc};
 
 use crate::{
     Completion, Throw, Value,
+    environment::uninitialized,
     heap::{self, Freed, Header},
     operations::{get_v, put_value},
-    trace::{Reference, Tracer},
+    trace::{Reference, Trace as _, Tracer},
 };
 
 /// A reference to an instance with the fields `T`.
-pub struct Instance<T>(Rc<T>);
+pub struct Instance<T>(pub(crate) Rc<T>);
 
 impl<T> Instance<T> {
     /// A new instance.
@@ -221,6 +222,21 @@ impl<T> Link<T> {
     }
 }
 
+/// A field for a value that can lead back to the instance the field is in.
+#[derive(Default)]
+pub struct ValueLink(Cell<Value>);
+
+impl ValueLink {
+    /// Its value.
+    #[inline]
+    pub fn get(&self) -> Value {
+        let value = self.0.take();
+        let copy = value.clone();
+        self.0.set(value);
+        copy
+    }
+}
+
 impl<T> Drop for Link<T> {
     #[inline]
     fn drop(&mut self) {
@@ -233,13 +249,66 @@ impl<T> Drop for Link<T> {
     }
 }
 
+/// A top-level variable that holds instances.
+pub struct InstanceVariable<T>(ManuallyDrop<Cell<Nullable<T>>>);
+
+impl<T> InstanceVariable<T> {
+    /// A variable that isn't initialised yet.
+    #[expect(clippy::new_without_default, reason = "`Default` can't be `const`")]
+    pub const fn new() -> Self {
+        Self(ManuallyDrop::new(Cell::new(Nullable::Undefined)))
+    }
+
+    /// Its value, or `undefined` before it has one.
+    #[inline]
+    pub fn get(&self) -> Nullable<T> {
+        let value = self.0.take();
+        let copy = value.clone();
+        self.0.set(value);
+        copy
+    }
+
+    /// The value of a variable called `name` that always holds an instance once it is
+    /// initialised. Throws a `ReferenceError` before that.
+    #[inline]
+    pub fn known(&self, name: &str) -> Completion<Instance<T>> {
+        match self.get() {
+            Nullable::Object(instance) => Ok(instance),
+            _ => Err(uninitialized(name)),
+        }
+    }
+
+    /// Changes its value.
+    #[inline]
+    pub fn set(&self, value: Nullable<T>) {
+        self.0.set(value);
+    }
+}
+
+/// Declares a module's top-level variables that hold instances.
+#[macro_export]
+macro_rules! instance_environment {
+    ($($name:ident: $of:ty),* $(,)?) => {
+        ::std::thread_local! {
+            $(static $name: $crate::InstanceVariable<$of> =
+                const { $crate::InstanceVariable::new() };)*
+        }
+    };
+}
+
 /// The fields of a class whose instances can be part of a cycle.
-pub trait Cyclic: 'static {
+pub trait Cyclic: Any {
     /// What the collector keeps in the instance.
     fn header(&self) -> &Header;
 
     /// Passes each of the class's [`Link`]s to `links`.
     fn trace(&self, links: &mut Links<'_, '_>);
+}
+
+impl std::fmt::Debug for dyn Cyclic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Instance")
+    }
 }
 
 /// Goes through an instance's [`Link`]s for the collector.
@@ -256,6 +325,15 @@ impl Links<'_, '_> {
             link.0.set(value);
         }
     }
+
+    /// Reports what a field for values refers to, or clears it.
+    pub fn value(&mut self, link: &ValueLink) {
+        let value = link.0.take();
+        if let Tracer::Visit(_) = &*self.0 {
+            value.trace(self.0);
+            link.0.set(value);
+        }
+    }
 }
 
 impl<T: Cyclic> Instance<T> {
@@ -265,6 +343,16 @@ impl<T: Cyclic> Instance<T> {
         let is_newer = matches!(&value, Nullable::Object(other)
             if self.header().is_older_than_node(other.header()));
         // Dropped once the field has its new value.
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            heap::add_candidate(Reference::Instance(&self.0));
+        }
+    }
+
+    /// Assigns one of the instance's own fields for values.
+    #[inline]
+    pub fn link_value(&self, field: impl FnOnce(&T) -> &ValueLink, value: Value) {
+        let is_newer = self.header().is_older_than(&value);
         let _old = field(self).0.replace(value);
         if is_newer {
             heap::add_candidate(Reference::Instance(&self.0));

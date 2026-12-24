@@ -947,14 +947,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   field or a parameter, is used as an `f64` or `bool` (`js::known_number(…)`), so operators on it
   are Rust's. Only `Proven` facts count: types that are just declared can be wrong at run time.
 - A class is a Rust struct, and its instances are counted references to that, where nothing can
-  tell the difference (`trioxide_translate::structs`). Its instances may only be in local
-  variables, in parameters and results of functions that are called directly, and in fields of
-  other such classes, and the module may only read and assign their declared fields, call their
-  methods, and compare them. Any other use, one that isn't recognised included, keeps the class's
+  tell the difference (`trioxide_translate::structs`). Its instances may only be in
+  variables, those of closures and the top level included, in parameters and results of
+  functions that are called directly, and in fields of other such classes, and the module may
+  only read and assign their declared fields, call their methods, and compare them. Any other use, one that isn't recognised included, keeps the class's
   objects. So does a class that is exported, extends another, or has static, private or computed
   members, accessors or decorators. The fields are `f64`s, `bool`s and references to other
   structs where all that is assigned to them is. The collector looks only at classes that can
-  lead back to themselves (`trioxide_ecma::instance`).
+  lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
+  Number or Boolean where a closure holds their instances.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

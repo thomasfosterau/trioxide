@@ -17,7 +17,7 @@ use super::{
     structs::{self, FieldAccess},
 };
 use crate::analysis::{
-    Capture, FrameKind, MathFunction, PROGRAM, Type, binary_type, math_constant,
+    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, binary_type, math_constant,
 };
 use crate::{module::constant_specifier, structs::InstanceType};
 
@@ -299,7 +299,10 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::value("this.this()?");
         }
         if self.is_shared(Capture::This) {
-            return Ex::value("this.value()");
+            return match self.receiver_of(own) {
+                Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
+                None => Ex::value("this.value()"),
+            };
         }
         match self.body.receiver {
             Some(ty) => Ex {

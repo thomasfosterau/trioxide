@@ -309,6 +309,8 @@ struct Lowerer<'g, 'a> {
     new_names: FxHashMap<NodeId, String>,
     /// Names of the structs.
     struct_names: Vec<structs::StructNames>,
+    /// The frames whose `this` is an instance of a struct.
+    struct_frames: FxHashMap<FrameId, crate::structs::StructId>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -388,6 +390,7 @@ pub fn program(
             direct_names: FxHashMap::default(),
             new_names: FxHashMap::default(),
             struct_names: Vec::new(),
+            struct_frames: FxHashMap::default(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
             uses_import_meta: false,
@@ -531,6 +534,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     || !self.module.scoping.symbol_is_mutated(symbol),
                 boxed: None,
             },
+            Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
+                self.read_instance(&name, self.js_name(symbol), variable.storage, ty)
+            }
             Storage::Shared | Storage::Static if variable.is_checked => {
                 Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))
             }
@@ -765,9 +771,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .iter()
             .filter(|(capture, _)| match capture {
                 Capture::Symbol(symbol) => {
-                    self.variable(*symbol)
-                        .is_some_and(|variable| variable.storage == Storage::Static)
-                        && self.module.analysis.needs_object(*symbol)
+                    self.variable(*symbol).is_some_and(|variable| {
+                        variable.storage == Storage::Static
+                            && !matches!(variable.ty, Type::Instance(_))
+                    }) && self.module.analysis.needs_object(*symbol)
                         && !self.module.analysis.structs.is_class(*symbol)
                 }
                 _ => true,
@@ -792,6 +799,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             out.push_str("IMPORT_META,");
         }
         out.push_str("NAMESPACE }\n");
+        out.push_str(&self.instance_variables());
         out.push_str(&self.items);
         let _ = write!(
             out,

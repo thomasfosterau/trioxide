@@ -1176,12 +1176,25 @@ fn resolve<'a>(
     let (structs, field_values) = {
         let context = structs::Context {
             scoping,
-            tracked: &tracked(scoping, nodes, &variables, &assigned, &references, &direct),
+            tracked: &tracked(
+                scoping,
+                nodes,
+                &variables,
+                &assigned,
+                &references,
+                &direct,
+                exported,
+            ),
             direct: &direct,
             direct_calls: &direct_calls,
+            is_shared: &|symbol| variables[&symbol].storage == Storage::Shared,
+            shares_this: &|node| {
+                let frame = &frames[collector.frame_of[&node].0];
+                frame.shared.contains(&Capture::This)
+            },
             candidates: Candidate::all(program, exported, scoping, |function| {
                 let frame = &frames[collector.frame_of[&function].0];
-                frame.shared.is_empty() && !frame.uses_call
+                !frame.uses_call
             })
             .into_iter()
             .filter(|it| {
@@ -1277,13 +1290,17 @@ fn tracked<'r>(
     assigned: &'r FxHashMap<SymbolId, Vec<Assigned>>,
     references: &[Reference],
     direct: &FxHashMap<NodeId, Direct>,
+    exported: &'r FxHashSet<SymbolId>,
 ) -> impl Fn(SymbolId) -> bool + 'r {
+    // Uses of others before their declaration are checked.
     let early: FxHashSet<SymbolId> = references
         .iter()
         .filter(|reference| {
-            variables
-                .get(&reference.symbol)
-                .is_some_and(|variable| reference.ordinal < variable.declared)
+            let flags = scoping.symbol_flags(reference.symbol);
+            flags.intersects(SymbolFlags::FunctionScopedVariable)
+                && variables
+                    .get(&reference.symbol)
+                    .is_some_and(|variable| reference.ordinal < variable.declared)
         })
         .map(|reference| reference.symbol)
         .collect();
@@ -1300,7 +1317,12 @@ fn tracked<'r>(
         let rest = &assignments[usize::from(is_parameter)..];
         variables
             .get(&symbol)
-            .is_some_and(|variable| variable.storage == Storage::Local)
+            .is_some_and(|variable| match variable.storage {
+                Storage::Local => true,
+                Storage::Shared => !variable.is_checked,
+                Storage::Static => !variable.is_checked && !exported.contains(&symbol),
+                Storage::Constant => false,
+            })
             && !early.contains(&symbol)
             && !rest.iter().any(|how| matches!(how, Assigned::Anything))
             && (is_parameter || is_always_initialised(symbol, scoping, nodes, assignments))
@@ -1738,6 +1760,7 @@ impl Analysis {
                 field.ty = Type::Any;
             }
         }
+        self.structs.find_cycles();
         for function in self.direct.values_mut() {
             if function.returns == Type::Unknown {
                 function.returns = Type::Any;
