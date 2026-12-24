@@ -846,6 +846,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn object(&mut self, it: &ObjectExpression<'a>) -> Ex {
+        if let Some(literal) = self.object_literal(it) {
+            return literal;
+        }
         if it.properties.is_empty() {
             return Ex::value("js::Value::Object(js::Object::new())");
         }

@@ -1004,7 +1004,7 @@ impl<'a> Collector<'_, 'a> {
 
 /// Analyses a module whose TypeScript is stripped. `exported` are the variables it exports.
 /// `is_cyclic` says whether other modules may run code of this one before it is evaluated, and
-/// `can_change_arrays` whether the program may change what arrays inherit.
+/// `can_change_prototypes` whether the program may change what arrays inherit.
 pub fn analyse<'a>(
     program: &'a Program<'a>,
     scoping: &Scoping,
@@ -1012,7 +1012,7 @@ pub fn analyse<'a>(
     known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
-    can_change_arrays: bool,
+    can_change_prototypes: bool,
 ) -> Analysis {
     let mut collector = Collector {
         scoping,
@@ -1065,7 +1065,7 @@ pub fn analyse<'a>(
         known,
         exported,
         is_cyclic,
-        can_change_arrays,
+        can_change_prototypes,
     )
 }
 
@@ -1075,7 +1075,7 @@ fn resolve<'a>(
     known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
-    can_change_arrays: bool,
+    can_change_prototypes: bool,
 ) -> Analysis {
     let Collector {
         scoping,
@@ -1273,7 +1273,7 @@ fn resolve<'a>(
                 matches!(expression, Expression::NumericLiteral(_))
                     || known.node(expression.node_id()) == Type::Number
             },
-            can_change_arrays,
+            can_change_prototypes,
             private_id: &private_id,
             candidates: Candidate::all(program, exported, scoping, &private_id, |function| {
                 let frame = &frames[collector.frame_of[&function].0];

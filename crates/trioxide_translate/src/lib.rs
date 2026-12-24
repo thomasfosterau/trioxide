@@ -123,9 +123,9 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let order = evaluation_order(input.entry, &parsed, &library, &mut diagnostics);
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
-    let can_change_arrays = parsed
+    let can_change_prototypes = parsed
         .values()
-        .any(|it| !it.is_library && intrinsics::can_change_arrays(it.program, &it.scoping));
+        .any(|it| !it.is_library && intrinsics::can_change_prototypes(it.program, &it.scoping));
     let mut graph = Vec::new();
     let mut features = Features::default();
     let mut has_commonjs = false;
@@ -144,7 +144,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             known,
             &parsed.exported_symbols(),
             cyclic.contains(id),
-            can_change_arrays,
+            can_change_prototypes,
         );
         let requests = requests(&parsed, &library);
         features = features.union(Features::of(&parsed.nodes));
