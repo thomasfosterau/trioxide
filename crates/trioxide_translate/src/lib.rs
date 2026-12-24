@@ -22,6 +22,7 @@ mod library;
 mod lower;
 mod module;
 mod names;
+mod structs;
 
 use std::path::Path;
 

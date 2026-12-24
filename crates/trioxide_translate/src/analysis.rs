@@ -15,8 +15,9 @@ use oxc_ast::{
         BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Expression,
         ForInStatement, ForOfStatement, FormalParameters, Function, IdentifierReference,
         NewExpression, NewTarget, PrivateIdentifier, Program, PropertyDefinition, ReturnStatement,
-        SimpleAssignmentTarget, Statement, StaticBlock, Super, SwitchCase, SwitchStatement,
-        ThisExpression, UpdateExpression, VariableDeclarator, YieldExpression,
+        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
+        SwitchStatement, ThisExpression, UpdateExpression, VariableDeclarationKind,
+        VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -29,7 +30,11 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{facts::Known, names::Names};
+use crate::{
+    facts::Known,
+    names::Names,
+    structs::{self, Candidate, FieldValues, InstanceType, Structs},
+};
 
 /// A function, or something else whose code runs by itself: an index into
 /// [`Analysis::frames`].
@@ -111,6 +116,8 @@ pub enum Type {
     Unknown,
     Number,
     Boolean,
+    /// An instance of a class that is a Rust struct.
+    Instance(InstanceType),
     /// Any ECMAScript language value.
     Any,
 }
@@ -163,6 +170,8 @@ pub struct Direct {
     /// The type of what it returns.
     pub returns: Type,
     return_statements: Vec<NodeId>,
+    /// Whether it may complete without a `return`, as far as that is obvious.
+    pub can_complete: bool,
     /// Whether it is a constructor, which nothing uses the result of.
     pub is_constructor: bool,
 }
@@ -193,6 +202,8 @@ pub struct Analysis {
     pub suspending: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
+    /// The classes that are Rust structs.
+    pub structs: Structs,
 }
 
 struct Reference {
@@ -210,6 +221,8 @@ enum Assigned {
     Update,
     /// A parameter that is given the argument at this index of each of these calls.
     Arguments(usize, Vec<NodeId>),
+    /// A declaration without a value.
+    Undefined,
     Anything,
 }
 
@@ -261,6 +274,20 @@ struct Collector<'s, 'a> {
 }
 
 impl<'a> Collector<'_, 'a> {
+    /// Whether this is of a `let` that gives its variable `undefined`, not one that a `for`-`in`
+    /// or `for`-`of` loop gives its values.
+    fn is_undefined_let(&self, declarator: NodeId) -> bool {
+        let mut parents = self.nodes.ancestor_kinds(declarator);
+        let declaration = parents.next();
+        matches!(
+            declaration,
+            Some(AstKind::VariableDeclaration(it)) if it.kind == VariableDeclarationKind::Let
+        ) && !matches!(
+            parents.next(),
+            Some(AstKind::ForInStatement(_) | AstKind::ForOfStatement(_))
+        )
+    }
+
     fn tick(&mut self) -> u32 {
         self.ordinal += 1;
         self.ordinal
@@ -450,7 +477,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         });
     }
 
-    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         if let Expression::Identifier(id) = &it.object
             && matches!(&*id.name, "Math" | "globalThis")
             && self.symbol(id).is_none()
@@ -485,6 +512,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         {
             let how = if it.init.is_some() {
                 Assigned::Declarator(it.node_id.get())
+            } else if self.is_undefined_let(it.node_id.get()) {
+                Assigned::Undefined
             } else {
                 Assigned::Anything
             };
@@ -881,18 +910,20 @@ impl<'a> Collector<'_, 'a> {
         let frame = self.frame_of[&it.node_id.get()];
         let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
         return_statements.sort_unstable();
+        let can_complete = !always_leaves(&body.statements);
         let direct = Direct {
             name,
             symbol,
             parameters,
             needs_object: symbol.is_none(),
-            returns: if always_leaves(&body.statements) {
-                Type::Unknown
-            } else {
+            returns: if can_complete {
                 // It can return `undefined`.
                 Type::Any
+            } else {
+                Type::Unknown
             },
             return_statements,
+            can_complete,
             is_constructor: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
@@ -930,7 +961,7 @@ impl<'a> Collector<'_, 'a> {
 /// Analyses a module whose TypeScript is stripped. `exported` are the variables it exports.
 /// `is_cyclic` says whether other modules may run code of this one before it is evaluated.
 pub fn analyse<'a>(
-    program: &Program<'a>,
+    program: &'a Program<'a>,
     scoping: &Scoping,
     nodes: &AstNodes<'a>,
     known: Known,
@@ -980,11 +1011,12 @@ pub fn analyse<'a>(
         constructors: FxHashMap::default(),
     };
     collector.visit_program(program);
-    resolve(collector, known, exported, is_cyclic)
+    resolve(program, collector, known, exported, is_cyclic)
 }
 
-fn resolve(
-    collector: Collector<'_, '_>,
+fn resolve<'a>(
+    program: &'a Program<'a>,
+    collector: Collector<'_, 'a>,
     known: Known,
     exported: &FxHashSet<SymbolId>,
     is_cyclic: bool,
@@ -999,7 +1031,7 @@ fn resolve(
         mut assigned,
         ..
     } = collector;
-    let (direct, direct_calls) = direct_calls(
+    let (mut direct, mut direct_calls) = direct_calls(
         collector.direct,
         &collector.constructors,
         &collector.calls,
@@ -1141,7 +1173,36 @@ fn resolve(
         }
     }
 
+    let (structs, field_values) = {
+        let context = structs::Context {
+            scoping,
+            tracked: &tracked(scoping, nodes, &variables, &assigned, &references, &direct),
+            direct: &direct,
+            direct_calls: &direct_calls,
+            candidates: Candidate::all(program, exported, scoping, |function| {
+                let frame = &frames[collector.frame_of[&function].0];
+                frame.shared.is_empty() && !frame.uses_call
+            })
+            .into_iter()
+            .filter(|it| {
+                let variable = &variables[&it.symbol];
+                let constructor = it.constructor.map(|it| it.node_id.get());
+                !variable.is_checked && constructor.is_none_or(|it| direct.contains_key(&it))
+            })
+            .collect(),
+        };
+        structs::find(program, &context)
+    };
+    use_structs(
+        &structs,
+        &mut variables,
+        &mut direct,
+        &mut direct_calls,
+        &mut assigned,
+    );
+
     let mut analysis = Analysis {
+        structs,
         direct,
         direct_calls,
         by_reference: FxHashSet::default(),
@@ -1164,10 +1225,13 @@ fn resolve(
         &assigned,
         &references,
         &collector.parameters,
+        &field_values,
     );
     for direct in analysis.direct.values() {
         for symbol in &direct.parameters {
-            if analysis.variables[symbol].ty == Type::Any && !scoping.symbol_is_mutated(*symbol) {
+            if matches!(analysis.variables[symbol].ty, Type::Any | Type::Instance(_))
+                && !scoping.symbol_is_mutated(*symbol)
+            {
                 analysis.by_reference.insert(*symbol);
             }
         }
@@ -1202,6 +1266,82 @@ fn resolve(
     analysis.frames = frames;
     analysis.name(scoping);
     analysis
+}
+
+/// Says which variables get no value but those in the source.
+fn tracked<'r>(
+    scoping: &'r Scoping,
+    nodes: &'r AstNodes<'_>,
+    variables: &'r FxHashMap<SymbolId, Variable>,
+    assigned: &'r FxHashMap<SymbolId, Vec<Assigned>>,
+    references: &[Reference],
+    direct: &FxHashMap<NodeId, Direct>,
+) -> impl Fn(SymbolId) -> bool + 'r {
+    let early: FxHashSet<SymbolId> = references
+        .iter()
+        .filter(|reference| {
+            variables
+                .get(&reference.symbol)
+                .is_some_and(|variable| reference.ordinal < variable.declared)
+        })
+        .map(|reference| reference.symbol)
+        .collect();
+    let parameters: FxHashSet<SymbolId> = direct
+        .values()
+        .flat_map(|direct| direct.parameters.iter().copied())
+        .collect();
+    move |symbol| {
+        let is_parameter = parameters.contains(&symbol);
+        let Some(assignments) = assigned.get(&symbol) else {
+            return false;
+        };
+        // What a parameter starts with is noted first.
+        let rest = &assignments[usize::from(is_parameter)..];
+        variables
+            .get(&symbol)
+            .is_some_and(|variable| variable.storage == Storage::Local)
+            && !early.contains(&symbol)
+            && !rest.iter().any(|how| matches!(how, Assigned::Anything))
+            && (is_parameter || is_always_initialised(symbol, scoping, nodes, assignments))
+    }
+}
+
+/// Gives the structs' variables and functions their types, and has their methods called directly.
+fn use_structs(
+    structs: &Structs,
+    variables: &mut FxHashMap<SymbolId, Variable>,
+    direct: &mut FxHashMap<NodeId, Direct>,
+    direct_calls: &mut FxHashMap<NodeId, NodeId>,
+    assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>,
+) {
+    let mut calls_of: FxHashMap<NodeId, Vec<NodeId>> = FxHashMap::default();
+    for &(call, function) in &structs.calls {
+        calls_of.entry(function).or_default().push(call);
+    }
+    // Any other calls are in code that never runs, whose values have no type.
+    direct_calls.retain(|_, function| !calls_of.contains_key(function));
+    direct_calls.extend(structs.calls.iter().copied());
+    for (function, calls) in calls_of {
+        let Some(direct) = direct.get_mut(&function) else {
+            continue;
+        };
+        direct.needs_object = false;
+        for (index, parameter) in direct.parameters.iter().enumerate() {
+            if let Some(first) = assigned.get_mut(parameter).and_then(|all| all.first_mut()) {
+                *first = Assigned::Arguments(index, calls.clone());
+            }
+        }
+    }
+    for (symbol, ty) in &structs.variables {
+        if let Some(variable) = variables.get_mut(symbol) {
+            variable.ty = Type::Instance(*ty);
+        }
+    }
+    for (function, ty) in &structs.returns {
+        if let Some(direct) = direct.get_mut(function) {
+            direct.returns = Type::Instance(*ty);
+        }
+    }
 }
 
 /// Which functions can be called directly, and the calls that do. Notes what those pass.
@@ -1332,6 +1472,11 @@ impl Direct {
         self.symbol.is_none()
     }
 
+    /// The variables of its parameters.
+    pub fn parameters(&self) -> &[SymbolId] {
+        &self.parameters
+    }
+
     /// How many parameters it has.
     pub fn count(&self) -> usize {
         self.parameters.len()
@@ -1452,17 +1597,17 @@ impl Analysis {
         assigned: &FxHashMap<SymbolId, Vec<Assigned>>,
         references: &[Reference],
         parameters: &FxHashSet<SymbolId>,
+        field_values: &FieldValues<'_>,
     ) {
         let mut candidates: Vec<SymbolId> = assigned
             .iter()
             .filter(|(symbol, assignments)| {
-                self.variables
-                    .get(*symbol)
-                    .is_some_and(|variable| variable.storage == Storage::Local)
-                    && (self.known.symbol(**symbol) != Type::Any
-                        || !assignments
-                            .iter()
-                            .any(|how| matches!(how, Assigned::Anything)))
+                self.variables.get(*symbol).is_some_and(|variable| {
+                    variable.storage == Storage::Local && !matches!(variable.ty, Type::Instance(_))
+                }) && (self.known.symbol(**symbol) != Type::Any
+                    || !assignments
+                        .iter()
+                        .any(|how| matches!(how, Assigned::Anything)))
                     && (parameters.contains(*symbol)
                         || is_always_initialised(**symbol, scoping, nodes, assignments))
             })
@@ -1495,14 +1640,17 @@ impl Analysis {
                     ty.join(match how {
                         Assigned::Arguments(index, calls) => {
                             calls.iter().fold(Type::Unknown, |ty, call| {
-                                ty.join(match nodes.kind(*call) {
-                                    AstKind::CallExpression(call) => call
-                                        .arguments
-                                        .get(*index)
+                                let arguments = match nodes.kind(*call) {
+                                    AstKind::CallExpression(call) => &call.arguments[..],
+                                    AstKind::NewExpression(new) => &new.arguments[..],
+                                    _ => &[],
+                                };
+                                let argument = arguments.get(*index);
+                                ty.join(
+                                    argument
                                         .and_then(Argument::as_expression)
                                         .map_or(Type::Any, |it| self.type_of(scoping, it)),
-                                    _ => Type::Any,
-                                })
+                                )
                             })
                         }
                         Assigned::Declarator(node) => match nodes.kind(*node) {
@@ -1521,7 +1669,7 @@ impl Analysis {
                         Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
                             current
                         }
-                        Assigned::Update | Assigned::Anything => Type::Any,
+                        Assigned::Update | Assigned::Undefined | Assigned::Anything => Type::Any,
                     })
                 });
                 if ty != current {
@@ -1534,7 +1682,7 @@ impl Analysis {
             let results: Vec<(NodeId, Type)> = self
                 .direct
                 .iter()
-                .filter(|(_, function)| function.returns != Type::Any)
+                .filter(|(_, function)| !matches!(function.returns, Type::Any | Type::Instance(_)))
                 .map(|(id, function)| {
                     let ty = |node: &NodeId| match nodes.kind(*node) {
                         AstKind::ReturnStatement(statement) => statement
@@ -1555,8 +1703,38 @@ impl Analysis {
                     changed = true;
                 }
             }
+            for &(of, field, value) in field_values {
+                let current = self.structs.all[of.0].fields[field].ty;
+                if matches!(current, Type::Any | Type::Instance(_)) {
+                    continue;
+                }
+                let ty = current.join(match value {
+                    structs::Assigned::Value(it) => self.type_of(scoping, it),
+                    structs::Assigned::Compound(it) => {
+                        // Read before it is assigned.
+                        let right = self.type_of(scoping, &it.right);
+                        it.operator
+                            .to_binary_operator()
+                            .map_or(Type::Any, |operator| binary_type(operator, current, right))
+                    }
+                    structs::Assigned::Update => match current {
+                        Type::Number | Type::Unknown => current,
+                        _ => Type::Any,
+                    },
+                    structs::Assigned::Undefined => Type::Any,
+                });
+                if ty != current {
+                    changed = true;
+                    self.structs.all[of.0].fields[field].ty = ty;
+                }
+            }
             if !changed {
                 break;
+            }
+        }
+        for field in self.structs.all.iter_mut().flat_map(|it| &mut it.fields) {
+            if field.ty == Type::Unknown {
+                field.ty = Type::Any;
             }
         }
         for function in self.direct.values_mut() {
@@ -1609,6 +1787,9 @@ impl Analysis {
 
     /// The type of an expression's value.
     pub fn type_of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
+        if let Some(ty) = self.structs.types.get(&expression.node_id()) {
+            return Type::Instance(*ty);
+        }
         match self.type_of_syntax(scoping, expression) {
             Type::Any => self.known.node(expression.node_id()),
             ty => ty,
@@ -1654,8 +1835,24 @@ impl Analysis {
             {
                 Type::Number
             }
+            Expression::StaticMemberExpression(it) => self
+                .struct_field(it)
+                .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// The field of a struct that a member expression names, and the type of the object.
+    pub fn struct_field(
+        &self,
+        it: &StaticMemberExpression<'_>,
+    ) -> Option<(InstanceType, &structs::Field)> {
+        let object = *self.structs.types.get(&it.object.node_id())?;
+        let fields = &self.structs.all[object.of.0].fields;
+        let field = fields
+            .iter()
+            .find(|field| *field.name == *it.property.name)?;
+        Some((object, field))
     }
 
     fn type_of_binary(&self, scoping: &Scoping, it: &BinaryExpression<'_>) -> Type {

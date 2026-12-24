@@ -61,7 +61,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let id = it.node_id.get();
         if let Some(function) = self.module.analysis.direct.get(&id) {
-            self.direct_function(it, function);
+            self.direct_function(it, function, Type::Any);
             return self.direct_object(it, function, &key);
         }
         let (frame, code) = self.function_code(it, false);
@@ -185,7 +185,13 @@ impl<'a> Lowerer<'_, 'a> {
                     statements.last(),
                     Some(Statement::ReturnStatement(_) | Statement::ThrowStatement(_))
                 ) && !Self::has_using(statements);
-                if self.body.returns != Type::Any {
+                if let Type::Instance(ty) = self.body.returns
+                    && ty.is_nullable
+                {
+                    if !is_left {
+                        run.push_str("Ok(js::Nullable::Undefined)");
+                    }
+                } else if self.body.returns != Type::Any {
                     // Types say that this can't be reached, but Rust may not see that.
                     if !is_left {
                         run.push_str("unreachable!()");
@@ -246,7 +252,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for shared in &frame.shared {
             let (name, value) = match shared {
-                Capture::This if self.body.has_receiver => ("this", "this.clone()"),
+                Capture::This if self.body.receiver.is_some() => ("this", "this.clone()"),
                 Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
                 Capture::Arguments => (
                     "arguments",
@@ -476,32 +482,54 @@ impl<'a> Lowerer<'_, 'a> {
         let analysis = &self.module.analysis;
         let (symbol, ty) = analysis.parameter(function, index);
         if analysis.by_reference.contains(&symbol) {
-            argument.by_ref()
+            match (ty, argument.ty) {
+                (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+                (Type::Instance(_), _) => format!("&{}", argument.represented_as(ty)),
+                _ => argument.by_ref(),
+            }
         } else {
             argument.represented_as(ty)
         }
     }
 
+    /// The Rust type of a direct function's parameter.
+    fn parameter_type(&self, ty: Type, is_reference: bool) -> String {
+        let reference = if is_reference { "&" } else { "" };
+        format!("{reference}{}", self.representation(ty))
+    }
+
+    /// The Rust types of a direct function's parameters.
+    pub(super) fn parameter_types(&self, function: &Direct) -> Vec<String> {
+        let analysis = &self.module.analysis;
+        (0..function.count())
+            .map(|index| {
+                let (symbol, ty) = analysis.parameter(function, index);
+                self.parameter_type(ty, analysis.by_reference.contains(&symbol))
+            })
+            .collect()
+    }
+
     /// Lowers a function that direct calls call.
-    pub(super) fn direct_function(&mut self, it: &Function<'a>, function: &Direct) {
+    /// `receiver` is the type of a method's `this`.
+    pub(super) fn direct_function(&mut self, it: &Function<'a>, function: &Direct, receiver: Type) {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&it.node_id.get()];
         let body = Body {
             returns: function.returns,
-            has_receiver: function.is_method(),
+            receiver: function.is_method().then_some(receiver),
             ..Body::PLAIN
         };
         let statements = it.body.as_ref().map_or(&[][..], |body| &body.statements);
         let mut signature = Vec::new();
         if function.is_method() {
-            signature.push("this: &js::Value".to_owned());
+            signature.push(format!("this: &{}", self.representation(receiver)));
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
             for index in 0..function.count() {
                 let (symbol, ty) = analysis.parameter(function, index);
                 let is_reference = analysis.by_reference.contains(&symbol);
-                let representation = representation(ty, is_reference);
+                let representation = this.parameter_type(ty, is_reference);
                 let is_local = this
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Local);
@@ -530,9 +558,8 @@ impl<'a> Lowerer<'_, 'a> {
         });
         let name = self.direct_names[&it.node_id.get()].clone();
         let returns = match function.returns {
-            Type::Number => "<f64>",
-            Type::Boolean => "<bool>",
-            _ => "",
+            Type::Any | Type::Unknown => String::new(),
+            ty => format!("<{}>", self.representation(ty)),
         };
         let _ = write!(
             self.items,
@@ -543,12 +570,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers a function that makes an instance of a class and calls its constructor directly.
     pub(super) fn direct_new_function(&mut self, id: NodeId, function: &Direct) {
-        let analysis = &self.module.analysis;
         let mut signature = vec!["class: &js::Value".to_owned()];
         let mut arguments = vec!["this".to_owned()];
-        for index in 0..function.count() {
-            let (symbol, ty) = analysis.parameter(function, index);
-            let representation = representation(ty, analysis.by_reference.contains(&symbol));
+        for (index, representation) in self.parameter_types(function).into_iter().enumerate() {
             signature.push(format!("argument_{index}: {representation}"));
             arguments.push(format!("argument_{index}"));
         }
@@ -604,7 +628,7 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(self.function(it, "js::key!(\"default\")", false));
         }
         if let Some(function) = self.module.analysis.direct.get(&it.node_id.get()) {
-            self.direct_function(it, function);
+            self.direct_function(it, function, Type::Any);
             let key = format!("js::key!({})", quote(&function.name));
             return function
                 .needs_object
@@ -621,16 +645,6 @@ impl<'a> Lowerer<'_, 'a> {
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}\n"
         );
         Some(self.create(frame, function_kind(it, false), &key, &it.params, &name))
-    }
-}
-
-/// The Rust type of a direct function's parameter.
-fn representation(ty: Type, is_reference: bool) -> &'static str {
-    match ty {
-        Type::Number => "f64",
-        Type::Boolean => "bool",
-        _ if is_reference => "&js::Value",
-        _ => "js::Value",
     }
 }
 

@@ -17,11 +17,13 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Destructured, Ex, Kind, Lowerer, quote};
-use crate::analysis::{Capture, Storage, Type};
+use super::{Destructured, Ex, Kind, Lowerer, quote, structs::FieldAccess};
+use crate::{
+    analysis::{Capture, Storage, Type},
+    structs::InstanceType,
+};
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
-#[derive(Debug)]
 pub(super) enum Place {
     Variable(SymbolId),
     Global(String),
@@ -32,6 +34,8 @@ pub(super) enum Place {
     /// The base object, key and `this`.
     Super(String, String, String),
     Private(String, String),
+    /// A field of an instance, by a reference to that.
+    Field(String, FieldAccess),
     Unsupported,
 }
 
@@ -132,6 +136,9 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::Super(base, key, self.this().by_ref());
                 }
                 let object = self.part("object", &it.object, later, out);
+                if let Some(field) = self.instance_field(it) {
+                    return Place::Field(format!("({object})"), field);
+                }
                 Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
@@ -178,7 +185,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> String {
         let mut value = self.expression(expression);
         self.keep(&mut value, later);
-        if value.ty == Type::Any && value.kind != Kind::Owned
+        if matches!(value.ty, Type::Any | Type::Instance(_)) && value.kind != Kind::Owned
             || value.ty == Type::Number && value.is_pure
         {
             return value.by_ref();
@@ -203,6 +210,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Private(object, name) => {
                 Ex::value(format!("js::private_get({object}, {name})?"))
             }
+            Place::Field(object, field) => field.get(object),
             Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
@@ -210,6 +218,9 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `PutValue`, as a statement.
     fn put(&mut self, place: &Place, value: &Ex) -> String {
+        if let Place::Field(object, field) = place {
+            return field.set(object, value);
+        }
         let owned = value.owned();
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
@@ -225,7 +236,7 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::put_super({base}, {key}, {owned}, {this})?;")
             }
             Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
-            Place::Unsupported => String::new(),
+            Place::Field(..) | Place::Unsupported => String::new(),
         }
     }
 
@@ -239,8 +250,7 @@ impl<'a> Lowerer<'_, 'a> {
             return;
         };
         if it.operator.is_logical() {
-            let code = self.logical_assignment(it, target, false);
-            let _ = writeln!(out, "{code}");
+            let _ = writeln!(out, "{}", self.logical_assignment(it, target, false).code);
             return;
         }
         let mut code = String::new();
@@ -318,7 +328,7 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::value(code);
         };
         if it.operator.is_logical() {
-            return Ex::value(self.logical_assignment(it, target, true));
+            return self.logical_assignment(it, target, true);
         }
         let mut code = "{ ".to_owned();
         let place = self.place(
@@ -350,9 +360,17 @@ impl<'a> Lowerer<'_, 'a> {
         it: &AssignmentExpression<'a>,
         target: &SimpleAssignmentTarget<'a>,
         is_used: bool,
-    ) -> String {
+    ) -> Ex {
         let mut code = "{ ".to_owned();
         let place = self.place(target, &[&it.right], true, &mut code);
+        let holds = match &place {
+            Place::Variable(symbol) => self.variable(*symbol).map(|it| it.ty),
+            Place::Field(_, field) => Some(field.ty),
+            _ => None,
+        };
+        if let Some(Type::Instance(holds)) = holds {
+            return self.logical_instance_assignment(it, target, &place, holds, is_used, code);
+        }
         let current = self.get(&place, Type::Any);
         let name = self.temporary("current");
         let _ = write!(code, "let {name} = {};", current.owned());
@@ -377,7 +395,67 @@ impl<'a> Lowerer<'_, 'a> {
             let put = self.put(&place, &value);
             let _ = write!(code, "{put} }} }}");
         }
-        code
+        Ex::value(code)
+    }
+
+    /// `a ??= b` and so on, where `a` holds instances, or is nullish. `code` evaluates its parts.
+    fn logical_instance_assignment(
+        &mut self,
+        it: &AssignmentExpression<'a>,
+        target: &SimpleAssignmentTarget<'a>,
+        place: &Place,
+        holds: InstanceType,
+        is_used: bool,
+        mut code: String,
+    ) -> Ex {
+        let nullable = InstanceType {
+            is_nullable: true,
+            ..holds
+        };
+        let whole = self.module.analysis.structs.types.get(&it.node_id.get());
+        let whole = whole.map_or(Type::Any, |ty| Type::Instance(*ty));
+        let current = self.get(place, Type::Any);
+        let name = self.temporary("current");
+        let _ = write!(code, "let {name} = {};", current.as_instance(nullable));
+        let is_and = it.operator == AssignmentOperator::LogicalAnd;
+        let not = if is_and { "" } else { "!" };
+        let value = self.assigned_value(it, target, place);
+        let ty = match (value.ty, whole) {
+            (Type::Instance(_), _) => value.ty,
+            (_, Type::Instance(_)) => Type::Instance(nullable),
+            _ => Type::Any,
+        };
+        let assigned = self.temporary("assigned");
+        let bound = Ex {
+            ty,
+            kind: Kind::Variable(None),
+            ..Ex::value(assigned.clone())
+        };
+        let put = self.put(place, &bound);
+        if !is_used {
+            let value = value.represented_as(ty);
+            let _ = write!(
+                code,
+                "if {not}{name}.is_object() {{ let {assigned} = {value}; {put} }} }}"
+            );
+            return Ex::value(code);
+        }
+        let unchanged = match whole {
+            Type::Instance(whole) if whole.is_nullable => name.clone(),
+            Type::Instance(_) if is_and => "unreachable!()".to_owned(),
+            Type::Instance(_) => format!("{name}.known()"),
+            _ => format!("{name}.nullish()"),
+        };
+        let _ = write!(
+            code,
+            "if {not}{name}.is_object() {{ let {assigned} = {}; {put} {} }} else {{ {unchanged} }} }}",
+            value.represented_as(ty),
+            bound.represented_as(whole),
+        );
+        Ex {
+            ty: whole,
+            ..Ex::value(code)
+        }
     }
 
     /// `++` and `--`. If the value isn't used, the result is a statement without its `;`.

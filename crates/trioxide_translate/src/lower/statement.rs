@@ -79,7 +79,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::WhileStatement(it) => {
                 let id = self.id();
-                let test = self.expression(&it.test).condition();
+                let test = self.condition(&it.test);
                 let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
                     this.statement(&it.body, out);
                 });
@@ -95,7 +95,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let (body, is_labelled) = self.loop_body(id, labels, Some(id), |this, out| {
                     this.statement(&it.body, out);
                 });
-                let test = self.expression(&it.test).condition();
+                let test = self.condition(&it.test);
                 let label = label(id, is_labelled);
                 let _ = writeln!(out, "{label}loop {{ {body} if !({test}) {{ break; }} }}");
             }
@@ -130,7 +130,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
             Statement::IfStatement(it) => {
-                let test = self.expression(&it.test).condition();
+                let test = self.condition(&it.test);
                 let _ = write!(out, "if {test} {{ ");
                 self.nested(&it.consequent, out);
                 out.push('}');
@@ -156,7 +156,8 @@ impl<'a> Lowerer<'_, 'a> {
                             value.represented_as(self.body.returns)
                         }
                     }
-                    None => "js::Value::Undefined".to_owned(),
+                    None if self.is_in_boundary() => "js::Value::Undefined".to_owned(),
+                    None => Ex::undefined().represented_as(self.body.returns),
                 };
                 if self.body.is_async && self.body.is_generator && it.argument.is_some() {
                     value = format!("coroutine.await_value({value}).await?");
@@ -409,10 +410,7 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) {
         let id = self.id();
-        let test = it
-            .test
-            .as_ref()
-            .map(|test| self.expression(test).condition());
+        let test = it.test.as_ref().map(|test| self.condition(test));
         let mut update = String::new();
         for name in shared {
             let _ = writeln!(update, "{name} = {name}.copy();");

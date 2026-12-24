@@ -5,6 +5,7 @@ mod class;
 mod expression;
 mod function;
 mod statement;
+mod structs;
 
 use std::fmt::Write as _;
 
@@ -157,8 +158,8 @@ impl Ex {
             return value.by_ref();
         }
         match (self.ty, self.kind) {
-            (Type::Any | Type::Unknown, Kind::Reference) => self.code.clone(),
-            (Type::Any | Type::Unknown, _) => format!("&{}", self.code),
+            (Type::Any | Type::Unknown | Type::Instance(_), Kind::Reference) => self.code.clone(),
+            (Type::Any | Type::Unknown | Type::Instance(_), _) => format!("&{}", self.code),
             _ => format!("&{}", self.owned()),
         }
     }
@@ -178,6 +179,9 @@ impl Ex {
             Type::Boolean if is_block(&self.code) => format!("({})", self.code),
             Type::Boolean => self.code.clone(),
             Type::Number => format!("js::number_to_boolean({})", self.code),
+            Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
+            Type::Instance(_) if self.is_pure => "true".to_owned(),
+            Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
             _ => format!("js::to_boolean({})", self.by_ref()),
         }
     }
@@ -196,6 +200,7 @@ impl Ex {
         match (ty, self.ty) {
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
+            (Type::Instance(ty), _) => self.as_instance(ty),
             _ => self.owned(),
         }
     }
@@ -252,8 +257,8 @@ struct Body {
     is_derived_constructor: bool,
     /// How it represents what it returns. `Any` unless it is called directly.
     returns: Type,
-    /// Whether it is a method that is called directly, with `this` as a parameter.
-    has_receiver: bool,
+    /// The type of `this`, for a method that is called directly, with `this` as a parameter.
+    receiver: Option<Type>,
 }
 
 impl Body {
@@ -262,7 +267,7 @@ impl Body {
         is_generator: false,
         is_derived_constructor: false,
         returns: Type::Any,
-        has_receiver: false,
+        receiver: None,
     };
 
     fn suspends(self) -> bool {
@@ -302,6 +307,8 @@ struct Lowerer<'g, 'a> {
     direct_names: FxHashMap<NodeId, String>,
     /// Those that make an instance and call its constructor, by the constructor.
     new_names: FxHashMap<NodeId, String>,
+    /// Names of the structs.
+    struct_names: Vec<structs::StructNames>,
     /// Names of generated variables that are in scope, by frame.
     generated: crate::names::Names,
     errors: Vec<Diagnostic>,
@@ -380,6 +387,7 @@ pub fn program(
             item_names: crate::names::Names::default(),
             direct_names: FxHashMap::default(),
             new_names: FxHashMap::default(),
+            struct_names: Vec::new(),
             generated: crate::names::Names::default(),
             errors: Vec::new(),
             uses_import_meta: false,
@@ -507,7 +515,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         if variable.storage == Storage::Local && self.module.analysis.by_reference.contains(&symbol)
         {
-            return Ex::reference(name);
+            return Ex {
+                ty: variable.ty,
+                ..Ex::reference(name)
+            };
         }
         match variable.storage {
             Storage::Constant | Storage::Local => Ex {
@@ -630,7 +641,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Copies a variable's value if evaluating `later` could change it.
     fn keep(&self, operand: &mut Ex, later: &[&Expression<'a>]) {
         if let Kind::Variable(Some(symbol)) = operand.kind
-            && operand.ty == Type::Any
+            && matches!(operand.ty, Type::Any | Type::Instance(_))
             && self.module.scoping.symbol_is_mutated(symbol)
             && later
                 .iter()
@@ -744,6 +755,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let mut instantiate = String::new();
         let mut evaluate = String::new();
         self.name_direct();
+        self.name_structs();
         self.hoist(&program.body, &mut evaluate, &mut instantiate);
         self.scoped_statements(&program.body, &mut evaluate);
 
@@ -756,6 +768,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     self.variable(*symbol)
                         .is_some_and(|variable| variable.storage == Storage::Static)
                         && self.module.analysis.needs_object(*symbol)
+                        && !self.module.analysis.structs.is_class(*symbol)
                 }
                 _ => true,
             })

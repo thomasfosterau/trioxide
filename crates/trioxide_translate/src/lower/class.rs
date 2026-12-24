@@ -10,7 +10,7 @@ use oxc_span::GetSpan as _;
 use oxc_syntax::node::NodeId;
 
 use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
-use crate::analysis::{Capture, Storage};
+use crate::analysis::{Capture, Storage, Type};
 
 /// Names of the variables a class definition's code uses.
 struct Parts {
@@ -37,6 +37,14 @@ struct Element {
 
 impl<'a> Lowerer<'_, 'a> {
     pub(super) fn class_declaration(&mut self, it: &Class<'a>, out: &mut String) {
+        let structs = &self.module.analysis.structs;
+        if let Some(id) = structs.by_class.get(&it.node_id.get()) {
+            self.struct_class(it, *id);
+            return;
+        }
+        if structs.unused.contains_key(&it.node_id.get()) {
+            return;
+        }
         let Some(symbol) = it.id.as_ref().and_then(|id| id.symbol_id.get()) else {
             return;
         };
@@ -172,7 +180,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(direct) = self.module.analysis.direct.get(&function.node_id.get()) =>
             {
                 let id = function.node_id.get();
-                self.direct_function(function, direct);
+                self.direct_function(function, direct, Type::Any);
                 self.direct_new_function(id, direct);
                 let code = self.direct_object_code(id, direct);
                 format!("{}, [], |call| {code}", length(&function.params))

@@ -15,7 +15,7 @@
 
 use std::{cell::RefCell, collections::VecDeque};
 
-use crate::{Abrupt, Binding, Object, Property, PropertyValue, Throw, Value};
+use crate::{Abrupt, Binding, Object, Property, PropertyValue, Throw, Value, instance::Counted};
 
 /// Something that can hold counted references.
 pub(crate) trait Trace {
@@ -24,10 +24,11 @@ pub(crate) trait Trace {
 }
 
 /// A counted reference.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(crate) enum Reference<'a> {
     Object(&'a Object),
     Binding(&'a Binding),
+    Instance(&'a dyn Counted),
 }
 
 /// What [`Trace::trace`] is called for.

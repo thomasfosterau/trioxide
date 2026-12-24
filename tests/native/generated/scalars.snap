@@ -21,48 +21,10 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
-fn vec_constructor_direct(
-    this: &js::Value,
-    x: &js::Value,
-    y: &js::Value,
-) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    js::put_value_at(this, js::site!("x"), x.clone())?;
-    js::put_value_at(this, js::site!("y"), y.clone())?;
-    Ok(js::Value::Undefined)
-}
-fn vec_new(
-    class: &js::Value,
-    argument_0: &js::Value,
-    argument_1: &js::Value,
-) -> js::Completion {
-    js::construct_with(
-        class,
-        |this| self::vec_constructor_direct(this, argument_0, argument_1),
-    )
-}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let vec = {
-        let (constructor, prototype) = js::class_create(
-            &js::key!("Vec"),
-            None,
-            2,
-            [],
-            |call| js::Depth::replace(|| self::vec_constructor_direct(
-                call.this,
-                &call.argument(0),
-                &call.argument(1),
-            )),
-        )?;
-        let mut fields = ::std::vec::Vec::new();
-        fields.push(js::FieldDefinition::new(js::key!("x"), None));
-        fields.push(js::FieldDefinition::new(js::key!("y"), None));
-        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
-        js::Value::Object(constructor)
-    };
     let mut sum = 0.0;
     {
         let mut i = 0.0;
