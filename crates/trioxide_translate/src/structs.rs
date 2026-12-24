@@ -140,6 +140,9 @@ struct Ty {
     null: bool,
     /// An instance of this candidate.
     class: Option<usize>,
+    /// Instances of different candidates, which are something else too. Another instance doesn't
+    /// change that, so that a type only ever becomes wider.
+    is_mixed: bool,
     /// Anything else.
     other: bool,
 }
@@ -149,18 +152,21 @@ impl Ty {
         undefined: false,
         null: false,
         class: None,
+        is_mixed: false,
         other: true,
     };
     const UNDEFINED: Self = Self {
         undefined: true,
         null: false,
         class: None,
+        is_mixed: false,
         other: false,
     };
     const NULL: Self = Self {
         undefined: false,
         null: true,
         class: None,
+        is_mixed: false,
         other: false,
     };
 
@@ -172,7 +178,8 @@ impl Ty {
     }
 
     fn join(self, other: Self) -> Self {
-        let is_mixed = self.class.is_some() && other.class.is_some() && self.class != other.class;
+        let differs = self.class.is_some() && other.class.is_some() && self.class != other.class;
+        let is_mixed = self.is_mixed || other.is_mixed || differs;
         Self {
             undefined: self.undefined || other.undefined,
             null: self.null || other.null,
@@ -181,6 +188,7 @@ impl Ty {
             } else {
                 self.class.or(other.class)
             },
+            is_mixed,
             other: self.other || other.other || is_mixed,
         }
     }
