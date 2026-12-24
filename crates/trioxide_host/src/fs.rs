@@ -28,7 +28,7 @@ use trioxide_ecma::{self as js, Call, Completion, Object, PropertyKey, Value, ke
 
 use crate::{
     buffer::{self, Encoding},
-    reactor::reactor,
+    reactor,
 };
 
 /// What went wrong, and in which system call.
@@ -83,24 +83,9 @@ fn run<T: Send + 'static>(
     work: impl FnOnce() -> Outcome<T> + Send + 'static,
     finish: impl FnOnce(T) -> Value + 'static,
 ) -> Value {
-    let finish = |outcome: Outcome<T>| outcome.map_or_else(Failure::into_value, finish);
-    let done = call.argument(done);
-    if done.as_callable().is_none() {
-        return finish(work());
-    }
-    let reactor = reactor();
-    reactor.pending.update(|count| count + 1);
-    let task = reactor.runtime.spawn_blocking(work);
-    reactor.tasks.spawn_local(async move {
-        let outcome = task.await;
-        let reactor = self::reactor();
-        reactor.pending.update(|count| count - 1);
-        // It only fails if the work panics, which ends the program.
-        if let Ok(outcome) = outcome {
-            reactor.emit(&done, move || vec![finish(outcome)]);
-        }
-    });
-    Value::Undefined
+    reactor::run(&call.argument(done), work, |outcome| {
+        outcome.map_or_else(Failure::into_value, finish)
+    })
 }
 
 fn nothing((): ()) -> Value {

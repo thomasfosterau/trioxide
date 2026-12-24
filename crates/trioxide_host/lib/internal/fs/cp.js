@@ -15,7 +15,7 @@ import {
   utimes,
   waitFor,
 } from 'internal/fs/operations';
-import { provide } from 'internal/fs/optional';
+import { provide } from 'internal/optional';
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'path';
 
 const DEFAULTS = {

@@ -16,6 +16,8 @@ console.log(await blob.text());
 const squeezed = blob.stream().pipeThrough(new CompressionStream("gzip"));
 console.log(await new Response(squeezed.pipeThrough(new DecompressionStream("gzip"))).text());
 console.log(await fetch("data:text/plain,hello").then((response) => response.text(), (error) => error.name));
+const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"));
+console.log(new Uint8Array(digest).slice(0, 4).join(), crypto.randomUUID().length);
 
 // What a callback of the library is given is the program's global object too.
 new Headers({ a: "b" }).forEach(function (this: unknown) {

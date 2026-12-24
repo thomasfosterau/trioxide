@@ -3,7 +3,7 @@
 import { codedError } from 'internal/errors';
 import { FileHandle, isIterable } from 'internal/fs/handle';
 import * as operations from 'internal/fs/operations';
-import { provide, provided, required } from 'internal/fs/optional';
+import { provide, provided, required } from 'internal/optional';
 import { constants } from 'internal/fs/stats';
 
 const { promiseForm } = operations;

@@ -10,6 +10,8 @@
 //! until something happened.
 
 pub mod buffer;
+#[cfg(feature = "crypto")]
+pub mod crypto;
 #[cfg(feature = "decode")]
 pub mod decode;
 #[cfg(feature = "digest")]

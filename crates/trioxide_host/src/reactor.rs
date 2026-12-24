@@ -19,7 +19,7 @@ use tokio::{
 use trioxide_ecma::{self as js, Value};
 
 /// How many threads block for the program at once, as in Node.
-#[cfg(feature = "fs")]
+#[cfg(any(feature = "crypto", feature = "fs"))]
 const THREADS: usize = 4;
 
 pub(crate) struct Reactor {
@@ -41,7 +41,7 @@ pub(crate) fn reactor() -> Rc<Reactor> {
     REACTOR.with(|own| {
         own.get_or_init(|| {
             let mut builder = tokio::runtime::Builder::new_current_thread();
-            #[cfg(feature = "fs")]
+            #[cfg(any(feature = "crypto", feature = "fs"))]
             builder.max_blocking_threads(THREADS);
             let runtime = builder
                 .enable_all()
@@ -88,6 +88,33 @@ impl js::EventSource for Reactor {
             }
         }));
     }
+}
+
+/// Does what takes long here, or on another thread if `done` is a function. What comes of it
+/// then is an event that calls that.
+#[cfg(any(feature = "crypto", feature = "fs"))]
+pub(crate) fn run<T: Send + 'static>(
+    done: &Value,
+    work: impl FnOnce() -> T + Send + 'static,
+    finish: impl FnOnce(T) -> Value + 'static,
+) -> Value {
+    if done.as_callable().is_none() {
+        return finish(work());
+    }
+    let done = done.clone();
+    let reactor = reactor();
+    reactor.pending.update(|count| count + 1);
+    let task = reactor.runtime.spawn_blocking(work);
+    reactor.tasks.spawn_local(async move {
+        let outcome = task.await;
+        let reactor = self::reactor();
+        reactor.pending.update(|count| count - 1);
+        // It only fails if the work panics, which ends the program.
+        if let Ok(outcome) = outcome {
+            reactor.emit(&done, move || vec![finish(outcome)]);
+        }
+    });
+    Value::Undefined
 }
 
 impl Reactor {
