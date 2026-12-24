@@ -87,22 +87,30 @@ export function toSequence(convert) {
   };
 }
 
+/** Throws unless `value`, which isn't null or undefined, can be a dictionary. */
+export function requireDictionary(value, prefix) {
+  if (isObject(value)) return;
+  throw failure(prefix, `Expected ${String(value)} to be one of: Null, Undefined, Object.`);
+}
+
+/** Returns `value` if it is one of an enumeration's. */
+export function requireAllowed(value, allowed, prefix) {
+  if (allowed.includes(value)) return value;
+  throw failure(prefix, `${value} is not an accepted type. Expected one of ${allowed.join(', ')}.`);
+}
+
 /** `members` has, by key, `[convert, allowed, defaultValue]`. */
 export function toDictionary(members) {
   return (dictionary, prefix, argument) => {
     const converted = {};
     if (dictionary == null) return converted;
-    if (!isObject(dictionary)) {
-      throw failure(prefix, `Expected ${String(dictionary)} to be one of: Null, Undefined, Object.`);
-    }
+    requireDictionary(dictionary, prefix);
     for (const [key, [convert, allowed, defaultValue]] of members) {
       let value = dictionary[key];
       if (value === undefined) value = defaultValue;
       if (value === undefined) continue;
       value = convert(value, prefix, `${argument}.${key}`);
-      if (allowed !== undefined && !allowed.includes(value)) {
-        throw failure(prefix, `${value} is not an accepted type. Expected one of ${allowed.join(', ')}.`);
-      }
+      if (allowed !== undefined) requireAllowed(value, allowed, prefix);
       converted[key] = value;
     }
     return converted;

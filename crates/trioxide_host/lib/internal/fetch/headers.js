@@ -5,7 +5,7 @@ import {
   toByteString, toSequence,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
-import { has_line_end, is_token as isToken, normalize_header_value } from 'native:http';
+import { find_wide_unit, has_line_end, is_token as isToken, normalize_header_value } from 'native:http';
 
 /** A header list. Headers whose names only differ in case are combined. */
 export class HeaderList {
@@ -204,6 +204,22 @@ export function fill(headers, init) {
 }
 
 const toPairs = toSequence(toSequence(toByteString));
+const toPair = toSequence(toByteString);
+
+const isByteString = (value) => typeof value === 'string' && find_wide_unit(value) === -1;
+
+/** `toPairs` of an array, which is likely to have what it should. */
+function fromArray(list, prefix, argument) {
+  const pairs = [];
+  for (const pair of list) {
+    if (Array.isArray(pair) && pair.length === 2 && isByteString(pair[0]) && isByteString(pair[1])) {
+      pairs.push([pair[0], pair[1]]);
+    } else {
+      pairs.push(toPair(pair, prefix, `${argument}[${pairs.length}]`));
+    }
+  }
+  return pairs;
+}
 
 /** The pairs of names and values. */
 export function toHeadersInit(value, prefix, argument) {
@@ -216,6 +232,7 @@ export function toHeadersInit(value, prefix, argument) {
   const iterator = value[Symbol.iterator];
   if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toList();
   if (typeof iterator === 'function') {
+    if (Array.isArray(value)) return fromArray(value, prefix, argument);
     return toPairs(value, prefix, argument, () => Reflect.apply(iterator, value, []));
   }
   return Reflect.ownKeys(value).map((key) => [

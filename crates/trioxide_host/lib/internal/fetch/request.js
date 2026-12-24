@@ -4,8 +4,8 @@ import { cloneBody, defineBody, extractBody, isUnusable, toBodyInit } from 'inte
 import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import { parseUrl } from 'internal/fetch/response';
 import {
-  failure, illegalInvocation, requireArguments, toByteString, toDOMString, toDictionary,
-  toUSVString,
+  failure, illegalInvocation, requireAllowed, requireArguments, requireDictionary, toByteString,
+  toDOMString, toUSVString,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { is_token as isToken } from 'native:http';
@@ -16,28 +16,59 @@ const NORMALIZED = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
 const FORBIDDEN = ['CONNECT', 'TRACE', 'TRACK'];
 const SIMPLE = ['GET', 'HEAD', 'POST'];
 
-const orNull = (convert) => (value, prefix, argument) => (value === null ? null : convert(value, prefix, argument));
-const unchanged = (value) => value;
+const POLICIES = [
+  '', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
+  'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url',
+];
+const MODES = ['navigate', 'same-origin', 'no-cors', 'cors'];
+const CREDENTIALS = ['omit', 'same-origin', 'include'];
+const CACHES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'];
+const REDIRECTS = ['follow', 'manual', 'error'];
+const DUPLEXES = ['half'];
+const PREFIX = 'Request constructor';
 
-const toRequestInit = toDictionary([
-  ['method', [toByteString]],
-  ['headers', [toHeadersInit]],
-  ['body', [orNull(toBodyInit)]],
-  ['referrer', [toUSVString]],
-  ['referrerPolicy', [toDOMString, [
-    '', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin',
-    'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url',
-  ]]],
-  ['mode', [toDOMString, ['navigate', 'same-origin', 'no-cors', 'cors']]],
-  ['credentials', [toDOMString, ['omit', 'same-origin', 'include']]],
-  ['cache', [toDOMString, ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']]],
-  ['redirect', [toDOMString, ['follow', 'manual', 'error']]],
-  ['integrity', [toDOMString]],
-  ['keepalive', [Boolean]],
-  ['signal', [unchanged]],
-  ['window', [unchanged]],
-  ['duplex', [toDOMString, ['half']]],
-]);
+const toEnum = (value, allowed, name) => requireAllowed(toDOMString(value, PREFIX, name), allowed, PREFIX);
+
+/** Web IDL's `RequestInit`: reads and converts each member before the next. */
+function toRequestInit(init) {
+  if (init == null) return {};
+  requireDictionary(init, PREFIX);
+  let { method } = init;
+  if (method !== undefined) method = toByteString(method, PREFIX, 'init.method');
+  let { headers } = init;
+  if (headers !== undefined) headers = toHeadersInit(headers, PREFIX, 'init.headers');
+  let { body } = init;
+  if (body != null) body = toBodyInit(body, PREFIX, 'init.body');
+  let { referrer } = init;
+  if (referrer !== undefined) referrer = toUSVString(referrer);
+  let { referrerPolicy } = init;
+  if (referrerPolicy !== undefined) referrerPolicy = toEnum(referrerPolicy, POLICIES, 'init.referrerPolicy');
+  let { mode } = init;
+  if (mode !== undefined) mode = toEnum(mode, MODES, 'init.mode');
+  let { credentials } = init;
+  if (credentials !== undefined) credentials = toEnum(credentials, CREDENTIALS, 'init.credentials');
+  let { cache } = init;
+  if (cache !== undefined) cache = toEnum(cache, CACHES, 'init.cache');
+  let { redirect } = init;
+  if (redirect !== undefined) redirect = toEnum(redirect, REDIRECTS, 'init.redirect');
+  let { integrity } = init;
+  if (integrity !== undefined) integrity = toDOMString(integrity, PREFIX, 'init.integrity');
+  let { keepalive } = init;
+  if (keepalive !== undefined) keepalive = Boolean(keepalive);
+  const { signal, window } = init;
+  let { duplex } = init;
+  if (duplex !== undefined) duplex = toEnum(duplex, DUPLEXES, 'init.duplex');
+  return {
+    method, headers, body, referrer, referrerPolicy, mode, credentials, cache, redirect, integrity,
+    keepalive, signal, window, duplex,
+  };
+}
+
+/** Whether what `toRequestInit` returned has any member. */
+function hasMembers(options) {
+  for (const name in options) if (options[name] !== undefined) return true;
+  return false;
+}
 
 let stateOf;
 
@@ -60,14 +91,13 @@ export class Request {
       this.#headers = createHeaders(state.headers, guard);
       return;
     }
-    requireArguments(arguments.length, 1, 'Request constructor');
+    requireArguments(arguments.length, 1, PREFIX);
     const other = input !== null && typeof input === 'object' && #state in input ? input.#state : undefined;
     const text = other === undefined ? toUSVString(input) : undefined;
-    const options = toRequestInit(init, 'Request constructor', 'init');
-    const hasOptions = Object.keys(options).length > 0;
-    const state = other === undefined ? createState(checkedUrl(text)) : copyState(other);
+    const options = toRequestInit(init);
+        const state = other === undefined ? createState(checkedUrl(text)) : copyState(other);
     if (options.window != null) throw new TypeError("'window' option 'client' must be null");
-    if (hasOptions) {
+    if (hasMembers(options)) {
       state.referrer = 'about:client';
       state.referrerPolicy = '';
     }
@@ -260,13 +290,18 @@ function checkedUrl(text) {
 function applyOptions(state, options) {
   const { referrer, method } = options;
   if (referrer !== undefined) state.referrer = toReferrer(referrer);
-  if (options.mode === 'navigate') throw failure('Request constructor', 'invalid request mode navigate.');
-  for (const name of ['referrerPolicy', 'mode', 'credentials', 'cache', 'redirect', 'integrity', 'keepalive']) {
-    if (options[name] !== undefined) state[name] = options[name];
-    if (name === 'cache' && state.cache === 'only-if-cached' && state.mode !== 'same-origin') {
-      throw new TypeError("'only-if-cached' can be set only with 'same-origin' mode");
-    }
+  if (options.mode === 'navigate') throw failure(PREFIX, 'invalid request mode navigate.');
+  const { referrerPolicy, mode, credentials, cache, redirect, integrity, keepalive } = options;
+  if (referrerPolicy !== undefined) state.referrerPolicy = referrerPolicy;
+  if (mode !== undefined) state.mode = mode;
+  if (credentials !== undefined) state.credentials = credentials;
+  if (cache !== undefined) state.cache = cache;
+  if (state.cache === 'only-if-cached' && state.mode !== 'same-origin') {
+    throw new TypeError("'only-if-cached' can be set only with 'same-origin' mode");
   }
+  if (redirect !== undefined) state.redirect = redirect;
+  if (integrity !== undefined) state.integrity = integrity;
+  if (keepalive !== undefined) state.keepalive = keepalive;
   if (method !== undefined) state.method = checkedMethod(method);
 }
 

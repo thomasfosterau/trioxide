@@ -112,12 +112,12 @@ function addListener(emitter, type, listener, isFirst) {
 
 function onceWrapper(emitter, type, listener) {
   let isFired = false;
-  function wrapped(...args) {
+  const wrapped = (...args) => {
     if (isFired) return undefined;
     emitter.removeListener(type, wrapped);
     isFired = true;
     return listener.apply(emitter, args);
-  }
+  };
   wrapped.listener = listener;
   return wrapped;
 }
@@ -128,7 +128,10 @@ function removeListener(emitter, type, listener) {
   const list = events?.[type];
   if (list === undefined) return emitter;
   if (list === listener || list.listener === listener) {
-    emitter._eventsCount--;
+    if (--emitter._eventsCount === 0) {
+      emitter._events = { __proto__: null };
+      return emitter;
+    }
     delete events[type];
     if (events.removeListener) emitter.emit('removeListener', type, list.listener ?? listener);
   } else if (typeof list !== 'function') {
