@@ -1452,10 +1452,13 @@ fn find_structs<'a>(
             let constructor = it.constructor.map(|it| it.node_id.get());
             !variable.is_checked && constructor.is_none_or(|it| draft.direct.contains_key(&it))
         }));
+        let imports = links.imports.iter().map(|(local, it)| (*local, *it));
+        let imports =
+            imports.filter(|(_, (home, symbol))| !drafts[*home].links.opaque.contains(symbol));
         modules.push(structs::ModuleContext {
             program: module.program,
             scoping: collector.scoping,
-            imports: &links.imports,
+            imports: imports.collect(),
             tracked: Box::new(tracked(draft)),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,

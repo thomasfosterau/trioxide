@@ -181,8 +181,9 @@ pub struct Context<'c, 'a> {
 pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     pub scoping: &'c Scoping,
-    /// The variables of other modules that its imports stand for.
-    pub imports: &'c FxHashMap<SymbolId, Variable>,
+    /// The variables of other modules that its imports stand for, except those whose values may
+    /// be used in ways that this doesn't see.
+    pub imports: FxHashMap<SymbolId, Variable>,
     /// The variables whose every value is in the source, where this sees it.
     pub tracked: Box<dyn Fn(SymbolId) -> bool + 'c>,
     pub direct: &'c FxHashMap<NodeId, Direct>,
@@ -754,6 +755,9 @@ struct Walker<'w, 'c, 'a> {
     records: RefCell<Vec<Option<Vec<usize>>>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
+    /// The types of member expressions and calls, which chains of them ask for again and again,
+    /// as long as what they depend on doesn't change.
+    known: RefCell<FxHashMap<(usize, NodeId), Ty>>,
     /// The kinds of the literals that are evaluated, in order.
     evaluated: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
@@ -801,6 +805,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             kinds: RefCell::new((0..literals.records.len()).collect()),
             records: RefCell::new(literals.records.clone()),
             has_merged: Cell::new(false),
+            known: RefCell::default(),
             evaluated: Vec::new(),
             dropped,
             has_dropped: false,
@@ -880,6 +885,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
+            self.known.borrow_mut().clear();
             return self.canonical(a).join(b);
         }
         a.join(b)
@@ -1118,6 +1124,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Some(class) = class.map(|class| self.kind(class)) else {
             return;
         };
+        self.known.borrow_mut().clear();
         let count = self.context.candidates.len();
         if class < count {
             self.has_dropped |= !self.dropped[class];
@@ -1190,6 +1197,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if joined != current {
             self.has_changed = true;
             self.slots.insert(slot, joined);
+            self.known.borrow_mut().clear();
         }
     }
 
@@ -1342,6 +1350,29 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn ty(&self, expression: &Expression<'a>) -> Ty {
+        let is_chain = matches!(
+            expression,
+            Expression::StaticMemberExpression(_)
+                | Expression::PrivateFieldExpression(_)
+                | Expression::ComputedMemberExpression(_)
+                | Expression::CallExpression(_)
+                | Expression::ChainExpression(_)
+                | Expression::LogicalExpression(_)
+                | Expression::ConditionalExpression(_)
+        );
+        if !is_chain {
+            return self.ty_of(expression);
+        }
+        let place = (self.module, expression.node_id());
+        if let Some(ty) = self.known.borrow().get(&place) {
+            return *ty;
+        }
+        let ty = self.canonical(self.ty_of(expression));
+        self.known.borrow_mut().insert(place, ty);
+        ty
+    }
+
+    fn ty_of(&self, expression: &Expression<'a>) -> Ty {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::Identifier(id) => match self.symbol(id) {
