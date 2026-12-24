@@ -31,6 +31,12 @@ pub struct Call<'a> {
 }
 
 impl Call<'_> {
+    /// How many arguments there are: `arguments.length`.
+    #[inline]
+    pub fn argument_count(&self) -> f64 {
+        crate::value::length_to_number(self.arguments.len())
+    }
+
     /// The argument at `index`, or `undefined`.
     pub fn argument(&self, index: usize) -> Value {
         self.arguments.get(index).cloned().unwrap_or_default()
