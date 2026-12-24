@@ -1,6 +1,7 @@
 // node:buffer, and the global Buffer.
 
 import {
+  checkInteger,
   codedError,
   invalidArgumentType,
   invalidArgumentValue,
@@ -174,12 +175,6 @@ Buffer.copyBytesFrom = function copyBytesFrom(view, offset = 0, length = view.le
   return from_bytes(view.subarray(offset, offset + length));
 };
 Buffer.poolSize = 8192;
-
-function checkInteger(value, name, least, most) {
-  if (typeof value !== 'number') throw invalidArgumentType(name, 'of type number', value);
-  if (!Number.isInteger(value)) throw outOfRange(name, 'an integer', value);
-  if (value < least || value > most) throw outOfRange(name, `>= ${least} && <= ${most}`, value);
-}
 
 /** An offset as `subarray` takes it. */
 function clamp(value, length, otherwise) {

@@ -79,6 +79,16 @@ export function checkObject(value, name) {
   }
 }
 
+export function checkBoolean(value, name) {
+  if (typeof value !== 'boolean') throw invalidArgumentType(name, 'of type boolean', value);
+}
+
+export function checkInteger(value, name, least = Number.MIN_SAFE_INTEGER, most = Number.MAX_SAFE_INTEGER) {
+  if (typeof value !== 'number') throw invalidArgumentType(name, 'of type number', value);
+  if (!Number.isInteger(value)) throw outOfRange(name, 'an integer', value);
+  if (value < least || value > most) throw outOfRange(name, `>= ${least} && <= ${most}`, value);
+}
+
 /** The error of an operation that was aborted. */
 export class AbortError extends Error {
   constructor(message = 'The operation was aborted', options = undefined) {
@@ -90,19 +100,50 @@ export class AbortError extends Error {
 
 const DESCRIPTIONS = {
   __proto__: null,
+  E2BIG: 'argument list too long',
   EACCES: 'permission denied',
   EADDRINUSE: 'address already in use',
   EADDRNOTAVAIL: 'address not available',
+  EAGAIN: 'resource temporarily unavailable',
+  EBADF: 'bad file descriptor',
+  EBUSY: 'resource busy or locked',
   ECANCELED: 'operation canceled',
   ECONNABORTED: 'software caused connection abort',
   ECONNREFUSED: 'connection refused',
   ECONNRESET: 'connection reset by peer',
+  EEXIST: 'file already exists',
+  EFAULT: 'bad address in system call argument',
+  EFBIG: 'file too large',
   EHOSTUNREACH: 'host is unreachable',
+  EINTR: 'interrupted system call',
   EINVAL: 'invalid argument',
+  EIO: 'i/o error',
+  EISDIR: 'illegal operation on a directory',
+  ELOOP: 'too many symbolic links encountered',
+  EMFILE: 'too many open files',
+  EMLINK: 'too many links',
+  ENAMETOOLONG: 'name too long',
   ENETUNREACH: 'network is unreachable',
+  ENFILE: 'file table overflow',
+  ENODEV: 'no such device',
+  ENOENT: 'no such file or directory',
+  ENOMEM: 'not enough memory',
+  ENOSPC: 'no space left on device',
+  ENOSYS: 'function not implemented',
   ENOTCONN: 'socket is not connected',
+  ENOTDIR: 'not a directory',
+  ENOTEMPTY: 'directory not empty',
+  ENOTSUP: 'operation not supported on socket',
+  ENOTTY: 'inappropriate ioctl for device',
+  ENXIO: 'no such device or address',
+  EOVERFLOW: 'value too large for defined data type',
+  EPERM: 'operation not permitted',
   EPIPE: 'broken pipe',
+  EROFS: 'read-only file system',
+  ESPIPE: 'invalid seek',
   ETIMEDOUT: 'connection timed out',
+  ETXTBSY: 'text file is busy',
+  EXDEV: 'cross-device link not permitted',
   UNKNOWN: 'unknown error',
 };
 
@@ -117,4 +158,31 @@ export function systemError([code, errno], syscall, address, port) {
   if (syscall !== 'connect') message += `: ${DESCRIPTIONS[code]}`;
   const error = new Error(`${message} ${address}:${port}`);
   return Object.assign(error, { errno, code, syscall, address, port });
+}
+
+/** The error of an operation on a file, given what `native:fs` says went wrong. */
+export function fileError([code, errno, syscall], path, dest) {
+  let message = `${code}: ${DESCRIPTIONS[code]}, ${syscall}`;
+  if (path !== undefined) message += ` '${path}'`;
+  if (dest !== undefined) message += ` -> '${dest}'`;
+  const error = Object.assign(new Error(message), { errno, code, syscall });
+  if (path !== undefined) error.path = path;
+  if (dest !== undefined) error.dest = dest;
+  return error;
+}
+
+class SystemError extends Error {}
+SystemError.prototype.name = 'SystemError';
+
+/** An error that Node itself finds, described as if a system call had. */
+export function describedError(code, prefix, info) {
+  const { syscall, code: own, message, path, dest } = info;
+  let text = `${prefix}: ${syscall} returned ${own} (${message})`;
+  if (path !== undefined) text += ` ${path}`;
+  if (dest !== undefined) text += ` => ${dest}`;
+  const error = codedError(SystemError, code, text);
+  Object.assign(error, { info, errno: info.errno, syscall });
+  if (path !== undefined) error.path = path;
+  if (dest !== undefined) error.dest = dest;
+  return error;
 }
