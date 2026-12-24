@@ -17,7 +17,7 @@ use trioxide_analysis::{AllocKind, Fact, Facts, Trust};
 use trioxide_common::{NodeRef, SymbolRef};
 use trioxide_types::Type as ValueType;
 
-use crate::{SourceModule, analysis::Type};
+use crate::{SourceModule, analysis::Type, structs::Primitive};
 
 /// The values of a module that are proven to always be Numbers, or always Booleans.
 #[derive(Debug, Default)]
@@ -26,6 +26,7 @@ pub struct Known {
     symbols: FxHashMap<SymbolId, Type>,
     functions: FxHashMap<NodeId, NodeId>,
     objects: FxHashSet<NodeId>,
+    strings: FxHashSet<NodeId>,
     /// The class of the module that each `new` makes an instance of.
     constructed: FxHashMap<NodeId, NodeId>,
 }
@@ -69,6 +70,9 @@ impl Known {
             }
             if fact.trust == Trust::Proven {
                 match fact.value {
+                    ValueType::String => {
+                        known.strings.insert(id);
+                    }
                     ValueType::Function(_, Some(callee)) => {
                         if let Some(function) = same(*callee) {
                             known.functions.insert(id, function);
@@ -108,6 +112,15 @@ impl Known {
     /// update, that is the value it has before.
     pub fn node(&self, node: NodeId) -> Type {
         self.nodes.get(&node).copied().unwrap_or(Type::Any)
+    }
+
+    /// The type of primitive that a node evaluates to.
+    pub fn primitive(&self, node: NodeId) -> Option<Primitive> {
+        match self.node(node) {
+            Type::Number => Some(Primitive::Number),
+            Type::Boolean => Some(Primitive::Boolean),
+            _ => self.strings.contains(&node).then_some(Primitive::String),
+        }
     }
 
     /// The function of the module that a node evaluates to.

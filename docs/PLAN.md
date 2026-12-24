@@ -1004,7 +1004,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
-  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. One of a list of other
+  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
+  each (`OptionalBoolean`), and only Strings 8 (`OptionalString`), which become any value once
+  read. One of a list of other
   values is a `Value`, of 16 bytes. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).

@@ -1483,6 +1483,9 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::OptionalNumber => Ex::optional_number(code),
+        Type::OptionalBoolean | Type::OptionalString => {
+            Ex::value(format!("{}.value()", Ex::value(code).operand()))
+        }
         Type::Instance(ty) => Ex::instance(code, ty),
         _ => Ex::value(code),
     }

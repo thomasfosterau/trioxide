@@ -166,6 +166,7 @@ pub(super) fn stored(ty: Type) -> Type {
 pub(super) fn stored_element(ty: Type) -> Type {
     match ty {
         Type::Number => Type::OptionalNumber,
+        Type::Boolean => Type::OptionalBoolean,
         ty => stored(ty),
     }
 }
@@ -181,12 +182,14 @@ pub(super) struct ElementAccess {
 impl ElementAccess {
     /// Reads the element of `list`, code that can be the receiver of a method.
     pub fn get(&self, list: &str) -> Ex {
+        returned(stored_element(self.element), self.read(list))
+    }
+
+    /// The code for that, in the representation that the list stores.
+    fn read(&self, list: &str) -> String {
         let index = &self.index;
         let check = if self.list.is_nullable { "?" } else { "" };
-        returned(
-            stored_element(self.element),
-            format!("{list}.at({index}){check}"),
-        )
+        format!("{list}.at({index}){check}")
     }
 
     /// Assigns the element, as a statement.
@@ -395,6 +398,12 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `list[index]`.
     pub(super) fn list_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let (object, access) = self.element_access(it)?;
+        Some(access.get(&object.operand()))
+    }
+
+    /// The list and how to read the element of `list[index]`.
+    fn element_access(&mut self, it: &ComputedMemberExpression<'a>) -> Option<(Ex, ElementAccess)> {
         let (mut list, element) = self.module.analysis.list(&it.object)?;
         list.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
@@ -405,7 +414,7 @@ impl<'a> Lowerer<'_, 'a> {
             element,
             index,
         };
-        Some(access.get(&object.operand()))
+        Some((object, access))
     }
 
     /// The index of an element.
@@ -476,8 +485,13 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::boolean(code))
     }
 
-    /// `list.length`.
+    /// `list.length`, or that of an element of a list of Strings.
     pub(super) fn list_length(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        if let Some(element) = self.module.analysis.string_length(it) {
+            let (object, access) = self.element_access(element)?;
+            let element = access.read(&object.operand());
+            return Some(Ex::number(format!("{element}.length()?")).simple());
+        }
         self.module.analysis.list(&it.object)?;
         let object = self.object_of(&it.object, it.optional);
         let list = method_receiver(&object, &it.property.name);
@@ -709,6 +723,8 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Number => "f64".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
+            Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
+            Type::OptionalString => "js::OptionalString".to_owned(),
             Type::Instance(ty) => {
                 let wrapper = if ty.is_nullable {
                     "Nullable"

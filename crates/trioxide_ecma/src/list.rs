@@ -1,4 +1,4 @@
-//! Arrays of instances or of Numbers, for those the compiler follows everywhere like instances.
+//! Arrays of instances or of other values, for those the compiler follows everywhere like instances.
 //!
 //! The compiler makes a struct for each kind of list, with its [`Elements`], and only uses what
 //! is here: element access, `length`, `in`, some methods and `for`-`of`. Nothing else can see
@@ -20,8 +20,8 @@ use crate::{
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
     operations::{
-        check_length, has_property, is_strictly_equal, iterate, known_number, number_to_string,
-        to_string,
+        check_length, get_v, has_property, is_strictly_equal, iterate, known_number,
+        number_to_string, to_string,
     },
     string::{JsString, StringBuilder},
     trace::Reference,
@@ -203,6 +203,117 @@ impl ListElement for OptionalNumber {
 
     fn is_nullish(&self) -> bool {
         self.is_undefined()
+    }
+}
+
+/// A Boolean or `undefined`, which is what reading a list of Booleans gives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OptionalBoolean {
+    /// `undefined`.
+    #[default]
+    Undefined,
+    /// `false`.
+    False,
+    /// `true`.
+    True,
+}
+
+impl OptionalBoolean {
+    /// `ToBoolean`.
+    #[inline]
+    pub fn is_true(self) -> bool {
+        self == Self::True
+    }
+
+    /// As any value.
+    #[inline]
+    pub fn value(self) -> Value {
+        match self {
+            Self::Undefined => Value::Undefined,
+            Self::False => Value::Boolean(false),
+            Self::True => Value::Boolean(true),
+        }
+    }
+
+    /// One in a value that the compiler proved to be a Boolean or `undefined`.
+    pub fn known(value: &Value) -> Self {
+        match value {
+            Value::Undefined => Self::Undefined,
+            Value::Boolean(value) => (*value).into(),
+            _ => unreachable!("the compiler proved that this is a Boolean or undefined"),
+        }
+    }
+}
+
+impl From<bool> for OptionalBoolean {
+    #[inline]
+    fn from(value: bool) -> Self {
+        if value { Self::True } else { Self::False }
+    }
+}
+
+impl ListElement for OptionalBoolean {
+    fn is_same(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    fn text(&self) -> Completion<JsString> {
+        to_string(&self.value())
+    }
+
+    fn is_nullish(&self) -> bool {
+        *self == Self::Undefined
+    }
+}
+
+/// A String or `undefined`, which is what reading a list of Strings gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptionalString(Option<JsString>);
+
+impl OptionalString {
+    /// `undefined`.
+    pub const UNDEFINED: Self = Self(None);
+
+    /// As any value.
+    #[inline]
+    pub fn value(self) -> Value {
+        self.0.map_or(Value::Undefined, Value::String)
+    }
+
+    /// One in a value that the compiler proved to be a String or `undefined`.
+    #[inline]
+    pub fn known(value: Value) -> Self {
+        match value {
+            Value::Undefined => Self(None),
+            Value::String(text) => Self(Some(text)),
+            _ => unreachable!("the compiler proved that this is a String or undefined"),
+        }
+    }
+
+    /// Its `length`.
+    #[inline]
+    #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
+    pub fn length(&self) -> Completion<f64> {
+        match &self.0 {
+            Some(text) => Ok(text.len() as f64),
+            None => get_v(&Value::Undefined, &"length".into()).map(|_| f64::NAN),
+        }
+    }
+}
+
+impl ListElement for OptionalString {
+    fn is_same(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    fn text(&self) -> Completion<JsString> {
+        self.0
+            .clone()
+            .map_or_else(|| to_string(&Value::Undefined), Ok)
+    }
+
+    fn is_nullish(&self) -> bool {
+        self.0.is_none()
     }
 }
 
@@ -396,6 +507,10 @@ impl<T: ListElement> Contents<T> {
 
     /// The index of the first element that is strictly equal to `wanted`.
     fn position(&self, wanted: &T) -> Option<u32> {
+        if self.sparse.is_none() {
+            let mut all = (0..).zip(&self.dense);
+            return all.find_map(|(index, value)| value.is_same(wanted).then_some(index));
+        }
         let mut present = self.present();
         present.find_map(|(index, value)| value.is_same(wanted).then_some(index))
     }
@@ -682,8 +797,13 @@ impl<L: List> Instance<L> {
 
     /// `list.includes(wanted)`.
     pub fn includes(&self, wanted: &L::Element) -> bool {
-        let mut all = self.clone().iterate();
-        all.any(|it| it.is_same(wanted) || it.is_nan() && wanted.is_nan())
+        let is_wanted = |it: &L::Element| it.is_same(wanted) || it.is_nan() && wanted.is_nan();
+        let elements = self.elements().0.borrow();
+        if elements.sparse.is_none() {
+            return elements.dense.iter().any(is_wanted);
+        }
+        drop(elements);
+        self.clone().iterate().any(|it| is_wanted(&it))
     }
 
     /// `list.reverse()`.
@@ -730,7 +850,16 @@ impl<L: List> Instance<L> {
     /// `list.push(value)`.
     #[inline]
     pub fn push(&self, value: L::Element) -> Completion<f64> {
-        let length = self.elements().0.borrow().length();
+        let mut elements = self.elements().0.borrow_mut();
+        let length = elements.length();
+        if elements.sparse.is_none() && length < MOST_ELEMENTS - 1 {
+            let is_newer = self.is_newer(&value);
+            elements.dense.push_back(value);
+            drop(elements);
+            L::added(self, is_newer);
+            return Ok(f64::from(length) + 1.0);
+        }
+        drop(elements);
         if length == MOST_ELEMENTS {
             // It would be a property like any other, but the length can't follow.
             self.set_at(f64::from(length), value);
@@ -783,8 +912,10 @@ pub fn array_length(length: f64) -> Completion<u32> {
 impl<L: List> Instance<L> {
     /// `list.join(separator)`.
     pub fn join(&self, separator: &str) -> Completion {
-        let mut text = StringBuilder::default();
         let length = self.elements().0.borrow().length();
+        // Holes past the elements that are stored can be many.
+        let expected = self.elements().0.borrow().dense.len() * (separator.len() + 4);
+        let mut text = StringBuilder::with_capacity(expected);
         let mut total = 0;
         for index in 0..length {
             if index > 0 {

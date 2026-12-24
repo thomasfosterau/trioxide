@@ -35,7 +35,8 @@ use crate::{
     module::{Graph, Links, Module},
     names::Names,
     structs::{
-        self, Callback, Candidate, FieldValues, InstanceType, ListMethod, Results, Struct, Structs,
+        self, Callback, Candidate, FieldValues, InstanceType, ListMethod, Primitive, Results,
+        Struct, Structs,
     },
 };
 
@@ -166,6 +167,11 @@ pub enum Type {
     Boolean,
     /// A Number or `undefined`, like an element of a list of Numbers.
     OptionalNumber,
+    /// A Boolean or `undefined`. Only lists have this type and the next one: what is read from
+    /// them becomes any value.
+    OptionalBoolean,
+    /// A String or `undefined`.
+    OptionalString,
     /// An instance of a class that is a Rust struct.
     Instance(InstanceType),
     /// Any ECMAScript language value.
@@ -181,6 +187,14 @@ impl Type {
                 Self::OptionalNumber
             }
             _ => Self::Any,
+        }
+    }
+
+    /// The type of a variable that holds an element of a list of these.
+    fn taken(self) -> Self {
+        match self {
+            Self::OptionalBoolean | Self::OptionalString => Self::Any,
+            ty => ty,
         }
     }
 
@@ -1976,12 +1990,14 @@ fn find_structs<'a>(
                 matches!(variables[&symbol].storage, Storage::Shared | Storage::Cell)
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
-            is_number: Box::new(|expression| {
+            primitive: Box::new(|expression| {
                 let is_intrinsic = collector.math_is_intrinsic;
-                matches!(expression, Expression::NumericLiteral(_))
-                    || matches!(expression, Expression::CallExpression(it)
-                        if math_call(is_intrinsic, collector.scoping, it).is_some())
-                    || draft.known.node(expression.node_id()) == Type::Number
+                if matches!(expression, Expression::CallExpression(it)
+                    if math_call(is_intrinsic, collector.scoping, it).is_some())
+                {
+                    return Some(Primitive::Number);
+                }
+                draft.known.primitive(expression.node_id())
             }),
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
@@ -2666,7 +2682,7 @@ impl Analysis {
                         Assigned::Element(node) => match nodes.kind(*node) {
                             AstKind::ForOfStatement(of) => self
                                 .list(&of.right)
-                                .map_or(Type::Any, |(_, element)| element),
+                                .map_or(Type::Any, |(_, element)| element.taken()),
                             _ => Type::Any,
                         },
                         Assigned::Update | Assigned::Undefined | Assigned::Anything => Type::Any,
@@ -2768,7 +2784,8 @@ impl Analysis {
             (ListMethod::Find | ListMethod::FindIndex, 0) if element == Type::Number => {
                 Type::OptionalNumber
             }
-            (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element,
+            (ListMethod::Find | ListMethod::FindIndex, 0) if element == Type::Boolean => Type::Any,
+            (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element.taken(),
             _ => Type::Number,
         }
     }
@@ -2777,7 +2794,7 @@ impl Analysis {
     fn type_of_first(&self, scoping: &Scoping, nodes: &AstNodes<'_>, function: &Direct) -> Type {
         match self.callback(nodes, function) {
             Some((ListMethod::Reduce, element, initial)) => {
-                initial.map_or(element, |it| self.type_of(scoping, it))
+                initial.map_or(element.taken(), |it| self.type_of(scoping, it))
             }
             _ => Type::Unknown,
         }
@@ -2931,6 +2948,9 @@ impl Analysis {
             {
                 Type::Number
             }
+            Expression::StaticMemberExpression(it) if self.string_length(it).is_some() => {
+                Type::Number
+            }
             Expression::StaticMemberExpression(it) => self
                 .struct_field(&it.object, &it.property.name)
                 .map_or(Type::Any, |(_, field)| field.ty),
@@ -2939,6 +2959,19 @@ impl Analysis {
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// The element of a list of Strings whose `length` a member expression reads.
+    pub fn string_length<'e, 'a>(
+        &self,
+        it: &'e StaticMemberExpression<'a>,
+    ) -> Option<&'e ComputedMemberExpression<'a>> {
+        let Expression::ComputedMemberExpression(element) = it.object.get_inner_expression() else {
+            return None;
+        };
+        let is_length = it.property.name == "length" && !it.optional && !element.optional;
+        let (_, ty) = self.list(&element.object).filter(|_| is_length)?;
+        (ty == Type::OptionalString).then_some(element)
     }
 
     /// The type of `list[index]` for a list of Numbers. Others have one of their own.
