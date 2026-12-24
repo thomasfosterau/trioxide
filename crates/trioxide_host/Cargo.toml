@@ -14,6 +14,7 @@ workspace = true
 # Pinned here rather than in the workspace: the native builder copies this table and the
 # next into the manifest it generates (trioxide_native `runtime_manifest`).
 [dependencies]
+# One for each module, so a program is only built with what it calls.
 aes = { version = "=0.9.4", optional = true }
 aes-kw = { version = "=0.3.1", optional = true }
 blake2 = { version = "=0.11.0", optional = true }
@@ -22,20 +23,29 @@ cbc = { version = "=0.2.1", optional = true }
 chacha20 = { version = "=0.10.2", features = ["cipher"], optional = true }
 ctr = { version = "=0.10.1", optional = true }
 ecb = { version = "=0.2.1", optional = true }
+ed25519-dalek = { version = "=3.0.0", optional = true, default-features = false, features = ["alloc", "fast", "zeroize"] }
 flate2 = { version = "=1.1.11", optional = true }
-getrandom = { version = "=0.4.4", optional = true }
+getrandom = { version = "=0.4.4", features = ["sys_rng"], optional = true }
 ghash = { version = "=0.6.0", optional = true }
 hkdf = { version = "=0.13.0", optional = true }
 hmac = { version = "=0.13.0", optional = true }
 httparse = { version = "=1.10.1", optional = true }
 jiff = { version = "=1.1.1", default-features = false, features = ["std"], optional = true }
+k256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "std"] }
 md-5 = { version = "=0.11.0", optional = true }
+p256 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
+p384 = { version = "=0.14.0", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
+p521 = { version = "=0.14.1", optional = true, default-features = false, features = ["ecdh", "ecdsa", "precomputed-tables", "std"] }
 pbkdf2 = { version = "=0.13.0", optional = true }
+pkcs1 = { version = "=0.8.0", optional = true, default-features = false, features = ["alloc", "zeroize"] }
+pkcs8 = { version = "=0.11.0", optional = true, default-features = false, features = ["alloc", "encryption", "getrandom", "std"] }
 poly1305 = { version = "=0.9.1", optional = true }
 ripemd = { version = "=0.2.0", optional = true }
+rsa = { version = "=0.10.0", optional = true, default-features = false, features = ["encoding", "getrandom", "hazmat", "pkcs1v15", "std"] }
 rustix = { version = "=1.1.5", default-features = false, features = ["fs", "std"], optional = true }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 scrypt = { version = "=0.12.0", default-features = false, optional = true }
+sec1 = { version = "=0.8.1", optional = true, default-features = false, features = ["alloc", "der", "zeroize"] }
 sha1 = { version = "=0.11.0", optional = true }
 sha2 = { version = "=0.11.3", optional = true }
 sha3 = { version = "=0.12.0", optional = true }
@@ -46,10 +56,14 @@ tokio = { version = "=1.55.0", features = ["rt", "time"], optional = true }
 trioxide_ecma.workspace = true
 url = { version = "=2.5.9", optional = true }
 webpki-roots = { version = "=1.0.12", optional = true }
+x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
 
-# One for each module, so a program is only built with what it calls.
 [features]
-default = ["buffer", "crypto", "decode", "digest", "fs", "global", "http", "tcp", "tls", "url", "util", "zlib"]
+default = ["asymmetric", "buffer", "crypto", "decode", "digest", "fs", "global", "http", "tcp", "tls", "url", "util", "zlib"]
+asymmetric = [
+    "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
+    "dep:pkcs8", "dep:rsa", "dep:sec1", "dep:x25519-dalek",
+]
 buffer = []
 crypto = [
     "dep:aes", "dep:aes-kw", "dep:blake2", "dep:cbc", "dep:chacha20", "dep:ctr", "dep:ecb",

@@ -17,7 +17,7 @@ export function requireArguments(length, least, prefix) {
   throw failure(prefix, '', message, 'ERR_MISSING_ARGS');
 }
 
-function convertDOMString(value, prefix, argument) {
+export function convertString(value, prefix, argument) {
   if (typeof value === 'symbol') {
     throw failure(prefix, argument, 'is a Symbol and cannot be converted to a string.');
   }
@@ -25,7 +25,7 @@ function convertDOMString(value, prefix, argument) {
 }
 
 export function convertAlgorithmIdentifier(value, prefix, argument) {
-  return isObject(value) ? value : convertDOMString(value, prefix, argument);
+  return isObject(value) ? value : convertString(value, prefix, argument);
 }
 
 function convertInteger(bits, isEnforced) {
@@ -52,7 +52,7 @@ function convertInteger(bits, isEnforced) {
 export const convertUnsignedLong = convertInteger(32, false);
 const convertOctet = convertInteger(8, true);
 const convertLength = convertInteger(16, true);
-const convertCount = convertInteger(32, true);
+export const convertLong = convertInteger(32, true);
 
 const isShared = (buffer) => typeof SharedArrayBuffer === 'function' && buffer instanceof SharedArrayBuffer;
 
@@ -117,7 +117,7 @@ function convertDictionary(name, members) {
       const member = value?.[key];
       if (member !== undefined) {
         const own = convert(member, prefix, `'${key}' of '${name}' (${argument})`);
-        check?.(own);
+        check?.(own, value);
         converted[key] = own;
       } else if (isRequired) {
         const message = `can not be converted to '${name}' because '${key}' is required in '${name}'.`;
@@ -129,23 +129,23 @@ function convertDictionary(name, members) {
 }
 
 export const convertJsonWebKey = convertDictionary('JsonWebKey', {
-  alg: [convertDOMString],
-  crv: [convertDOMString],
-  d: [convertDOMString],
-  dp: [convertDOMString],
-  dq: [convertDOMString],
-  e: [convertDOMString],
+  alg: [convertString],
+  crv: [convertString],
+  d: [convertString],
+  dp: [convertString],
+  dq: [convertString],
+  e: [convertString],
   ext: [(value) => !!value],
-  k: [convertDOMString],
-  key_ops: [convertSequence(convertDOMString)],
-  kty: [convertDOMString],
-  n: [convertDOMString],
-  p: [convertDOMString],
-  q: [convertDOMString],
-  qi: [convertDOMString],
-  use: [convertDOMString],
-  x: [convertDOMString],
-  y: [convertDOMString],
+  k: [convertString],
+  key_ops: [convertSequence(convertString)],
+  kty: [convertString],
+  n: [convertString],
+  p: [convertString],
+  q: [convertString],
+  qi: [convertString],
+  use: [convertString],
+  x: [convertString],
+  y: [convertString],
 });
 
 // Algorithms
@@ -155,7 +155,7 @@ const CONTEXT = 'passed algorithm';
 
 const problem = (message, name) => new DOMException(message, name);
 
-const NAME = [convertDOMString, true];
+export const NAME = [convertString, true];
 
 const copyBytes = (value, prefix, argument) => {
   const source = convertBufferSource(value, prefix, argument);
@@ -163,8 +163,8 @@ const copyBytes = (value, prefix, argument) => {
   return new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice();
 };
 
-const BYTES = [copyBytes, true];
-const HASH = [convertAlgorithmIdentifier, true];
+export const BYTES = [copyBytes, true];
+export const HASH = [convertAlgorithmIdentifier, true];
 
 const checkBlock = (name) => (bytes) => {
   if (bytes.byteLength !== 16) throw problem(`${name} must contain exactly 16 bytes`, 'OperationError');
@@ -181,7 +181,7 @@ const AES_LENGTH = [
 ];
 
 const HMAC_LENGTH = [
-  convertCount,
+  convertLong,
   false,
   (length) => {
     if (length === 0) throw problem('Zero-length key is not supported', 'DataError');
@@ -227,7 +227,7 @@ const PARAMETERS = {
   Pbkdf2Params: {
     hash: HASH,
     iterations: [
-      convertCount,
+      convertLong,
       true,
       (count) => {
         if (count === 0) throw problem('iterations cannot be zero', 'OperationError');
@@ -238,7 +238,11 @@ const PARAMETERS = {
   },
 };
 const converters = { __proto__: null };
-for (const name of Object.keys(PARAMETERS)) converters[name] = convertDictionary(name, PARAMETERS[name]);
+
+export function defineParameters(parameters) {
+  for (const name of Object.keys(parameters)) converters[name] = convertDictionary(name, parameters[name]);
+}
+defineParameters(PARAMETERS);
 
 const convertAlgorithm = convertDictionary('Algorithm', { name: NAME });
 
@@ -257,6 +261,11 @@ const SUPPORTED = {
   wrapKey: { 'AES-KW': null },
   unwrapKey: { 'AES-KW': null },
 };
+
+/** Adds an algorithm that only some programs have. */
+export function support(operation, name, type) {
+  SUPPORTED[operation][name] = type;
+}
 
 /** Normalizes an algorithm (§18.4.4). */
 export function normalize(algorithm, operation) {

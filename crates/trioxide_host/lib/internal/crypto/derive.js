@@ -2,7 +2,7 @@
 
 import { Buffer, kMaxLength } from 'buffer';
 import { opensslError, toBytes } from 'internal/crypto/common';
-import { keyObjectBytes, unsupportedDigest } from 'internal/crypto/keys';
+import { invalidKeyType, keyObjectBytes, unsupportedDigest } from 'internal/crypto/keys';
 import {
   checkFunction,
   checkInteger,
@@ -99,6 +99,8 @@ function checkSource(value, name) {
 function checkHkdf(digest, key, salt, info, length) {
   checkString(digest, 'digest');
   const own = keyObjectBytes(key) ?? key;
+  // Node aborts here.
+  if (own !== key && key.type !== 'secret') throw invalidKeyType(key.type, 'secret');
   if (typeof own !== 'string' && !ArrayBuffer.isView(own) && !(own instanceof ArrayBuffer)) {
     const expected = 'of type string or an instance of SecretKeyObject, ArrayBuffer, TypedArray, DataView, or Buffer';
     throw invalidArgumentType('ikm', expected, key);

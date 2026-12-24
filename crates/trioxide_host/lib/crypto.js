@@ -1,4 +1,5 @@
-// node:crypto: random values, hashes, HMAC, key derivation, symmetric ciphers and Web Crypto.
+// node:crypto. What has to do with asymmetric keys is in `internal/crypto/signatures`, for the
+// programs that name it.
 
 import { Buffer, kMaxLength } from 'buffer';
 import { isBuffer } from 'internal/crypto/common';
@@ -8,6 +9,7 @@ import { Hash, Hmac, createHash, createHmac, hash } from 'internal/crypto/hash';
 import { KeyObject, createSecretKey, generateKey, generateKeySync } from 'internal/crypto/keys';
 import { getRandomValues, randomUUID } from 'internal/crypto/random';
 import { crypto as webcrypto } from 'internal/crypto/web';
+import { provided, required } from 'internal/optional';
 import { checkFunction, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
 import { equal, fill_random } from 'native:crypto';
 
@@ -150,23 +152,77 @@ const getHashes = () => [
   'shake256',
 ];
 
+const getCurves = () => ['prime256v1', 'secp256k1', 'secp384r1', 'secp521r1'];
+
+const constants = {
+  __proto__: null,
+  RSA_PKCS1_PADDING: 1,
+  RSA_NO_PADDING: 3,
+  RSA_PKCS1_OAEP_PADDING: 4,
+  RSA_X931_PADDING: 5,
+  RSA_PKCS1_PSS_PADDING: 6,
+  RSA_PSS_SALTLEN_DIGEST: -1,
+  RSA_PSS_SALTLEN_MAX_SIGN: -2,
+  RSA_PSS_SALTLEN_AUTO: -2,
+  POINT_CONVERSION_COMPRESSED: 2,
+  POINT_CONVERSION_UNCOMPRESSED: 4,
+  POINT_CONVERSION_HYBRID: 6,
+};
+
+/** What asymmetric keys can do, or functions that say why they can't. */
+const asymmetric =
+  provided('asymmetric') ??
+  new Proxy({}, { get: (_, name) => () => required('asymmetric', `${name} of node:crypto`) });
+const {
+  ECDH,
+  Sign,
+  Verify,
+  createECDH,
+  createPrivateKey,
+  createPublicKey,
+  createSign,
+  createVerify,
+  diffieHellman,
+  generateKeyPair,
+  generateKeyPairSync,
+  privateDecrypt,
+  privateEncrypt,
+  publicDecrypt,
+  publicEncrypt,
+  sign,
+  verify,
+} = asymmetric;
+
 const getFips = () => 0;
 
 export {
   Cipheriv,
   Decipheriv,
+  ECDH,
   Hash,
   Hmac,
   KeyObject,
+  Sign,
+  Verify,
+  constants,
   createCipheriv,
   createDecipheriv,
+  createECDH,
   createHash,
   createHmac,
+  createPrivateKey,
+  createPublicKey,
   createSecretKey,
+  createSign,
+  createVerify,
+  diffieHellman,
   generateKey,
+  generateKeyPair,
+  generateKeyPairSync,
   generateKeySync,
   getCipherInfo,
   getCiphers,
+  getCurves,
   getFips,
   getHashes,
   getRandomValues,
@@ -175,6 +231,10 @@ export {
   hkdfSync,
   pbkdf2,
   pbkdf2Sync,
+  privateDecrypt,
+  privateEncrypt,
+  publicDecrypt,
+  publicEncrypt,
   randomBytes,
   randomFill,
   randomFillSync,
@@ -182,26 +242,41 @@ export {
   randomUUID,
   scrypt,
   scryptSync,
+  sign,
   subtle,
   timingSafeEqual,
+  verify,
   webcrypto,
 };
 
 export default {
   Cipheriv,
   Decipheriv,
+  ECDH,
   Hash,
   Hmac,
   KeyObject,
+  Sign,
+  Verify,
+  constants,
   createCipheriv,
   createDecipheriv,
+  createECDH,
   createHash,
   createHmac,
+  createPrivateKey,
+  createPublicKey,
   createSecretKey,
+  createSign,
+  createVerify,
+  diffieHellman,
   generateKey,
+  generateKeyPair,
+  generateKeyPairSync,
   generateKeySync,
   getCipherInfo,
   getCiphers,
+  getCurves,
   getFips,
   getHashes,
   getRandomValues,
@@ -210,6 +285,10 @@ export default {
   hkdfSync,
   pbkdf2,
   pbkdf2Sync,
+  privateDecrypt,
+  privateEncrypt,
+  publicDecrypt,
+  publicEncrypt,
   randomBytes,
   randomFill,
   randomFillSync,
@@ -217,7 +296,9 @@ export default {
   randomUUID,
   scrypt,
   scryptSync,
+  sign,
   subtle,
   timingSafeEqual,
+  verify,
   webcrypto,
 };

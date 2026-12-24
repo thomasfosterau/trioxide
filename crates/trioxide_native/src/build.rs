@@ -347,6 +347,22 @@ const ECMA_DATA: &[(&str, &str, &[u8])] = &[
 /// `trioxide_host`'s sources. A test checks the list matches `crates/trioxide_host/src`.
 const HOST_SOURCES: &[(&str, &str)] = &[
     (
+        "asymmetric.rs",
+        include_str!("../../trioxide_host/src/asymmetric.rs"),
+    ),
+    (
+        "asymmetric/curves.rs",
+        include_str!("../../trioxide_host/src/asymmetric/curves.rs"),
+    ),
+    (
+        "asymmetric/keys.rs",
+        include_str!("../../trioxide_host/src/asymmetric/keys.rs"),
+    ),
+    (
+        "asymmetric/rsa.rs",
+        include_str!("../../trioxide_host/src/asymmetric/rsa.rs"),
+    ),
+    (
         "buffer.rs",
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),

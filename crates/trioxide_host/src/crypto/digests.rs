@@ -1,7 +1,7 @@
 //! Hash functions, and what is made of them.
 
 use hkdf::GenericHkdf;
-use hmac::{Hmac, KeyInit, SimpleHmac};
+use hmac::KeyInit;
 use sha2::digest::{ExtendableOutput, FixedOutput, Update};
 
 /// A computation that takes bytes and ends with some.
@@ -76,36 +76,40 @@ pub enum Algorithm {
 macro_rules! with_types {
     ($algorithm:expr, |$hash:ident, $hmac:ident| $body:expr, $otherwise:expr) => {
         with_types!(@ $algorithm, $hash, $hmac, $body, $otherwise,
-            [Md5 Hmac md5::Md5]
-            [Ripemd160 Hmac ripemd::Ripemd160]
-            [Sha1 Hmac sha1::Sha1]
-            [Sha224 Hmac sha2::Sha224]
-            [Sha256 Hmac sha2::Sha256]
-            [Sha384 Hmac sha2::Sha384]
-            [Sha512 Hmac sha2::Sha512]
-            [Sha512_224 Hmac sha2::Sha512_224]
-            [Sha512_256 Hmac sha2::Sha512_256]
-            [Blake2b512 SimpleHmac blake2::Blake2b512]
-            [Blake2s256 SimpleHmac blake2::Blake2s256]
-            [Sha3_224 SimpleHmac sha3::Sha3_224]
-            [Sha3_256 SimpleHmac sha3::Sha3_256]
-            [Sha3_384 SimpleHmac sha3::Sha3_384]
-            [Sha3_512 SimpleHmac sha3::Sha3_512])
+            [Md5 hmac::Hmac md5::Md5]
+            [Ripemd160 hmac::Hmac ripemd::Ripemd160]
+            [Sha1 hmac::Hmac sha1::Sha1]
+            [Sha224 hmac::Hmac sha2::Sha224]
+            [Sha256 hmac::Hmac sha2::Sha256]
+            [Sha384 hmac::Hmac sha2::Sha384]
+            [Sha512 hmac::Hmac sha2::Sha512]
+            [Sha512_224 hmac::Hmac sha2::Sha512_224]
+            [Sha512_256 hmac::Hmac sha2::Sha512_256]
+            [Blake2b512 hmac::SimpleHmac blake2::Blake2b512]
+            [Blake2s256 hmac::SimpleHmac blake2::Blake2s256]
+            [Sha3_224 hmac::SimpleHmac sha3::Sha3_224]
+            [Sha3_256 hmac::SimpleHmac sha3::Sha3_256]
+            [Sha3_384 hmac::SimpleHmac sha3::Sha3_384]
+            [Sha3_512 hmac::SimpleHmac sha3::Sha3_512])
     };
     (@ $algorithm:expr, $hash:ident, $hmac:ident, $body:expr, $otherwise:expr,
-        $([$name:ident $mac:ident $type:ty])*) => {
+        $([$name:ident $mac:ident :: $code:ident $type:ty])*) => {
         match $algorithm {
-            $(Algorithm::$name => {
+            $($crate::crypto::digests::Algorithm::$name => {
                 #[allow(dead_code, reason = "not every use needs both")]
                 type $hash = $type;
                 #[allow(dead_code, reason = "not every use needs both")]
-                type $hmac = $mac<$type>;
+                type $hmac = $mac::$code<$type>;
                 $body
             })*
-            Algorithm::Shake128 | Algorithm::Shake256 => $otherwise,
+            $crate::crypto::digests::Algorithm::Shake128
+            | $crate::crypto::digests::Algorithm::Shake256 => $otherwise,
         }
     };
 }
+
+#[cfg(feature = "asymmetric")]
+pub(crate) use with_types;
 
 impl Algorithm {
     /// One by any of the names that OpenSSL knows it by.

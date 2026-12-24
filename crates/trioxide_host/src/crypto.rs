@@ -6,7 +6,7 @@
 //! program waits. They have no result if they fail.
 
 mod ciphers;
-mod digests;
+pub(crate) mod digests;
 
 use std::cell::RefCell;
 

@@ -33,6 +33,7 @@ const MODULES: &[Source] = sources![
     "fs/promises",
     "http",
     "internal/blob",
+    "internal/crypto/asymmetric",
     "internal/crypto/cipher",
     "internal/crypto/common",
     "internal/crypto/derive",
@@ -40,9 +41,12 @@ const MODULES: &[Source] = sources![
     "internal/crypto/key",
     "internal/crypto/keys",
     "internal/crypto/random",
+    "internal/crypto/signatures",
     "internal/crypto/streams",
     "internal/crypto/subtle",
+    "internal/crypto/subtle_common",
     "internal/crypto/web",
+    "internal/crypto/web_keys",
     "internal/crypto/webidl",
     "internal/errors",
     "internal/fetch",
@@ -93,7 +97,13 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("crypto", "internal/crypto/streams", TRANSFORMS),
+    ("crypto", "internal/crypto/signatures", ASYMMETRIC),
     ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
+    (
+        "internal/crypto/subtle",
+        "internal/crypto/web_keys",
+        ASYMMETRIC_NAMES,
+    ),
     ("fs", "fs/promises", &["promises"]),
     ("fs", "internal/fs/cp", &["cp", "cpSync"]),
     ("fs", "internal/fs/streams", STREAMS),
@@ -101,6 +111,28 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "stream/web", &["readableWebStream"]),
 ];
+/// What `node:crypto` does with asymmetric keys.
+const ASYMMETRIC: &[&str] = &[
+    "ECDH",
+    "Sign",
+    "Verify",
+    "createECDH",
+    "createPrivateKey",
+    "createPublicKey",
+    "createSign",
+    "createVerify",
+    "diffieHellman",
+    "generateKeyPair",
+    "generateKeyPairSync",
+    "privateDecrypt",
+    "privateEncrypt",
+    "publicDecrypt",
+    "publicEncrypt",
+    "sign",
+    "verify",
+];
+/// A word in the name of each asymmetric algorithm of Web Crypto.
+const ASYMMETRIC_NAMES: &[&str] = &["ECDH", "ECDSA", "Ed25519", "RSA", "RSASSA", "X25519"];
 /// What uses a hash or a cipher as a stream.
 const TRANSFORMS: &[&str] = &["end", "pipe", "pipeThrough", "pipeline", "stream"];
 const STREAMS: &[&str] = &[

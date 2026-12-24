@@ -1016,7 +1016,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:buffer`,
-  `crypto` (without asymmetric keys), `events`, `fs` (without `watch`, `watchFile`, `glob` and
+  `crypto`, `events`, `fs` (without `watch`, `watchFile`, `glob` and
   `openAsBlob`), `http` (servers), `net`, `path` (without the experimental `matchesGlob`), `stream`,
   `string_decoder`, `timers`, `url` and `util`, and only those a program reaches are translated and
   linked with it. What takes long to compile and few programs need, such as the streams of `node:fs`
@@ -1050,8 +1050,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the hashes of OpenSSL's that are still in use, HMAC, PBKDF2, HKDF, scrypt, and AES (ECB, CBC,
   CTR, GCM and key wrapping) and ChaCha20-Poly1305. Encrypting a chunk at a time with
   authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
-  ChaCha20-Poly1305 together from their ciphers and hashes. Signatures, key agreement, RSA and
-  certificates are missing, and `crypto.subtle` says that it doesn't know their algorithms.
+  ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
+  P-521 and secp256k1, Ed25519 and X25519 are a part of their own (`native:asymmetric`), in which
+  a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Missing are `DiffieHellman`, DSA,
+  keys of type `rsa-pss`, Ed448, X448, certificates, encrypted keys in PKCS#1 or SEC 1, and RSA
+  keys below 1024 or above 8192 bits. `crypto.subtle` says that it doesn't know the algorithms
+  that are missing.
 - Sockets are Tokio's. It shares the program's one thread and is the event loop's
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
