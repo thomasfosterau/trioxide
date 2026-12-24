@@ -72,6 +72,11 @@
         "glue": "ready"
       }
     },
+    "environment": {
+      "$ref": "#/$defs/Environment",
+      "description": "What a native program can use besides the language: `\"node\"` (everything trioxide has,\nthe default), `\"web\"` (the globals that web-interoperable runtimes share), `\"ecmascript\"`\n(nothing), or one of them with changes, e.g.\n`{ \"extends\": \"web\", \"globals\": { \"process\": true }, \"modules\": { \"node:buffer\": true } }`.\nOnly `trioxide native` reads it.",
+      "default": "node"
+    },
     "dev": {
       "$ref": "#/$defs/DevOptions",
       "description": "Settings that apply only to the Vite dev server.",
@@ -197,6 +202,67 @@
         }
       ],
       "description": "How island glue modules wait for their `.wasm` to instantiate."
+    },
+    "Environment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EnvironmentPreset",
+          "description": "Exactly what a preset has."
+        },
+        {
+          "$ref": "#/$defs/CustomEnvironment",
+          "description": "A preset with changes."
+        }
+      ],
+      "description": "The globals and modules that a program can use besides the language's own: a preset, or one\nwith changes."
+    },
+    "EnvironmentPreset": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "node",
+          "description": "Everything there is: Node's globals and modules."
+        },
+        {
+          "type": "string",
+          "const": "web",
+          "description": "The globals that web-interoperable runtimes share (ECMA-429, the Minimum Common Web\nAPI), such as `fetch`, `URL`, `console` and timers. No modules."
+        },
+        {
+          "type": "string",
+          "const": "ecmascript",
+          "description": "Only the language: ECMA-262 and `Intl`. Not even `console`."
+        }
+      ],
+      "description": "An environment by name."
+    },
+    "CustomEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "extends": {
+          "$ref": "#/$defs/EnvironmentPreset",
+          "description": "The preset to start from.",
+          "default": "node"
+        },
+        "globals": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Globals to add or take away by name, e.g. `{ \"process\": false }`. The language's own are\nalways there.",
+          "default": {}
+        },
+        "modules": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Node's modules to add or take away by name, e.g. `{ \"node:buffer\": true }`.",
+          "default": {}
+        }
+      },
+      "description": "A preset with changes."
     },
     "DevOptions": {
       "type": "object",

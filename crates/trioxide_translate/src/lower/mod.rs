@@ -285,6 +285,8 @@ struct Lowerer<'g, 'a> {
     cyclic: &'g FxHashSet<ModuleId>,
     /// Whether the program uses `import()`.
     is_dynamic: bool,
+    /// Whether there are globals only the library can use.
+    has_hidden_globals: bool,
     frame: FrameId,
     body: Body,
     jumps: Vec<Jump>,
@@ -325,6 +327,7 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     cyclic: &FxHashSet<ModuleId>,
+    missing: &[&str],
 ) -> Result<Program, Vec<Diagnostic>> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -333,6 +336,9 @@ pub fn program(
         let _ = writeln!(main, "mod {};", module.name);
     }
     main.push_str("\nfn main() -> ::std::process::ExitCode {\n js::run(|coroutine| async move {\n");
+    if !missing.is_empty() {
+        let _ = writeln!(main, "js::hide_globals(&{missing:?});");
+    }
     let is_dynamic = graph.0.iter().any(Module::has_dynamic_import);
     let entry = graph.0.iter().find(|module| module.id == entry);
     if let Some(entry) = entry.filter(|_| is_dynamic) {
@@ -360,6 +366,7 @@ pub fn program(
             module,
             cyclic,
             is_dynamic,
+            has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
             body: Body {
                 is_async: module.is_async,
@@ -391,6 +398,7 @@ pub fn program(
             features: Vec::new(),
             host: crate::library::natives(graph),
             has_commonjs: false,
+            warnings: Vec::new(),
         })
     } else {
         Err(errors)

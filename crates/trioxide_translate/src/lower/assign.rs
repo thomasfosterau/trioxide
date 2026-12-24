@@ -192,9 +192,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn get(&mut self, place: &Place, ty: Type) -> Ex {
         let value = match place {
             Place::Variable(symbol) => self.read(*symbol),
-            Place::Global(name) => {
-                Ex::value(format!("js::get_global(&js::key!({}))?", quote(name)))
-            }
+            Place::Global(name) => self.get_global(name),
             Place::Property(object, site) => Ex::property(object, site, ty),
             Place::Element(object, property) => {
                 Ex::value(format!("js::get_element({object}, {property})?"))

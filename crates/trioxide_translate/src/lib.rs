@@ -15,6 +15,7 @@
 
 mod analysis;
 mod commonjs;
+mod environment;
 mod facts;
 mod features;
 mod library;
@@ -31,6 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
 use trioxide_common::{Diagnostic, ModuleId};
 
+pub use crate::environment::{CustomEnvironment, Environment, EnvironmentPreset};
 use crate::{
     facts::Known,
     features::Features,
@@ -66,6 +68,8 @@ pub struct Input<'s> {
     pub transform: &'s TransformOptions,
     /// What the whole-program analysis found out about exactly these modules.
     pub facts: Option<&'s Facts>,
+    /// What there is besides the language where it runs.
+    pub environment: &'s Environment,
 }
 
 /// A generated Rust program.
@@ -81,10 +85,13 @@ pub struct Program {
     pub host: Vec<String>,
     /// Whether it has TypeScript's syntax for `CommonJS` modules, which JS has no equal of.
     pub has_commonjs: bool,
+    /// Uses of globals that its environment lacks.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
 pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
+    let missing = input.environment.missing()?;
     let allocator = Allocator::default();
     let mut diagnostics = Vec::new();
     let mut parsed: FxHashMap<ModuleId, Parsed<'_>> = FxHashMap::default();
@@ -94,7 +101,19 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             parsed.insert(module.id, result);
         }
     }
-    let library = library::add(&allocator, input.transform, &mut parsed, &mut diagnostics);
+    let mut warnings = Vec::new();
+    for module in input.modules {
+        if let Some(parsed) = parsed.get(&module.id) {
+            warnings.extend(missing.warnings(parsed));
+        }
+    }
+    let library = library::add(
+        &allocator,
+        input.transform,
+        &mut parsed,
+        &missing,
+        &mut diagnostics,
+    );
     if diagnostics.iter().any(Diagnostic::is_error) {
         return Err(diagnostics);
     }
@@ -154,15 +173,16 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     let mut graph = Graph(graph);
     graph.resolve_required();
-    let program = lower::program(&mut graph, input.entry, &cyclic)?;
+    let program = lower::program(&mut graph, input.entry, &cyclic, &missing.globals)?;
     Ok(Program {
         features: features.list(),
         has_commonjs,
+        warnings,
         ..program
     })
 }
 
-fn requests(parsed: &Parsed<'_>, library: &Library) -> FxHashMap<String, ModuleId> {
+fn requests(parsed: &Parsed<'_>, library: &Library<'_>) -> FxHashMap<String, ModuleId> {
     let own = parsed.module.imports.iter();
     let specifiers = parsed.specifiers.iter().chain(&parsed.dynamic);
     own.filter_map(|(specifier, id)| Some((specifier.clone(), (*id)?)))
@@ -181,13 +201,13 @@ fn requests(parsed: &Parsed<'_>, library: &Library) -> FxHashMap<String, ModuleI
 fn evaluation_order(
     entry: ModuleId,
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
-    library: &Library,
+    library: &Library<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<ModuleId> {
     fn visit(
         id: ModuleId,
         parsed: &FxHashMap<ModuleId, Parsed<'_>>,
-        library: &Library,
+        library: &Library<'_>,
         seen: &mut FxHashSet<ModuleId>,
         order: &mut Vec<ModuleId>,
         diagnostics: &mut Vec<Diagnostic>,
@@ -206,11 +226,13 @@ fn evaluation_order(
                 }
                 None if module.is_library && library::native(specifier).is_some() => {}
                 _ => diagnostics.push(
-                    Diagnostic::error(if specifier.starts_with("node:") {
+                    Diagnostic::error(if library.is_missing(specifier) {
+                        library.missing_message(specifier)
+                    } else if specifier.starts_with("node:") {
                         format!(
                             "\"{specifier}\" can't be compiled to Rust: of Node's modules only \
                              {} can be imported",
-                            library::list()
+                            library.list()
                         )
                     } else {
                         format!(
@@ -243,7 +265,7 @@ fn evaluation_order(
 fn cyclic_modules(
     order: &[ModuleId],
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
-    library: &Library,
+    library: &Library<'_>,
 ) -> FxHashSet<ModuleId> {
     let imports: FxHashMap<ModuleId, Vec<ModuleId>> = order
         .iter()

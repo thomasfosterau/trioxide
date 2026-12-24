@@ -145,7 +145,7 @@ where
 }
 
 fn exit_code() -> i32 {
-    let process = get_v(&(&intrinsics().global).into(), &key!("process")).unwrap_or_default();
+    let process = get_v(&intrinsics().host_global().into(), &key!("process")).unwrap_or_default();
     get_v(&process, &key!("exitCode"))
         .and_then(|code| crate::to_int32(&code))
         .unwrap_or(0)

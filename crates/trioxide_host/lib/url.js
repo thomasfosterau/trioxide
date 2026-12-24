@@ -1,6 +1,7 @@
 // node:url, and the globals URL and URLSearchParams.
 
 import { codedError, invalidArgumentType } from 'internal/errors';
+import { define_global } from 'native:global';
 import { inspect as show } from 'native:util';
 import { parse, parse_query, serialize_query, update } from 'native:url';
 
@@ -358,7 +359,7 @@ export function pathToFileURL(path) {
 }
 
 for (const [name, value] of Object.entries({ URL, URLSearchParams })) {
-  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  define_global(name, value);
 }
 
 export default { URL, URLSearchParams, fileURLToPath, pathToFileURL };

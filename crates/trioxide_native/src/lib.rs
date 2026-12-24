@@ -66,6 +66,8 @@ pub struct NativeProgram {
     pub host: Vec<String>,
     /// Why a server doesn't fit [`Runtime::Node`]'s subset, which is faster.
     pub untyped_because: Vec<Diagnostic>,
+    /// Problems that don't keep it from being compiled.
+    pub warnings: Vec<Diagnostic>,
     /// The numeric functions, one library crate per module.
     pub islands: Vec<IslandSource>,
 }

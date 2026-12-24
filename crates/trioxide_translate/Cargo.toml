@@ -27,4 +27,9 @@ oxc_syntax.workspace = true
 oxc_transformer.workspace = true
 prettyplease.workspace = true
 rustc-hash.workspace = true
+schemars.workspace = true
+serde.workspace = true
 syn.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

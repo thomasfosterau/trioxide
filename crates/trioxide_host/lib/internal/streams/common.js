@@ -6,6 +6,7 @@
 // these records, whose `object` is the public one.
 
 import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
+import { define_global } from 'native:global';
 import { inspect as show } from 'native:util';
 
 export const custom = Symbol.for('nodejs.util.inspect.custom');
@@ -158,6 +159,6 @@ export function defineInterface(Class, members) {
 /** Defines globals, as the import of a module does. */
 export function defineGlobals(classes) {
   for (const [name, value] of Object.entries(classes)) {
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    define_global(name, value);
   }
 }

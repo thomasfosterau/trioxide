@@ -259,8 +259,23 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                 }
             }
-            name => Ex::value(format!("js::get_global(&js::key!({}))?", quote(name))),
+            "globalThis" if self.uses_host_globals() => Ex::value("js::host_global()"),
+            name => self.get_global(name),
         }
+    }
+
+    /// Whether this module is the library's, and has globals that the program doesn't.
+    fn uses_host_globals(&self) -> bool {
+        self.has_hidden_globals && self.module.is_library
+    }
+
+    pub(super) fn get_global(&self, name: &str) -> Ex {
+        let function = if self.uses_host_globals() {
+            "get_host_global"
+        } else {
+            "get_global"
+        };
+        Ex::value(format!("js::{function}(&js::key!({}))?", quote(name)))
     }
 
     /// `ResolveThisBinding`.
