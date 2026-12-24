@@ -985,11 +985,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.
-- An array of such instances, or of Numbers, is a list, a struct around a deque of them
-  (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
+- An array of such instances, of Numbers, or of any other values is a list, a struct around a
+  deque of them (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
-  `reverse` and, for Numbers, `join`. It can be spread into another array literal, into `push`,
+  `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
+  assigned with `+=`, `??=` and so on. A list that would hold instances and other values makes
+  objects of the instances (`Walker::check_list`), and stays a list. It can be spread into another array literal, into `push`,
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
   `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
@@ -997,12 +999,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
   which stay on the stack, and `this` directly, as nothing calls it once the method is done.
-  `map` makes a list of what the function returns, if that is Numbers or instances. Functions
+  `map` makes a list of what the function returns, if anything is known of that. Functions
   that are async, take the array itself, or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
-  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. All array literals
+  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. One of a list of other
+  values is a `Value`, of 16 bytes. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - An object literal makes a struct too if all its properties are `name: value`, and the module

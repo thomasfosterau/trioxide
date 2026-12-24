@@ -90,7 +90,7 @@ pub use self::{
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalNumber, added, array_length,
-        is_newer,
+        is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
     module::{

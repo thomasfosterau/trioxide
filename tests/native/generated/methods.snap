@@ -21,6 +21,21 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     js::put_number_at(this, js::site!("x"), x)?;
@@ -189,15 +204,14 @@ pub fn evaluate() -> js::Completion<()> {
             .define(&constructor)?;
         js::Value::Object(constructor)
     };
-    let vectors = js::Value::Object(
-        js::create_array_from_list([
-            self::vector_new(&vector, 3.0, 4.0)?,
-            js::Value::Null,
-        ]),
-    );
+    let vectors = self::list_new([
+        self::vector_new(&vector, 3.0, 4.0)?,
+        js::Value::Null,
+    ]);
     {
-        let mut iterator = js::iterate(&vectors, "vectors")?;
-        while let Some(vector_2) = iterator.step_value()? {
+        let mut iterator = vectors.clone().iterate();
+        while let Some(value) = iterator.next() {
+            let vector_2 = value;
             if let Err(js::Throw(error_2)) = (|| -> js::Completion<()> {
                 js::evaluate_call(
                     &js::Callee::member(

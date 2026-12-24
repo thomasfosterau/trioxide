@@ -21,11 +21,27 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
-fn search_direct(rows: &js::Value, wanted: &js::Value) -> js::Completion {
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
-        let mut iterator = js::iterate(rows, "rows")?;
-        'l1: while let Some(row) = iterator.step_value()? {
+        let mut iterator = rows.clone().iterate();
+        'l1: while let Some(value) = iterator.next() {
+            let row = value;
             {
                 let mut iterator_2 = js::iterate(&row, "row")?;
                 while let Some(cell) = iterator_2.step_value()? {
@@ -100,12 +116,10 @@ fn search_direct(rows: &js::Value, wanted: &js::Value) -> js::Completion {
                         Err(js::Abrupt::Return(result)) => {
                             let result = result;
                             iterator_2.close()?;
-                            iterator.close()?;
                             return Ok(result);
                         }
                         Err(js::Abrupt::Break(1)) => {
                             iterator_2.close()?;
-                            iterator.close()?;
                             break 'l1;
                         }
                         Err(js::Abrupt::Continue(1)) => {
@@ -129,25 +143,23 @@ pub fn evaluate() -> js::Completion<()> {
             js::get_v_at(
                 &{
                     let base = self::search_direct(
-                        &js::Value::Object(
-                            js::create_array_from_list([
-                                js::Value::Object(
-                                    js::create_array_from_list([js::string!("a")]),
-                                ),
-                                js::Value::Object(
-                                    js::create_array_from_list([
-                                        js::string!(""),
-                                        js::string!("x"),
-                                    ]),
-                                ),
-                                js::Value::Object(
-                                    js::create_array_from_list([
-                                        js::string!("b"),
-                                        js::string!("c"),
-                                    ]),
-                                ),
-                            ]),
-                        ),
+                        &self::list_new([
+                            js::Value::Object(
+                                js::create_array_from_list([js::string!("a")]),
+                            ),
+                            js::Value::Object(
+                                js::create_array_from_list([
+                                    js::string!(""),
+                                    js::string!("x"),
+                                ]),
+                            ),
+                            js::Value::Object(
+                                js::create_array_from_list([
+                                    js::string!("b"),
+                                    js::string!("c"),
+                                ]),
+                            ),
+                        ]),
                         &js::string!("b"),
                     )?;
                     if base.is_nullish() {

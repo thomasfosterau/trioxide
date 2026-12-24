@@ -15,6 +15,8 @@ pub enum ListPart<L: List> {
     Element(L::Element),
     /// A list, whose elements are added.
     List(Instance<L>),
+    /// The elements of a value that is an array, with their indexes, and its length.
+    Elements(Vec<(u32, L::Element)>, u32),
 }
 
 impl<T: ListElement> Contents<T> {
@@ -61,6 +63,16 @@ impl<T: ListElement> Contents<T> {
         changed.take_names(self);
         *self = changed;
         deleted
+    }
+}
+
+impl<L: List> ListPart<L> {
+    fn elements(elements: Vec<(usize, L::Element)>, length: usize) -> Completion<Self> {
+        let to_u32 = |index| u32::try_from(index).map_err(|_| invalid_length());
+        let elements = elements.into_iter();
+        let elements = elements.map(|(index, value)| Ok((to_u32(index)?, value)));
+        let elements = elements.collect::<Completion<_>>()?;
+        Ok(Self::Elements(elements, to_u32(length)?))
     }
 }
 
@@ -133,12 +145,27 @@ impl<L: List> Instance<L> {
 
     /// `list.concat(…parts)`.
     pub fn concat<const N: usize>(&self, parts: [ListPart<L>; N]) -> Completion<Self> {
+        let mut expanded = Vec::with_capacity(N);
+        for part in parts {
+            expanded.push(match part {
+                ListPart::Element(value) => match value.spread()? {
+                    Some((elements, length)) => ListPart::elements(elements, length)?,
+                    None => ListPart::Element(value),
+                },
+                part => part,
+            });
+        }
+        let parts = expanded;
         let first = ListPart::List(self.clone());
         let mut length = 0_u32;
         let mut is_dense = true;
         for part in std::iter::once(&first).chain(&parts) {
             let added = match part {
                 ListPart::Element(_) => 1,
+                ListPart::Elements(_, length) => {
+                    is_dense = false;
+                    *length
+                }
                 ListPart::List(list) => {
                     let contents = list.elements().0.borrow();
                     is_dense &= contents.sparse.is_none();
@@ -153,6 +180,9 @@ impl<L: List> Instance<L> {
             for part in parts {
                 match part {
                     ListPart::Element(value) => dense.push_back(value),
+                    ListPart::Elements(elements, _) => {
+                        dense.extend(elements.into_iter().map(|(_, value)| value));
+                    }
                     ListPart::List(list) => {
                         dense.extend(list.elements().0.borrow().dense.iter().cloned());
                     }
@@ -170,6 +200,12 @@ impl<L: List> Instance<L> {
                     ListPart::Element(value) => {
                         contents.set(f64::from(start), value);
                         start += 1;
+                    }
+                    ListPart::Elements(elements, length) => {
+                        for (index, value) in elements {
+                            contents.set(f64::from(start + index), value);
+                        }
+                        start += length;
                     }
                     ListPart::List(list) => {
                         let list = list.elements().0.borrow();

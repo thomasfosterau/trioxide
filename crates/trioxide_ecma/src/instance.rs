@@ -350,6 +350,17 @@ impl Links<'_, '_> {
         }
     }
 
+    /// Reports what a list of values refers to, or clears it.
+    pub fn values(&mut self, elements: &Elements<Value>) {
+        if let Tracer::Visit(_) = &*self.0 {
+            for value in elements.0.borrow().values() {
+                value.trace(self.0);
+            }
+        } else {
+            let _contents = elements.0.take();
+        }
+    }
+
     /// Reports what a field for values refers to, or clears it.
     pub fn value(&mut self, link: &ValueLink) {
         let value = link.0.take();

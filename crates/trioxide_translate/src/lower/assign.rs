@@ -417,6 +417,7 @@ impl<'a> Lowerer<'_, 'a> {
         let holds = match &place {
             Place::Variable(symbol) => self.variable(*symbol).map(|it| it.ty),
             Place::Field(_, field) => Some(field.ty),
+            Place::ListElement(_, access) => Some(access.element),
             _ => None,
         };
         if let Some(Type::Instance(holds)) = holds {

@@ -1,0 +1,129 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod values;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        values::instantiate();
+        values::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- values.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn words_direct(count: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let list = self::list_new([js::string!("b"), js::string!("a")]);
+    list.push(
+        js::call_function(
+            &js::get_global(&js::key!("String"))?,
+            &[count.clone()],
+            "String",
+        )?,
+    )?;
+    {
+        let index = 4.0;
+        let current = (&list).at(index);
+        if current.is_nullish() {
+            (&list).set_at(index, js::string!("last"));
+        }
+    }
+    return Ok(
+        js::add(
+            &list.sort_as_text()?.join("-")?,
+            &js::Value::Boolean(list.includes(&js::string!("a"))),
+        )?,
+    );
+}
+fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let flags = js::evaluate_call(
+        &js::Callee::member(
+            js::evaluate_new(
+                &js::get_global(&js::key!("Array"))?,
+                &[count.clone()],
+                "Array",
+            )?,
+            js::site!("fill"),
+        )?,
+        &[js::Value::Boolean(true)],
+        "(intermediate value).fill",
+    )?;
+    js::put_element(&flags, &js::Value::Number(0.0), js::Value::Boolean(false))?;
+    let mut total = 0.0;
+    {
+        let mut iterator = js::iterate(&flags, "flags")?;
+        while let Some(flag) = iterator.step_value()? {
+            if js::to_boolean(&flag) {
+                total += 1.0;
+            }
+        }
+    }
+    return Ok(total);
+}
+fn cyclic_direct() -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let list = js::Binding::new(
+        js::Value::Object(
+            js::create_array_from_list([js::Value::Number(1.0), js::Value::Null]),
+        ),
+    );
+    js::evaluate_call(
+        &js::Callee::member(list.value(), js::site!("push"))?,
+        &[
+            js::Value::Object(
+                js::function_create(
+                    js::FunctionKind::Method,
+                    &js::key!(""),
+                    0,
+                    [&list],
+                    |call| {
+                        let [list] = call.captures();
+                        Ok(js::get_v_at(&list.value(), js::site!("length"))?)
+                    },
+                ),
+            ),
+        ],
+        "list.push",
+    )?;
+    return Ok(
+        js::known_number(
+            &js::evaluate_call(
+                &js::Callee::element(list.value(), &js::Value::Number(2.0))?,
+                &[],
+                "list[2]",
+            )?,
+        ),
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}
