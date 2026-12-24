@@ -79,6 +79,7 @@ const MODULES: &[Source] = sources![
     "internal/https/server",
     "internal/messaging",
     "internal/navigator",
+    "internal/object_urls",
     "internal/optional",
     "internal/performance",
     "internal/performance/histogram",
@@ -86,11 +87,13 @@ const MODULES: &[Source] = sources![
     "internal/performance/resource",
     "internal/performance/timeline",
     "internal/performance/user_timing",
+    "internal/performance/utilization",
     "internal/remote",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
     "internal/streams/readable",
+    "internal/streams/transfer",
     "internal/streams/transform",
     "internal/streams/writable",
     "internal/tls/certificates",
@@ -138,6 +141,7 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
+    ("buffer", "internal/object_urls", &["resolveObjectURL"]),
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),
     ("crypto", "internal/crypto/x509", &["X509Certificate"]),
@@ -173,6 +177,31 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/tls/roots",
         &["getCACertificates", "rootCertificates"],
     ),
+    (
+        "internal/streams/readable",
+        "internal/streams/transfer",
+        TRANSFERS,
+    ),
+    // A worker needs the classes of the objects it's sent, whatever it names itself.
+    (
+        "url",
+        "internal/object_urls",
+        &["createObjectURL", "resolveObjectURL"],
+    ),
+    ("worker_threads", "global:internal/blob", BLOB_NAMES),
+    ("worker_threads", "internal/crypto/asymmetric", ASYMMETRIC),
+    ("worker_threads", "internal/crypto/key", &["subtle"]),
+    (
+        "worker_threads",
+        "internal/crypto/keys",
+        &["createSecretKey", "generateKey", "generateKeySync"],
+    ),
+    (
+        "worker_threads",
+        "internal/performance/histogram",
+        &["createHistogram", "monitorEventLoopDelay"],
+    ),
+    ("worker_threads", "internal/streams/transfer", WEB_STREAMS),
     (
         "worker_threads",
         "internal/worker/stdio",
@@ -233,6 +262,9 @@ const ASYMMETRIC: &[&str] = &[
 ];
 /// A word in the name of each asymmetric algorithm of Web Crypto.
 const ASYMMETRIC_NAMES: &[&str] = &["ECDH", "ECDSA", "Ed25519", "RSA", "RSASSA", "X25519"];
+/// What transfers something.
+const TRANSFERS: &[&str] = &["postMessage", "transfer", "transferList"];
+const WEB_STREAMS: &[&str] = &["ReadableStream", "TransformStream", "WritableStream"];
 /// What uses a hash or a cipher as a stream.
 const TRANSFORMS: &[&str] = &["end", "pipe", "pipeThrough", "pipeline", "stream"];
 const STREAMS: &[&str] = &[

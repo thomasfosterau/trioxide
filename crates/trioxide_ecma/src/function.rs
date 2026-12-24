@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     fmt,
     rc::Rc,
+    sync::Arc,
 };
 
 use crate::{
@@ -124,6 +125,18 @@ enum Behaviour {
     },
     /// A built-in function the runtime makes with state.
     Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
+    /// One whose state other threads can have too.
+    Shared(SharedCode),
+}
+
+/// The code of a function that threads share.
+#[derive(Clone)]
+pub(crate) struct SharedCode(Arc<dyn Fn(&Call<'_>) -> Completion + Send + Sync>);
+
+impl fmt::Debug for SharedCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedCode").finish_non_exhaustive()
+    }
 }
 
 /// A function's internal slots.
@@ -212,7 +225,7 @@ impl Function {
                 FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
             ),
             Behaviour::Builtin { constructor, .. } => constructor,
-            Behaviour::Closure(_) => false,
+            Behaviour::Closure(_) | Behaviour::Shared(_) => false,
         }
     }
 
@@ -266,6 +279,7 @@ impl Function {
             }
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
+            Behaviour::Shared(code) => (code.0)(call),
         }
     }
 
@@ -291,7 +305,9 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => {
                 (Value::Undefined, code)
             }
-            Behaviour::Closure(_) => return Err(error::type_error("not a constructor")),
+            Behaviour::Closure(_) | Behaviour::Shared(_) => {
+                return Err(error::type_error("not a constructor"));
+            }
         };
         let result = code(&Call {
             function,
@@ -360,6 +376,30 @@ pub fn native_function(name: &str, code: Code) -> Value {
 /// `CreateBuiltinFunction`, for a function of a host that keeps state.
 pub fn native_closure(name: &str, code: impl Fn(&Call<'_>) -> Completion + 'static) -> Value {
     named_closure(name, 0, code).into()
+}
+
+/// `CreateBuiltinFunction`, for a function of a host whose state it shares with the copies of it that
+/// other threads get.
+pub fn shared_closure(code: impl Fn(&Call<'_>) -> Completion + Send + Sync + 'static) -> Value {
+    SharedCode(Arc::new(code)).into_function().into()
+}
+
+impl SharedCode {
+    /// The code of a function that [`shared_closure`] made.
+    pub(crate) fn of(function: &Function) -> Option<Self> {
+        match &function.behaviour {
+            Behaviour::Shared(code) => Some(code.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_function(self) -> Object {
+        let function = Function::new(Behaviour::Shared(self), key!(""), 0);
+        Object::with_slots(
+            Some(intrinsics().function_prototype.clone()),
+            Slots::Function(Box::new(function)),
+        )
+    }
 }
 
 /// `CreateBuiltinFunction`, for a constructor.

@@ -1,7 +1,7 @@
 // TransformStream (Streams Standard §6).
 
 import {
-  INTERNAL, custom, defineClone, defineInterface, extractHighWaterMark, extractSize, illegalConstructor,
+  INTERNAL, custom, defineInterface, defineTransfer, extractHighWaterMark, extractSize, illegalConstructor,
   invalidState, invalidThis, invalidValue, optionalObject, promiseCallback, showAs,
 } from 'internal/streams/common';
 import {
@@ -23,6 +23,10 @@ export class TransformStream {
   }
 
   constructor(transformer = undefined, writableStrategy = undefined, readableStrategy = undefined) {
+    if (transformer === INTERNAL) {
+      this.#own = writableStrategy;
+      return;
+    }
     const given = optionalObject(transformer, 'transformer');
     const writing = writableStrategy === null ? {} : optionalObject(writableStrategy, 'writableStrategy');
     const reading = readableStrategy === null ? {} : optionalObject(readableStrategy, 'readableStrategy');
@@ -98,7 +102,12 @@ export class TransformStream {
   }
 }
 defineInterface(TransformStream, ['readable', 'writable']);
-defineClone(TransformStream, {});
+defineTransfer(TransformStream);
+
+/** One that only has two streams, which were transferred. */
+export function joinStreams(readable, writable) {
+  return new TransformStream(INTERNAL, { readable, writable, controller: undefined, backpressure: undefined });
+}
 
 function setBackpressure(stream, backpressure) {
   stream.change.resolve();

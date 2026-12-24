@@ -88,7 +88,7 @@ pub use self::{
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, Depth, FunctionKind, OwnedCall, derived_constructor_result, function_create,
-        make_method, native_closure, native_function,
+        make_method, native_closure, native_function, shared_closure,
     },
     heap::Header,
     host::{

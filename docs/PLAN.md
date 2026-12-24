@@ -1088,7 +1088,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   pass it on in the next turn of the event loop. The event loop knows of a few things for them:
   messages that don't keep the program running, ports that do, and what runs when something was
   closed. Classes of the library say how `structuredClone` treats their objects
-  (`set_clone_steps`), which is how ports are transferred. Streams can't be yet.
+  (`set_clone_steps`), which is how ports are transferred. A stream stays where it is when it's
+  transferred: what goes through it goes through a pair of ports too (`streams/transfer.js`).
 - `node:worker_threads` (`lib/worker_threads.js`) gives every worker a thread of the system with a
   realm, heap and event loop of its own, so nothing is locked or counted atomically for threads:
   values stay `Rc`s. The modules that workers start from have to be found when the program is
@@ -1103,13 +1104,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the worker next returns to its event loop or waits; one that does neither is given up, and its
   thread runs on unheard. What lives as long as a thread (`lasting.rs`), such as the shapes of objects, is
   freed after a worker has ended. Missing are `eval`, `SHARE_ENV`, `stdin`, enforcing `resourceLimits`,
-  heap snapshots and profiles, and sending `Blob`s and keys.
+  heap snapshots and profiles.
 - `performance` is the runtime's own and only has `now`, unless something uses more of it: then it is
   the one of `node:perf_hooks` (`lib/internal/performance.js`), with marks, measures, observers and
   resource timing. `http`, `net` and `fetch` only make entries when that module is there and, but
   for resources, something observes them. Histograms count as HdrHistogram does (`histogram.rs`),
   and the event loop keeps the few numbers that `eventLoopUtilization` needs. There are no entries of
-  type `gc`, `dns` and `http2`, and `worker.performance` is missing.
+  type `gc`, `dns` and `http2`.
 - `node:async_hooks` has `AsyncLocalStorage` and `AsyncResource`, but not `createHook` or the ids of
   resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost

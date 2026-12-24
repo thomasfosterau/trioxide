@@ -409,6 +409,7 @@ fn elapsed() -> u64 {
 fn run_event_loop() {
     run_microtasks();
     update_times(|times| times.start = Some(now()));
+    thread::note_waiting(false);
     take_turns();
     update_times(|times| times.exit = Some(now()));
 }
@@ -472,6 +473,7 @@ fn wait_for_events() -> bool {
     };
     let waits_from = (timeout != Some(Duration::ZERO)).then(|| {
         flush();
+        thread::note_waiting(true);
         Instant::now()
     });
     let can_be_woken = thread::has_inbox();
@@ -487,6 +489,9 @@ fn wait_for_events() -> bool {
         (None, None) => loop {
             std::thread::park();
         },
+    }
+    if waits_from.is_some() {
+        thread::note_waiting(false);
     }
     receive_tasks();
     let events = LOOP.with(|own| own.events.borrow().len()) as u64;

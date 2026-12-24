@@ -2,6 +2,7 @@
 
 import { custom } from 'internal/streams/common';
 import { PerformanceEntry, show } from 'internal/performance/timeline';
+import { utilizationOf } from 'internal/performance/utilization';
 import { loop_times, now } from 'native:performance';
 
 /** Modules like this one are evaluated before the program's */
@@ -64,14 +65,9 @@ Object.setPrototypeOf(PerformanceNodeTiming.prototype, PerformanceEntry.prototyp
 
 export const nodeTiming = new PerformanceNodeTiming();
 
-const utilization = (idle, active) => ({ idle, active, utilization: active / (idle + active) });
-
 /** How busy the event loop was: ever, since `earlier`, or between that and `later`. */
 export function eventLoopUtilization(later, earlier) {
   const times = loop_times();
-  if (times[START] <= 0) return { idle: 0, active: 0, utilization: 0 };
-  if (earlier) return utilization(later.idle - earlier.idle, later.active - earlier.active);
-  const idle = times[IDLE];
-  const active = now() - times[START] - idle;
-  return later ? utilization(idle - later.idle, active - later.active) : utilization(idle, active);
+  if (times[START] <= 0) return utilizationOf(undefined);
+  return utilizationOf([times[IDLE], now() - times[START] - times[IDLE]], later, earlier);
 }

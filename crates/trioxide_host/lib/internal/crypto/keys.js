@@ -3,7 +3,7 @@
 import { Buffer } from 'buffer';
 import { toBytes } from 'internal/crypto/common';
 import { cryptoKeySlots } from 'internal/crypto/key';
-import { provided } from 'internal/optional';
+import { provided, required } from 'internal/optional';
 import {
   checkFunction,
   checkInteger,
@@ -55,7 +55,15 @@ export class KeyObject {
 }
 Object.defineProperty(KeyObject.prototype, Symbol.toStringTag, { value: 'KeyObject', configurable: true });
 Object.defineProperty(KeyObject, 'length', { value: 2, configurable: true });
-set_clone_steps(KeyObject.prototype, { clone: (key) => key });
+set_clone_steps(KeyObject.prototype, {
+  name: 'KeyObject',
+  clone: (key) => key,
+  send: (key) => [key.type, new Uint8Array(bytesOf(key))],
+  receive([type, { buffer }]) {
+    const bytes = Buffer.from(buffer);
+    return type === 'secret' ? new SecretKeyObject(bytes) : required('keyObject', `${type} keys`)(type, bytes);
+  },
+});
 
 class SecretKeyObject extends KeyObject {
   constructor(bytes) {

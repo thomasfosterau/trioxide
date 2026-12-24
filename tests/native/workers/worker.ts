@@ -3,6 +3,7 @@ import {
   BroadcastChannel, Worker, getEnvironmentData, isMainThread, parentPort, receiveMessageOnPort, threadId, threadName,
   workerData,
 } from 'node:worker_threads';
+import { sign, verify } from 'node:crypto';
 import { add } from './shared.js';
 
 class OwnError extends RangeError {
@@ -59,6 +60,29 @@ const kinds: Record<string, () => unknown> = {
   },
   return() {
     port.once('message', (value) => port.postMessage(value, [value.port]));
+  },
+  async pipe() {
+    await workerData.from.pipeTo(workerData.to);
+  },
+  transform() {
+    const stream = new TransformStream({ transform: (chunk, controller) => controller.enqueue(chunk.toUpperCase()) });
+    port.postMessage(stream, [stream] as any);
+    // The stream alone doesn't keep the thread running.
+    port.once('message', () => {});
+  },
+  async ended() {
+    const [closed, failed] = receiveMessageOnPort(workerData.port)!.message;
+    console.log(await closed.getReader().read());
+    await failed.getReader().read().catch((error: Error) => console.log(error.name, error.message));
+  },
+  async objects() {
+    const { blob, file, slice, histogram, privateKey, publicKey, secret, cryptoKey } = workerData;
+    console.log(blob, await blob.text(), file instanceof File, await file.text(), await slice.text());
+    console.log(histogram.count, histogram.max);
+    histogram.record(100);
+    console.log(verify(null, Buffer.from('a'), publicKey, sign(null, Buffer.from('a'), privateKey)));
+    console.log(privateKey.type, privateKey.asymmetricKeyType, secret.export().toString(), secret.equals(secret));
+    console.log(cryptoKey, Buffer.from(await crypto.subtle.sign('HMAC', cryptoKey, Buffer.from('a'))).toString('hex'));
   },
   nothing() {},
   broadcast() {

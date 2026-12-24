@@ -6,6 +6,7 @@
 // these records, whose `object` is the public one.
 
 import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
+import { required } from 'internal/optional';
 import { define_global } from 'native:global';
 import { inspect as show, set_clone_steps } from 'native:util';
 
@@ -158,11 +159,23 @@ export function defineInterface(Class, members) {
 
 /**
  * Says how `structuredClone` treats the objects of a class: `clone` copies one. With an empty object
- * they can only be transferred, which nothing here can yet unless it says so, and with `null` they
- * can't be cloned at all.
+ * they can only be transferred, by those that say how, and with `null` they can't be cloned at all.
  */
 export function defineClone(Class, steps) {
   set_clone_steps(Class.prototype, steps);
+}
+
+/** Lets the objects of a class of streams be transferred, if `internal/streams/transfer` is there. */
+export function defineTransfer(Class) {
+  const { name } = Class;
+  const steps = () => required('streams/transfer', 'streams that can be transferred')[name];
+  defineClone(Class, {
+    name,
+    transfer: (object) => steps().transfer(object),
+    move: (object, copy) => steps().move(object, copy),
+    send: (object) => steps().send(object),
+    receive: (data) => steps().receive(data),
+  });
 }
 
 /** Defines globals, as the import of a module does. */

@@ -202,7 +202,7 @@ class Run {
       case 'about:':
         return networkError('about scheme is not supported');
       case 'blob:':
-        return networkError('invalid method');
+        return readBlobUrl(this.#url, this.#request);
       case 'data:':
         return readDataUrl(this.#url) ?? networkError('failed to fetch the data URL');
       case 'file:':
@@ -541,6 +541,31 @@ function readDataUrl({ href, hash }) {
   const headers = new HeaderList();
   headers.append('content-type', serializeType(parseType(type) ?? parseType('text/plain;charset=US-ASCII')));
   return createState({ statusText: 'OK', headers, body: extractBody(bytes).body });
+}
+
+/** The response that a `blob:` URL is (Fetch Standard §4.2). */
+function readBlobUrl(url, { method, headers }) {
+  if (url.search !== '') return networkError('NetworkError when attempting to fetch resource.');
+  const blob = provided('objectUrls')?.resolve(url);
+  if (method !== 'GET' || blob === undefined) return networkError('invalid method');
+  const { size, type } = blob;
+  const range = headers.get('range');
+  const own = new HeaderList();
+  const respond = (body, status, statusText) => {
+    own.set('content-length', `${body.size}`);
+    own.set('content-type', type);
+    return createState({ status, statusText, headers: own, body: extractBody(body).body });
+  };
+  if (range === null) return respond(blob, 200, 'OK');
+  const match = /^bytes[\t ]*=[\t ]*(\d*)[\t ]*-[\t ]*(\d*)$/.exec(range);
+  if (match === null || match[1] + match[2] === '') return networkError('failed to fetch the data URL');
+  const isSuffix = match[1] === '';
+  const start = isSuffix ? Math.max(size - match[2], 0) : Number(match[1]);
+  const end = isSuffix || match[2] === '' ? size - 1 : Math.min(match[2], size - 1);
+  if (!isSuffix && match[2] !== '' && start > match[2]) return networkError('failed to fetch the data URL');
+  if (start >= size) return networkError('Range start is greater than the blob\'s size.');
+  own.set('content-range', `bytes ${start}-${end}/${size}`);
+  return respond(blob.slice(start, end + 1, type), 206, 'Partial Content');
 }
 
 /** Whether bytes have one of the hashes of `integrity`, the strongest that it lists
