@@ -229,7 +229,9 @@ pub fn number_to_uint32(value: f64) -> u32 {
     // Two comparisons rather than one of the absolute value: the optimizer sees that both hold
     // for what was an integer, and then drops the conversions to a Number and back.
     if value > -EXACT_INT64 && value < EXACT_INT64 {
-        value as i64 as u32
+        // SAFETY: `i64` holds every number between the two, once truncated.
+        let integer = unsafe { value.to_int_unchecked::<i64>() };
+        integer as u32
     } else {
         large_to_uint32(value)
     }

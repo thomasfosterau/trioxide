@@ -151,6 +151,28 @@ impl View {
             None => Some(available),
         }
     }
+
+    /// The bytes of an element, unless they are shared or out of bounds.
+    #[inline]
+    fn bytes_at<const N: usize>(&self, index: f64) -> Option<[u8; N]> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checks that the cast is exact"
+        )]
+        let start = index as u32;
+        #[expect(clippy::float_cmp, reason = "as above")]
+        if f64::from(start) != index {
+            return None;
+        }
+        let bytes = buffer(&self.buffer).bytes.borrow();
+        let bytes = bytes.as_ref()?.get(self.offset..)?;
+        let bytes = match self.length {
+            Some(length) => bytes.get(..length)?,
+            None => bytes,
+        };
+        bytes.get(start as usize..)?.first_chunk().copied()
+    }
 }
 
 /// The element types of Table 73.
@@ -1447,21 +1469,9 @@ fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
 }
 
 /// `GetViewValue`, of an index that is a Number.
-#[inline]
+#[cold]
 fn read_view(view: &View, index: f64, little_endian: bool, element: Element) -> Completion {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "checks that the cast is exact"
-    )]
-    let exact = index as u32;
-    #[expect(clippy::float_cmp, reason = "as above")]
-    let index = if f64::from(exact) == index {
-        exact as usize
-    } else {
-        view_index(&index.into())?
-    };
-    read_at(view, index, little_endian, element)
+    read_at(view, view_index(&index.into())?, little_endian, element)
 }
 
 #[inline]
@@ -1524,16 +1534,15 @@ impl<'v> ViewMethod<'v> {
 }
 
 macro_rules! view_methods {
-    ($($get:ident $set:ident $element:ident)*) => {
+    ($($get:ident $get_at:ident $set:ident $element:ident $number:ident)*) => {
         impl ViewMethod<'_> {
             $(
                 /// Calls the method that reads elements of this type.
                 #[inline]
                 pub fn $get(&self, arguments: &[Value], source: &str) -> Completion {
                     match (self, arguments) {
-                        (Self::BuiltIn(view), [Value::Number(index), rest @ ..]) => {
-                            let little_endian = rest.first().is_some_and(to_boolean);
-                            read_view(view.0, *index, little_endian, Element::$element)
+                        (Self::BuiltIn(_), [Value::Number(index)]) => {
+                            self.$get_at(*index, false, source)
                         }
                         (Self::BuiltIn(view), _) => {
                             let index = view_index(arguments.first().unwrap_or(&Value::Undefined))?;
@@ -1541,6 +1550,24 @@ macro_rules! view_methods {
                             read_at(view.0, index, little_endian, Element::$element)
                         }
                         (Self::Other(method), _) => method.call(arguments, source),
+                    }
+                }
+
+                /// Calls the method that reads elements of this type with two arguments.
+                #[inline]
+                pub fn $get_at(&self, index: f64, little_endian: bool, source: &str) -> Completion {
+                    match self {
+                        Self::BuiltIn(view) => match view.0.bytes_at(index) {
+                            Some(bytes) => Ok(Value::Number(f64::from(if little_endian {
+                                $number::from_le_bytes(bytes)
+                            } else {
+                                $number::from_be_bytes(bytes)
+                            }))),
+                            None => read_view(view.0, index, little_endian, Element::$element),
+                        },
+                        Self::Other(method) => {
+                            method.call(&[index.into(), little_endian.into()], source)
+                        }
                     }
                 }
 
@@ -1557,14 +1584,14 @@ macro_rules! view_methods {
     };
 }
 view_methods! {
-    get_int8 set_int8 Int8
-    get_uint8 set_uint8 Uint8
-    get_int16 set_int16 Int16
-    get_uint16 set_uint16 Uint16
-    get_int32 set_int32 Int32
-    get_uint32 set_uint32 Uint32
-    get_float32 set_float32 Float32
-    get_float64 set_float64 Float64
+    get_int8 get_int8_at set_int8 Int8 i8
+    get_uint8 get_uint8_at set_uint8 Uint8 u8
+    get_int16 get_int16_at set_int16 Int16 i16
+    get_uint16 get_uint16_at set_uint16 Uint16 u16
+    get_int32 get_int32_at set_int32 Int32 i32
+    get_uint32 get_uint32_at set_uint32 Uint32 u32
+    get_float32 get_float32_at set_float32 Float32 f32
+    get_float64 get_float64_at set_float64 Float64 f64
 }
 
 fn view_index(value: &Value) -> Completion<usize> {

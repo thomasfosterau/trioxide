@@ -594,6 +594,20 @@ impl<'a> Lowerer<'_, 'a> {
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
+            if let Some(view_method) = view_method(it)
+                && view_method.starts_with("get")
+                && let [index, little_endian] = it.arguments.as_slice()
+            {
+                let expressions = [index, little_endian].map(argument_expression);
+                let types = expressions.map(|expression| self.type_of(expression));
+                if types == [Type::Number, Type::Boolean] {
+                    let operands = self.operands(&expressions);
+                    let (index, little_endian) = (operands[0].to_number(), operands[1].condition());
+                    return Ex::value(format!(
+                        "{method}.{view_method}_at({index}, {little_endian}, {source})?"
+                    ));
+                }
+            }
             let arguments = self.arguments(&it.arguments);
             let call = view_method(it).unwrap_or("call");
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
