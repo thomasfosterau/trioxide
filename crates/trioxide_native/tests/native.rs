@@ -224,6 +224,8 @@ fn no_dependency_needs_a_c_compiler() {
     const RING: &str = "ring";
     // It has C too, but doesn't compile it with this feature.
     const AEGIS: (&str, &str) = ("aegis", "pure-rust");
+    // Only the operating system Haiku needs it, which Trioxide has no builds for.
+    const HAIKU: &str = "iana-time-zone-haiku";
     // The lock file isn't enough: it also names optional crates that no feature turns on.
     let output = Command::new(env!("CARGO"))
         .args(["tree", "--locked", "--workspace", "--all-features"])
@@ -254,6 +256,6 @@ fn no_dependency_needs_a_c_compiler() {
         }
         path.push(name);
     }
-    users.retain(|name| ![RING, AEGIS.0].contains(name));
+    users.retain(|name| ![RING, AEGIS.0, HAIKU].contains(name));
     assert!(users.is_empty(), "these crates build C: {users:?}");
 }
