@@ -122,6 +122,7 @@ const HOST_GLOBALS: &[(&str, bool)] = &[
     ("console", true),
     ("crypto", true),
     ("fetch", true),
+    ("global", false),
     ("navigator", true),
     ("performance", true),
     ("process", false),
@@ -335,6 +336,7 @@ mod tests {
                 "WebSocket",
                 "clearImmediate",
                 "fetch",
+                "global",
                 "setImmediate"
             ]
         );

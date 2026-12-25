@@ -113,6 +113,7 @@ pub use self::{
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module,
         has_process_module, import_call, import_meta, import_module, process_module,
+        require_async_module, require_module,
     },
     object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
     operations::*,

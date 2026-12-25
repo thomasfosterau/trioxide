@@ -11,9 +11,11 @@
 mod diagnostic;
 mod ids;
 pub mod log;
+mod path;
 mod serde_span;
 
 pub use diagnostic::{Diagnostic, Label, Severity};
 pub use ids::{ModuleId, NodeRef, SymbolRef};
 pub use oxc_span::Span;
 pub use oxc_syntax::{node::NodeId, symbol::SymbolId};
+pub use path::relative_path;

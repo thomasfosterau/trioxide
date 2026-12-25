@@ -9,6 +9,8 @@ use crate::{
 pub(super) fn set_up(realm: &Intrinsics) {
     let global = &realm.global;
     realm.define_global("globalThis", global.into());
+    // Node's name for it.
+    global.define("global", global.into(), Attributes::ALL);
     global.define("undefined", Value::Undefined, Attributes::NONE);
     global.define("NaN", f64::NAN.into(), Attributes::NONE);
     global.define("Infinity", f64::INFINITY.into(), Attributes::NONE);

@@ -96,3 +96,5 @@ Object.assign(WriteStream.prototype, writeNow, {
     return [this.columns, this.rows];
   },
 });
+
+export default { isatty, ReadStream, WriteStream };

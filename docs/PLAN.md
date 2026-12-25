@@ -1055,7 +1055,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
   `async_hooks`, `buffer`, `child_process`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
   `dns`, `events`, `fs` (without
-  `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
+  `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `stream`, `string_decoder`, `sys`, `timers`, `tls`, `tty`, `url`, `util`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
@@ -1123,6 +1123,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `node_http2.cc` does in Node. The classes above it are written as Node's are, and so is the order of
   frames, which programs that count on it would notice. Missing are diagnostics channels and
   counting memory for `maxSessionMemory`.
+- Native programs also compile the packages they import from `node_modules`, resolved as Node does, and
+  JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
+  (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
+  wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
+  Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
+  and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
+  required runs then, not before. So far the files are strict: what only sloppy mode allows is an error,
+  and `this` is `undefined` in functions that are called without one. `node:module` lacks what loads or
+  changes code: `register`, `registerHooks`, `stripTypeScriptTypes`, `syncBuiltinESMExports`,
+  `findPackageJSON` and `SourceMap`.
 - `node:async_hooks` has `AsyncLocalStorage` and `AsyncResource`, but not `createHook` or the ids of
   resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost

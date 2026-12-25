@@ -10,6 +10,7 @@
 //! plugin code that may differ from disk), via [`ModuleGraph::set_source`].
 
 mod cache;
+mod commonjs;
 mod graph;
 mod tsconfig;
 mod workers;

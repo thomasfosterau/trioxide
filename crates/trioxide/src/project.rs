@@ -292,6 +292,24 @@ impl Project {
         &mut self,
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
+        self.graph.include_packages();
+        let original = |graph: &ModuleGraph, diagnostics: Vec<Diagnostic>| {
+            let diagnostics = diagnostics.into_iter();
+            diagnostics.map(|it| graph.original(it)).collect()
+        };
+        Ok(match self.compile_native(entry)? {
+            Ok(mut program) => {
+                program.warnings = original(&self.graph, program.warnings);
+                Ok(program)
+            }
+            Err(errors) => Err(original(&self.graph, errors)),
+        })
+    }
+
+    fn compile_native(
+        &mut self,
+        entry: &Path,
+    ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
         let (workers, warnings) = self.graph.add_workers();
         let is_server = self.graph.modules().iter().any(|module| {
@@ -316,13 +334,17 @@ impl Project {
         } else {
             Vec::new()
         };
-        Ok(self
-            .translated_program(entry, &workers)
-            .map(|program| NativeProgram {
+        Ok(self.translated_program(entry, &workers).map(|program| {
+            // What can't be found but is only required.
+            let modules = self.graph.modules().iter();
+            let missing = modules.flat_map(|module| module.diagnostics.iter().cloned());
+            let warnings = warnings.into_iter().chain(missing);
+            NativeProgram {
                 untyped_because,
-                warnings: warnings.into_iter().chain(program.warnings).collect(),
+                warnings: warnings.chain(program.warnings).collect(),
                 ..program
-            }))
+            }
+        }))
     }
 
     /// Compiles a `node:http` server with its types, if it keeps to the subset that allows.
@@ -405,6 +427,7 @@ impl Project {
         project.compiler.emit.transform = self.native_transform.clone();
         project.native_transform = self.native_transform.clone();
         project.compiler.passes.is_native = true;
+        project.graph.include_packages();
         for module in self.graph.modules() {
             project
                 .graph

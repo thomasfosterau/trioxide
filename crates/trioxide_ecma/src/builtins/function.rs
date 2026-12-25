@@ -6,7 +6,7 @@ use crate::{
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
-    function::{BoundFunction, builtin_constructor, function_to_string},
+    function::{BoundFunction, builtin, builtin_constructor, function_to_string},
     get_v_at, key, ordinary_has_instance,
     realm::Intrinsics,
     site,
@@ -14,7 +14,24 @@ use crate::{
 
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.function_prototype;
-    realm.constructor("Function", 1, prototype, no_dynamic_functions);
+    realm.constructor("Function", 1, prototype, |call| {
+        // How old libraries find the global object. It needs no compiler.
+        let is_this = |body: &str| body.trim().trim_end_matches(';').trim_end() == "return this";
+        if let [Value::String(body)] = call.arguments
+            && is_this(&body.to_string())
+        {
+            return Ok(builtin("anonymous", 0, |call| {
+                Ok(match call.this {
+                    Value::Undefined | Value::Null => {
+                        crate::realm::intrinsics().global.clone().into()
+                    }
+                    this => crate::to_object(this)?.into(),
+                })
+            })
+            .into());
+        }
+        no_dynamic_functions(call)
+    });
     for (name, prototype) in [
         ("AsyncFunction", &realm.async_function_prototype),
         ("GeneratorFunction", &realm.generator_function_prototype),
@@ -80,7 +97,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(function_to_string(function).into())
         }),
     ]);
-    let has_instance = crate::function::builtin(Symbol::has_instance(), 1, |call| {
+    let has_instance = builtin(Symbol::has_instance(), 1, |call| {
         Ok(ordinary_has_instance(call.this, call.borrowed(0))?.into())
     });
     prototype.define(

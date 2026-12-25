@@ -1,0 +1,7 @@
+{
+  "name": "two",
+  "exports": {
+    ".": { "import": "./import.mjs", "require": "./require.cjs" },
+    "./package.json": "./package.json"
+  }
+}

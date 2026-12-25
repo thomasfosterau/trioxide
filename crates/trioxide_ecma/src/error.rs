@@ -42,6 +42,14 @@ pub(crate) fn error(message: &str) -> Throw {
     Throw(create(&intrinsics().error_prototype, message).into())
 }
 
+/// Gives an error the `code` that Node's have.
+pub(crate) fn with_code(error: Throw, code: &str) -> Throw {
+    if let Value::Object(object) = &error.0 {
+        object.define("code", code.into(), Attributes::ALL);
+    }
+    error
+}
+
 /// Throws a `TypeError`.
 #[cold]
 pub fn type_error(message: &str) -> Throw {

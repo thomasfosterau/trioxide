@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Compiles fixtures to native binaries with trioxide native and asserts they print what Node prints; does the same with an HTTP server's traffic and with TLS, with threads, and with the streams a program starts with.",
   "scripts": {
-    "test": "node --test \"*.test.js\" \"http/*.test.js\" \"tls/*.test.js\" \"environments/*.test.js\" \"workers/*.test.js\" \"processes/*.test.js\" \"stdio/*.test.js\""
+    "test": "node --test \"*.test.js\" \"http/*.test.js\" \"tls/*.test.js\" \"commonjs/*.test.js\" \"environments/*.test.js\" \"workers/*.test.js\" \"processes/*.test.js\" \"stdio/*.test.js\""
   },
   "devDependencies": {
     "@oxc-project/runtime": "0.164.0"

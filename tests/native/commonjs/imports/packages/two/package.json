@@ -1,0 +1,8 @@
+{
+  "name": "two",
+  "type": "module",
+  "exports": {
+    ".": { "import": "./import.js", "default": "./require.cjs" },
+    "./tools": "./tools/index.js"
+  }
+}
