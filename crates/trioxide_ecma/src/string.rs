@@ -1,7 +1,7 @@
 //! The String type: immutable sequences of UTF-16 code units.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, UnsafeCell},
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
@@ -72,12 +72,18 @@ enum Target<'s> {
 
 struct Inner {
     length: usize,
-    flat: OnceCell<Flat>,
-    /// The halves of a string that hasn't been joined yet.
-    rope: RefCell<Option<(JsString, JsString)>>,
+    /// Nothing keeps a reference to halves in it, and what is flat stays as it is while there is
+    /// more than one reference to the string.
+    contents: UnsafeCell<Contents>,
     hash: Cell<u32>,
     /// Whether every code unit is ASCII, once something asked.
     is_ascii: Cell<Option<bool>>,
+}
+
+enum Contents {
+    Flat(Flat),
+    /// The halves of a string that hasn't been joined yet.
+    Halves(JsString, JsString),
 }
 
 /// Where a string keeps its code units. Unlike the string, other threads can have it.
@@ -137,8 +143,7 @@ impl JsString {
     fn new(flat: Flat) -> Self {
         Self::counted(Inner {
             length: flat.units().len(),
-            flat: OnceCell::from(flat),
-            rope: RefCell::new(None),
+            contents: UnsafeCell::new(Contents::Flat(flat)),
             hash: Cell::new(0),
             is_ascii: Cell::new(None),
         })
@@ -205,7 +210,10 @@ impl JsString {
     fn joined(&self) -> Option<Units<'_>> {
         match self.target() {
             Target::Literal(literal) => Some(Units::Latin1(literal.units)),
-            Target::Counted(inner) => inner.flat.get().map(Flat::units),
+            Target::Counted(inner) => match inner.contents() {
+                Contents::Flat(flat) => Some(flat.units()),
+                Contents::Halves(..) => None,
+            },
         }
     }
 
@@ -277,7 +285,7 @@ impl JsString {
         let Some(inner) = self.only() else {
             return false;
         };
-        let Some(flat) = inner.flat.get_mut() else {
+        let Contents::Flat(flat) = inner.contents.get_mut() else {
             return false;
         };
         let length = inner.length + added;
@@ -437,8 +445,7 @@ impl JsString {
         }
         Self::counted(Inner {
             length,
-            flat: OnceCell::new(),
-            rope: RefCell::new(Some((self.clone(), other.clone()))),
+            contents: UnsafeCell::new(Contents::Halves(self.clone(), other.clone())),
             hash: Cell::new(0),
             is_ascii: Cell::new(None),
         })
@@ -586,7 +593,7 @@ static UNITS: [StaticText; 256] = {
 impl Drop for Inner {
     #[inline]
     fn drop(&mut self) {
-        if self.rope.get_mut().is_some() {
+        if matches!(self.contents.get_mut(), Contents::Halves(..)) {
             self.drop_halves();
         }
     }
@@ -594,61 +601,81 @@ impl Drop for Inner {
 
 impl Inner {
     #[inline]
+    fn contents(&self) -> &Contents {
+        // SAFETY: only `join` and those with the only reference change them. References to
+        // halves end before that, as only `halves` and `drop_halves` look at them.
+        unsafe { &*self.contents.get() }
+    }
+
+    #[inline]
     fn flat(&self) -> &Flat {
-        self.flat.get_or_init(|| {
-            let mut latin1 = Vec::new();
-            let mut utf16: Vec<u16> = Vec::new();
-            let mut wide = false;
-            let mut pending: Vec<JsString> = Vec::new();
-            if let Some((left, right)) = self.rope.borrow_mut().take() {
-                pending.push(right);
-                pending.push(left);
-            }
-            while let Some(part) = pending.pop() {
-                let Some(units) = part.joined() else {
-                    if let Target::Counted(inner) = part.target()
-                        && let Some((left, right)) = inner.rope.borrow().clone()
-                    {
-                        pending.push(right);
-                        pending.push(left);
+        match self.contents() {
+            Contents::Flat(flat) => flat,
+            Contents::Halves(..) => self.join(),
+        }
+    }
+
+    /// The halves, the last one first.
+    fn halves(&self) -> Option<[JsString; 2]> {
+        match self.contents() {
+            Contents::Halves(left, right) => Some([right.clone(), left.clone()]),
+            Contents::Flat(_) => None,
+        }
+    }
+
+    #[cold]
+    fn join(&self) -> &Flat {
+        let mut latin1 = Vec::new();
+        let mut utf16: Vec<u16> = Vec::new();
+        let mut wide = false;
+        let mut pending: Vec<JsString> = Vec::from_iter(self.halves().into_iter().flatten());
+        while let Some(part) = pending.pop() {
+            let Some(units) = part.joined() else {
+                if let Target::Counted(inner) = part.target() {
+                    pending.extend(inner.halves().into_iter().flatten());
+                }
+                continue;
+            };
+            match units {
+                Units::Latin1(units) if wide => {
+                    utf16.extend(units.iter().map(|&u| u16::from(u)));
+                }
+                Units::Latin1(units) => latin1.extend_from_slice(units),
+                Units::Utf16(units) => {
+                    if !wide {
+                        wide = true;
+                        utf16 = latin1.iter().map(|&u| u16::from(u)).collect();
                     }
-                    continue;
-                };
-                match units {
-                    Units::Latin1(units) if wide => {
-                        utf16.extend(units.iter().map(|&u| u16::from(u)));
-                    }
-                    Units::Latin1(units) => latin1.extend_from_slice(units),
-                    Units::Utf16(units) => {
-                        if !wide {
-                            wide = true;
-                            utf16 = latin1.iter().map(|&u| u16::from(u)).collect();
-                        }
-                        utf16.extend_from_slice(units);
-                    }
+                    utf16.extend_from_slice(units);
                 }
             }
-            if wide {
-                Flat::Utf16(utf16)
-            } else {
-                Flat::Latin1(latin1)
-            }
-        })
+        }
+        let flat = if wide {
+            Flat::Utf16(utf16)
+        } else {
+            Flat::Latin1(latin1)
+        };
+        // SAFETY: nothing has a reference to the halves that are there, see `contents`.
+        let halves = unsafe { self.contents.get().replace(Contents::Flat(flat)) };
+        // This can drop many other strings, but none of them has this one.
+        drop(halves);
+        self.flat()
     }
 
     #[cold]
     fn drop_halves(&mut self) {
         let mut pending: Vec<JsString> = Vec::new();
-        if let Some((left, right)) = self.rope.get_mut().take() {
-            pending.push(left);
-            pending.push(right);
-        }
-        while let Some(part) = pending.pop() {
-            if let Some(mut inner) = part.into_only()
-                && let Some((left, right)) = inner.rope.get_mut().take()
-            {
+        let take = |inner: &mut Self, pending: &mut Vec<JsString>| {
+            let empty = Contents::Flat(Flat::Short(0, [0; MOST_SHORT]));
+            if let Contents::Halves(left, right) = mem::replace(inner.contents.get_mut(), empty) {
                 pending.push(left);
                 pending.push(right);
+            }
+        };
+        take(self, &mut pending);
+        while let Some(part) = pending.pop() {
+            if let Some(mut inner) = part.into_only() {
+                take(&mut inner, &mut pending);
             }
         }
     }
@@ -932,5 +959,11 @@ mod tests {
         assert_eq!(text.to_string(), "text!");
         assert!(!JsString::empty().extend(1, piece.into_iter()));
         assert!(text.into_only().is_some());
+    }
+
+    #[test]
+    fn strings_take_a_block_of_64_bytes() {
+        // With the two counts of its `Rc`.
+        assert_eq!(size_of::<Inner>() + 2 * size_of::<usize>(), 64);
     }
 }
