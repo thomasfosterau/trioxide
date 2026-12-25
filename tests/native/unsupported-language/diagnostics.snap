@@ -1,7 +1,7 @@
 ---
 source: crates/trioxide_native/tests/native.rs
 ---
-input.ts:2 `'node:child_process'`
-    "node:child_process" can't be compiled to Rust: of Node's modules only node:assert, node:assert/strict, node:async_hooks, node:buffer, node:console, node:constants, node:crypto, node:diagnostics_channel, node:events, node:fs, node:fs/promises, node:http, node:https, node:net, node:os, node:path, node:path/posix, node:path/win32, node:perf_hooks, node:process, node:punycode, node:querystring, node:readline, node:readline/promises, node:stream, node:stream/consumers, node:stream/promises, node:stream/web, node:string_decoder, node:sys, node:timers, node:timers/promises, node:tls, node:tty, node:url, node:util, node:util/types, node:worker_threads, node:zlib can be imported
+input.ts:2 `'node:cluster'`
+    "node:cluster" can't be compiled to Rust: of Node's modules only node:assert, node:assert/strict, node:async_hooks, node:buffer, node:child_process, node:console, node:constants, node:crypto, node:diagnostics_channel, node:events, node:fs, node:fs/promises, node:http, node:https, node:net, node:os, node:path, node:path/posix, node:path/win32, node:perf_hooks, node:process, node:punycode, node:querystring, node:readline, node:readline/promises, node:stream, node:stream/consumers, node:stream/promises, node:stream/web, node:string_decoder, node:sys, node:timers, node:timers/promises, node:tls, node:tty, node:url, node:util, node:util/types, node:worker_threads, node:zlib can be imported
 input.ts:3 `'./missing.js'`
     "./missing.js" can't be compiled to Rust: only modules with source in the program can be imported

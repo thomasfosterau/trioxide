@@ -1052,7 +1052,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
-  `async_hooks`, `buffer`, `console`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
+  `async_hooks`, `buffer`, `child_process`, `console`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
   `watchFile`, `glob` and `openAsBlob`), `http`, `https`, `net`, `os`, `path` (without the
   experimental `matchesGlob`), `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `stream`, `string_decoder`, `sys`, `timers`, `tls`, `tty`, `url`, `util`, `worker_threads` and `zlib`, and only
@@ -1065,6 +1065,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
   `Response` and the like, `WebSocket`, `MessageChannel`, `BroadcastChannel`, `navigator`, and the
   classes of `node:stream/web` are globals whose use imports their module.
+- A module that a program starts as a process of its own (`fork('./child.js')`, or
+  `spawn(process.execPath, ['./child.js'])`) is compiled into the same binary, which is started
+  again with the module's name in `TRIOXIDE_MODULE`. The compiler has to find the path in the
+  source, as for workers. Such processes send each other lines of JSON over a socket, as Node's do.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or

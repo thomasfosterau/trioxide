@@ -16,6 +16,7 @@ import {
   close,
   connect as connectTo,
   connect_to,
+  descriptor,
   has_pending,
   ip_version,
   keep_alive,
@@ -145,6 +146,9 @@ export { normalize as _normalize, refresh as _refresh, startReading as _startRea
 
 /** Whether something arrived that the program doesn't know of yet, even if it's the end. */
 export const _hasPending = (socket) => socket[kHandle] !== null && has_pending(socket[kHandle]);
+
+/** The descriptor of a socket, for another program, or -1. */
+export const _descriptorOf = (socket) => (socket[kHandle] === null ? -1 : descriptor(socket[kHandle]));
 
 function refresh(socket) {
   socket[kTimer]?.refresh();

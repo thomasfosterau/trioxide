@@ -16,6 +16,8 @@ pub mod async_context;
 #[cfg(feature = "brotli")]
 pub mod brotli;
 pub mod buffer;
+#[cfg(feature = "child")]
+pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
 #[cfg(feature = "crypto")]

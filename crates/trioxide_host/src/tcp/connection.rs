@@ -107,6 +107,22 @@ impl Connection {
         }
     }
 
+    /// The number of its descriptor, or -1 where the system has none.
+    pub(super) fn descriptor(&self) -> i32 {
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsFd, AsRawFd};
+
+            match self {
+                Self::Tcp(socket) => socket.as_raw_fd(),
+                Self::Unix(socket) => socket.as_raw_fd(),
+                Self::Descriptor(own) => own.as_fd().as_raw_fd(),
+            }
+        }
+        #[cfg(not(unix))]
+        -1
+    }
+
     /// Whether something arrived that wasn't read yet, even if it's the end.
     pub(super) fn has_pending(&self) -> bool {
         let Some(socket) = self.options() else {

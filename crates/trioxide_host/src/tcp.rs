@@ -285,6 +285,13 @@ pub fn open(call: &Call<'_>) -> Completion {
     })
 }
 
+/// `descriptor(stream)`: the number of its descriptor, or -1.
+pub fn descriptor(call: &Call<'_>) -> Completion {
+    let stream = sockets().stream(&call.argument(0));
+    let own = stream.map_or(-1, |stream| stream.socket.descriptor());
+    Ok(own.into())
+}
+
 fn begin(connected: Value, connecting: impl Future<Output = io::Result<Connection>> + 'static) {
     let connected = js::bind_async_context(connected);
     let reactor = reactor();

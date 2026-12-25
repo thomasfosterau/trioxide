@@ -404,22 +404,24 @@ fn declare_workers(
     let Some(threads) = threads else {
         return "js::run(";
     };
-    let modules: Vec<String> = threads
-        .workers
-        .iter()
-        .map(|id| {
-            let path = quote(&graph.relative_path(*id));
-            format!("({path}, &{}::MODULE)", graph.module(*id).name)
-        })
-        .collect();
+    let modules = module_table(graph, threads.workers);
     let _ = writeln!(
         main,
         "\nstatic WORKERS: js::Workers = js::Workers {{ hidden: &{missing:?}, prelude: \
          &{}::MODULE, modules: &[{}] }};",
         graph.module(threads.prelude).name,
-        modules.join(", ")
+        modules
     );
     "js::run_with_workers(&WORKERS, "
+}
+
+/// Modules by their paths relative to the program's.
+fn module_table(graph: &Graph<'_>, ids: &[ModuleId]) -> String {
+    let modules = ids.iter().map(|id| {
+        let path = quote(&graph.relative_path(*id));
+        format!("({path}, &{}::MODULE)", graph.module(*id).name)
+    });
+    modules.collect::<Vec<_>>().join(", ")
 }
 
 /// Lowers every module.
@@ -427,6 +429,7 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
+    processes: &[ModuleId],
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
 ) -> Result<Program, Vec<Diagnostic>> {
@@ -444,9 +447,17 @@ pub fn program(
     if !missing.is_empty() {
         let _ = writeln!(main, "js::hide_globals(&{missing:?});");
     }
-    let is_dynamic = threads.is_some() || graph.0.iter().any(Module::has_dynamic_import);
+    let is_dynamic = threads.is_some()
+        || !processes.is_empty()
+        || graph.0.iter().any(Module::has_dynamic_import);
     let entry = graph.0.iter().find(|module| module.id == entry);
-    if let Some(entry) = entry.filter(|_| is_dynamic) {
+    if !processes.is_empty() {
+        let _ = writeln!(
+            main,
+            "js::evaluate_module(&coroutine, js::process_module(&[{}])?).await?;",
+            module_table(graph, processes)
+        );
+    } else if let Some(entry) = entry.filter(|_| is_dynamic) {
         let _ = writeln!(
             main,
             "js::evaluate_module(&coroutine, &{}::MODULE).await?;",

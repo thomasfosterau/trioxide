@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::OnceLock,
     thread::LocalKey,
 };
 
@@ -214,10 +215,7 @@ fn file_of(path: &str) -> PathBuf {
 }
 
 /// The module that the program has for a file. What JavaScript calls `a.js` may have been `a.ts`.
-pub(crate) fn find_file(
-    modules: &'static [(&'static str, Module)],
-    path: &str,
-) -> Completion<Module> {
+pub(crate) fn find_file(modules: ProcessModules, path: &str) -> Completion<Module> {
     let is_script = |own: &Path| {
         let script = match own.extension().and_then(|extension| extension.to_str()) {
             Some("ts" | "tsx" | "jsx") => own.with_extension("js"),
@@ -240,6 +238,51 @@ pub(crate) fn find_file(
         }
         error
     })
+}
+
+/// The modules that a process of the program can run, by their paths relative to the program's. The
+/// first is the program's own.
+type ProcessModules = &'static [(&'static str, Module)];
+static PROCESS_MODULES: OnceLock<ProcessModules> = OnceLock::new();
+
+/// Set where the program runs itself to run one of its modules (`fork`): how many arguments come
+/// before the module's path.
+pub(crate) const PROCESS_VARIABLE: &str = "TRIOXIDE_MODULE";
+
+/// The arguments of the process, as `process.argv` has them.
+pub(crate) fn process_arguments() -> Vec<String> {
+    let mut own: Vec<String> = std::env::args().collect();
+    let skipped = std::env::var(PROCESS_VARIABLE).ok();
+    let skipped = skipped.and_then(|count| count.parse::<usize>().ok());
+    match skipped {
+        Some(skipped) if skipped + 1 < own.len() => {
+            own.drain(1..=skipped);
+            let path = std::path::absolute(&own[1]).unwrap_or_default();
+            own[1] = path.to_string_lossy().into_owned();
+        }
+        _ => {
+            // The executable is both the runtime and the script.
+            let program = own.first().cloned();
+            own.splice(0..0, program);
+        }
+    }
+    own
+}
+
+/// The module that this process is to run.
+pub fn process_module(modules: ProcessModules) -> Completion<Module> {
+    let _ = PROCESS_MODULES.set(modules);
+    if std::env::var_os(PROCESS_VARIABLE).is_none() {
+        return Ok(modules[0].1);
+    }
+    let path = process_arguments().swap_remove(1);
+    find_file(modules, &path)
+}
+
+/// Whether a process of the program can run the module at `path`.
+pub fn has_process_module(path: &str) -> bool {
+    let modules = PROCESS_MODULES.get();
+    modules.is_some_and(|modules| find_file(modules, path).is_ok())
 }
 
 /// `import.meta`. `path` is where the module's source was, relative to the program's.
