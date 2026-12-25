@@ -116,7 +116,12 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A Rust closure that takes parameters of the types `given`.
-    fn closure(&mut self, function: &Expression<'a>, given: &[Type], returns: Type) -> String {
+    pub(super) fn closure(
+        &mut self,
+        function: &Expression<'a>,
+        given: &[Type],
+        returns: Type,
+    ) -> String {
         let direct = &self.module.analysis.direct[&function.node_id()];
         let results = direct.results();
         let body = Body {

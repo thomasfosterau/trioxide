@@ -3,6 +3,7 @@
 mod assign;
 mod callbacks;
 mod class;
+mod collections;
 mod expression;
 mod function;
 mod statement;

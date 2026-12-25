@@ -16,6 +16,9 @@
 //! ask with `in` for an index, and go through it with `for`-`of`. `new Array(length)` makes a list
 //! like a literal does.
 //!
+//! What `new Map` and `new Set` make is followed like that as well, if the program only calls their
+//! methods ([`MapMethod`]), reads `size` and goes through them.
+//!
 //! Objects that literals make are followed like that too. Those that end up in the same place are
 //! one struct, with the properties of all of them. The module can read and assign those.
 
@@ -77,9 +80,9 @@ pub struct Struct {
     /// Its class and those that extend it, which have no objects, or none for a list or
     /// literals. An instance has the number of its class in here, if there are several.
     pub classes: Vec<StructClass>,
-    /// Whether it is a list.
-    pub is_list: bool,
-    /// Those of the classes, or for a list one for all elements.
+    pub form: Form,
+    /// Those of the classes, or one for all elements of a list, for all keys and for all values of
+    /// a `Map`, or for all elements of a `Set`.
     pub fields: Vec<Field>,
     /// Whether its instances can be part of a cycle.
     pub is_cyclic: bool,
@@ -119,8 +122,151 @@ impl Struct {
 
     /// The type of the elements, for a list: instances or Numbers.
     pub fn element(&self) -> Option<Type> {
-        self.is_list.then(|| self.fields[0].ty)
+        (self.form == Form::List).then(|| self.fields[0].ty)
     }
+
+    /// The types of the keys and values, for a `Map`, or of the elements, for a `Set`.
+    pub fn entry(&self) -> Option<(Type, Option<Type>)> {
+        match self.form {
+            Form::Map => Some((self.fields[0].ty, Some(self.fields[1].ty))),
+            Form::Set => Some((self.fields[0].ty, None)),
+            _ => None,
+        }
+    }
+}
+
+/// What the instances of a struct are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Class,
+    /// Objects that literals make.
+    Object,
+    List,
+    Map,
+    Set,
+}
+
+/// The methods of `Map`s and `Set`s, except for those that make iterators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapMethod {
+    Get,
+    Has,
+    Set,
+    Add,
+    Delete,
+    Clear,
+    ForEach,
+}
+
+impl MapMethod {
+    pub fn named(name: &str, form: Form) -> Option<Self> {
+        Some(match (name, form) {
+            ("get", Form::Map) => Self::Get,
+            ("set", Form::Map) => Self::Set,
+            ("add", Form::Set) => Self::Add,
+            ("has", _) => Self::Has,
+            ("delete", _) => Self::Delete,
+            ("clear", _) => Self::Clear,
+            ("forEach", _) => Self::ForEach,
+            _ => return None,
+        })
+    }
+
+    /// How many arguments it has.
+    pub fn count(self) -> usize {
+        match self {
+            Self::Clear => 0,
+            Self::Set => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// What going through a list, `Map` or `Set` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Items {
+    /// The elements of a list.
+    Elements,
+    /// The keys of a `Map`, or elements of a `Set`.
+    Keys,
+    /// The values of a `Map`.
+    Values,
+    /// Arrays with a key and a value each.
+    Entries,
+}
+
+impl Items {
+    /// What going through a list or collection itself gives.
+    pub fn of(form: Form) -> Option<Self> {
+        match form {
+            Form::List => Some(Self::Elements),
+            Form::Map => Some(Self::Entries),
+            Form::Set => Some(Self::Keys),
+            Form::Class | Form::Object => None,
+        }
+    }
+
+    /// What the iterator gives that a method of a collection makes.
+    pub fn named(name: &str, form: Form) -> Option<Self> {
+        match (name, form) {
+            ("keys", Form::Map) | ("keys" | "values", Form::Set) => Some(Self::Keys),
+            ("values", Form::Map) => Some(Self::Values),
+            ("entries", Form::Map) => Some(Self::Entries),
+            _ => None,
+        }
+    }
+}
+
+/// The receiver and name of a call without arguments of a method that can make an iterator.
+pub fn iterator_call<'e, 'a>(it: &'e Expression<'a>) -> Option<(&'e Expression<'a>, &'e str)> {
+    let Expression::CallExpression(call) = it.get_inner_expression() else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    let is_plain = !call.optional && !member.optional && call.arguments.is_empty();
+    let name = member.property.name.as_str();
+    (is_plain && matches!(name, "keys" | "values" | "entries")).then_some((&member.object, name))
+}
+
+/// The same for `collection.keys().next()`, which finds the first key, or value.
+pub fn first_call<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, &'e str)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_plain = !it.optional && !member.optional && it.arguments.is_empty();
+    let is_next = is_plain && member.property.name == "next";
+    iterator_call(&member.object).filter(|(_, name)| is_next && *name != "entries")
+}
+
+/// What `Array.from(iterable)` makes an array of.
+pub fn array_from<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e Expression<'a>> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_array = matches!(&member.object, Expression::Identifier(id) if id.name == "Array");
+    let is_plain = !it.optional && !member.optional && member.property.name == "from";
+    match &it.arguments[..] {
+        [iterable] if is_array && is_plain => iterable.as_expression(),
+        _ => None,
+    }
+}
+
+/// The keys and values that `new Map([[key, value], …])` starts with.
+pub fn map_entries<'e, 'a>(it: &'e Expression<'a>) -> Option<Vec<[&'e Expression<'a>; 2]>> {
+    let Expression::ArrayExpression(it) = it.get_inner_expression() else {
+        return None;
+    };
+    let entry =
+        |it: &'e ArrayExpressionElement<'a>| match it.as_expression()?.get_inner_expression() {
+            Expression::ArrayExpression(it) => match &it.elements[..] {
+                [key, value] => Some([key.as_expression()?, value.as_expression()?]),
+                _ => None,
+            },
+            _ => None,
+        };
+    it.elements.iter().map(entry).collect()
 }
 
 /// The methods of arrays that lists have.
@@ -294,6 +440,8 @@ pub enum Assigned<'a> {
     Update,
     /// The property of an object that a literal spreads.
     Property(&'a Expression<'a>, &'a str),
+    /// Something that isn't in the source, of this type.
+    Known(Type),
     Undefined,
 }
 
@@ -567,6 +715,19 @@ impl Ty {
         }
     }
 
+    /// The type that a list or collection stores for it, if it isn't an instance.
+    fn item_type(self) -> Type {
+        match (self.primitive(), self.undefined) {
+            (Some(Primitive::Number), false) => Type::Number,
+            (Some(Primitive::Number), true) => Type::OptionalNumber,
+            (Some(Primitive::Boolean), false) => Type::Boolean,
+            (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
+            (Some(Primitive::String), false) => Type::String,
+            (Some(Primitive::String), true) => Type::OptionalString,
+            (None, _) => Type::Any,
+        }
+    }
+
     fn instance(class: usize) -> Self {
         Self {
             class: Some(class),
@@ -660,8 +821,10 @@ enum Slot {
     Field(usize, usize),
     /// What a function returns.
     Result(FunctionPlace),
-    /// The elements of a kind of list.
+    /// The elements of a kind of list, or values of a kind of `Map`.
     Element(usize),
+    /// The keys of a kind of `Map`, or elements of a kind of `Set`.
+    Key(usize),
     /// Whether some objects of a kind lack a property, by the number of its name. It isn't
     /// `undefined` in those, which matters to what spreads them.
     Lacks(usize, usize),
@@ -1037,7 +1200,10 @@ fn find_in<'a>(
     found: &mut [(Structs, FieldValues<'a>)],
 ) {
     let count = context.candidates.len();
-    let mut literals = Literals::default();
+    let mut literals = Literals {
+        are_collections_changed: context.changes.collections,
+        ..Literals::default()
+    };
     if !context.changes.arrays {
         for &module in modules {
             literals.module = module;
@@ -1046,7 +1212,7 @@ fn find_in<'a>(
     }
     let candidates = context.candidates.iter();
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
-    dropped.resize(count + literals.records.len(), false);
+    dropped.resize(count + literals.forms.len(), false);
     while dropped.contains(&false) {
         let mut walker = Walker::new(context, modules, &literals, &mut dropped);
         walker.solve();
@@ -1057,15 +1223,19 @@ fn find_in<'a>(
     }
 }
 
-/// Numbers the array and object literals that could be lists and structs.
+/// Numbers the array and object literals, and other expressions that make something new, that
+/// could be lists and structs.
 #[derive(Default)]
 struct Literals<'a> {
     /// The module this goes through.
     module: usize,
+    /// Whether the program can change what `Map`s and `Set`s inherit.
+    are_collections_changed: bool,
     by_node: FxHashMap<(usize, NodeId), usize>,
     /// The module of each literal.
     modules: Vec<usize>,
-    /// For each object literal the numbers of its properties' names, and `None` for arrays.
+    forms: Vec<Form>,
+    /// For each object literal the numbers of its properties' names, and `None` for others.
     records: Vec<Option<Vec<usize>>>,
     /// The names of properties.
     names: Vec<&'a str>,
@@ -1073,11 +1243,29 @@ struct Literals<'a> {
 }
 
 impl<'a> Literals<'a> {
-    fn add(&mut self, node: NodeId, record: Option<Vec<usize>>) {
+    fn add(&mut self, node: NodeId, form: Form) {
         let place = (self.module, node);
-        self.by_node.insert(place, self.records.len());
+        self.by_node.insert(place, self.forms.len());
         self.modules.push(self.module);
-        self.records.push(record);
+        self.forms.push(form);
+        self.records.push(None);
+    }
+
+    fn add_object(&mut self, node: NodeId, record: Vec<usize>) {
+        self.add(node, Form::Object);
+        if let Some(last) = self.records.last_mut() {
+            *last = Some(record);
+        }
+    }
+
+    /// The number of a property's name.
+    fn number(&mut self, name: &'a str) -> usize {
+        let next = self.names.len();
+        let number = *self.by_name.entry(name).or_insert(next);
+        if number == next {
+            self.names.push(name);
+        }
+        number
     }
 
     /// The numbers of the properties' names, if they are all plain and different. What the
@@ -1088,11 +1276,7 @@ impl<'a> Literals<'a> {
             let Part::Property(name, _) = part else {
                 continue;
             };
-            let next = self.names.len();
-            let number = *self.by_name.entry(name).or_insert(next);
-            if number == next {
-                self.names.push(name);
-            }
+            let number = self.number(name);
             if record.contains(&number) {
                 return None;
             }
@@ -1109,35 +1293,64 @@ fn is_new_array(it: &NewExpression<'_>) -> bool {
         && matches!(&it.arguments[..], [length] if length.as_expression().is_some())
 }
 
+/// What `new Map` or `new Set` makes, with the same caveat.
+fn new_collection(it: &NewExpression<'_>) -> Option<Form> {
+    let Expression::Identifier(callee) = &it.callee else {
+        return None;
+    };
+    let form = match callee.name.as_str() {
+        "Map" => Form::Map,
+        "Set" => Form::Set,
+        _ => return None,
+    };
+    let is_known = match &it.arguments[..] {
+        [] => true,
+        [entries] => entries.as_expression().is_some(),
+        _ => false,
+    };
+    is_known.then_some(form)
+}
+
 impl<'a> Visit<'a> for Literals<'a> {
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
         if it.elements.iter().all(|it| !it.is_elision()) {
-            self.add(it.node_id.get(), None);
+            self.add(it.node_id.get(), Form::List);
         }
         walk::walk_array_expression(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         if is_new_array(it) {
-            self.add(it.node_id.get(), None);
+            self.add(it.node_id.get(), Form::List);
+        } else if let Some(form) = new_collection(it)
+            && !self.are_collections_changed
+        {
+            self.add(it.node_id.get(), form);
         }
         walk::walk_new_expression(self, it);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        if Callback::of(it).is_some_and(|it| it.method == ListMethod::Map) {
-            self.add(it.node_id.get(), None);
+        let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
+        if is_map || array_from(it).is_some() {
+            self.add(it.node_id.get(), Form::List);
+        } else if first_call(it).is_some() {
+            let record = FIRST.map(|name| self.number(name)).to_vec();
+            self.add_object(it.node_id.get(), record);
         }
         walk::walk_call_expression(self, it);
     }
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         if let Some(record) = self.record(it) {
-            self.add(it.node_id.get(), Some(record));
+            self.add_object(it.node_id.get(), record);
         }
         walk::walk_object_expression(self, it);
     }
 }
+
+/// The properties of what `next` of an iterator returns.
+const FIRST: [&str; 2] = ["value", "done"];
 
 /// A part of an object literal.
 #[derive(Debug, Clone, Copy)]
@@ -1314,9 +1527,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn fill_empty(&mut self) -> bool {
         let first = self.context.candidates.len();
         for literal in first..self.dropped.len() {
-            let list = self.kind(literal);
-            if self.is_list(list) && self.slot(Slot::Element(list)) == Ty::default() {
-                self.join(Slot::Element(list), Ty::NUMBER);
+            let kind = self.kind(literal);
+            for slot in self.item_slots(kind) {
+                if self.slot(slot) == Ty::default() {
+                    self.join(slot, Ty::NUMBER);
+                }
             }
         }
         self.has_changed
@@ -1365,7 +1580,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && from != to
             && from >= count
             && to >= count
-            && self.is_list(from) == self.is_list(to)
+            && self.form(from) == self.form(to)
         {
             let mut records = self.records.borrow_mut();
             if let Some(names) = records[from - count].take()
@@ -1386,10 +1601,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         a.join(b)
     }
 
-    /// Whether the kind with this number is one of lists, not of objects.
-    fn is_list(&self, kind: usize) -> bool {
+    fn form(&self, kind: usize) -> Form {
         let literal = kind.checked_sub(self.context.candidates.len());
-        literal.is_some_and(|literal| self.literals.records[literal].is_none())
+        literal.map_or(Form::Class, |literal| self.literals.forms[literal])
+    }
+
+    /// What holds the elements, keys and values of a kind of list or collection.
+    fn item_slots(&self, kind: usize) -> Vec<Slot> {
+        match self.form(kind) {
+            Form::Class | Form::Object => Vec::new(),
+            Form::List => vec![Slot::Element(kind)],
+            Form::Map => vec![Slot::Key(kind), Slot::Element(kind)],
+            Form::Set => vec![Slot::Key(kind)],
+        }
     }
 
     /// The names of the properties of a kind of object.
@@ -1403,6 +1627,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for (slot, ty) in std::mem::take(&mut self.slots) {
             let slot = match slot {
                 Slot::Element(list) => Slot::Element(self.kind(list)),
+                Slot::Key(kind) => Slot::Key(self.kind(kind)),
                 Slot::Field(class, field) => Slot::Field(self.kind(class), field),
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
                 slot => slot,
@@ -1578,7 +1803,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     use_in(*module, ty, all);
                     found[*module].0.returns.insert(*function, ty);
                 }
-                Slot::Field(..) | Slot::Element(_) | Slot::Lacks(..) => {}
+                Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
             }
         }
         for ((module, node), ty) in std::mem::take(&mut self.types) {
@@ -1643,7 +1868,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             module,
             is_shared: all.clone().any(|it| it.module != module),
             classes: classes.collect(),
-            is_list: false,
+            form: Form::Class,
             fields: fields.collect(),
             is_cyclic: false,
             is_captured: all.any(|it| {
@@ -1660,33 +1885,31 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ty: instance(self.slot(slot)).map_or(other, Type::Instance),
             is_link: false,
         };
-        let names = self.names(kind);
-        let fields = if let Some(names) = &names {
+        let form = self.form(kind);
+        let fields = if let Some(names) = self.names(kind) {
             let property = |&name: &usize| {
                 let slot = Slot::Field(kind, name);
                 field(self.literals.names[name], slot, Type::Unknown)
             };
             names.iter().map(property).collect()
         } else {
-            let slot = Slot::Element(kind);
-            let element = self.slot(slot);
-            let others = match (element.primitive(), element.undefined) {
-                (Some(Primitive::Number), false) => Type::Number,
-                (Some(Primitive::Number), true) => Type::OptionalNumber,
-                (Some(Primitive::Boolean), false) => Type::Boolean,
-                (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
-                (Some(Primitive::String), false) => Type::String,
-                (Some(Primitive::String), true) => Type::OptionalString,
-                (None, _) => Type::Any,
+            let slots = self.item_slots(kind).into_iter();
+            let item = |slot| {
+                let name = match (slot, form) {
+                    (Slot::Key(_), Form::Map) => "keys",
+                    (_, Form::Map) => "values",
+                    _ => "elements",
+                };
+                field(name, slot, self.slot(slot).item_type())
             };
-            vec![field("elements", slot, others)]
+            slots.map(item).collect()
         };
         Struct {
-            name: if names.is_some() { "Object" } else { "List" }.to_owned(),
+            name: format!("{form:?}"),
             module: self.literals.modules[kind - self.context.candidates.len()],
             is_shared: false,
             classes: Vec::new(),
-            is_list: names.is_none(),
+            form,
             fields,
             is_cyclic: false,
             is_captured: false,
@@ -1710,8 +1933,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         }
-        let element = self.slot(Slot::Element(class));
-        if element.is_mixed || element.class.is_some() && element.has_others() {
+        let is_mixed = |slot: &Slot| {
+            let item = self.slot(*slot);
+            item.is_mixed || item.class.is_some() && item.has_others()
+        };
+        if self.item_slots(class).iter().any(is_mixed) {
             // It can hold any values once the instances among them are objects.
             self.mixed.push(class);
         } else {
@@ -1732,7 +1958,71 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// `undefined`.
     fn list(&self, expression: &Expression<'a>) -> Option<usize> {
         let class = self.ty(expression).only()?;
-        self.is_list(class).then_some(class)
+        (self.form(class) == Form::List).then_some(class)
+    }
+
+    /// The same for `Map`s and `Set`s.
+    fn collection(&self, expression: &Expression<'a>) -> Option<(usize, Form)> {
+        let class = self.ty(expression).only()?;
+        let form = self.form(class);
+        matches!(form, Form::Map | Form::Set).then_some((class, form))
+    }
+
+    /// The kind that `new Map` or `new Set` makes.
+    fn new_collection(&self, it: &NewExpression<'a>) -> Option<(usize, Form)> {
+        let form = new_collection(it)?;
+        let Expression::Identifier(callee) = &it.callee else {
+            return None;
+        };
+        let kind = self.made(it.node_id.get())?;
+        self.symbol(callee).is_none().then_some((kind, form))
+    }
+
+    /// The `Map` or `Set` whose method a call calls, and that method.
+    fn map_call(&self, it: &CallExpression<'a>) -> Option<(usize, MapMethod)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (kind, form) = self.collection(&member.object)?;
+        let method = MapMethod::named(&member.property.name, form)?;
+        let is_known = !it.optional
+            && it.arguments.len() == method.count()
+            && it.arguments.iter().all(|it| !it.is_spread())
+            && (method != MapMethod::ForEach || self.callback(it).is_some());
+        is_known.then_some((kind, method))
+    }
+
+    /// The list or collection that an expression makes an iterator for, or is itself, with that
+    /// expression, and what going through it gives.
+    fn iterated<'e>(&self, it: &'e Expression<'a>) -> Option<(usize, &'e Expression<'a>, Items)> {
+        if let Some(kind) = self.ty(it).only()
+            && let Some(items) = Items::of(self.form(kind))
+        {
+            return Some((kind, it, items));
+        }
+        let (object, name) = iterator_call(it)?;
+        let (kind, form) = self.collection(object)?;
+        Some((kind, object, Items::named(name, form)?))
+    }
+
+    /// The collection whose first key or value `collection.keys().next()` finds.
+    fn first<'e>(&self, it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, Slot)> {
+        let (object, name) = first_call(it)?;
+        let (kind, form) = self.collection(object)?;
+        Some((object, item_slot(kind, Items::named(name, form)?)?))
+    }
+
+    /// The kind of list that `Array.from(iterable)` makes, and what that goes through.
+    fn list_from<'e>(&self, it: &'e CallExpression<'a>) -> Option<(usize, &'e Expression<'a>)> {
+        let iterable = array_from(it)?;
+        let list = self.made(it.node_id.get())?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::Identifier(array) = &member.object else {
+            return None;
+        };
+        self.symbol(array).is_none().then_some((list, iterable))
     }
 
     /// The kind of list or object that a literal makes.
@@ -1881,8 +2171,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
                 self.drop_class(holds.class);
-                if let Slot::Element(list) = slot {
-                    self.drop_class(Some(list));
+                if let Slot::Element(kind) | Slot::Key(kind) = slot {
+                    self.drop_class(Some(kind));
                 }
             }
             if let Slot::Field(class, field) = slot {
@@ -2200,6 +2490,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::NewExpression(it) => self
                 .constructed(it)
                 .or_else(|| self.new_list(it))
+                .or_else(|| self.new_collection(it).map(|(kind, _)| kind))
                 .map_or(Ty::OTHER, Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
@@ -2272,17 +2563,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.either(left, self.ty(&it.right))
     }
 
+    /// Whether a property is the `length` of a list or the `size` of a `Map` or `Set`.
+    fn is_count(&self, it: Property<'_, 'a>) -> bool {
+        match it.key {
+            Key::Public("length") => self.list(it.object).is_some(),
+            Key::Public("size") => self.collection(it.object).is_some(),
+            _ => false,
+        }
+    }
+
     fn ty_of_member(&self, property: Option<Property<'_, 'a>>) -> Ty {
         let Some(property) = property else {
             return Ty::OTHER;
         };
         match self.field(property) {
             Some((class, field)) => self.slot(Slot::Field(class, field)),
-            None if property.key == Key::Public("length")
-                && self.list(property.object).is_some() =>
-            {
-                Ty::NUMBER
-            }
+            None if self.is_count(property) => Ty::NUMBER,
             None if property.key == Key::Public("length")
                 && self.ty(property.object).primitive() == Some(Primitive::String) =>
             {
@@ -2365,6 +2661,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Some((list, _)) => return Ty::instance(list),
             None => {}
+        }
+        match self.map_call(it) {
+            Some((kind, MapMethod::Get)) => {
+                return self.slot(Slot::Element(kind)).join(Ty::UNDEFINED);
+            }
+            Some((_, MapMethod::Has | MapMethod::Delete)) => return Ty::BOOLEAN,
+            Some((kind, MapMethod::Set | MapMethod::Add)) => return Ty::instance(kind),
+            Some((_, MapMethod::Clear | MapMethod::ForEach)) => return Ty::OTHER,
+            None => {}
+        }
+        if let Some((list, _)) = self.list_from(it) {
+            return Ty::instance(list);
+        }
+        if self.first(it).is_some() {
+            return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
         }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
@@ -2530,8 +2841,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.walk(it.object);
         self.may_lack(it);
-        let is_length = it.key == Key::Public("length") && self.list(it.object).is_some();
-        if self.is_checking && !is_length && self.field(it).is_none() {
+        if self.is_checking && !self.is_count(it) && self.field(it).is_none() {
             self.drop_class(class);
         }
         true
@@ -2561,7 +2871,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         for element in &it.elements {
             match element {
-                ArrayExpressionElement::SpreadElement(it) => self.walk_spread(&it.argument, list),
+                ArrayExpressionElement::SpreadElement(it) => {
+                    self.walk_items(&it.argument, Slot::Element(self.kind(list)));
+                }
                 element => {
                     if let Some(element) = element.as_expression() {
                         self.flow(element, Slot::Element(list));
@@ -2570,35 +2882,153 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if self.is_checking {
-            self.check_list(list);
+            self.check_items(list);
+        }
+    }
+
+    /// Goes through `from`, of which `to` gets what going through its value gives.
+    fn walk_items(&mut self, from: &Expression<'a>, to: Slot) {
+        let (Slot::Element(target) | Slot::Key(target)) = to else {
+            return;
+        };
+        let Some((kind, object, items)) = self.iterated(from) else {
+            self.walk_unknown(from, target);
+            return;
+        };
+        if items == Items::Elements && self.form(target) == Form::List {
+            self.walk_spread(from, target);
+            return;
+        }
+        self.walk(object);
+        let Some(from) = item_slot(kind, items) else {
+            // Arrays with a key and a value aren't lists.
+            if self.is_checking {
+                self.drop_class(Some(kind));
+                self.drop_class(Some(target));
+            }
+            return;
+        };
+        let ty = self.slot(from);
+        self.join(to, ty);
+        self.check_fits(ty, to, true);
+    }
+
+    /// Something this knows nothing of, or that isn't what `to` can get items of.
+    fn walk_unknown(&mut self, from: &Expression<'a>, to: usize) {
+        if self.is_checking {
+            self.visit_expression(from);
+            self.drop_class(Some(to));
+        } else {
+            self.walk(from);
+        }
+    }
+
+    /// Drops `to`, which is made from what `from` gives, if that can be `null` or `undefined`.
+    fn check_iterable(&mut self, from: &Expression<'a>, to: usize) {
+        let ty = self.ty(from);
+        if self.is_checking && (ty.null || ty.undefined) {
+            self.drop_class(Some(to));
+        }
+    }
+
+    /// Goes through `new Map` or `new Set`.
+    fn walk_new_collection(&mut self, it: &NewExpression<'a>, kind: usize, form: Form) {
+        let from = it.arguments.first().and_then(|it| it.as_expression());
+        match from {
+            None => {}
+            Some(from) if form == Form::Set => {
+                self.walk_items(from, Slot::Key(kind));
+                self.check_iterable(from, kind);
+            }
+            Some(from) => {
+                if let Some(entries) = map_entries(from) {
+                    for [key, value] in entries {
+                        self.flow(key, Slot::Key(self.kind(kind)));
+                        self.flow(value, Slot::Element(self.kind(kind)));
+                    }
+                } else if let Some((other, object, Items::Entries)) = self.iterated(from) {
+                    self.walk(object);
+                    // They are of the same kind then.
+                    self.either(Ty::instance(other), Ty::instance(kind));
+                    self.check_iterable(from, kind);
+                } else {
+                    self.walk_unknown(from, kind);
+                }
+            }
+        }
+        if self.is_checking {
+            self.check_items(self.kind(kind));
+        }
+    }
+
+    /// Goes through a call of a method of a `Map` or `Set`.
+    fn walk_map_call(&mut self, it: &CallExpression<'a>, kind: usize, method: MapMethod) {
+        if let Expression::StaticMemberExpression(member) = &it.callee {
+            self.walk(&member.object);
+        }
+        if let Some(callback) = self.callback(it) {
+            let key = self.slot(Slot::Key(kind));
+            let value = match self.form(kind) {
+                Form::Set => key,
+                _ => self.slot(Slot::Element(kind)),
+            };
+            self.give(callback.function.node_id(), [value, key, Ty::default()]);
+            self.enter_callback(callback.function, ListMethod::ForEach);
+            return;
+        }
+        let slots = match method {
+            MapMethod::Set => vec![Slot::Key(kind), Slot::Element(kind)],
+            _ => vec![Slot::Key(kind)],
+        };
+        for (argument, slot) in it.arguments.iter().zip(slots) {
+            if let Some(argument) = argument.as_expression() {
+                self.flow(argument, slot);
+            }
+        }
+    }
+
+    /// Goes through `collection.keys().next()`, which makes an object like a literal does.
+    fn walk_first(&mut self, call: NodeId, object: &Expression<'a>, slot: Slot) {
+        let Some(kind) = self.made(call) else {
+            // Whatever the iterator is given to has the collection too.
+            self.visit_expression(object);
+            return;
+        };
+        self.walk(object);
+        let item = self.slot(slot).join(Ty::UNDEFINED);
+        for (name, ty) in FIRST.into_iter().zip([item, Ty::BOOLEAN]) {
+            let name = self.literals.by_name[name];
+            let field = Slot::Field(self.kind(kind), name);
+            self.join(field, ty);
+            self.check_fits(ty, field, true);
+            self.value(self.kind(kind), name, Assigned::Known(ty.item_type()));
+        }
+        if self.is_checking {
+            self.evaluated.push(self.kind(kind));
         }
     }
 
     /// The elements of a list go to another one, so they are of the same kind.
     fn walk_spread(&mut self, from: &Expression<'a>, to: usize) {
         let Some(list) = self.list(from) else {
-            // Something this knows nothing of, or that isn't a list.
-            if self.is_checking {
-                self.visit_expression(from);
-                self.drop_class(Some(to));
-            } else {
-                self.walk(from);
-            }
+            self.walk_unknown(from, to);
             return;
         };
         self.walk(from);
         self.either(Ty::instance(list), Ty::instance(to));
     }
 
-    /// Notes that a list is made, and checks what it holds.
-    fn check_list(&mut self, list: usize) {
-        self.evaluated.push(list);
-        let element = self.slot(Slot::Element(list));
-        if element == Ty::default() {
-            self.drop_class(Some(list));
-        } else if element.only().is_none() && !element.is_value() {
-            self.drop_class(element.class);
-            self.drop_class(Some(list));
+    /// Notes that a list or collection is made, and checks what it holds.
+    fn check_items(&mut self, kind: usize) {
+        self.evaluated.push(kind);
+        for slot in self.item_slots(kind) {
+            let item = self.slot(slot);
+            if item == Ty::default() {
+                self.drop_class(Some(kind));
+            } else if item.only().is_none() && !item.is_value() {
+                self.drop_class(item.class);
+                self.drop_class(Some(kind));
+            }
         }
     }
 
@@ -2616,7 +3046,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if length.is_none_or(|length| self.ty(length) != Ty::NUMBER) {
                     self.drop_class(Some(list));
                 }
-                self.check_list(list);
+                self.check_items(list);
             }
         } else if let Some(list) = self.made(it.node_id.get()) {
             self.drop_class(Some(list));
@@ -2732,6 +3162,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some(property) = self.property(&it.callee) {
                 self.walk_method_call(it.node_id.get(), property, &it.arguments, &targets);
             }
+        } else if let Some((kind, method)) = self.map_call(it) {
+            self.walk_map_call(it, kind, method);
+        } else if let Some((object, slot)) = self.first(it) {
+            self.walk_first(it.node_id.get(), object, slot);
+        } else if let Some((list, iterable)) = self.list_from(it) {
+            self.walk_items(iterable, Slot::Element(list));
+            self.check_iterable(iterable, list);
+            if self.is_checking {
+                self.check_items(self.kind(list));
+            }
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {
@@ -2799,9 +3239,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } = callback;
         let place = (self.module, function.node_id());
         let result = Slot::Result(place);
-        if self.is_checking {
-            self.callbacks.push(place);
-        }
         let element = self.slot(Slot::Element(list));
         if method == ListMethod::Reduce {
             match callback.initial {
@@ -2819,15 +3256,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             _ => [element, Ty::NUMBER, Ty::default()],
         };
-        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
-        for (parameter, ty) in parameters.iter().zip(given) {
-            let variable = (self.module, *parameter);
-            let slot = Slot::Variable(variable);
-            if self.is_tracked(variable) {
-                self.join(slot, ty);
-            }
-            self.check_fits(ty, slot, true);
-        }
+        self.give(function.node_id(), given);
         self.enter_callback(function, method);
         if method != ListMethod::Map {
             return;
@@ -2838,10 +3267,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let mapped = self.kind(mapped);
             self.check_fits(value, Slot::Element(mapped), true);
             if self.is_checking {
-                self.check_list(mapped);
+                self.check_items(mapped);
             }
         } else if self.is_checking {
             self.drop_class(value.class);
+        }
+    }
+
+    /// Gives the parameters of a function that only a list's or collection's method calls values of
+    /// these types.
+    fn give(&mut self, function: NodeId, given: [Ty; 3]) {
+        let place = (self.module, function);
+        if self.is_checking {
+            self.callbacks.push(place);
+        }
+        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        for (parameter, ty) in parameters.iter().zip(given) {
+            let variable = (self.module, *parameter);
+            let slot = Slot::Variable(variable);
+            if self.is_tracked(variable) {
+                self.join(slot, ty);
+            }
+            self.check_fits(ty, slot, true);
         }
     }
 
@@ -3032,7 +3479,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_new(&mut self, it: &NewExpression<'a>) {
         let Some(class) = self.constructed(it) else {
-            self.walk_new_list(it, false);
+            match self.new_collection(it) {
+                Some((kind, form)) => self.walk_new_collection(it, kind, form),
+                None => self.walk_new_list(it, false),
+            }
             return;
         };
         if !self.constructed.contains(&class) {
@@ -3364,23 +3814,36 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        let variable = element_variable(it).map(|symbol| (self.module, symbol));
         let ty = self.ty(&it.right);
-        if let (Some(symbol), Some(list)) = (variable, self.list(&it.right)) {
-            self.walk(&it.right);
-            let element = self.slot(Slot::Element(list));
-            let slot = Slot::Variable(symbol);
-            if self.is_tracked(symbol) {
-                self.join(slot, element);
-            }
-            if self.is_checking && !self.fits(element, self.slot(slot)) {
-                self.drop_class(element.class);
+        let variables = LoopVariables::of(it);
+        if let Some((kind, object, items)) = self.iterated(&it.right)
+            && let Some(variables) = variables.filter(|it| it.fit(items))
+        {
+            self.walk(object);
+            let slots = match item_slot(kind, items) {
+                Some(slot) => vec![slot],
+                None => vec![Slot::Key(kind), Slot::Element(kind)],
+            };
+            for (variable, item) in variables.symbols().zip(slots) {
+                let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
+                    continue;
+                };
+                let (item, slot) = (self.slot(item), Slot::Variable(symbol));
+                if self.is_tracked(symbol) {
+                    self.join(slot, item);
+                }
+                self.check_fits(item, slot, true);
             }
             self.visit_statement(&it.body);
             return;
         }
-        if let Some(symbol) = variable {
-            if ty == Ty::STRING && !self.context.changes.strings {
+        let symbols = variables.iter().flat_map(LoopVariables::symbols).flatten();
+        let module = self.module;
+        for symbol in symbols.map(|symbol| (module, symbol)) {
+            if ty == Ty::STRING
+                && !self.context.changes.strings
+                && matches!(variables, Some(LoopVariables::Item(_)))
+            {
                 self.join(Slot::Variable(symbol), ty);
             } else if ty.class.is_some() || ty.has_others() {
                 self.join(Slot::Variable(symbol), Ty::OTHER);
@@ -3458,18 +3921,66 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
     taken.collect()
 }
 
-/// The `let` or `const` that a loop gives the elements, if that is all it does with them.
-pub fn element_variable(it: &ForOfStatement<'_>) -> Option<SymbolId> {
-    let ForStatementLeft::VariableDeclaration(declaration) = &it.left else {
-        return None;
-    };
-    let BindingPattern::BindingIdentifier(id) = &declaration.declarations.first()?.id else {
-        return None;
-    };
-    let kind = declaration.kind;
-    (!it.r#await && !kind.is_var() && !kind.is_using())
-        .then(|| id.symbol_id.get())
-        .flatten()
+/// The `let`s or `const`s that a loop gives what it goes through, if that is all it does with it.
+#[derive(Debug, Clone, Copy)]
+pub enum LoopVariables {
+    Item(SymbolId),
+    /// `[key, value]`, of which one can be left out.
+    Entry([Option<SymbolId>; 2]),
+}
+
+impl LoopVariables {
+    pub fn of(it: &ForOfStatement<'_>) -> Option<Self> {
+        let ForStatementLeft::VariableDeclaration(declaration) = &it.left else {
+            return None;
+        };
+        let kind = declaration.kind;
+        if it.r#await || kind.is_var() || kind.is_using() {
+            return None;
+        }
+        match &declaration.declarations.first()?.id {
+            BindingPattern::BindingIdentifier(id) => id.symbol_id.get().map(Self::Item),
+            BindingPattern::ArrayPattern(pattern) if pattern.rest.is_none() => {
+                let mut symbols = [None; 2];
+                if pattern.elements.len() > symbols.len() {
+                    return None;
+                }
+                for (symbol, element) in symbols.iter_mut().zip(&pattern.elements) {
+                    *symbol = match element.as_binding_pattern() {
+                        None => None,
+                        Some(BindingPattern::BindingIdentifier(id)) => Some(id.symbol_id.get()?),
+                        Some(_) => return None,
+                    };
+                }
+                Some(Self::Entry(symbols))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether they can be given these.
+    pub fn fit(self, items: Items) -> bool {
+        matches!(self, Self::Entry(_)) == (items == Items::Entries)
+    }
+
+    /// Those for the item, or for the key and value.
+    pub fn symbols(&self) -> impl Iterator<Item = Option<SymbolId>> + use<> {
+        let symbols = match *self {
+            Self::Item(symbol) => [Some(symbol), None],
+            Self::Entry(symbols) => symbols,
+        };
+        symbols.into_iter()
+    }
+}
+
+/// What holds the items that going through a list or collection of this kind gives, unless they
+/// are arrays with a key and a value.
+fn item_slot(kind: usize, items: Items) -> Option<Slot> {
+    match items {
+        Items::Elements | Items::Values => Some(Slot::Element(kind)),
+        Items::Keys => Some(Slot::Key(kind)),
+        Items::Entries => None,
+    }
 }
 
 impl Structs {

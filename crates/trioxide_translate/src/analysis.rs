@@ -39,8 +39,8 @@ use crate::{
     names::Names,
     strings::StringMethod,
     structs::{
-        self, Callback, Candidate, FieldValues, InstanceType, ListMethod, Primitive, Results,
-        Struct, Structs,
+        self, Callback, Candidate, FieldValues, InstanceType, Items, ListMethod, LoopVariables,
+        MapMethod, Primitive, Results, Struct, Structs,
     },
 };
 
@@ -366,8 +366,10 @@ enum Assigned {
     Callback(usize, NodeId),
     /// A declaration without a value.
     Undefined,
-    /// The `let` or `const` of this `for`-`of` loop, which is given the elements.
+    /// The `let` or `const` of this `for`-`of` loop, which is given what it goes through.
     Element(NodeId),
+    /// Of an entry in that, the key or else the value.
+    Entry(NodeId, bool),
     /// A property of what this declarator takes apart.
     Property(NodeId),
     Anything,
@@ -917,6 +919,20 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 self.assigned.entry(taken.symbol).or_default().push(how);
             }
         } else {
+            let of = self.element_loop(it.node_id.get());
+            let variables = of.and_then(|of| match self.nodes.kind(of) {
+                AstKind::ForOfStatement(it) => Some((of, LoopVariables::of(it)?)),
+                _ => None,
+            });
+            if let Some((of, variables)) = variables {
+                for (symbol, is_key) in variables.symbols().zip([true, false]) {
+                    if let Some(symbol) = symbol {
+                        let how = Assigned::Entry(of, is_key);
+                        self.assigned.entry(symbol).or_default().push(how);
+                    }
+                }
+                return;
+            }
             for id in it.id.get_binding_identifiers() {
                 if let Some(symbol) = id.symbol_id.get() {
                     self.assigned
@@ -2941,9 +2957,17 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
-                            AstKind::ForOfStatement(of) => self
-                                .list(&of.right)
-                                .map_or(Type::Any, |(_, element)| element),
+                            AstKind::ForOfStatement(of) => {
+                                self.type_of_items(&of.right).unwrap_or(Type::Any)
+                            }
+                            _ => Type::Any,
+                        },
+                        Assigned::Entry(node, is_key) => match nodes.kind(*node) {
+                            AstKind::ForOfStatement(of)
+                                if let Some((_, _, Items::Entries)) = self.iterated(&of.right) =>
+                            {
+                                self.type_of_entry(&of.right, *is_key)
+                            }
                             _ => Type::Any,
                         },
                         Assigned::Undefined => Type::Undefined,
@@ -3007,6 +3031,7 @@ impl Analysis {
                     structs::Assigned::Property(object, name) => self
                         .struct_field(object, name)
                         .map_or(Type::Any, |(_, field)| field.ty),
+                    structs::Assigned::Known(ty) => ty,
                     structs::Assigned::Undefined => Type::Undefined,
                 });
                 if ty != current {
@@ -3034,7 +3059,10 @@ impl Analysis {
         let Expression::StaticMemberExpression(member) = &call.callee else {
             return None;
         };
-        let (_, element) = self.list(&member.object)?;
+        let element = match self.list(&member.object) {
+            Some((_, element)) => element,
+            None => self.type_of_entry(&member.object, false),
+        };
         Some((method, element, Callback::of(call)?.initial))
     }
 
@@ -3045,6 +3073,9 @@ impl Analysis {
             return Type::Any;
         };
         match (method, index) {
+            (ListMethod::ForEach, 1) if let Some(key) = self.key_of_callback(nodes, function) => {
+                key
+            }
             (ListMethod::Reduce, 0) => function.returns,
             // They go through holes too.
             (ListMethod::Find | ListMethod::FindIndex, 0)
@@ -3056,6 +3087,18 @@ impl Analysis {
             (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element,
             _ => Type::Number,
         }
+    }
+
+    /// The type of the keys of the `Map` or `Set` whose `forEach` calls a closure.
+    fn key_of_callback(&self, nodes: &AstNodes<'_>, function: &Direct) -> Option<Type> {
+        let AstKind::CallExpression(call) = nodes.kind(function.callback?.1) else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        let (_, key, _) = self.collection(&member.object)?;
+        Some(key)
     }
 
     /// The type of what the first call of a closure for `reduce` is given as the last result.
@@ -3206,6 +3249,14 @@ impl Analysis {
                         .map_or(Type::Any, Type::or_undefined),
                 }
             }
+            Expression::CallExpression(it) if let Some((map, method)) = self.map_call(it) => {
+                match method {
+                    MapMethod::Get => map.1.or_undefined(),
+                    MapMethod::Has | MapMethod::Delete => Type::Boolean,
+                    // The others return it, which has a type of its own.
+                    _ => Type::Any,
+                }
+            }
             Expression::ComputedMemberExpression(it)
                 if !it.optional && matches!(ty(&it.object), Type::String | Type::Unknown) =>
             {
@@ -3259,6 +3310,11 @@ impl Analysis {
                 Type::Number
             }
             Expression::StaticMemberExpression(it) if self.string_length(it).is_some() => {
+                Type::Number
+            }
+            Expression::StaticMemberExpression(it)
+                if it.property.name == "size" && self.collection(&it.object).is_some() =>
+            {
                 Type::Number
             }
             Expression::StaticMemberExpression(it)
@@ -3336,6 +3392,67 @@ impl Analysis {
     pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
         let list = *self.structs.types.get(&expression.node_id())?;
         Some((list, self.structs.all[list.of.0].element()?))
+    }
+
+    /// The type of an expression that evaluates to a `Map` or `Set`, that of its keys, and that of
+    /// its values, for a `Map`.
+    pub fn collection(
+        &self,
+        expression: &Expression<'_>,
+    ) -> Option<(InstanceType, Type, Option<Type>)> {
+        let ty = *self.structs.types.get(&expression.node_id())?;
+        let (key, value) = self.structs.all[ty.of.0].entry()?;
+        Some((ty, key, value))
+    }
+
+    /// The types of the keys and values of the `Map` or `Set` whose method a call calls, and that
+    /// method.
+    pub fn map_call(&self, it: &CallExpression<'_>) -> Option<((Type, Type), MapMethod)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (ty, key, value) = self.collection(&member.object)?;
+        let form = self.structs.all[ty.of.0].form;
+        let method = MapMethod::named(&member.property.name, form)?;
+        Some(((key, value.unwrap_or(key)), method))
+    }
+
+    /// The list or collection that an expression makes an iterator for, or is itself, and what
+    /// going through it gives.
+    pub fn iterated<'e, 'a>(
+        &self,
+        it: &'e Expression<'a>,
+    ) -> Option<(InstanceType, &'e Expression<'a>, Items)> {
+        let form = |ty: InstanceType| self.structs.all[ty.of.0].form;
+        if let Some(ty) = self.structs.types.get(&it.node_id()) {
+            return Some((*ty, it, Items::of(form(*ty))?));
+        }
+        let (object, name) = structs::iterator_call(it)?;
+        let (ty, ..) = self.collection(object)?;
+        Some((ty, object, Items::named(name, form(ty))?))
+    }
+
+    /// The type of the items that an expression gives, unless they are arrays with a key and a
+    /// value.
+    pub fn type_of_items(&self, it: &Expression<'_>) -> Option<Type> {
+        let (ty, _, items) = self.iterated(it)?;
+        let fields = &self.structs.all[ty.of.0].fields;
+        match items {
+            Items::Elements | Items::Keys => Some(fields[0].ty),
+            Items::Values => Some(fields[1].ty),
+            Items::Entries => None,
+        }
+    }
+
+    /// The type of the keys, or of the values, of the `Map` or `Set` that an expression goes
+    /// through or evaluates to. The values of a `Set` are its keys.
+    fn type_of_entry(&self, it: &Expression<'_>, is_key: bool) -> Type {
+        let ty = self.iterated(it).map(|(ty, ..)| ty);
+        match ty.and_then(|ty| self.structs.all[ty.of.0].entry()) {
+            Some((key, value)) if !is_key => value.unwrap_or(key),
+            Some((key, _)) => key,
+            None => Type::Any,
+        }
     }
 
     /// The list whose method a call calls, and that method.

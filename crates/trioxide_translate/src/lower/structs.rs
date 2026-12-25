@@ -18,7 +18,7 @@ use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
     structs::{
-        InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId, parts,
+        Form, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId, parts,
         taken_apart,
     },
 };
@@ -150,7 +150,7 @@ impl FieldAccess {
     }
 
     /// The type of what the field stores. It starts without an instance.
-    fn stored(&self) -> Type {
+    pub(super) fn stored(&self) -> Type {
         stored(self.ty)
     }
 }
@@ -212,6 +212,9 @@ impl<'a> Lowerer<'_, 'a> {
         let mut out = self.object_structs();
         let all = self.module.analysis.structs.all.iter();
         for (list, names) in all.zip(&self.names.structs) {
+            if list.module == self.place && list.entry().is_some() {
+                out.push_str(&self.collection_struct(list, public(list), &names.name));
+            }
             let Some(element) = list.element().filter(|_| list.module == self.place) else {
                 continue;
             };
@@ -311,15 +314,17 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.temporary("values");
         let mut code = format!("{{ let mut {name} = ::std::vec::Vec::new(); ");
         for (value, is_spread) in values {
+            if is_spread
+                && !is_call
+                && let Some(items) = self.iteration_of(value, stored)
+            {
+                let _ = write!(code, "{name}.extend({items}); ");
+                continue;
+            }
             let lowered = self.expression(value);
             let _ = if is_spread {
-                let list = if is_call {
-                    format!("{}.iterate()", self.spread_list(value, &lowered))
-                } else {
-                    let iterate = self.iterate_list(value, &lowered);
-                    format!("{}.{iterate}", Ex::value(lowered.owned()).operand())
-                };
-                write!(code, "{name}.extend({list}); ")
+                let list = self.spread_list(value, &lowered);
+                write!(code, "{name}.extend({list}.iterate()); ")
             } else {
                 write!(code, "{name}.push({}); ", lowered.represented_as(stored))
             };
@@ -723,7 +728,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.structure(list.of).0.element()
     }
 
-    fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
+    pub(super) fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
         (
             &self.module.analysis.structs.all[id.0],
             &self.names.structs[id.0],
@@ -822,8 +827,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn object_structs(&self) -> String {
         let mut out = String::new();
         for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
-            if structure.module != self.place || !structure.classes.is_empty() || structure.is_list
-            {
+            if structure.module != self.place || structure.form != Form::Object {
                 continue;
             }
             let id = StructId(index);
@@ -858,7 +862,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance that isn't nullish.
-    fn field_access(&self, of: StructId, index: usize) -> FieldAccess {
+    pub(super) fn field_access(&self, of: StructId, index: usize) -> FieldAccess {
         let (structure, names) = self.structure(of);
         let field = &structure.fields[index];
         FieldAccess {
@@ -1029,7 +1033,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
-    fn field_names(&self, of: StructId) -> Vec<String> {
+    pub(super) fn field_names(&self, of: StructId) -> Vec<String> {
         let fields = self.structure(of).0.fields.iter();
         fields.map(|field| field.name.clone()).collect()
     }

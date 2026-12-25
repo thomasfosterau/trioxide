@@ -3,7 +3,7 @@
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast::ast::{
     CallExpression, Expression, IdentifierReference, NewExpression, Program, PropertyKey,
-    StaticMemberExpression, StringLiteral, UnaryExpression,
+    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -18,6 +18,8 @@ pub struct Changes {
     pub arrays: bool,
     /// The same of `String.prototype`, which says what iterating over a String gives.
     pub strings: bool,
+    /// The same of `Map.prototype` and `Set.prototype`.
+    pub collections: bool,
 }
 
 impl Changes {
@@ -29,12 +31,16 @@ impl Changes {
             string: false,
             prototype: false,
             string_prototype: false,
+            collection: false,
+            collection_prototype: false,
         };
         finder.visit_program(program);
         let strings = finder.string_prototype || finder.string && finder.prototype;
+        let collections = finder.collection_prototype || finder.collection && finder.prototype;
         Self {
             arrays: finder.found,
             strings: finder.found || strings,
+            collections: finder.found || collections,
         }
     }
 
@@ -43,6 +49,7 @@ impl Changes {
         Self {
             arrays: self.arrays || other.arrays,
             strings: self.strings || other.strings,
+            collections: self.collections || other.collections,
         }
     }
 }
@@ -57,6 +64,9 @@ struct Finder<'s> {
     prototype: bool,
     /// Whether it gets hold of `String.prototype` by that name.
     string_prototype: bool,
+    /// The same for `Map` and `Set`.
+    collection: bool,
+    collection_prototype: bool,
 }
 
 impl Finder<'_> {
@@ -73,6 +83,12 @@ impl Finder<'_> {
     fn is_string(&self, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Identifier(id)
             if id.name == "String" && self.is_unresolved(id))
+    }
+
+    /// Whether this is the global `Map` or `Set`.
+    fn is_collection(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if matches!(id.name.as_str(), "Map" | "Set") && self.is_unresolved(id))
     }
 
     fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
@@ -130,6 +146,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.found |= name == "prototype";
         } else if self.is_string(&it.object) {
             self.string_prototype |= name == "prototype";
+        } else if self.is_collection(&it.object) {
+            self.collection_prototype |= name == "prototype";
         } else {
             self.prototype |= name == "prototype";
             self.visit_expression(&it.object);
@@ -144,15 +162,23 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        if self.global(&it.callee).is_none() {
+        if self.global(&it.callee).is_none() && !self.is_collection(&it.callee) {
             self.visit_expression(&it.callee);
         }
         self.visit_arguments(&it.arguments);
     }
 
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        // `Array.from = …`.
+        self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.global(&it.object).is_some());
+        walk::walk_simple_assignment_target(self, it);
+    }
+
     fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
         self.visit_expression(&it.left);
-        if it.operator != BinaryOperator::Instanceof || self.global(&it.right).is_none() {
+        let is_test = it.operator == BinaryOperator::Instanceof;
+        if !is_test || self.global(&it.right).is_none() && !self.is_collection(&it.right) {
             self.visit_expression(&it.right);
         }
     }
@@ -161,6 +187,7 @@ impl<'a> Visit<'a> for Finder<'_> {
         if self.is_unresolved(it) {
             self.found |= is_global(&it.name);
             self.string |= it.name == "String";
+            self.collection |= matches!(it.name.as_str(), "Map" | "Set");
         }
     }
 

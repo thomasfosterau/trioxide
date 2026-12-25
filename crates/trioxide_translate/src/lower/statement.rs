@@ -11,8 +11,8 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan as _;
 
 use super::{
-    Destructured, Ex, Exits, Jump, Kind, Lowerer, expression::returned, quote,
-    structs::stored_element,
+    Destructured, Ex, Exits, Jump, Kind, Lowerer, collections::Iteration, expression::returned,
+    quote,
 };
 use crate::analysis::{Capture, Storage, Type};
 
@@ -545,8 +545,8 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
-        if let Some((_, element)) = self.module.analysis.list(&it.right) {
-            self.for_of_list(it, element, labels, out);
+        if self.module.analysis.iterated(&it.right).is_some() {
+            self.for_of_items(it, labels, out);
             return;
         }
         let id = self.id();
@@ -643,24 +643,17 @@ impl<'a> Lowerer<'_, 'a> {
         );
     }
 
-    /// A `for`-`of` loop over a list, which has no iterator to close.
-    fn for_of_list(
-        &mut self,
-        it: &ForOfStatement<'a>,
-        element: Type,
-        labels: Vec<String>,
-        out: &mut String,
-    ) {
+    /// A `for`-`of` loop over a list or collection, which has no iterator to close.
+    fn for_of_items(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
-        let list = self.expression(&it.right);
-        let iterate = self.iterate_list(&it.right, &list);
+        let Some(Iteration { code, items }) = self.iteration(&it.right) else {
+            return;
+        };
         let iterator = self.unique("iterator");
-        let _ = write!(
-            out,
-            "{{ {head} let mut {iterator} = {}.{iterate};",
-            Ex::value(list.owned()).operand()
-        );
+        let _ = write!(out, "{{ {head} let mut {iterator} = {code};");
+        let analysis = &self.module.analysis;
+        let item = analysis.type_of_items(&it.right);
         self.jumps.push(Jump::Target {
             id,
             labels,
@@ -671,28 +664,61 @@ impl<'a> Lowerer<'_, 'a> {
             is_broken: false,
             is_continued: false,
         });
-        let value = self.unique("value");
-        let bound = returned(stored_element(element), value.clone()).pure();
-        let bound = if element == Type::Number {
-            bound.defined()
-        } else if element == Type::String {
-            Ex::string(format!("{value}.known_string()")).pure()
-        } else {
-            bound
-        };
         let mut code = self.uninitialized_head(&it.left);
-        if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
-            for declarator in &declaration.declarations {
-                self.bind(&declarator.id, &bound, &mut code);
+        let pattern = if let ForStatementLeft::VariableDeclaration(declaration) = &it.left
+            && let Some(declarator) = declaration.declarations.first()
+        {
+            match (&declarator.id, item) {
+                (BindingPattern::ArrayPattern(pattern), None) => {
+                    let mut names = Vec::new();
+                    for (index, item) in items.iter().enumerate() {
+                        let element = pattern
+                            .elements
+                            .get(index)
+                            .and_then(|it| it.as_binding_pattern());
+                        names.push(self.loop_item(element, *item, false, &mut code));
+                    }
+                    format!("({})", names.join(", "))
+                }
+                (id, item) => {
+                    let is_defined = matches!(item, Some(Type::Number | Type::String));
+                    self.loop_item(Some(id), items[0], is_defined, &mut code)
+                }
             }
-        }
+        } else {
+            "_".to_owned()
+        };
         self.nested(&it.body, &mut code);
         let (is_broken, is_continued) = self.pop_target();
         let label = label(id, is_broken || is_continued);
         let _ = writeln!(
             out,
-            "{label}while let Some({value}) = {iterator}.next() {{ {code} }} }}"
+            "{label}while let Some({pattern}) = {iterator}.next() {{ {code} }} }}"
         );
+    }
+
+    /// Declares the variable that a loop gives an item, stored as `ty`, and returns its Rust name.
+    /// `is_defined` is whether a Number or String can't be `undefined`.
+    fn loop_item(
+        &mut self,
+        variable: Option<&BindingPattern<'a>>,
+        ty: Type,
+        is_defined: bool,
+        out: &mut String,
+    ) -> String {
+        let Some(variable) = variable else {
+            return "_".to_owned();
+        };
+        let value = self.unique("value");
+        let bound = match ty {
+            Type::OptionalString if is_defined => {
+                Ex::string(format!("{value}.known_string()")).pure()
+            }
+            ty if is_defined => returned(ty, value.clone()).pure().defined(),
+            ty => returned(ty, value.clone()).pure(),
+        };
+        self.bind(variable, &bound, out);
+        value
     }
 
     fn switch(&mut self, it: &SwitchStatement<'a>, labels: Vec<String>, out: &mut String) {

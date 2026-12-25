@@ -127,6 +127,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
+                if let Some(size) = self.collection_size(it) {
+                    return size;
+                }
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
@@ -465,6 +468,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
+                if let Some(size) = self.collection_size(it) {
+                    return size;
+                }
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
@@ -620,6 +626,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(call) = self.list_call(it) {
             return call;
+        }
+        if let Some(call) = self.map_call(it) {
+            return call;
+        }
+        if let Some(first) = self.first_item(it) {
+            return first;
+        }
+        if let Some(list) = self.list_from(it) {
+            return list;
         }
         if let Some(call) = self.string_call(it) {
             return call;
@@ -929,6 +944,9 @@ impl<'a> Lowerer<'_, 'a> {
             let ty = *ty;
             if let Some(list) = self.new_list(it) {
                 return list;
+            }
+            if let Some(collection) = self.new_collection(it) {
+                return collection;
             }
             return self.new_instance(it, ty);
         }
