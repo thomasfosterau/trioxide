@@ -113,8 +113,9 @@ test('the terminal is as before afterwards', terminal, () => {
   return compare(['raw'], [['ready', 'q']], () => 'pipe', wrap);
 });
 test('a terminal that changes its size', terminal, () => {
+  // `stty` sets one number at a time, so changing both is two changes, which a program can see apart.
   const wrap = (command) => {
-    const line = `stty cols 30 rows 10; (sleep 1; stty cols 50 rows 20 < /dev/tty) & ${command.map(quote).join(' ')}`;
+    const line = `stty cols 30 rows 10; (sleep 1; stty cols 50 < /dev/tty) & ${command.map(quote).join(' ')}`;
     return ['script', '-qec', line, '/dev/null'];
   };
   return compare(['resize'], [], () => 'pipe', wrap);

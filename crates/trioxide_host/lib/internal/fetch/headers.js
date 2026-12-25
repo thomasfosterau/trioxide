@@ -5,92 +5,61 @@ import {
   toByteString, toSequence,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
-import { find_wide_unit, has_line_end, is_token as isToken, normalize_header_value } from 'native:http';
+import {
+  append_header, append_pairs, clear_headers, combine_headers, create_headers, delete_header,
+  get_header, has_header, has_line_end, header_pairs, is_token as isToken, list_cookies,
+  list_headers, normalize_header_value, set_header, sort_headers,
+} from 'native:http';
 
-/** A header list. Headers whose names only differ in case are combined. */
+/** A header list, which is in Rust. Headers whose names only differ in case are combined. */
 export class HeaderList {
-  /** By the name in lower case, the name as it was first given and the value. */
-  #headers;
-  /** The values of `Set-Cookie`, which can't be combined. */
-  #cookies;
-  #sorted;
-
   constructor(other = undefined) {
-    this.#headers = new Map(other === undefined ? undefined : other.#headers);
-    this.#cookies = other === undefined ? [] : [...other.#cookies];
+    return create_headers(HeaderList.prototype, other);
   }
 
   has(name) {
-    return this.#headers.has(name.toLowerCase());
+    return has_header(this, name);
   }
 
   get(name) {
-    return this.#headers.get(name.toLowerCase())?.value ?? null;
+    return get_header(this, name);
   }
 
   append(name, value) {
-    this.#sorted = undefined;
-    const lower = name.toLowerCase();
-    const existing = this.#headers.get(lower);
-    if (existing === undefined) {
-      this.#headers.set(lower, { name, value });
-    } else {
-      const separator = lower === 'cookie' ? '; ' : ', ';
-      this.#headers.set(lower, { name: existing.name, value: `${existing.value}${separator}${value}` });
-    }
-    if (lower === 'set-cookie') this.#cookies.push(value);
+    append_header(this, name, value);
   }
 
   set(name, value) {
-    this.#sorted = undefined;
-    const lower = name.toLowerCase();
-    if (lower === 'set-cookie') this.#cookies = [value];
-    this.#headers.set(lower, { name, value });
+    set_header(this, name, value);
   }
 
   delete(name) {
-    this.#sorted = undefined;
-    const lower = name.toLowerCase();
-    if (lower === 'set-cookie') this.#cookies = [];
-    this.#headers.delete(lower);
+    delete_header(this, name);
   }
 
   clear() {
-    this.#sorted = undefined;
-    this.#headers.clear();
-    this.#cookies = [];
+    clear_headers(this);
   }
 
   get cookies() {
-    return [...this.#cookies];
+    return list_cookies(this);
   }
 
   /** The headers by the names that they were given. */
   toObject() {
     const headers = {};
-    for (const { name, value } of this.#headers.values()) headers[name] = value;
+    for (const [name, value] of combine_headers(this)) headers[name] = value;
     return headers;
   }
 
   /** The headers in the order they were given, with each cookie on its own. */
   toList() {
-    return this.#separate([...this.#headers].map(([lower, { name, value }]) => [lower, name, value]));
+    return list_headers(this);
   }
 
-  /** "Sort and combine". */
+  /** "Sort and combine". Must not be changed. */
   sorted() {
-    this.#sorted ??= this.#separate(
-      [...this.#headers]
-        .map(([lower, { value }]) => [lower, lower, value])
-        .sort(([left], [right]) => (left < right ? -1 : 1)),
-    );
-    return this.#sorted;
-  }
-
-  #separate(headers) {
-    return headers.flatMap(([lower, name, value]) => (
-      lower === 'set-cookie' ? this.#cookies.map((cookie) => [name, cookie]) : [[name, value]]
-    ));
+    return sort_headers(this);
   }
 }
 
@@ -194,6 +163,12 @@ function append(headers, name, value) {
 
 /** Appends what `toHeadersInit` returned. */
 export function fill(headers, init) {
+  if (typeof init[0] === 'string') {
+    checkGuard(headers);
+    const invalid = append_pairs(headers.list, init);
+    if (invalid !== -1) append(headers, init[invalid], init[invalid + 1]);
+    return;
+  }
   for (const header of init) {
     if (header.length !== 2) {
       const message = `expected name/value pair to be length 2, found ${header.length}.`;
@@ -204,24 +179,7 @@ export function fill(headers, init) {
 }
 
 const toPairs = toSequence(toSequence(toByteString));
-const toPair = toSequence(toByteString);
-
-const isByteString = (value) => typeof value === 'string' && find_wide_unit(value) === -1;
-
-/** `toPairs` of an array, which is likely to have what it should. */
-function fromArray(list, prefix, argument) {
-  const pairs = [];
-  for (const pair of list) {
-    if (Array.isArray(pair) && pair.length === 2 && isByteString(pair[0]) && isByteString(pair[1])) {
-      pairs.push([pair[0], pair[1]]);
-    } else {
-      pairs.push(toPair(pair, prefix, `${argument}[${pairs.length}]`));
-    }
-  }
-  return pairs;
-}
-
-/** The pairs of names and values. */
+/** The pairs of names and values, or all of those in one list. */
 export function toHeadersInit(value, prefix, argument) {
   if (!isObject(value)) {
     throw notConvertible('Headers constructor', 'Argument 1', [
@@ -231,8 +189,9 @@ export function toHeadersInit(value, prefix, argument) {
   }
   const iterator = value[Symbol.iterator];
   if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toList();
+  const pairs = header_pairs(value, iterator);
+  if (pairs !== undefined) return pairs;
   if (typeof iterator === 'function') {
-    if (Array.isArray(value)) return fromArray(value, prefix, argument);
     return toPairs(value, prefix, argument, () => Reflect.apply(iterator, value, []));
   }
   return Reflect.ownKeys(value).map((key) => [

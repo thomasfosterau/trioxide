@@ -1,5 +1,7 @@
 //! Operations on objects (ECMA-262 §7.3).
 
+use std::any::Any;
+
 use crate::{
     Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue, Site,
     Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics, site,
@@ -430,6 +432,50 @@ pub fn create_list_from_array_like(value: &Value) -> Completion<Vec<Value>> {
     (0..length_of_array_like(object)?)
         .map(|index| object.get(&PropertyKey::from_index(index), value))
         .collect()
+}
+
+/// The elements of an array that iterating it with `iterator`, its `Symbol.iterator`, gives, if
+/// that runs no code of the program.
+pub fn plain_elements(value: &Value, iterator: &Value) -> Option<Vec<Value>> {
+    let (Value::Object(object), Value::Object(iterator)) = (value, iterator) else {
+        return None;
+    };
+    let intrinsics = intrinsics();
+    let is_plain = object.has_only_inherited(&intrinsics.array_prototype)
+        && intrinsics.is_unpatched_array_iteration(iterator);
+    is_plain.then(|| object.dense_elements()).flatten()
+}
+
+/// The own properties of an ordinary object, in the order of `Reflect.ownKeys`, if none is an
+/// accessor.
+pub fn plain_entries(value: &Value) -> Option<Vec<(PropertyKey, Value)>> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    if !matches!(object.slots(), Slots::Ordinary) {
+        return None;
+    }
+    let keys = object.own_property_keys().ok()?;
+    keys.into_iter()
+        .map(|key| match object.get_own_property(&key).ok()??.value {
+            PropertyValue::Data(value) => Some((key, value)),
+            PropertyValue::Accessor(..) => None,
+        })
+        .collect()
+}
+
+/// An object that a library made of Rust keeps `data` in, which must not refer to objects.
+/// `prototype` is an object or `null`.
+pub fn host_object(prototype: &Value, data: Box<dyn Any>) -> Object {
+    Object::with_slots(prototype.as_object().cloned(), Slots::Host(data))
+}
+
+/// What [`host_object`] was given.
+pub fn host_data<T: Any>(value: &Value) -> Option<&T> {
+    match value.as_object()?.slots() {
+        Slots::Host(data) => data.downcast_ref(),
+        _ => None,
+    }
 }
 
 /// `SpeciesConstructor`. `default` is a constructor.

@@ -56,6 +56,30 @@ async function headers(): Promise<void> {
   own.forEach((value, key, all) => console.log(key, value, all === own));
   console.log(new Headers([['a', '1'], ['a', '2']]), new Headers(own), new Headers(new Map([['m', '1']])), new Headers());
   console.log(own.entries(), Object.prototype.toString.call(own.keys()), Object.keys(Headers.prototype).join());
+  // What headers are made from can run code, and need not be made of strings.
+  const reads: string[] = [];
+  const getters = {
+    get late() {
+      reads.push('late');
+      return '1';
+    },
+    early: 2,
+  };
+  console.log(new Headers(getters as unknown as Record<string, string>), reads);
+  const odd = [['x', 1], new Set(['y', 'z'])] as unknown as [string, string][];
+  console.log(new Headers(odd), new Headers({ 7: 'seven', e: 'é' } as Record<string, string>).get('7'));
+  class Pairs extends Array<[string, string]> {
+    override *[Symbol.iterator](): ArrayIterator<[string, string]> {
+      yield ['own', 'iterator'];
+    }
+  }
+  console.log(new Headers(new Pairs(['a', '1'], ['b', '2'])));
+  const cookies = new Headers([['Set-Cookie', 'a=1'], ['set-cookie', 'b=2'], ['Cookie', 'c'], ['cookie', 'd']]);
+  console.log([...cookies], cookies.get('SET-COOKIE'), cookies.getSetCookie());
+  cookies.set('Set-Cookie', 'c=3');
+  console.log([...new Headers(cookies)], cookies.has('sEt-cOoKiE'));
+  await attempt('partly', () => new Headers([['fine', '1'], ['line', 'a\nb']]));
+  await attempt('wide', () => new Headers([['fine', '\u0100']]));
   await attempt('name', () => new Headers({ 'a b': '1' }));
   await attempt('value', () => own.set('a', 'x\ny'));
   await attempt('wide', () => own.set('a', 'ő'));

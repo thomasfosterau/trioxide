@@ -44,7 +44,7 @@ impl Call<'_> {
 
     /// The argument at `index` where it is, or `undefined`.
     #[inline]
-    pub(crate) fn borrowed(&self, index: usize) -> &Value {
+    pub fn borrowed(&self, index: usize) -> &Value {
         const UNDEFINED: &Value = &Value::Undefined;
         self.arguments.get(index).unwrap_or(UNDEFINED)
     }

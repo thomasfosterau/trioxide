@@ -154,13 +154,13 @@ export function defineIterable(Class, entriesOf) {
   };
   const methods = {
     keys() {
-      return start(this, ([key]) => key);
+      return start(this, (entry) => entry[0]);
     },
     values() {
-      return start(this, ([, value]) => value);
+      return start(this, (entry) => entry[1]);
     },
     entries() {
-      return start(this, ([key, value]) => [key, value]);
+      return start(this, (entry) => [entry[0], entry[1]]);
     },
     forEach(callback, thisArg = globalThis.globalThis) {
       entriesOf(this);
