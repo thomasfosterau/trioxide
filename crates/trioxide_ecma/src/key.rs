@@ -195,6 +195,15 @@ macro_rules! string {
     }};
 }
 
+/// The `JsString` of a literal, made once per use.
+#[macro_export]
+macro_rules! text {
+    ($text:literal) => {{
+        ::std::thread_local!(static TEXT: $crate::JsString = $crate::JsString::from($text));
+        TEXT.with(::std::clone::Clone::clone)
+    }};
+}
+
 /// The `BigInt` of a literal, given its decimal digits.
 #[macro_export]
 macro_rules! bigint {

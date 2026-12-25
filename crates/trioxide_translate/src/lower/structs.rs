@@ -116,6 +116,7 @@ impl FieldAccess {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
             Type::OptionalNumber => Ex::optional_number(code),
+            Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
             _ => Ex::value(code),
@@ -158,6 +159,7 @@ pub(super) fn stored(ty: Type) -> Type {
             is_nullable: true,
             ..ty
         }),
+        Type::String => Type::OptionalString,
         ty => ty,
     }
 }
@@ -730,6 +732,7 @@ impl<'a> Lowerer<'_, 'a> {
         match ty {
             Type::Number => "f64".to_owned(),
             Type::Boolean => "bool".to_owned(),
+            Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
             Type::OptionalString => "js::OptionalString".to_owned(),
@@ -833,7 +836,10 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Number => Ex::number(format!("argument_{index}")),
                     Type::Boolean => Ex::boolean(format!("argument_{index}")),
                     Type::OptionalNumber => Ex::optional_number(format!("argument_{index}")),
-                    _ => Ex::value(format!("argument_{index}")),
+                    ty => Ex {
+                        ty,
+                        ..Ex::value(format!("argument_{index}"))
+                    },
                 };
                 let _ = writeln!(start, "{}", access.set("this", &argument));
             }
@@ -907,7 +913,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
                 value = match access.ty {
                     // Never `undefined`.
-                    Type::Number | Type::Boolean => value,
+                    Type::Number | Type::Boolean | Type::String => value,
                     Type::Instance(field) if !field.is_nullable => value,
                     Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
                     _ => self.with_default(&value, default, &key),

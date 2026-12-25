@@ -317,7 +317,7 @@ impl<'a> Lowerer<'_, 'a> {
             && variable.ty == Type::Number
             && let Some(symbol_text) = compound_operator(it.operator)
             && self.type_of(&it.right) == Type::Number
-            && !self.assigns(&it.right, symbol)
+            && !self.assigns(&it.right, Some(symbol))
             && !self
                 .module
                 .scoping

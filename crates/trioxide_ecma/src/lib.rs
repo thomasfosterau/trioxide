@@ -48,6 +48,7 @@ mod proxy;
 mod realm;
 mod site;
 mod string;
+mod text;
 mod thread;
 mod trace;
 mod value;
@@ -121,6 +122,7 @@ pub use self::{
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
     string::{JsString, StringBuilder},
+    text::{Part, concat, into_string, is_string, known_string, to_text},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },

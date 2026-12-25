@@ -70,7 +70,7 @@ fn list_new_3<const N: usize>(
 ) -> js::Instance<List_3> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn words_direct(count: &js::Value) -> js::Completion {
+fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let list = self::list_new([js::string!("b"), js::string!("a")]);
     list.push(
@@ -88,9 +88,11 @@ fn words_direct(count: &js::Value) -> js::Completion {
         }
     }
     return Ok(
-        js::add(
-            &list.sort_as_text()?.join("-")?,
-            &js::Value::boolean(list.includes(&js::string!("a"))),
+        js::concat(
+            &[
+                js::Part::text(js::known_string(&list.sort_as_text()?.join("-")?)),
+                js::Part::boolean(list.includes(&js::string!("a"))),
+            ],
         )?,
     );
 }
@@ -151,21 +153,25 @@ fn cyclic_direct() -> js::Completion<f64> {
 }
 fn longest_direct(text: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    let words = self::list_new_2([js::OptionalString::known(js::string!("a"))]);
+    let words = self::list_new_2([js::OptionalString::from(js::text!("a"))]);
     let is_long = self::list_new_3([js::OptionalBoolean::from(false)]);
     {
         let mut iterator = js::iterate(
-            &{
-                let mut text_ = js::StringBuilder::default();
-                text_.push(&js::to_string(text)?);
-                js::Value::String(text_.finish())
-            },
+            &js::Value::String(js::concat(&[js::Part::text(&js::to_string(text)?)])?),
             "(intermediate value)",
         )?;
-        while let Some(letter) = iterator.step_value()? {
+        while let Some(value) = iterator.step_value()? {
+            let letter = js::into_string(value.clone());
             words
                 .push(
-                    js::OptionalString::known(js::add(&words.at(0.0).value(), &letter)?),
+                    js::OptionalString::from(
+                        js::concat(
+                            &[
+                                js::Part::text(&js::to_text(&words.at(0.0).value())?),
+                                js::Part::text(&letter),
+                            ],
+                        )?,
+                    ),
                 )?;
             is_long
                 .push(
@@ -177,13 +183,12 @@ fn longest_direct(text: &js::Value) -> js::Completion {
     }
     {
         let mut iterator_2 = is_long.clone().iterate();
-        while let Some(value) = iterator_2.next() {
-            let flag = js::to_boolean(&value.value());
+        while let Some(value_2) = iterator_2.next() {
+            let flag = js::to_boolean(&value_2.value());
             if flag {
                 {
                     let index = 0.0;
-                    (&words)
-                        .set_at(index, js::OptionalString::known(js::string!("long")));
+                    (&words).set_at(index, js::OptionalString::from(js::text!("long")));
                 }
             }
         }

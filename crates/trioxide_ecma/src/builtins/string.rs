@@ -199,29 +199,17 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("padEnd", 1, |call| {
             let text = this_string(call, "padEnd")?;
-            let padding = padding(call, &text)?;
-            Ok(text.concat(&padding).into())
+            let (length, filler) = pad_arguments(call)?;
+            Ok(text.pad_end(length, filler.as_ref())?.into())
         }),
         ("padStart", 1, |call| {
             let text = this_string(call, "padStart")?;
-            let padding = padding(call, &text)?;
-            Ok(padding.concat(&text).into())
+            let (length, filler) = pad_arguments(call)?;
+            Ok(text.pad_start(length, filler.as_ref())?.into())
         }),
         ("repeat", 1, |call| {
             let text = this_string(call, "repeat")?;
-            let count = to_integer_or_infinity(call.borrowed(0))?;
-            if count < 0.0 || count.is_infinite() {
-                return Err(error::range_error(&format!(
-                    "Invalid count value: {}",
-                    to_string(call.borrowed(0))?
-                )));
-            }
-            if text.is_empty() {
-                return Ok(text.into());
-            }
-            let count = crate::number_to_index(count);
-            check_length(text.len().saturating_mul(count))?;
-            Ok(JsString::from_utf16(&text.to_units().repeat(count)).into())
+            Ok(text.repeat(to_number(call.borrowed(0))?)?.into())
         }),
         ("replace", 2, |call| replace(call, false)),
         ("replaceAll", 2, |call| replace(call, true)),
@@ -260,18 +248,26 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if let Some(change) = super::intl::special_case(call.borrowed(0), false)? {
                 return map_well_formed(&this_string(call, "toLocaleLowerCase")?, change);
             }
-            to_lower_case(call, "toLocaleLowerCase")
+            Ok(this_string(call, "toLocaleLowerCase")?
+                .to_lower_case()
+                .into())
         }),
         ("toLocaleUpperCase", 0, |call| {
             #[cfg(feature = "intl")]
             if let Some(change) = super::intl::special_case(call.borrowed(0), true)? {
                 return map_well_formed(&this_string(call, "toLocaleUpperCase")?, change);
             }
-            to_upper_case(call, "toLocaleUpperCase")
+            Ok(this_string(call, "toLocaleUpperCase")?
+                .to_upper_case()
+                .into())
         }),
-        ("toLowerCase", 0, |call| to_lower_case(call, "toLowerCase")),
+        ("toLowerCase", 0, |call| {
+            Ok(this_string(call, "toLowerCase")?.to_lower_case().into())
+        }),
         ("toString", 0, this_string_value),
-        ("toUpperCase", 0, |call| to_upper_case(call, "toUpperCase")),
+        ("toUpperCase", 0, |call| {
+            Ok(this_string(call, "toUpperCase")?.to_upper_case().into())
+        }),
         ("toWellFormed", 0, |call| {
             let text = this_string(call, "toWellFormed")?;
             Ok(if text.is_well_formed() {
@@ -413,26 +409,14 @@ fn not_a_regexp(call: &Call<'_>, method: &str) -> Completion<JsString> {
     to_string(&search)
 }
 
-fn padding(call: &Call<'_>, text: &JsString) -> Completion<JsString> {
-    let length = crate::to_length(call.borrowed(0))?;
-    let filler = match call.argument(1) {
-        Value::Undefined => " ".into(),
-        filler => to_string(&filler)?,
+/// The arguments of `padStart` and `padEnd`.
+fn pad_arguments(call: &Call<'_>) -> Completion<(f64, Option<JsString>)> {
+    let length = to_number(call.borrowed(0))?;
+    let filler = match call.borrowed(1) {
+        Value::Undefined => None,
+        filler => Some(to_string(filler)?),
     };
-    if length <= text.len() || filler.is_empty() {
-        return Ok(JsString::empty());
-    }
-    check_length(length)?;
-    let units = filler.to_units();
-    let count = length - text.len();
-    Ok(JsString::from_utf16(
-        &units
-            .iter()
-            .copied()
-            .cycle()
-            .take(count)
-            .collect::<Vec<_>>(),
-    ))
+    Ok((length, filler))
 }
 
 /// Applies a change of text to the parts between unpaired surrogates.
@@ -456,12 +440,15 @@ fn map_well_formed(text: &JsString, change: impl Fn(&str) -> Completion<String>)
     Ok(out.finish().into())
 }
 
-fn to_lower_case(call: &Call<'_>, method: &str) -> Completion {
-    map_well_formed(&this_string(call, method)?, |part| Ok(part.to_lowercase()))
-}
-
-fn to_upper_case(call: &Call<'_>, method: &str) -> Completion {
-    map_well_formed(&this_string(call, method)?, |part| Ok(part.to_uppercase()))
+/// A string with its letters changed.
+pub(crate) fn change_case(text: &JsString, change: impl Fn(&str) -> String) -> JsString {
+    if let Some(ascii) = text.as_ascii() {
+        return change(ascii).into();
+    }
+    match map_well_formed(text, |part| Ok(change(part))) {
+        Ok(Value::String(text)) => text,
+        _ => unreachable!("changing letters doesn't throw"),
+    }
 }
 
 /// Compares roughly as the root locale's collation does: letters by base letter, then by

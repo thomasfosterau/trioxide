@@ -36,7 +36,7 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completion {
+fn search_direct(rows: &js::Instance<List>, wanted: &js::JsString) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
         let mut iterator = rows.clone().iterate();
@@ -44,16 +44,17 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
             let row = value;
             {
                 let mut iterator_2 = js::iterate(&row, "row")?;
-                while let Some(cell) = iterator_2.step_value()? {
+                while let Some(value_2) = iterator_2.step_value()? {
+                    let cell = js::into_string(value_2.clone());
                     let completion = (|| -> js::StatementCompletion {
                         match (|| -> js::StatementCompletion {
-                            if js::is_text(&cell, "") {
+                            if cell.is("") {
                                 return Err(js::Abrupt::Continue(1));
                             }
-                            if js::is_strictly_equal(&cell, wanted) {
+                            if cell == *wanted {
                                 return Err(js::Abrupt::Return(row.clone()));
                             }
-                            if js::is_text(&cell, "stop") {
+                            if cell.is("stop") {
                                 return Err(js::Abrupt::Break(1));
                             }
                             Ok(())
@@ -66,12 +67,14 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
                                             js::evaluate_new(
                                                 &js::global_at(js::site!("Error"))?,
                                                 &[
-                                                    {
-                                                        let mut text = js::StringBuilder::default();
-                                                        text.push_str("failed: ");
-                                                        text.push(&js::to_string(&error)?);
-                                                        js::Value::String(text.finish())
-                                                    },
+                                                    js::Value::String(
+                                                        js::concat(
+                                                            &[
+                                                                js::Part::ascii("failed: "),
+                                                                js::Part::text(&js::to_string(&error)?),
+                                                            ],
+                                                        )?,
+                                                    ),
                                                     js::Value::Object(
                                                         js::object_literal(
                                                             js::literal![js::key!("cause"),],
@@ -103,7 +106,7 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
                                 &js::global_at(js::site!("console"))?,
                                 js::site!("log"),
                             )?
-                            .call(js::only(&cell), "console.log")?;
+                            .call(&[js::Value::String(cell.clone())], "console.log")?;
                     }
                     match completion {
                         Ok(()) => {}
@@ -157,7 +160,7 @@ pub fn evaluate() -> js::Completion<()> {
                                 ]),
                             ),
                         ]),
-                        &js::string!("b"),
+                        &js::text!("b"),
                     )?;
                     if base.is_nullish() {
                         break 'chain2 js::Value::Undefined;

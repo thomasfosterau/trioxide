@@ -1,0 +1,432 @@
+//! What the language does with strings, for operands that the compiler knows are Strings and
+//! Numbers. A position that a program leaves out is `None`.
+
+use std::borrow::Cow;
+
+use crate::{
+    Completion, JsString, Value,
+    builtins::string::{Substitution, change_case, get_substitution},
+    error,
+    list::{OptionalNumber, OptionalString},
+    operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
+    string::{StringBuilder, Units},
+};
+
+/// Longer strings aren't copied when something is added to them.
+const MOST_COPIED: usize = 128;
+
+/// One of the operands of a chain of `+`, or a part of a template.
+pub struct Part<'t>(Content<'t>);
+
+enum Content<'t> {
+    Text(&'t JsString),
+    Ascii(&'static str),
+    Number(NumberText),
+}
+
+impl<'t> Part<'t> {
+    /// A String.
+    #[inline]
+    pub fn text(text: &'t JsString) -> Self {
+        Self(Content::Text(text))
+    }
+
+    /// A literal of only ASCII characters.
+    #[inline]
+    pub const fn ascii(text: &'static str) -> Self {
+        Self(Content::Ascii(text))
+    }
+
+    /// `ToString` of a Number.
+    #[inline]
+    pub fn number(number: f64) -> Self {
+        Self(Content::Number(NumberText::new(number)))
+    }
+
+    /// `ToString` of a Boolean.
+    #[inline]
+    pub const fn boolean(boolean: bool) -> Self {
+        Self::ascii(if boolean { "true" } else { "false" })
+    }
+
+    fn len(&self) -> usize {
+        match &self.0 {
+            Content::Text(text) => text.len(),
+            Content::Ascii(text) => text.len(),
+            Content::Number(number) => number.as_bytes().len(),
+        }
+    }
+
+    fn units(&self) -> Units<'_> {
+        match &self.0 {
+            Content::Text(text) => text.units(),
+            Content::Ascii(text) => Units::Latin1(text.as_bytes()),
+            Content::Number(number) => Units::Latin1(number.as_bytes()),
+        }
+    }
+}
+
+/// The string-concatenation of all parts.
+pub fn concat(parts: &[Part<'_>]) -> Completion<JsString> {
+    let length = parts.iter().map(Part::len).sum();
+    check_length(length)?;
+    // Only a text at the start is worth keeping apart: loops add to it.
+    if let [Part(Content::Text(first)), rest @ ..] = parts
+        && first.len() > MOST_COPIED
+    {
+        return Ok(first.concat(&copied(rest, length - first.len())));
+    }
+    Ok(copied(parts, length))
+}
+
+fn copied(parts: &[Part<'_>], length: usize) -> JsString {
+    if let [Part(Content::Text(text))] = parts {
+        return JsString::clone(text);
+    }
+    let mut out = StringBuilder::with_capacity(length);
+    for part in parts {
+        out.push_units(part.units());
+    }
+    out.finish()
+}
+
+/// `ToString` of what `+` adds to a String.
+#[inline]
+pub fn to_text(value: &Value) -> Completion<JsString> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Object(_) => to_string(&to_primitive(value, Hint::Default)?),
+        value => to_string(value),
+    }
+}
+
+/// The String in a value that the compiler proved to be one.
+#[inline]
+pub fn known_string(value: &Value) -> &JsString {
+    match value {
+        Value::String(text) => text,
+        _ => crate::operations::disproved(),
+    }
+}
+
+/// The String that a value is, which the compiler proved to be one.
+#[inline]
+pub fn into_string(value: Value) -> JsString {
+    match value {
+        Value::String(text) => text,
+        _ => crate::operations::disproved(),
+    }
+}
+
+/// `value === text`.
+#[inline]
+pub fn is_string(value: &Value, text: &JsString) -> bool {
+    matches!(value, Value::String(own) if own == text)
+}
+
+/// `ToIntegerOrInfinity` of a position, if it isn't negative.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Rust makes a NaN 0 and what is too large the largest"
+)]
+#[inline]
+fn place(position: f64) -> Option<usize> {
+    let is_negative = position <= -1.0;
+    (!is_negative).then_some(position as usize)
+}
+
+/// An absolute position, clamped to the string.
+#[inline]
+fn clamped(position: f64, length: usize) -> usize {
+    place(position).unwrap_or(0).min(length)
+}
+
+/// A position that counts from the end if it is negative, clamped to the string.
+#[inline]
+fn relative(position: f64, length: usize) -> usize {
+    match place(position) {
+        Some(place) => place.min(length),
+        None => length.saturating_sub(place(-position).unwrap_or(0)),
+    }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
+#[inline]
+fn number(index: Option<usize>) -> f64 {
+    index.map_or(-1.0, |index| index as f64)
+}
+
+/// The methods of `String.prototype`, and what else programs do with strings.
+impl JsString {
+    /// Its `length`.
+    #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
+    #[inline]
+    pub fn length(&self) -> f64 {
+        self.len() as f64
+    }
+
+    /// `this === text`, for a literal of only ASCII characters.
+    #[inline]
+    pub fn is(&self, text: &'static str) -> bool {
+        self.is_ascii_text(text.as_bytes())
+    }
+
+    /// `this[index]`.
+    #[expect(clippy::float_cmp, reason = "checks whether it is an index")]
+    #[inline]
+    pub fn element(&self, index: f64) -> OptionalString {
+        let place = place(index).filter(|&place| number(Some(place)) == index);
+        let place = place.filter(|&place| place < self.len());
+        place
+            .map(|place| self.substring(place, place + 1))
+            .map_or(OptionalString::UNDEFINED, OptionalString::from)
+    }
+
+    /// `charAt`.
+    #[inline]
+    #[must_use]
+    pub fn char_at(&self, position: f64) -> Self {
+        match place(position) {
+            Some(place) if place < self.len() => self.substring(place, place + 1),
+            _ => Self::empty(),
+        }
+    }
+
+    /// `charCodeAt`.
+    #[inline]
+    pub fn char_code_at(&self, position: f64) -> f64 {
+        let unit = place(position).and_then(|place| self.code_unit_at(place));
+        unit.map_or(f64::NAN, f64::from)
+    }
+
+    /// `codePointAt`.
+    #[inline]
+    pub fn point_at(&self, position: f64) -> OptionalNumber {
+        let point = place(position).and_then(|place| self.code_point_at(place));
+        point.map_or(OptionalNumber::UNDEFINED, |(point, _)| {
+            f64::from(point).into()
+        })
+    }
+
+    /// `endsWith`.
+    #[inline]
+    pub fn ends_with(&self, search: &Self, end: Option<f64>) -> bool {
+        let end = end.map_or(self.len(), |end| clamped(end, self.len()));
+        end.checked_sub(search.len())
+            .is_some_and(|start| self.has_at(search, start))
+    }
+
+    /// `startsWith`.
+    #[inline]
+    pub fn starts_with(&self, search: &Self, start: Option<f64>) -> bool {
+        self.has_at(search, clamped(start.unwrap_or(0.0), self.len()))
+    }
+
+    /// `includes`.
+    #[inline]
+    pub fn includes(&self, search: &Self, start: Option<f64>) -> bool {
+        let start = clamped(start.unwrap_or(0.0), self.len());
+        self.index_of(search, start).is_some()
+    }
+
+    /// `indexOf`.
+    #[inline]
+    pub fn first_index(&self, search: &Self, start: Option<f64>) -> f64 {
+        number(self.index_of(search, clamped(start.unwrap_or(0.0), self.len())))
+    }
+
+    /// `lastIndexOf`.
+    #[inline]
+    pub fn last_index(&self, search: &Self, start: Option<f64>) -> f64 {
+        let start = start.filter(|start| !start.is_nan());
+        let start = start.map_or(self.len(), |start| clamped(start, self.len()));
+        number(self.last_index_of(search, start))
+    }
+
+    /// `slice`.
+    #[inline]
+    #[must_use]
+    pub fn slice(&self, start: Option<f64>, end: Option<f64>) -> Self {
+        let start = relative(start.unwrap_or(0.0), self.len());
+        let end = end.map_or(self.len(), |end| relative(end, self.len()));
+        self.substring(start, end.max(start))
+    }
+
+    /// `substring`.
+    #[inline]
+    #[must_use]
+    pub fn between(&self, start: Option<f64>, end: Option<f64>) -> Self {
+        let start = clamped(start.unwrap_or(0.0), self.len());
+        let end = end.map_or(self.len(), |end| clamped(end, self.len()));
+        self.substring(start.min(end), start.max(end))
+    }
+
+    /// `trim`.
+    #[must_use]
+    pub fn trim(&self) -> Self {
+        trim_string(self, true, true)
+    }
+
+    /// `trimStart`.
+    #[must_use]
+    pub fn trim_start(&self) -> Self {
+        trim_string(self, true, false)
+    }
+
+    /// `trimEnd`.
+    #[must_use]
+    pub fn trim_end(&self) -> Self {
+        trim_string(self, false, true)
+    }
+
+    /// `toLowerCase`.
+    #[must_use]
+    pub fn to_lower_case(&self) -> Self {
+        change_case(self, str::to_lowercase)
+    }
+
+    /// `toUpperCase`.
+    #[must_use]
+    pub fn to_upper_case(&self) -> Self {
+        change_case(self, str::to_uppercase)
+    }
+
+    /// `repeat`.
+    pub fn repeat(&self, count: f64) -> Completion<Self> {
+        if count <= -1.0 || count.is_infinite() {
+            let message = format!("Invalid count value: {}", crate::number_to_string(count));
+            return Err(error::range_error(&message));
+        }
+        if self.is_empty() {
+            return Ok(self.clone());
+        }
+        let count = place(count).unwrap_or(0);
+        check_length(self.len().saturating_mul(count))?;
+        Ok(match self.units() {
+            Units::Latin1(units) => Self::from_latin1(&[&units.repeat(count)]),
+            Units::Utf16(units) => Self::from_utf16(&units.repeat(count)),
+        })
+    }
+
+    /// `padStart`.
+    pub fn pad_start(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
+        Ok(self.padding(length, filler)?.concat(self))
+    }
+
+    /// `padEnd`.
+    pub fn pad_end(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
+        Ok(self.concat(&self.padding(length, filler)?))
+    }
+
+    /// What `StringPad` adds.
+    fn padding(&self, length: f64, filler: Option<&Self>) -> Completion<Self> {
+        let length = place(length).unwrap_or(0);
+        let filler = filler.map_or_else(|| Cow::Owned(" ".into()), Cow::Borrowed);
+        if length <= self.len() || filler.is_empty() {
+            return Ok(Self::empty());
+        }
+        check_length(length)?;
+        let count = length - self.len();
+        Ok(match filler.units() {
+            Units::Latin1(units) => {
+                let units: Vec<u8> = units.iter().copied().cycle().take(count).collect();
+                Self::from_latin1(&[&units])
+            }
+            Units::Utf16(units) => {
+                let units: Vec<u16> = units.iter().copied().cycle().take(count).collect();
+                Self::from_utf16(&units)
+            }
+        })
+    }
+
+    /// `replace` of a String with one.
+    pub fn replace(&self, search: &Self, template: &Self) -> Completion<Self> {
+        let first = self.index_of(search, 0);
+        self.replace_at(first, search, template, false)
+    }
+
+    /// `replaceAll` of a String with one.
+    pub fn replace_all(&self, search: &Self, template: &Self) -> Completion<Self> {
+        let first = self.index_of(search, 0);
+        self.replace_at(first, search, template, true)
+    }
+
+    fn replace_at(
+        &self,
+        mut found: Option<usize>,
+        search: &Self,
+        template: &Self,
+        all: bool,
+    ) -> Completion<Self> {
+        if found.is_none() {
+            return Ok(self.clone());
+        }
+        let mut out = StringBuilder::with_capacity(self.len() + template.len());
+        let mut end = 0;
+        while let Some(position) = found {
+            out.push_range(self, end, position);
+            let substitution = Substitution {
+                matched: search,
+                text: self,
+                position,
+                captures: &[],
+                groups: &Value::Undefined,
+            };
+            get_substitution(&mut out, &substitution, template)?;
+            check_length(out.len())?;
+            end = position + search.len();
+            found = if all {
+                self.index_of(search, position + search.len().max(1))
+            } else {
+                None
+            };
+        }
+        out.push_range(self, end, self.len());
+        check_length(out.len())?;
+        Ok(out.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Part, concat};
+    use crate::JsString;
+
+    #[test]
+    fn positions_are_those_of_the_language() {
+        let text = JsString::from("abcde");
+        let slice = |start, end| text.slice(Some(start), end).to_string();
+        assert_eq!(slice(-2.5, None), "de");
+        assert_eq!(slice(-0.5, Some(2.9)), "ab");
+        assert_eq!(slice(f64::NAN, Some(-4.0)), "a");
+        assert_eq!(slice(f64::NEG_INFINITY, Some(f64::INFINITY)), "abcde");
+        assert_eq!(slice(3.0, Some(1.0)), "");
+        assert_eq!(text.between(Some(3.0), Some(-1.0)).to_string(), "abc");
+        assert!(text.char_code_at(-1.0).is_nan());
+        assert!(text.char_code_at(f64::INFINITY).is_nan());
+        assert_eq!(text.char_code_at(-0.9).to_bits(), 97_f64.to_bits());
+        assert_eq!(text.element(1.5), super::OptionalString::UNDEFINED);
+    }
+
+    #[test]
+    fn concatenations_keep_every_unit() {
+        let long = JsString::from("x".repeat(200).as_str());
+        let wide = JsString::from("\u{1F600}");
+        let parts = |first| {
+            [
+                Part::text(first),
+                Part::ascii("-"),
+                Part::number(1.5),
+                Part::text(&wide),
+                Part::boolean(true),
+            ]
+        };
+        for first in [&long, &wide] {
+            let Ok(joined) = concat(&parts(first)) else {
+                panic!("it is short");
+            };
+            assert_eq!(joined.to_string(), format!("{first}-1.5\u{1F600}true"));
+        }
+    }
+}

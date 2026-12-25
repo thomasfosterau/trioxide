@@ -1012,10 +1012,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   every variant (`js::Number` keeps an `f64` as its bits). With an `f64` or a `bool` in a
   variant, rustc copies values through memory in overlapping pieces, and the processor waits
   for each to be written: small loops then take 2 to 6 times as long.
+- A String whose type is known is a `js::JsString`, in variables, parameters, results, fields and
+  lists, and not a `Value` that holds one. Its `length`, elements, comparisons and most methods
+  are calls of Rust methods (`trioxide_ecma::text`), if their arguments have the right types too
+  and nothing can change `String.prototype` (`trioxide_translate`'s `strings.rs`). A chain of `+`
+  and a template are one `js::concat` of their parts, which measures them first and copies each
+  once. A text of more than 128 code units at the start is kept apart from what is added to it.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`), which become any value once
-  read. One of a list of other
+  read by index. One of a list of other
   values is a `Value`, of 16 bytes. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).

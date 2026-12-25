@@ -421,6 +421,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, Type::OptionalNumber) => {
                     writeln!(out, "let mut {name} = js::OptionalNumber::UNDEFINED;")
                 }
+                (Storage::Local, Type::String) => {
+                    writeln!(out, "let mut {name} = js::JsString::empty();")
+                }
                 // Its first declaration always runs before anything uses it.
                 (Storage::Local, ty @ Type::Instance(_)) => {
                     writeln!(out, "let mut {name}: {};", self.representation(ty))
@@ -555,6 +558,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     let value = self.read(*symbol);
                     if value.ty.is_copied() {
                         value.code
+                    } else if value.ty == Type::String {
+                        value.string_ref()
                     } else {
                         value.by_ref()
                     }
@@ -585,6 +590,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
                 (Type::Instance(_), _) => format!("&{}", argument.represented_as(ty)),
+                (Type::String, Type::String) => argument.string_ref(),
+                (Type::String, _) => format!("js::known_string({})", argument.by_ref()),
                 _ => argument.by_ref(),
             }
         } else {
@@ -758,6 +765,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Type::Number => format!("Ok(js::Value::number({call}?))"),
             Type::Boolean => format!("Ok(js::Value::boolean({call}?))"),
             Type::OptionalNumber => format!("Ok({call}?.value())"),
+            Type::String => format!("Ok(js::Value::String({call}?))"),
             _ => call,
         }
     }
