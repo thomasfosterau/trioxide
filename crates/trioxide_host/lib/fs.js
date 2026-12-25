@@ -219,6 +219,11 @@ const later = (part, name) =>
     },
   })[name];
 
+const asBlob = provided('fs/blob');
+export function openAsBlob(...args) {
+  return (asBlob ?? required('fs/blob', '`fs.openAsBlob`'))(...args);
+}
+
 export const globSync = later('glob', 'globSync');
 export const watch = later('watch', 'watch');
 export const watchFile = later('watch', 'watchFile');
@@ -341,6 +346,7 @@ const fs = {
   FileWriteStream: WriteStream,
   _toUnixTimestamp: operations.toUnixTimestamp,
   Dir,
+  openAsBlob,
   opendir,
   opendirSync,
   F_OK,

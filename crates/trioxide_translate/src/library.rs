@@ -48,6 +48,9 @@ const MODULES: &[Source] = sources![
     "http",
     "http2",
     "https",
+    "inspector",
+    "inspector/promises",
+    "internal/assert/call_tracker",
     "internal/assert/error",
     "internal/blob",
     "internal/blocklist",
@@ -92,6 +95,7 @@ const MODULES: &[Source] = sources![
     "internal/fetch/response",
     "internal/fetch/webidl",
     "internal/file_url",
+    "internal/fs/blob",
     "internal/fs/cp",
     "internal/fs/dir",
     "internal/fs/glob",
@@ -126,6 +130,7 @@ const MODULES: &[Source] = sources![
     "internal/net/connect",
     "internal/object_urls",
     "internal/optional",
+    "internal/package_json",
     "internal/path_globs",
     "internal/performance",
     "internal/performance/histogram",
@@ -145,6 +150,7 @@ const MODULES: &[Source] = sources![
     "internal/readline/interface",
     "internal/readline/keys",
     "internal/remote",
+    "internal/source_map",
     "internal/streams/adapters",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -261,6 +267,7 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
+    ("assert", "internal/assert/call_tracker", &["CallTracker"]),
     ("buffer", "internal/object_urls", &["resolveObjectURL"]),
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),
@@ -288,6 +295,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         &["EventEmitterAsyncResource"],
     ),
     ("fs", "fs/promises", &["promises"]),
+    ("fs", "internal/fs/blob", &["openAsBlob"]),
     ("fs", "internal/fs/cp", &["cp", "cpSync"]),
     ("fs", "internal/fs/glob", &["glob", "globSync"]),
     ("fs", "internal/fs/streams", STREAMS),
@@ -301,6 +309,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "internal/fs/watch", &["watch"]),
     ("fs/promises", "stream/web", &["readableWebStream"]),
+    ("module", "internal/package_json", &["findPackageJSON"]),
+    ("module", "internal/source_map", &["SourceMap"]),
     ("internal/test/mock", "internal/test/timers", &["timers"]),
     (
         "internal/tls/certificates",

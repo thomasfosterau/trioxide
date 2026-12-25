@@ -10,7 +10,7 @@ import { KeyObject, createSecretKey, generateKey, generateKeySync } from 'intern
 import { getRandomValues, randomUUID } from 'internal/crypto/random';
 import { crypto as webcrypto } from 'internal/crypto/web';
 import { provided, required } from 'internal/optional';
-import { checkFunction, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
+import { checkFunction, checkString, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
 import { equal, fill_random } from 'native:crypto';
 
 const { subtle } = webcrypto;
@@ -205,6 +205,21 @@ const X509Certificate =
 
 const getFips = () => 0;
 
+/** The algorithms aren't a validated module. */
+function setFips(value) {
+  if (value) {
+    throw codedError(Error, 'ERR_CRYPTO_FIPS_UNAVAILABLE', 'Cannot set FIPS mode in a non-FIPS build.');
+  }
+}
+
+/** Engines are libraries for OpenSSL. */
+function setEngine(id) {
+  checkString(id, 'id');
+  throw codedError(Error, 'ERR_CRYPTO_ENGINE_UNKNOWN', `Engine "${id}" was not found`);
+}
+
+const secureHeapUsed = () => ({ total: 0, used: 0, utilization: 0, min: 0 });
+
 export {
   Cipheriv,
   Decipheriv,
@@ -262,6 +277,9 @@ export {
   randomUUID,
   scrypt,
   scryptSync,
+  secureHeapUsed,
+  setEngine,
+  setFips,
   sign,
   subtle,
   timingSafeEqual,
@@ -326,6 +344,9 @@ export default {
   randomUUID,
   scrypt,
   scryptSync,
+  secureHeapUsed,
+  setEngine,
+  setFips,
   sign,
   subtle,
   timingSafeEqual,

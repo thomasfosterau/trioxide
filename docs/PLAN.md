@@ -1058,8 +1058,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
   `async_hooks`, `buffer`, `child_process`, `cluster`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
-  `dns`, `domain`, `events`, `fs` (without
-  `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
+  `dns`, `domain`, `events`, `fs` (`watch` is
+  only for Linux), `http`, `http2`, `https`, `inspector` (nothing can debug a compiled program, which this says), `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `sea`, `stream`, `string_decoder`, `sys`, `test`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
