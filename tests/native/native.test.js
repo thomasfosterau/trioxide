@@ -8,7 +8,8 @@
 // A fixture that Node can't run has the right output in `expected.txt` instead.
 //
 // Fixtures are compiled into one program, so the runtime is linked once; its argument picks
-// the fixture to run. Those with their own tsconfig.json get a program for each different one.
+// the fixture to run. Those with their own tsconfig.json get a program for each different one, and
+// those for Node's modules several, as rustc would need more memory than CI has for them all at once.
 // Fixtures come from `fixtures/` here, which covers the language and its
 // library piece by piece, and from tests/fixtures, tests/islands and tests/wasm.
 //
@@ -63,13 +64,21 @@ await (await fixtures[process.argv[2]]()).main();
 
 let trioxide = process.env.TRIOXIDE_BIN;
 
-/** The fixtures that share a program, by the contents of their tsconfig.json. */
+/** How many fixtures for Node's modules share a program. */
+const MODULE_FIXTURES = 36;
+
+/** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();
+let modules = 0;
 for (const name of supported) {
   const own = path.join(repo, name, 'tsconfig.json');
   const config = readFileSync(existsSync(own) ? own : path.join(repo, 'tests/fixtures/tsconfig.json'), 'utf8');
-  if (!programs.has(config)) programs.set(config, { root: path.join(outDir, `program-${programs.size}`), names: [] });
-  programs.get(config).names.push(name);
+  const part = name.startsWith('tests/native/fixtures/node/') ? 1 + Math.floor(modules++ / MODULE_FIXTURES) : 0;
+  const key = `${part} ${config}`;
+  if (!programs.has(key)) {
+    programs.set(key, { root: path.join(outDir, `program-${programs.size}`), config, names: [] });
+  }
+  programs.get(key).names.push(name);
 }
 
 /** The program a fixture is in. */
@@ -119,7 +128,7 @@ rmSync(path.join(outDir, 'node'), { recursive: true, force: true });
 mkdirSync(path.join(outDir, 'node'), { recursive: true });
 writeFileSync(path.join(outDir, 'node/package.json'), '{ "type": "module" }\n');
 for (const name of supported) strip(name);
-for (const [config, { root, names }] of programs) {
+for (const { root, config, names } of programs.values()) {
   mkdirSync(root, { recursive: true });
   writeFileSync(path.join(root, 'tsconfig.json'), config);
   // They share a cache, so the runtime is compiled once.

@@ -8,5 +8,6 @@ mod convert;
 mod iterate;
 mod object;
 mod operators;
+pub mod sloppy;
 
 pub use self::{compare::*, convert::*, iterate::*, object::*, operators::*};

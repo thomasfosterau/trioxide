@@ -1166,8 +1166,18 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Whether the code isn't strict.
+    pub(super) fn is_sloppy(&self) -> bool {
+        self.module.analysis.frames[self.frame.0].is_sloppy
+    }
+
     fn delete(&mut self, argument: &Expression<'a>) -> Ex {
+        let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match argument {
+            Expression::Identifier(id) => Ex::boolean(match self.symbol(id) {
+                Some(_) => "false".to_owned(),
+                None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
+            }),
             Expression::StaticMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
                     return Ex::boolean(
@@ -1176,7 +1186,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::boolean(format!(
-                    "js::delete_property({object}, &js::key!({}))?",
+                    "{js}::delete_property({object}, &js::key!({}))?",
                     quote(&it.property.name)
                 ))
                 .simple()
@@ -1186,7 +1196,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.keep(&mut object, &[&it.expression]);
                 let property = self.expression(&it.expression).by_ref();
                 Ex::boolean(format!(
-                    "js::delete_property({}, &js::to_property_key({property})?)?",
+                    "{js}::delete_property({}, &js::to_property_key({property})?)?",
                     object.by_ref()
                 ))
                 .simple()
@@ -1196,7 +1206,7 @@ impl<'a> Lowerer<'_, 'a> {
                     ChainElement::StaticMemberExpression(it) => {
                         let object = this.object_of(&it.object, it.optional).by_ref();
                         format!(
-                            "js::delete_property({object}, &js::key!({}))?",
+                            "{js}::delete_property({object}, &js::key!({}))?",
                             quote(&it.property.name)
                         )
                     }
@@ -1204,7 +1214,7 @@ impl<'a> Lowerer<'_, 'a> {
                         let object = this.object_of(&it.object, it.optional).owned();
                         let property = this.expression(&it.expression).by_ref();
                         format!(
-                            "js::delete_property(&{object}, &js::to_property_key({property})?)?"
+                            "{js}::delete_property(&{object}, &js::to_property_key({property})?)?"
                         )
                     }
                     ChainElement::CallExpression(call) => {

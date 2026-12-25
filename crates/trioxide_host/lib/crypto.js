@@ -10,7 +10,7 @@ import { KeyObject, createSecretKey, generateKey, generateKeySync } from 'intern
 import { getRandomValues, randomUUID } from 'internal/crypto/random';
 import { crypto as webcrypto } from 'internal/crypto/web';
 import { provided, required } from 'internal/optional';
-import { checkFunction, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
+import { checkFunction, checkString, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
 import { equal, fill_random } from 'native:crypto';
 
 const { subtle } = webcrypto;
@@ -169,10 +169,9 @@ const constants = {
   POINT_CONVERSION_HYBRID: 6,
 };
 
-/** What asymmetric keys can do, or functions that say why they can't. */
-const asymmetric =
-  provided('asymmetric') ??
-  new Proxy({}, { get: (_, name) => () => required('asymmetric', `${name} of node:crypto`) });
+/** What an optional part can do, or functions that say why they can't. */
+const part = (name) =>
+  provided(name) ?? new Proxy({}, { get: (_, api) => () => required(name, `${api} of node:crypto`) });
 const {
   ECDH,
   Sign,
@@ -191,7 +190,9 @@ const {
   publicEncrypt,
   sign,
   verify,
-} = asymmetric;
+} = part('asymmetric');
+const { checkPrime, checkPrimeSync, generatePrime, generatePrimeSync } = part('primes');
+const { DiffieHellman, DiffieHellmanGroup, createDiffieHellman, createDiffieHellmanGroup } = part('diffieHellman');
 
 /** The class of certificates, or one that says why there is none. */
 const X509Certificate =
@@ -204,9 +205,26 @@ const X509Certificate =
 
 const getFips = () => 0;
 
+/** The algorithms aren't a validated module. */
+function setFips(value) {
+  if (value) {
+    throw codedError(Error, 'ERR_CRYPTO_FIPS_UNAVAILABLE', 'Cannot set FIPS mode in a non-FIPS build.');
+  }
+}
+
+/** Engines are libraries for OpenSSL. */
+function setEngine(id) {
+  checkString(id, 'id');
+  throw codedError(Error, 'ERR_CRYPTO_ENGINE_UNKNOWN', `Engine "${id}" was not found`);
+}
+
+const secureHeapUsed = () => ({ total: 0, used: 0, utilization: 0, min: 0 });
+
 export {
   Cipheriv,
   Decipheriv,
+  DiffieHellman,
+  DiffieHellmanGroup,
   ECDH,
   Hash,
   Hmac,
@@ -214,9 +232,13 @@ export {
   Sign,
   Verify,
   X509Certificate,
+  checkPrime,
+  checkPrimeSync,
   constants,
   createCipheriv,
   createDecipheriv,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
   createECDH,
   createHash,
   createHmac,
@@ -230,9 +252,12 @@ export {
   generateKeyPair,
   generateKeyPairSync,
   generateKeySync,
+  generatePrime,
+  generatePrimeSync,
   getCipherInfo,
   getCiphers,
   getCurves,
+  createDiffieHellmanGroup as getDiffieHellman,
   getFips,
   getHashes,
   getRandomValues,
@@ -252,6 +277,9 @@ export {
   randomUUID,
   scrypt,
   scryptSync,
+  secureHeapUsed,
+  setEngine,
+  setFips,
   sign,
   subtle,
   timingSafeEqual,
@@ -262,6 +290,8 @@ export {
 export default {
   Cipheriv,
   Decipheriv,
+  DiffieHellman,
+  DiffieHellmanGroup,
   ECDH,
   Hash,
   Hmac,
@@ -269,9 +299,13 @@ export default {
   Sign,
   Verify,
   X509Certificate,
+  checkPrime,
+  checkPrimeSync,
   constants,
   createCipheriv,
   createDecipheriv,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
   createECDH,
   createHash,
   createHmac,
@@ -285,9 +319,12 @@ export default {
   generateKeyPair,
   generateKeyPairSync,
   generateKeySync,
+  generatePrime,
+  generatePrimeSync,
   getCipherInfo,
   getCiphers,
   getCurves,
+  getDiffieHellman: createDiffieHellmanGroup,
   getFips,
   getHashes,
   getRandomValues,
@@ -307,6 +344,9 @@ export default {
   randomUUID,
   scrypt,
   scryptSync,
+  secureHeapUsed,
+  setEngine,
+  setFips,
   sign,
   subtle,
   timingSafeEqual,

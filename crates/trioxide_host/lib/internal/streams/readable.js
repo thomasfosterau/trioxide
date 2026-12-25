@@ -164,6 +164,7 @@ function createRecord() {
     reader: undefined,
     state: 'readable',
     storedError: undefined,
+    closing: undefined,
   };
 }
 
@@ -493,6 +494,7 @@ export function cancelStream(stream, reason) {
 /** `ReadableStreamClose`. */
 export function closeStream(stream) {
   stream.state = 'closed';
+  stream.closing?.resolve();
   const { reader } = stream;
   if (reader === undefined) return;
   reader.closed.resolve();
@@ -503,11 +505,21 @@ export function closeStream(stream) {
 export function errorStream(stream, error) {
   stream.state = 'errored';
   stream.storedError = error;
+  stream.closing?.reject(error);
   const { reader } = stream;
   if (reader === undefined) return;
   setHandled(reader.closed.promise);
   reader.closed.reject(error);
   for (const request of reader.requests.splice(0)) request.error(error);
+}
+
+/** A promise that settles once a stream is closed or fails, whoever reads it. */
+export function whenClosed(object) {
+  const stream = streamOf(object);
+  if (stream.state === 'closed') return Promise.resolve();
+  if (stream.state === 'errored') return Promise.reject(stream.storedError);
+  stream.closing ??= Promise.withResolvers();
+  return stream.closing.promise;
 }
 
 // Readers.

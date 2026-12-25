@@ -7,6 +7,7 @@ import { HeaderList, fill, toHeadersInit } from 'internal/fetch/headers';
 import {
   illegalInvocation, isObject, requireArguments, toClampedShort, toDOMString, toDictionary, toSequence, toUSVString,
 } from 'internal/fetch/webidl';
+import { provide } from 'internal/optional';
 import { defineGlobals, defineInterface } from 'internal/streams/common';
 import { connect as connectTls } from 'internal/tls/client';
 import { CloseEvent, ErrorEvent, MessageEvent } from 'internal/websocket/events';
@@ -593,3 +594,4 @@ function setHandler(target, type, handler) {
 }
 
 defineGlobals({ WebSocket });
+provide('websocket', { CloseEvent, MessageEvent, WebSocket });

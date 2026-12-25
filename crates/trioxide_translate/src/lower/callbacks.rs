@@ -122,6 +122,10 @@ impl<'a> Lowerer<'_, 'a> {
         let body = Body {
             returns,
             results,
+            // An arrow function has the `this` of the code around it.
+            receiver: matches!(function, Expression::ArrowFunctionExpression(_))
+                .then_some(self.body.receiver)
+                .flatten(),
             ..Body::PLAIN
         };
         let body = std::mem::replace(&mut self.body, body);

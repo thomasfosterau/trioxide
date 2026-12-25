@@ -48,8 +48,13 @@ const MODULES: &[Source] = sources![
     "http",
     "http2",
     "https",
+    "inspector",
+    "inspector/promises",
+    "internal/assert/call_tracker",
     "internal/assert/error",
+    "internal/async_hooks",
     "internal/blob",
+    "internal/blocklist",
     "internal/broadcast",
     "internal/child_process",
     "internal/cluster/child",
@@ -61,9 +66,11 @@ const MODULES: &[Source] = sources![
     "internal/crypto/cipher",
     "internal/crypto/common",
     "internal/crypto/derive",
+    "internal/crypto/diffie_hellman",
     "internal/crypto/hash",
     "internal/crypto/key",
     "internal/crypto/keys",
+    "internal/crypto/primes",
     "internal/crypto/random",
     "internal/crypto/signatures",
     "internal/crypto/streams",
@@ -77,6 +84,7 @@ const MODULES: &[Source] = sources![
     "internal/dns/lookup",
     "internal/dns/resolver",
     "internal/errors",
+    "internal/events/async_resource",
     "internal/fetch",
     "internal/fetch/body",
     "internal/fetch/client",
@@ -88,6 +96,7 @@ const MODULES: &[Source] = sources![
     "internal/fetch/response",
     "internal/fetch/webidl",
     "internal/file_url",
+    "internal/fs/blob",
     "internal/fs/cp",
     "internal/fs/dir",
     "internal/fs/glob",
@@ -119,8 +128,10 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
+    "internal/net/connect",
     "internal/object_urls",
     "internal/optional",
+    "internal/package_json",
     "internal/path_globs",
     "internal/performance",
     "internal/performance/histogram",
@@ -136,13 +147,17 @@ const MODULES: &[Source] = sources![
     "internal/process/input",
     "internal/process/output",
     "internal/process/usage",
+    "internal/process/warning",
     "internal/readline/cursor",
     "internal/readline/interface",
     "internal/readline/keys",
     "internal/remote",
+    "internal/source_map",
+    "internal/streams/adapters",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
+    "internal/streams/duplexify",
     "internal/streams/readable",
     "internal/streams/transfer",
     "internal/streams/transform",
@@ -172,8 +187,10 @@ const MODULES: &[Source] = sources![
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
+    "internal/url_bytes",
     "internal/url_domains",
     "internal/url_format",
+    "internal/url_legacy",
     "internal/util/color_depth",
     "internal/util/colors",
     "internal/util/comparisons",
@@ -252,17 +269,45 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// Modules that another one only needs if the program names something of theirs anywhere, since
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
+    ("assert", "internal/assert/call_tracker", &["CallTracker"]),
+    (
+        "async_hooks",
+        "internal/async_hooks",
+        &[
+            "createHook",
+            "executionAsyncId",
+            "executionAsyncResource",
+            "triggerAsyncId",
+        ],
+    ),
     ("buffer", "internal/object_urls", &["resolveObjectURL"]),
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),
     ("crypto", "internal/crypto/x509", &["X509Certificate"]),
+    ("crypto", "internal/crypto/diffie_hellman", DIFFIE_HELLMAN),
+    (
+        "crypto",
+        "internal/crypto/primes",
+        &[
+            "checkPrime",
+            "checkPrimeSync",
+            "generatePrime",
+            "generatePrimeSync",
+        ],
+    ),
     ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
     (
         "internal/crypto/subtle",
         "internal/crypto/web_keys",
         ASYMMETRIC_NAMES,
     ),
+    (
+        "events",
+        "internal/events/async_resource",
+        &["EventEmitterAsyncResource"],
+    ),
     ("fs", "fs/promises", &["promises"]),
+    ("fs", "internal/fs/blob", &["openAsBlob"]),
     ("fs", "internal/fs/cp", &["cp", "cpSync"]),
     ("fs", "internal/fs/glob", &["glob", "globSync"]),
     ("fs", "internal/fs/streams", STREAMS),
@@ -276,6 +321,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "internal/fs/watch", &["watch"]),
     ("fs/promises", "stream/web", &["readableWebStream"]),
+    ("module", "internal/package_json", &["findPackageJSON"]),
+    ("module", "internal/source_map", &["SourceMap"]),
     ("internal/test/mock", "internal/test/timers", &["timers"]),
     (
         "internal/tls/certificates",
@@ -306,6 +353,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         &["cluster", "dgram", "http", "http2", "https", "net", "tls"],
     ),
     ("internal/ipc/handles", "dgram", &["dgram"]),
+    ("net", "internal/blocklist", &["BlockList", "SocketAddress"]),
     ("path", "internal/path_globs", &["matchesGlob"]),
     // What another program sends this one, or hears from it.
     (
@@ -349,6 +397,12 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/streams/transfer",
         TRANSFERS,
     ),
+    ("stream", "internal/streams/adapters", WEB_PIPES),
+    (
+        "stream",
+        "internal/streams/duplexify",
+        &["Duplex", "compose"],
+    ),
     // Its colours are those of `util.inspect` too.
     (
         "util",
@@ -361,6 +415,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/object_urls",
         &["createObjectURL", "resolveObjectURL"],
     ),
+    ("url", "internal/url_bytes", &["fileURLToPathBuffer"]),
+    ("url", "internal/url_domains", &["unicode"]),
     ("worker_threads", "global:internal/blob", BLOB_NAMES),
     ("worker_threads", "internal/crypto/asymmetric", ASYMMETRIC),
     ("worker_threads", "internal/crypto/key", &["subtle"]),
@@ -404,6 +460,11 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "internal/http/client",
         &["Agent", "ClientRequest", "get", "globalAgent", "request"],
     ),
+    (
+        "http",
+        "internal/websocket",
+        &["CloseEvent", "MessageEvent", "WebSocket"],
+    ),
     ("http2", "internal/http2/client", &["connect"]),
     ("http2", "internal/http2/secure", &["createSecureServer"]),
     (
@@ -425,6 +486,11 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "url",
         "internal/url_domains",
         &["domainToASCII", "domainToUnicode"],
+    ),
+    (
+        "url",
+        "internal/url_legacy",
+        &["Url", "format", "parse", "resolve", "resolveObject"],
     ),
     ("util", "internal/util/comparisons", &["isDeepStrictEqual"]),
     ("util", "internal/util/debuglog", &["debug", "debuglog"]),
@@ -520,10 +586,34 @@ const ASYMMETRIC: &[&str] = &[
     "sign",
     "verify",
 ];
+/// What `node:crypto` has for the Diffie-Hellman key exchange modulo a prime.
+const DIFFIE_HELLMAN: &[&str] = &[
+    "DiffieHellman",
+    "DiffieHellmanGroup",
+    "createDiffieHellman",
+    "createDiffieHellmanGroup",
+    // The type of key.
+    "dh",
+    "getDiffieHellman",
+];
 /// A word in the name of each asymmetric algorithm of Web Crypto.
-const ASYMMETRIC_NAMES: &[&str] = &["ECDH", "ECDSA", "Ed25519", "RSA", "RSASSA", "X25519"];
+const ASYMMETRIC_NAMES: &[&str] = &[
+    "ECDH", "ECDSA", "Ed25519", "Ed448", "RSA", "RSASSA", "X25519", "X448",
+];
 /// What transfers something.
 const TRANSFERS: &[&str] = &["postMessage", "transfer", "transferList"];
+/// What programs name that have both Node's streams and web streams.
+const WEB_PIPES: &[&str] = &[
+    "CompressionStream",
+    "DecompressionStream",
+    "ReadableStream",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "TransformStream",
+    "WritableStream",
+    "fromWeb",
+    "toWeb",
+];
 const WEB_STREAMS: &[&str] = &["ReadableStream", "TransformStream", "WritableStream"];
 /// What uses a hash or a cipher as a stream.
 const TRANSFORMS: &[&str] = &["end", "pipe", "pipeThrough", "pipeline", "stream"];

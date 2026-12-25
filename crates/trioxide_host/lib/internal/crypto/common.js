@@ -40,6 +40,7 @@ export function stringOption(options, key) {
 /** What the codes of some libraries of OpenSSL's start with. */
 const LIBRARIES = {
   __proto__: null,
+  'Diffie-Hellman routines': 'DH_',
   'PEM routines': 'PEM_',
   'asn1 encoding routines': 'ASN1_',
   'common libcrypto routines': 'CRYPTO_',

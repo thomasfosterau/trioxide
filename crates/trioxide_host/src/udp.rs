@@ -165,7 +165,7 @@ pub fn receive(call: &Call<'_>) -> Completion {
     let Ok(own) = find(call)? else {
         return Ok(Value::Undefined);
     };
-    let received = js::bind_async_context(call.argument(1));
+    let received = js::bind_async_operation(call.argument(1), "UDPWRAP", false);
     let socket = own.clone();
     let task = reactor().tasks.spawn_local(async move {
         let mut buffer = vec![0; PACKET_SIZE];
@@ -222,7 +222,7 @@ pub fn send(call: &Call<'_>) -> Completion {
             result => return Ok(outcome(result)),
         }
     }
-    let sent = js::bind_async_context(call.argument(4));
+    let sent = js::bind_async_operation(call.argument(4), "UDPSENDWRAP", true);
     own.packets
         .borrow_mut()
         .push_back(Packet { bytes, to, sent });

@@ -103,7 +103,7 @@ pub(crate) fn run<T: Send + 'static>(
     if done.as_callable().is_none() {
         return finish(work());
     }
-    let done = js::bind_async_context(done.clone());
+    let done = js::bind_async_operation(done.clone(), "FSREQCALLBACK", true);
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     let task = reactor.runtime.spawn_blocking(work);

@@ -2,7 +2,8 @@
 
 import { EventEmitter } from 'events';
 import { Buffer } from 'buffer';
-import { AbortError, checkFunction, codedError, invalidArgumentType, outOfRange } from 'internal/errors';
+import { AbortError, checkFunction, codedError, invalidArgumentType, invalidArgumentValue, outOfRange } from 'internal/errors';
+import { provided, required } from 'internal/optional';
 import { StringDecoder } from 'string_decoder';
 
 const nop = () => {};
@@ -1450,6 +1451,12 @@ defineAll(Writable.prototype, {
   [EventEmitter.captureRejectionSymbol](error) {
     this.destroy(error);
   },
+  async [Symbol.asyncDispose]() {
+    if (!this.destroyed) this.destroy(this.writableFinished ? null : new AbortError());
+    await new Promise((resolve, reject) => {
+      finished(this, (error) => (error && error.name !== 'AbortError' ? reject(error) : resolve()));
+    });
+  },
   pipe() {
     fail(this, codedError(Error, 'ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable'));
   },
@@ -1596,15 +1603,17 @@ const isStream = (value) =>
   typeof value.on === 'function' &&
   Boolean(value._readableState || value._writableState || typeof value.write === 'function' || typeof value.pipe === 'function');
 
-/** Calls back once a stream has ended, finished or failed. Returns what undoes it. */
 /** Whether nothing is left in one side of a stream, also when it didn't say so yet. */
 const isDone = (state, isTold) => isTold || (state.ended && state.length === 0);
 
+/** Calls back once a stream has ended, finished or failed. Returns what undoes it. */
 export function finished(stream, options, callback) {
   let own = options ?? {};
   let done = callback;
   if (typeof options === 'function') [own, done] = [{}, options];
   checkFunction(done, 'callback');
+  const web = provided('streams/web');
+  if (web?.isReadableStream(stream) || web?.isWritableStream(stream)) return web.finished(stream, own, done);
   if (!isStream(stream)) {
     throw invalidArgumentType('stream', 'an instance of ReadableStream, WritableStream, or Stream', stream);
   }
@@ -1753,6 +1762,8 @@ function connect(streams, options, callback) {
   // Held until everything is connected.
   count++;
   let source;
+  const web = provided('streams/web');
+  const sourceToRead = () => (web?.isTransformStream(source) ? source.readable : source);
   streams.forEach((stream, i) => {
     const isLast = i === streams.length - 1;
     if (isStream(stream)) {
@@ -1769,10 +1780,18 @@ function connect(streams, options, callback) {
           }
         } else {
           count++;
-          pump(source, stream, isLast, options, finishOne);
+          pump(sourceToRead(), stream, isLast, options, finishOne);
         }
         source = stream;
       }
+      return;
+    }
+    if (web?.isWebStream(stream) && (i > 0 || web.isTransformStream(stream))) {
+      if (i > 0) {
+        count++;
+        web.pumpToWeb(isStream(source) ? iterate(source) : sourceToRead(), stream, !isLast || options.end !== false, finishOne);
+      }
+      source = stream;
       return;
     }
     if (typeof stream !== 'function') {
@@ -1782,7 +1801,7 @@ function connect(streams, options, callback) {
       source = stream;
       return;
     }
-    const result = i === 0 ? stream({ signal }) : stream(isStream(source) ? iterate(source) : source, { signal });
+    const result = i === 0 ? stream({ signal }) : stream(isStream(source) ? iterate(source) : sourceToRead(), { signal });
     if (!isLast) {
       source = result;
       return;
@@ -1861,6 +1880,27 @@ export function duplexPair(options) {
   return DuplexSide.pair(options);
 }
 
+/** `fromWeb` and `toWeb`, if the program names one of them. */
+const webAdapter = (Class, name, part) => ({
+  [name]: (...args) => required('streams/web', `\`${Class.name}.${name}\``)[part](...args),
+});
+Object.assign(Readable, webAdapter(Readable, 'fromWeb', 'readableFromWeb'), webAdapter(Readable, 'toWeb', 'readableToWeb'));
+Object.assign(Writable, webAdapter(Writable, 'fromWeb', 'writableFromWeb'), webAdapter(Writable, 'toWeb', 'writableToWeb'));
+Object.assign(Duplex, webAdapter(Duplex, 'fromWeb', 'duplexFromWeb'), webAdapter(Duplex, 'toWeb', 'duplexToWeb'), {
+  from: (body) => required('streams/duplexify', '`Duplex.from`').from(body),
+});
+
+export const compose = (...streams) => required('streams/duplexify', '`stream.compose`').compose(...streams);
+defineAll(Readable.prototype, {
+  compose(stream, options) {
+    checkOptions(options);
+    if (isStream(stream) && !stream.writable) throw invalidArgumentValue('stream', stream, 'must be writable');
+    const composed = compose(this, stream);
+    if (options?.signal) addAbortSignal(options.signal, composed);
+    return composed;
+  },
+});
+
 export const promises = {
   finished(stream, options) {
     return new Promise((resolve, reject) => {
@@ -1874,13 +1914,56 @@ export const promises = {
   pipeline(...args) {
     const last = args.at(-1);
     const isOptions =
-      last && typeof last === 'object' && !isStream(last) && !last[Symbol.iterator] && !last[Symbol.asyncIterator];
+      last && typeof last === 'object' && !isStream(last) && !last[Symbol.iterator] && !last[Symbol.asyncIterator] &&
+      !provided('streams/web')?.isWebStream(last);
     const options = isOptions ? args.pop() : {};
     return new Promise((resolve, reject) => {
       connect(args, options, (error, value) => (error ? reject(error) : resolve(value)));
     });
   },
 };
+
+/** Destroys a stream of any kind, which gets an `AbortError` if it wasn't finished. */
+function destroyAny(stream, given) {
+  if (!stream || isDestroyed(stream)) return;
+  const isOver = stream.writableFinished !== false && stream.readableEnded !== false;
+  const error = given || (isOver ? given : new AbortError());
+  if (typeof stream.destroy === 'function') stream.destroy(error);
+  else if (typeof stream.close === 'function') stream.close();
+  else {
+    process.nextTick(() => {
+      if (error) stream.emit('error', error);
+      stream.emit('close');
+    });
+  }
+}
+
+export function isDestroyed(stream) {
+  if (!isStream(stream)) return null;
+  return Boolean(stream.destroyed || (stream._writableState ?? stream._readableState)?.destroyed);
+}
+
+export function isWritable(stream) {
+  if (typeof stream?.writable !== 'boolean') return null;
+  return !isDestroyed(stream) && stream.writable && !stream.writableEnded;
+}
+
+export const _isArrayBufferView = ArrayBuffer.isView;
+export const _isUint8Array = (value) => value?.[Symbol.toStringTag] === 'Uint8Array';
+export const _uint8ArrayToBuffer = ({ buffer, byteLength, byteOffset }) =>
+  Buffer.from(buffer, byteOffset, byteLength);
+
+Readable.wrap = (source, options) =>
+  new Readable({
+    objectMode: source.readableObjectMode ?? source.objectMode ?? true,
+    ...options,
+    destroy(error, callback) {
+      destroyAny(source, error);
+      callback(error);
+    },
+  }).wrap(source);
+
+export { destroyAny as destroy };
 
 export function isDisturbed(stream) {
   return Boolean(stream.readableDidRead || stream.readableAborted);
@@ -1895,6 +1978,10 @@ export function isReadable(stream) {
 }
 
 Object.assign(Stream, {
+  _isArrayBufferView,
+  _isUint8Array,
+  _uint8ArrayToBuffer,
+  destroy: destroyAny,
   Duplex,
   PassThrough,
   Readable,
@@ -1902,12 +1989,15 @@ Object.assign(Stream, {
   Transform,
   Writable,
   addAbortSignal,
+  compose,
   duplexPair,
   finished,
   getDefaultHighWaterMark,
+  isDestroyed,
   isDisturbed,
   isErrored,
   isReadable,
+  isWritable,
   pipeline,
   promises,
   setDefaultHighWaterMark,

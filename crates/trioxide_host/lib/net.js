@@ -3,7 +3,9 @@
 import { EventEmitter } from 'events';
 import { Duplex } from 'stream';
 import {
+  checkBoolean,
   checkFunction,
+  checkInteger,
   checkString,
   codedError,
   invalidArgumentType,
@@ -12,12 +14,13 @@ import {
   systemError,
 } from 'internal/errors';
 import { NativeHandle } from 'internal/handles';
+import {
+  checkAttemptTimeout, connectTo, connectToPath, defaults, observe, stopConnecting,
+} from 'internal/net/connect';
 import { provided } from 'internal/optional';
 import { hold_descriptor } from 'native:held';
 import {
   close,
-  connect as connectTo,
-  connect_to,
   descriptor,
   has_pending,
   hold,
@@ -29,7 +32,6 @@ import {
   listen_at,
   listen_held,
   local_address,
-  lookup,
   no_delay,
   open_held,
   peer_address,
@@ -56,6 +58,29 @@ const kReusesPort = Symbol('kReusesPort');
 const kReading = Symbol('kReading');
 
 const { clearTimeout, setTimeout } = globalThis;
+
+/** `BlockList` and `SocketAddress` are only there if the program names them. */
+export const { BlockList, SocketAddress } = provided('blocklist') ?? {};
+
+export const getDefaultAutoSelectFamily = () => defaults.selectsFamily;
+export const getDefaultAutoSelectFamilyAttemptTimeout = () => defaults.attemptTimeout;
+
+export function setDefaultAutoSelectFamily(value) {
+  checkBoolean(value, 'value');
+  defaults.selectsFamily = value;
+}
+
+export function setDefaultAutoSelectFamilyAttemptTimeout(value) {
+  defaults.attemptTimeout = checkAttemptTimeout(value, 'value');
+}
+
+/** The addresses that a socket or a server has nothing to do with. */
+function checkBlockList({ blockList }) {
+  if (blockList && !BlockList?.isBlockList(blockList)) {
+    throw invalidArgumentType('options.blockList', 'an net.BlockList', blockList);
+  }
+  return blockList || undefined;
+}
 
 export const isIP = (text) => ip_version(`${text}`);
 export const isIPv4 = (text) => isIP(text) === 4;
@@ -95,6 +120,11 @@ export function Socket(options) {
   this.connecting = false;
   this._hadError = false;
   this[kHandle] = own.handle ?? null;
+  if (this[kHandle] === null && own.fd !== undefined) {
+    checkInteger(own.fd, 'fd', 0, 0x7fff_ffff);
+    this[kHandle] = opened(_holdDescriptor(own.fd));
+  }
+  if (own.blockList) this.blockList = checkBlockList(own);
   this[kServer] = null;
   this[kTimer] = null;
   this[kReading] = false;
@@ -113,7 +143,7 @@ export function Socket(options) {
     decodeStrings: false,
   });
   this.on('end', onEnd);
-  if (own.handle !== undefined && !own.pauseOnCreate) this.read(0);
+  if (this[kHandle] !== null && !own.pauseOnCreate) this.read(0);
 }
 Object.setPrototypeOf(Socket.prototype, Duplex.prototype);
 Object.setPrototypeOf(Socket, Duplex);
@@ -238,6 +268,18 @@ function send(socket, chunks, callback) {
   if (isDone) callback();
 }
 
+function onConnect(socket, handle) {
+  socket[kHandle] = handle;
+  socket.connecting = false;
+  if (socket._noDelay) socket.setNoDelay(true);
+  if (socket._keepAlive !== undefined) socket.setKeepAlive(true, socket._keepAlive);
+  if (socket._isUnreferenced) reference(handle, false);
+  refresh(socket);
+  socket.emit('connect');
+  socket.emit('ready');
+  if (!socket.isPaused()) socket.read(0);
+}
+
 const socketMembers = {
   _read() {
     if (this.connecting || this[kHandle] === null) {
@@ -273,7 +315,9 @@ const socketMembers = {
     if (shutdown(this[kHandle], done)) callback();
   },
   _destroy(error, callback) {
+    const wasConnecting = this.connecting;
     this.connecting = false;
+    stopConnecting(this);
     clearTimeout(this[kTimer]);
     this[kTimer] = null;
     const handle = this[kHandle];
@@ -285,7 +329,9 @@ const socketMembers = {
       callback(error);
     } else {
       callback(error);
-      process.nextTick(emit);
+      // Node has a handle from the start of a connection, which takes until later to close.
+      if (wasConnecting) setImmediate(emit);
+      else process.nextTick(emit);
     }
     const server = this[kServer];
     if (server !== null) {
@@ -318,6 +364,7 @@ const socketMembers = {
     }
     const port = path ? undefined : checkPort(options.port, 'Port');
     const host = options.host || 'localhost';
+    if (!path) checkString(host, 'options.host');
     if (this.destroyed) {
       this._readableState.destroyed = false;
       this._writableState.destroyed = false;
@@ -326,58 +373,13 @@ const socketMembers = {
     this.connecting = true;
     if (options.noDelay) this._noDelay = true;
     if (options.keepAlive) this._keepAlive = options.keepAliveInitialDelay ?? 0;
-    if (path) this._connectTo([path]);
-    else if (isIP(host)) this._connectTo([host], port);
-    else {
-      this._host = host;
-      lookup(host, (addresses) => {
-        if (!this.connecting) return;
-        if (addresses === undefined) {
-          const error = systemError(['ENOTFOUND', -3008], 'getaddrinfo');
-          error.message += ` ${host}`;
-          error.hostname = host;
-          this.emit('lookup', error, undefined, undefined, host);
-          this.destroy(error);
-          return;
-        }
-        for (const address of addresses) this.emit('lookup', null, address, isIP(address), host);
-        this._connectTo(addresses, port);
-      });
-    }
-    return this;
-  },
-  _connectTo([address, ...others], port, errors = []) {
-    const family = port === undefined ? undefined : isIP(address);
-    if (port !== undefined) this.emit('connectionAttempt', address, port, family);
-    const startTime = performance.now();
-    const onDone = (failure, handle) => {
-      if (!this.connecting) {
-        if (handle !== undefined) close(handle);
-        return;
-      }
-      if (failure !== undefined) {
-        const error = systemError(failure, 'connect', address, port);
-        this.emit('connectionAttemptFailed', address, port, family, error);
-        errors.push(error);
-        if (others.length > 0) this._connectTo(others, port, errors);
-        else if (errors.length === 1) this.destroy(error);
-        else this.destroy(Object.assign(new AggregateError(errors), { code: errors[0].code }));
-        return;
-      }
-      this[kHandle] = handle;
-      this.connecting = false;
-      if (this._noDelay) this.setNoDelay(true);
-      if (this._keepAlive !== undefined) this.setKeepAlive(true, this._keepAlive);
-      if (this._isUnreferenced) reference(handle, false);
-      refresh(this);
-      this.emit('connect');
-      this.emit('ready');
-      if (!this.isPaused()) this.read(0);
-      const timeline = provided('timeline');
-      if (timeline?.isObserved('net')) timeline.finish('connect', 'net', startTime, { host: address, port });
+    const established = (handle, address, startTime) => {
+      onConnect(this, handle);
+      observe(startTime, address, port);
     };
-    if (port === undefined) connect_to(address, onDone);
-    else connectTo(address, port, onDone);
+    if (path) connectToPath(this, path, established);
+    else connectTo(this, host, { ...options, port }, established);
+    return this;
   },
   setTimeout(delay, callback) {
     if (this.destroyed) return this;
@@ -463,6 +465,7 @@ export function connect(...args) {
   const [options, callback] = normalize(args);
   const socket = new Socket(options);
   if (options.timeout) socket.setTimeout(options.timeout);
+  if (options.timeout) socket.setTimeout(options.timeout);
   return socket.connect(...(callback === null ? [options] : [options, callback]));
 }
 export { connect as createConnection };
@@ -483,6 +486,7 @@ export function Server(options, listener) {
   this._connections = 0;
   this[kHandle] = null;
   this._isUnreferenced = false;
+  if (own.blockList) this.blockList = checkBlockList(own);
   this.allowHalfOpen = own.allowHalfOpen || false;
   this.pauseOnConnect = Boolean(own.pauseOnConnect);
   this.noDelay = Boolean(own.noDelay);
@@ -499,6 +503,13 @@ function onConnection(server, handle) {
   if (server[kAccept] !== undefined) {
     server[kAccept](handle);
     return;
+  }
+  if (server.blockList) {
+    const [address] = peer_address(handle) ?? [];
+    if (isIP(address) && server.blockList.check(address, `ipv${isIP(address)}`)) {
+      close(handle);
+      return;
+    }
   }
   const socket = server._createSocket({
     handle,
@@ -797,13 +808,19 @@ export function createServer(options, listener) {
 
 export { Socket as Stream };
 export default {
+  BlockList,
   Server,
   Socket,
+  SocketAddress,
   Stream: Socket,
   connect,
   createConnection: connect,
   createServer,
+  getDefaultAutoSelectFamily,
+  getDefaultAutoSelectFamilyAttemptTimeout,
   isIP,
   isIPv4,
   isIPv6,
+  setDefaultAutoSelectFamily,
+  setDefaultAutoSelectFamilyAttemptTimeout,
 };

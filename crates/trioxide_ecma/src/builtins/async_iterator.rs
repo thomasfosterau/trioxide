@@ -41,7 +41,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
     define(
         "next",
         closure(1, move |call| {
-            let capability = own_capability();
+            let capability = own_capability(None);
             let result = iterator.call_next(call.arguments);
             Ok(continuation(result, capability, Some(&iterator)))
         }),
@@ -51,7 +51,7 @@ pub(crate) fn create_async_from_sync_iterator(sync: &Iterator) -> Value {
         define(
             name,
             closure(1, move |call| {
-                let capability = own_capability();
+                let capability = own_capability(None);
                 let method = match get_method(&iterator.iterator, &name.into()) {
                     Ok(method) => method,
                     Err(throw) => return Ok(reject(throw, &capability)),

@@ -17,7 +17,7 @@ use std::{
 use crate::{
     Abrupt, Call, Completion, Object, StatementCompletion, Throw, Value,
     builtins::Slots,
-    create_iter_result_object, error, function_result, get_v_at,
+    create_iter_result_object, error, function_result, get_v_at, hooks,
     promise::{self, Capability},
     realm::intrinsics,
     site,
@@ -242,8 +242,19 @@ impl Suspended {
     }
 }
 
-/// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
-fn when_settled(value: &Value, continuation: impl Fn(Completion) + 'static) {
+/// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9). `outer` is the promise of
+/// the async function.
+fn when_settled(
+    value: &Value,
+    outer: Option<&Object>,
+    continuation: impl Fn(Completion) + 'static,
+) {
+    if hooks::hears_promises() && outer.is_some() && !promise::is_promise(value) {
+        // The same, for hooks to hear where the promise is from.
+        let promise = promise::derived_promise(outer);
+        promise::resolve_promise(&promise, value.clone());
+        return promise::then_native(&promise, continuation);
+    }
     match promise::promise_resolve(&intrinsics().promise(), value) {
         Ok(Value::Object(promise)) => promise::then_native(&promise, continuation),
         Ok(_) => unreachable!("PromiseResolve returns an object"),
@@ -264,7 +275,10 @@ where
             Step::Completed(Err(Throw(reason))) => promise::reject_promise(promise, reason),
             Step::Suspended(Suspension::Await(value)) => {
                 let (body, promise) = (Rc::clone(body), promise.clone());
-                when_settled(&value, move |outcome| step(&body, &promise, outcome));
+                let outer = promise.clone();
+                when_settled(&value, Some(&outer), move |outcome| {
+                    step(&body, &promise, outcome);
+                });
             }
             Step::Suspended(_) => unreachable!("async functions can't yield"),
         }
@@ -368,7 +382,7 @@ pub(crate) fn async_generator_enqueue(
     generator: &Value,
     with: StatementCompletion<Value>,
 ) -> Completion {
-    let capability = promise::own_capability();
+    let capability = promise::own_capability(None);
     let result = capability.promise.clone();
     match generator.as_object() {
         Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {
@@ -407,7 +421,7 @@ fn async_generator_drain(object: &Object) {
                     // AsyncGeneratorAwaitReturn.
                     generator.executing.set(true);
                     let object = object.clone();
-                    when_settled(&value, move |outcome| {
+                    when_settled(&value, None, move |outcome| {
                         let generator = async_generator(&object);
                         generator.executing.set(false);
                         async_generator_complete(generator, outcome.map(|value| (value, true)));
@@ -444,7 +458,7 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
         }
         Step::Suspended(Suspension::Await(value)) => {
             let object = object.clone();
-            when_settled(&value, move |outcome| {
+            when_settled(&value, None, move |outcome| {
                 async_generator_step(&object, outcome.map_err(Into::into));
                 if !async_generator(&object).executing.get() {
                     async_generator_drain(&object);

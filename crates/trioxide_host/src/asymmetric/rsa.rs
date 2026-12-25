@@ -3,10 +3,10 @@
 use getrandom::SysRng;
 use pkcs8::ObjectIdentifier;
 use rsa::{
-    BoxedUint, Oaep, Pkcs1v15Encrypt, Pkcs1v15Sign, PrivateKey as RsaPrivateKey, Pss,
+    BoxedUint, Oaep, Pkcs1v15Encrypt, Pkcs1v15Sign, PrivateKey as RsaPrivateKey,
     PublicKey as RsaPublicKey,
     hazmat::{rsa_decrypt_and_check, rsa_encrypt},
-    traits::{PublicKeyParts, SignatureScheme},
+    traits::PublicKeyParts,
 };
 
 use crate::crypto::digests::{Algorithm, with_types};
@@ -32,12 +32,8 @@ impl Padding {
     }
 }
 
-/// How long the salt of PSS is: these, or a number of bytes.
-const AS_THE_HASH: i32 = -1;
-const AS_LONG_AS_FITS: i32 = -2;
-
-/// The hash functions that PKCS #1 v1.5 has a prefix for.
-fn oid(algorithm: Algorithm) -> Option<ObjectIdentifier> {
+/// The hash functions that signatures can name.
+pub fn oid(algorithm: Algorithm) -> Option<ObjectIdentifier> {
     Some(ObjectIdentifier::new_unwrap(match algorithm {
         Algorithm::Md5 => "1.2.840.113549.2.5",
         Algorithm::Ripemd160 => "1.3.36.3.2.1",
@@ -56,6 +52,23 @@ fn oid(algorithm: Algorithm) -> Option<ObjectIdentifier> {
     }))
 }
 
+/// The hash function that an encoding names.
+pub fn algorithm_of(name: ObjectIdentifier) -> Option<Algorithm> {
+    const ALL: [Algorithm; 9] = [
+        Algorithm::Md5,
+        Algorithm::Ripemd160,
+        Algorithm::Sha1,
+        Algorithm::Sha224,
+        Algorithm::Sha256,
+        Algorithm::Sha384,
+        Algorithm::Sha512,
+        Algorithm::Sha512_224,
+        Algorithm::Sha512_256,
+    ];
+    ALL.into_iter()
+        .find(|algorithm| oid(*algorithm) == Some(name))
+}
+
 /// PKCS #1 v1.5 with the start of a `DigestInfo`, which the hash completes.
 fn pkcs1(algorithm: Algorithm) -> Option<Pkcs1v15Sign> {
     let oid = oid(algorithm)?;
@@ -71,74 +84,26 @@ fn pkcs1(algorithm: Algorithm) -> Option<Pkcs1v15Sign> {
     })
 }
 
-/// The most bytes that a salt can have.
-fn longest_salt(key: &impl PublicKeyParts, algorithm: Algorithm) -> Option<usize> {
-    let encoded = (key.n().bit_width_vartime() as usize - 1).div_ceil(8);
-    encoded.checked_sub(algorithm.size() + 2)
-}
-
-/// Signs a hash.
+/// Signs a hash with PKCS #1 v1.5.
 pub fn sign(
     key: &RsaPrivateKey,
     algorithm: Algorithm,
     hash: &[u8],
-    padding: Padding,
-    salt: i32,
-) -> Option<Vec<u8>> {
-    let mut random = SysRng;
-    match padding {
-        Padding::Pkcs1 => key.sign_with_rng(&mut random, pkcs1(algorithm)?, hash).ok(),
-        Padding::Pss => {
-            let most = longest_salt(key, algorithm)?;
-            let salt = match salt {
-                AS_THE_HASH => algorithm.size(),
-                AS_LONG_AS_FITS => most,
-                length => usize::try_from(length).ok()?,
-            };
-            if salt > most {
-                return None;
-            }
-            with_types!(
-                algorithm,
-                |Hash, _Mac| Pss::<Hash>::new_blinded_with_salt(salt)
-                    .sign(Some(&mut random), key, hash)
-                    .ok(),
-                None
-            )
-        }
-        Padding::None | Padding::Oaep => None,
-    }
+) -> Result<Vec<u8>, &'static str> {
+    let scheme = pkcs1(algorithm).ok_or("digest not allowed")?;
+    key.sign_with_rng(&mut SysRng, scheme, hash)
+        .map_err(|_| "data too large for key size")
 }
 
-/// Whether a signature is of a hash. Nothing if the padding isn't for signatures.
+/// Whether a signature is of a hash.
 pub fn verify(
     key: &RsaPublicKey,
     algorithm: Algorithm,
     hash: &[u8],
-    padding: Padding,
-    salt: i32,
     signature: &[u8],
-) -> Option<bool> {
-    Some(match padding {
-        Padding::Pkcs1 => key.verify(pkcs1(algorithm)?, hash, signature).is_ok(),
-        Padding::Pss => {
-            let salt_len = match salt {
-                AS_THE_HASH => Some(algorithm.size()),
-                AS_LONG_AS_FITS => None,
-                length => Some(usize::try_from(length).ok()?),
-            };
-            with_types!(
-                algorithm,
-                |Hash, _Mac| {
-                    let mut scheme = Pss::<Hash>::new();
-                    scheme.salt_len = salt_len;
-                    scheme.verify(key, hash, signature).is_ok()
-                },
-                return None
-            )
-        }
-        Padding::None | Padding::Oaep => return None,
-    })
+) -> Result<bool, &'static str> {
+    let scheme = pkcs1(algorithm).ok_or("digest not allowed")?;
+    Ok(key.verify(scheme, hash, signature).is_ok())
 }
 
 /// Encrypts with the public key.
@@ -218,13 +183,13 @@ pub fn recover_data(key: &RsaPublicKey, data: &[u8], padding: Padding) -> Option
     }
 }
 
-fn raw(key: &RsaPrivateKey, data: &[u8]) -> Option<Vec<u8>> {
+pub fn raw(key: &RsaPrivateKey, data: &[u8]) -> Option<Vec<u8>> {
     let number = rsa_decrypt_and_check(key, Some(&mut SysRng), &number(key, data)?).ok()?;
     Some(sized(key, &number))
 }
 
 /// Data that is as long as the modulus and less than it.
-fn number(key: &impl PublicKeyParts, data: &[u8]) -> Option<BoxedUint> {
+pub fn number(key: &impl PublicKeyParts, data: &[u8]) -> Option<BoxedUint> {
     if data.len() != key.size() {
         return None;
     }
@@ -232,7 +197,7 @@ fn number(key: &impl PublicKeyParts, data: &[u8]) -> Option<BoxedUint> {
     (number < *key.n().as_ref()).then_some(number)
 }
 
-fn sized(key: &impl PublicKeyParts, number: &BoxedUint) -> Vec<u8> {
+pub fn sized(key: &impl PublicKeyParts, number: &BoxedUint) -> Vec<u8> {
     let bytes = number.to_be_bytes();
     bytes[bytes.len() - key.size()..].to_vec()
 }

@@ -12,7 +12,10 @@ let cloneBlob;
 let createBlob;
 
 export class Blob {
-  /** `{ parts, size, type }`: the bytes are in parts, as they were given. */
+  /**
+   * `{ parts, size, type }`: the bytes are in parts, as they were given. Those that are still in a file
+   * aren't arrays, but have `length`, `subarray` and `bytes`, which reads them.
+   */
   #own;
 
   static {
@@ -20,7 +23,9 @@ export class Blob {
     // A copy of a file is only a blob, as in Node.
     cloneBlob = (value) => {
       const own = blobOf(value);
-      return own === undefined ? {} : Blob.#of(own.parts, own.type);
+      if (own === undefined) return {};
+      checkCloneable(own);
+      return Blob.#of(own.parts, own.type);
     };
     createBlob = Blob.#of;
   }
@@ -114,7 +119,17 @@ export class Blob {
             return;
           }
           const part = steps.shift();
-          if (part !== undefined) controller.enqueue(part.slice());
+          if (part !== undefined) {
+            let bytes;
+            try {
+              bytes = bytesOf(part);
+            } catch (error) {
+              pending.reject(error);
+              pending = undefined;
+              return;
+            }
+            controller.enqueue(bytes === part ? part.slice() : bytes);
+          }
           queueMicrotask(() => {
             if (controller.desiredSize >= 0) {
               readNext();
@@ -147,6 +162,7 @@ defineClone(Blob, {
   // Other blobs may have the same parts.
   send(blob) {
     const { parts, type } = blobOf(blob);
+    checkCloneable(blobOf(blob));
     return [parts.map((part) => part.slice()), type];
   },
   receive: ([parts, type]) => createBlob(parts, type),
@@ -183,10 +199,18 @@ export class File extends Blob {
 defineInterface(File, ['name', 'lastModified']);
 defineGlobals({ Blob, File });
 
-export { blobOf };
+export { blobOf, createBlob };
 
 /** A blob with the bytes of another, or nothing for any other value. */
 export const copyBlob = (value) => (blobOf(value) === undefined ? undefined : cloneBlob(value));
+
+const bytesOf = (part) => (part instanceof Uint8Array ? part : part.bytes());
+
+function checkCloneable({ parts }) {
+  if (parts.some((part) => !(part instanceof Uint8Array))) {
+    throw codedError(TypeError, 'ERR_INVALID_STATE', 'Invalid state: File-backed Blobs are not cloneable');
+  }
+}
 
 function check(value) {
   const blob = blobOf(value);
@@ -241,7 +265,7 @@ function stepsOf(parts) {
 }
 
 function readAll({ parts, size }) {
-  const { promise, resolve } = Promise.withResolvers();
+  const { promise, resolve, reject } = Promise.withResolvers();
   const steps = stepsOf(parts);
   const bytes = new Uint8Array(size);
   let at = 0;
@@ -252,7 +276,12 @@ function readAll({ parts, size }) {
     }
     const part = steps.shift();
     if (part !== undefined) {
-      bytes.set(part, at);
+      try {
+        bytes.set(bytesOf(part), at);
+      } catch (error) {
+        reject(error);
+        return;
+      }
       at += part.length;
     }
     queueMicrotask(readNext);

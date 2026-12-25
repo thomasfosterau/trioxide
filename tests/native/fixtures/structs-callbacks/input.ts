@@ -50,6 +50,40 @@ class Shape {
   }
 }
 
+let loose: Loose[] = [];
+
+function change(list: Loose[]): void {
+  if (list.length > 9) return;
+  loose = list;
+  log(loose.length, loose.some((own) => own.d === 1));
+}
+
+/** Its fields aren't known when it is compiled, but its methods are. */
+class Loose {
+  [name: string]: unknown;
+
+  constructor(names: string[]) {
+    for (const name of names) this[name] = name.length;
+  }
+
+  enter(): this {
+    if (!loose.includes(this)) change([...loose, this]);
+    return this;
+  }
+
+  leave(): this {
+    change(loose.filter((own) => own !== this));
+    return this;
+  }
+}
+
+function around(): void {
+  const first = new Loose(["a", "bc"]).enter();
+  const second = new Loose(["d"]).enter();
+  first.leave();
+  log(loose[0] === second);
+}
+
 function instances(): void {
   const shape = new Shape().add(3, 1).add(1, 2).add(2, 2);
   log(shape.scaled(), shape.widest()?.x);
@@ -216,6 +250,7 @@ const order = [0, 1, 2].sort((a, b) => weights[a] - weights[b]);
 
 export async function main(): Promise<void> {
   instances();
+  around();
   numbers();
   holes();
   changes();

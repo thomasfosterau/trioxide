@@ -8,7 +8,7 @@ const isWindows = process.platform === 'win32';
 export const isUrl = (value) =>
   Boolean(value?.href && value.protocol && value.auth === undefined && value.path === undefined);
 
-export function pathOf({ protocol, hostname, pathname }) {
+export function checkFileUrl({ protocol, hostname }) {
   if (protocol !== 'file:') {
     throw codedError(TypeError, 'ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file');
   }
@@ -19,6 +19,11 @@ export function pathOf({ protocol, hostname, pathname }) {
       `File URL host must be "localhost" or empty on ${process.platform}`,
     );
   }
+}
+
+export function pathOf(url) {
+  checkFileUrl(url);
+  const { hostname, pathname } = url;
   if (isWindows ? /%2f|%5c/i.test(pathname) : /%2f/i.test(pathname)) {
     throw codedError(
       TypeError,

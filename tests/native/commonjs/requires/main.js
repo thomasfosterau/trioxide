@@ -57,6 +57,8 @@ print(module_, module_.default(), require('./names.mjs'));
 print(require('one'), require('one/extra'), require('two').kind, require('@scope/three'));
 import('two').then((two) => print(two.kind, two.default.kind));
 import('./counter.js').then((own) => print(own.default === require('./counter'), Object.keys(own)));
+Promise.resolve().then(() => print('job'));
+process.nextTick(() => print('tick, before jobs'));
 print('main ends');
 return;
 print('never');

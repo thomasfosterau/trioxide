@@ -1,6 +1,8 @@
-// node:async_hooks, without hooks: the contexts and what binds functions to them.
+// node:async_hooks: the contexts and what binds functions to them. Ids and hooks are in
+// `internal/async_hooks`, for programs that name them.
 
-import { checkFunction, invalidArgumentType } from 'internal/errors';
+import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
+import { provided } from 'internal/optional';
 import { current, enter } from 'native:async_context';
 
 // A context is a map from each storage to its store, which only `disable` changes once it is one.
@@ -53,18 +55,30 @@ export class AsyncLocalStorage {
   }
 }
 
+const hooks = provided('async_hooks');
 let lastId = 1;
 let executing = 1;
 
 /** The code of an asynchronous operation, which runs in the context the resource was made in. */
 export class AsyncResource {
-  #id = ++lastId;
+  #id;
   #trigger;
   #context = current();
+  #operation;
 
   constructor(type, options = {}) {
     if (typeof type !== 'string') throw invalidArgumentType('type', 'of type string', type);
-    this.#trigger = (typeof options === 'number' ? options : options.triggerAsyncId) ?? executing;
+    const own = typeof options === 'number' ? { triggerAsyncId: options } : options;
+    const trigger = own.triggerAsyncId ?? hooks?.executionAsyncId() ?? executing;
+    if (!Number.isSafeInteger(trigger) || trigger < -1) {
+      throw codedError(RangeError, 'ERR_INVALID_ASYNC_ID', `Invalid triggerAsyncId value: ${trigger}`);
+    }
+    this.#trigger = trigger;
+    if (hooks === undefined) this.#id = ++lastId;
+    else {
+      this.#operation = hooks.initResource(type, this, trigger, Boolean(own.requireManualDestroy));
+      this.#id = this.#operation.id;
+    }
   }
 
   static bind(fn, type = undefined, thisArg = undefined) {
@@ -75,9 +89,12 @@ export class AsyncResource {
     const before = enter(this.#context);
     const outer = executing;
     executing = this.#id;
+    const operation = this.#operation && { ...this.#operation, resource: this };
+    if (operation) hooks.before(operation);
     try {
       return Reflect.apply(fn, thisArg, args);
     } finally {
+      if (operation) hooks.after(operation);
       executing = outer;
       enter(before);
     }
@@ -104,8 +121,39 @@ export class AsyncResource {
   }
 
   emitDestroy() {
+    if (this.#operation) hooks.destroyResource(this.#operation);
     return this;
   }
 }
 
-export default { AsyncLocalStorage, AsyncResource };
+/** These are only there if the program names them. */
+export const { createHook, executionAsyncId, executionAsyncResource, triggerAsyncId } = hooks ?? {};
+
+const PROVIDERS = [
+  'NONE', 'DIRHANDLE', 'DNSCHANNEL', 'ELDHISTOGRAM', 'FILEHANDLE', 'FILEHANDLECLOSEREQ', 'BLOBREADER',
+  'FSEVENTWRAP', 'FSREQCALLBACK', 'FSREQPROMISE', 'GETADDRINFOREQWRAP', 'GETNAMEINFOREQWRAP',
+  'HEAPSNAPSHOT', 'HTTP2SESSION', 'HTTP2STREAM', 'HTTP2PING', 'HTTP2SETTINGS', 'HTTPINCOMINGMESSAGE',
+  'HTTPCLIENTREQUEST', 'JSSTREAM', 'JSUDPWRAP', 'MESSAGEPORT', 'PIPECONNECTWRAP', 'PIPESERVERWRAP',
+  'PIPEWRAP', 'PROCESSWRAP', 'PROMISE', 'QUERYWRAP', 'QUIC_ENDPOINT', 'QUIC_LOGSTREAM', 'QUIC_PACKET',
+  'QUIC_SESSION', 'QUIC_STREAM', 'QUIC_UDP', 'SHUTDOWNWRAP', 'SIGNALWRAP', 'STATWATCHER', 'STREAMPIPE',
+  'TCPCONNECTWRAP', 'TCPSERVERWRAP', 'TCPWRAP', 'TTYWRAP', 'UDPSENDWRAP', 'UDPWRAP', 'SIGINTWATCHDOG',
+  'WORKER', 'WORKERCPUPROFILE', 'WORKERCPUUSAGE', 'WORKERHEAPSNAPSHOT', 'WORKERHEAPSTATISTICS',
+  'WRITEWRAP', 'ZLIB', 'CHECKPRIMEREQUEST', 'PBKDF2REQUEST', 'KEYPAIRGENREQUEST', 'KEYGENREQUEST',
+  'KEYEXPORTREQUEST', 'CIPHERREQUEST', 'DERIVEBITSREQUEST', 'HASHREQUEST', 'RANDOMBYTESREQUEST',
+  'RANDOMPRIMEREQUEST', 'SCRYPTREQUEST', 'SIGNREQUEST', 'TLSWRAP', 'VERIFYREQUEST',
+];
+/** The types of Node's own operations. The runtime has some of them. */
+export const asyncWrapProviders = Object.freeze({
+  __proto__: null,
+  ...Object.fromEntries(PROVIDERS.map((name, index) => [name, index])),
+});
+
+export default {
+  AsyncLocalStorage,
+  AsyncResource,
+  asyncWrapProviders,
+  createHook,
+  executionAsyncId,
+  executionAsyncResource,
+  triggerAsyncId,
+};
