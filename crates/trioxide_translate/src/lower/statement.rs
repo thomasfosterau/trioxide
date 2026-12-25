@@ -14,7 +14,10 @@ use super::{
     Destructured, Ex, Exits, Jump, Kind, Lowerer, collections::Iteration, expression::returned,
     quote,
 };
-use crate::analysis::{Capture, Storage, Type};
+use crate::{
+    analysis::{Capture, Storage, Type},
+    statics::function_name,
+};
 
 /// What leaves a statement early.
 #[derive(Debug, Clone, Copy)]
@@ -296,9 +299,10 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let mut value = match &declarator.id {
-                BindingPattern::BindingIdentifier(id) => {
-                    self.named(init, &format!("js::key!({})", quote(&id.name)))
-                }
+                BindingPattern::BindingIdentifier(id) => self.named(
+                    init,
+                    &format!("js::key!({})", quote(function_name(&id.name))),
+                ),
                 _ => self.expression(init),
             };
             if it.kind.is_using()

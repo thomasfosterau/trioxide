@@ -23,6 +23,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Storage, Type},
+    statics::is_member,
     structs::{InstanceType, element_name},
 };
 
@@ -102,7 +103,7 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.write_instance(&name, variable.storage, ty, value)
             }
-            _ if variable.is_checked => {
+            _ if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
             }

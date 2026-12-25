@@ -4,9 +4,10 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
-    ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
-    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
+    ChainExpression, Expression, IdentifierReference, ImportExpression, LogicalExpression,
+    NewExpression, ObjectExpression, ObjectMethodKind, ObjectPropertyKind,
+    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
+    YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
@@ -93,6 +94,22 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
                 let ty = self.type_of(expression);
+                if let "true" | "false" = &*test {
+                    let part = if test == "true" {
+                        &it.consequent
+                    } else {
+                        &it.alternate
+                    };
+                    let part = self.expression(part);
+                    return if part.ty == ty {
+                        part
+                    } else {
+                        Ex {
+                            ty,
+                            ..Ex::value(part.represented_as(ty))
+                        }
+                    };
+                }
                 let consequent = self.expression(&it.consequent);
                 let alternate = self.expression(&it.alternate);
                 let parts = match (&consequent.text, &alternate.text) {
@@ -246,9 +263,24 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// Whether reading a variable can't throw.
+    fn is_ready(&self, id: &IdentifierReference<'a>) -> bool {
+        let Some(symbol) = self.symbol(id) else {
+            return false;
+        };
+        if let Some(variable) = self.variable(symbol) {
+            return !variable.is_checked;
+        }
+        let import = self.module.imports.get(&symbol);
+        let home = import.and_then(|(specifier, _)| self.module.requests.get(specifier));
+        home.is_some_and(|home| !self.cyclic.contains(home))
+    }
+
     /// Lowers an expression whose value isn't used, to a statement.
     pub(super) fn discard(&mut self, expression: &Expression<'a>, out: &mut String) {
         match expression {
+            // Inlined calls of static methods start with their class.
+            Expression::Identifier(id) if self.is_ready(id) => return,
             Expression::AssignmentExpression(it) => {
                 self.assignment_statement(it, out);
                 return;
@@ -1424,8 +1456,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// `x === undefined`, `x == null` and so on.
     fn nullish_comparison(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
         let is_undefined = |this: &Self, expression: &Expression<'a>| {
-            matches!(expression, Expression::Identifier(id)
-                if id.name == "undefined" && this.symbol(id).is_none())
+            crate::structs::is_void(expression)
+                || matches!(expression, Expression::Identifier(id)
+                    if id.name == "undefined" && this.symbol(id).is_none())
         };
         let is_null =
             |expression: &Expression<'a>| matches!(expression, Expression::NullLiteral(_));
@@ -1438,6 +1471,13 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let right_is_undefined = is_undefined(self, &it.right);
         let ty = self.type_of(&it.left);
+        if (right_is_undefined || is_null(&it.right))
+            && matches!(ty, Type::Number | Type::Boolean | Type::String)
+            && matches!(it.left, Expression::Identifier(_))
+            && self.expression(&it.left).is_simple
+        {
+            return Some(Ex::boolean(is_negated.to_string()).simple().pure());
+        }
         if !right_is_undefined && !is_null(&it.right) || ty != Type::Any && !ty.is_optional() {
             return None;
         }

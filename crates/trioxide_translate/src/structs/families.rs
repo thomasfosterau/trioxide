@@ -258,17 +258,18 @@ fn inherits_kind(ancestor: &Candidate<'_>, key: Key<'_>) -> bool {
     })
 }
 
-/// The `super(…)` that a constructor starts with.
-pub fn super_call<'a>(constructor: &'a Function<'a>) -> Option<(NodeId, &'a [Argument<'a>])> {
-    let Statement::ExpressionStatement(statement) =
-        constructor.body.as_ref()?.statements.first()?
-    else {
-        return None;
-    };
-    match &statement.expression {
-        Expression::CallExpression(it) if matches!(it.callee, Expression::Super(_)) => {
-            Some((it.node_id.get(), &it.arguments))
-        }
+/// The first `super(…)` among the statements of a constructor and where it is, with its arguments.
+pub fn super_call<'a>(
+    constructor: &'a Function<'a>,
+) -> Option<(usize, NodeId, &'a [Argument<'a>])> {
+    let mut statements = constructor.body.as_ref()?.statements.iter().enumerate();
+    statements.find_map(|(index, statement)| match statement {
+        Statement::ExpressionStatement(statement) => match &statement.expression {
+            Expression::CallExpression(it) if matches!(it.callee, Expression::Super(_)) => {
+                Some((index, it.node_id.get(), &it.arguments[..]))
+            }
+            _ => None,
+        },
         _ => None,
-    }
+    })
 }

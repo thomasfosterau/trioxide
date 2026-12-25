@@ -576,9 +576,18 @@ impl<'a> Visit<'a> for Scan<'_> {
 /// One call site's plan.
 struct Site {
     callee: NodeId,
-    /// The method's receiver isn't a name or `this`: it is evaluated once, first, into a local
-    /// that stands for `this`.
-    receiver_temp: bool,
+    receiver: Receiver,
+}
+
+/// How the receiver of a method call can stand for `this` in the method's body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Receiver {
+    /// It is a name or `this`, copied to each use.
+    Copy,
+    /// The same, but a first read of the name could throw, so that comes before the body.
+    Read,
+    /// It is evaluated once, first, into a local.
+    Local,
 }
 
 /// A statement list being visited: its scope, where the visit is in it, and the declarations
@@ -799,7 +808,16 @@ impl<'a> Traverse<'a, ()> for Visitor<'a, '_> {
                 return;
             }
         };
-        if (plan.needs_locals() || site.receiver_temp) && !list_in_same_function(ctx) {
+        let leading = self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.depth == 1 && frame.leading == Some(span));
+        let mut how = site.receiver;
+        if how == Receiver::Read && leading && plan.needs_locals() {
+            // The arguments' locals would be declared before the read.
+            how = Receiver::Local;
+        }
+        if (plan.needs_locals() || how == Receiver::Local) && !list_in_same_function(ctx) {
             self.decisions.skipped(
                 span,
                 "an argument needs a temporary, and there is no statement list in the same \
@@ -807,12 +825,8 @@ impl<'a> Traverse<'a, ()> for Visitor<'a, '_> {
             );
             return;
         }
-        let leading = self
-            .frames
-            .last()
-            .is_some_and(|frame| frame.depth == 1 && frame.leading == Some(span));
         let mut sequence = Vec::new();
-        let receiver = self.receiver(call, site.receiver_temp, frame_scope, &mut sequence, ctx);
+        let receiver = self.receiver(call, how, frame_scope, &mut sequence, ctx);
         let mut arguments = self.apply(call, site.callee, plan, frame_scope, ctx);
         let mut copies = FxHashMap::default();
         let mut renames = FxHashMap::default();
@@ -833,7 +847,11 @@ impl<'a> Traverse<'a, ()> for Visitor<'a, '_> {
                 None => {}
             }
         }
-        let mut parts: Vec<Expression<'a>> = Vec::new();
+        let read = receiver.as_ref().filter(|_| how == Receiver::Read);
+        let mut parts: Vec<Expression<'a>> = read
+            .map(|it| it.clone_in(self.allocator))
+            .into_iter()
+            .collect();
         let mut declarations = Vec::new();
         for (name, mut init, mutable, callee_code) in sequence {
             if callee_code {
@@ -1035,7 +1053,7 @@ impl<'a> Visitor<'a, '_> {
         if call.optional {
             return Err(None);
         }
-        let mut receiver_temp = false;
+        let mut receiver = Receiver::Copy;
         let node = match &call.callee {
             Expression::Identifier(ident) => {
                 let symbol = ident
@@ -1057,8 +1075,8 @@ impl<'a> Visitor<'a, '_> {
                     return Err(None);
                 }
                 // The call throws on a nullish receiver; the inlined body might not.
-                let receiver = self.query.usable_ty(member.object.node_id());
-                if !receiver.is_some_and(super::util::never_nullish) {
+                let ty = self.query.usable_ty(member.object.node_id());
+                if !ty.is_some_and(super::util::never_nullish) {
                     return Err(Some(format!(
                         "the receiver of `{}` isn't proven to be an object (the call would \
                          throw on `null` or `undefined`)",
@@ -1068,7 +1086,7 @@ impl<'a> Visitor<'a, '_> {
                 if matches!(member.object, Expression::Super(_)) {
                     return Err(None);
                 }
-                receiver_temp = !self.receiver_copyable(&member.object, scoping, call.node_id());
+                receiver = self.receiver_kind(&member.object, scoping, call.node_id());
                 unit.node
             }
             _ => return Err(None),
@@ -1145,7 +1163,7 @@ impl<'a> Visitor<'a, '_> {
         }
         Ok(Site {
             callee: node,
-            receiver_temp,
+            receiver,
         })
     }
 
@@ -1360,18 +1378,18 @@ impl<'a> Visitor<'a, '_> {
         }
     }
 
-    /// What `this` becomes in an inlined method: a copy of the receiver, or (`temp`) a fresh
-    /// local the receiver is evaluated into first, pushed onto `locals` before the arguments'.
+    /// What `this` becomes in an inlined method: a copy of the receiver, or a fresh local the
+    /// receiver is evaluated into first, pushed onto `locals` before the arguments'.
     fn receiver(
         &mut self,
         call: &CallExpression<'a>,
-        temp: bool,
+        how: Receiver,
         scope: ScopeId,
         locals: &mut Vec<(String, Expression<'a>, bool, bool)>,
         ctx: &mut TraverseCtx<'a, ()>,
     ) -> Option<Expression<'a>> {
         let receiver = receiver_of(call, self.allocator)?;
-        if !temp {
+        if how != Receiver::Local {
             return Some(receiver);
         }
         let base = match &call.callee {
@@ -1391,18 +1409,28 @@ impl<'a> Visitor<'a, '_> {
         ))
     }
 
-    /// Whether a method call's receiver may stand for `this` in each use: `this`, or a name that
-    /// is never reassigned and whose read can't throw.
-    fn receiver_copyable(
+    /// How a method call's receiver can stand for `this`.
+    fn receiver_kind(
         &self,
         receiver: &Expression<'_>,
         scoping: &Scoping,
         call: NodeId,
-    ) -> bool {
-        matches!(
-            receiver,
-            Expression::ThisExpression(_) | Expression::Identifier(_)
-        ) && self.copyable(receiver, scoping, call)
+    ) -> Receiver {
+        let symbol = match receiver {
+            Expression::ThisExpression(_) => None,
+            Expression::Identifier(id) => id
+                .reference_id
+                .get()
+                .and_then(|reference| scoping.get_reference(reference).symbol_id()),
+            _ => return Receiver::Local,
+        };
+        if self.copyable(receiver, scoping, call) {
+            Receiver::Copy
+        } else if symbol.is_some_and(|symbol| !scoping.symbol_is_mutated(symbol)) {
+            Receiver::Read
+        } else {
+            Receiver::Local
+        }
     }
 
     /// Whether `argument` may be copied into each use of its parameter: a literal, a name that
@@ -1535,9 +1563,16 @@ impl<'a> Visitor<'a, '_> {
             }
         };
         let mut locals_in_order = Vec::new();
-        let receiver = self.receiver(call, site.receiver_temp, scope, &mut locals_in_order, ctx);
+        let receiver = self.receiver(call, site.receiver, scope, &mut locals_in_order, ctx);
         let mut arguments = self.apply(call, site.callee, plan, scope, ctx);
         let mut out: Vec<Statement<'a>> = Vec::new();
+        if site.receiver == Receiver::Read
+            && let Some(read) = &receiver
+        {
+            let read = read.clone_in(self.allocator);
+            ForgetNames.visit_expression(&read);
+            out.push(Statement::new_expression_statement(span, read, ctx));
+        }
         let mut copies = FxHashMap::default();
         let mut renames = FxHashMap::default();
         for symbol in &arguments.order {

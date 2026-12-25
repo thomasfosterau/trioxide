@@ -24,6 +24,7 @@ use trioxide_common::{
 
 use crate::{
     CODE, SourceModule, analysis::Analysis, block_functions, commonjs, names::Names, patterns,
+    statics::is_hidden_export,
 };
 
 /// What a name of a module refers to.
@@ -210,18 +211,47 @@ pub fn parse<'a>(
         return None;
     }
     let has_swaps = patterns::lower(allocator, program, can_swap);
-    let program: &'a Program<'a> = program;
+    let syntax = Syntax {
+        program,
+        required: commonjs.required,
+        has_export_assignment: commonjs.has_export_assignment,
+        has_swaps,
+        is_moved: false,
+    };
+    analyse(module, syntax, diagnostics)
+}
+
+/// The syntax of a module after all changes.
+pub struct Syntax<'a> {
+    pub program: &'a Program<'a>,
+    /// See [`Parsed::required`].
+    pub required: Vec<Span>,
+    /// See [`Parsed::has_export_assignment`].
+    pub has_export_assignment: bool,
+    /// See [`Parsed::has_swaps`].
+    pub has_swaps: bool,
+    /// Whether this was analysed before, and static members are moved out of their classes now.
+    pub is_moved: bool,
+}
+
+/// Finds the variables, imports and exports of a module.
+pub fn analyse<'a>(
+    module: SourceModule<'a>,
+    syntax: Syntax<'a>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Parsed<'a>> {
+    let program = syntax.program;
+    let path = Some(module.path.to_path_buf());
     let built = SemanticBuilder::new()
         .with_build_nodes(true)
         .with_check_syntax_error(true)
         .build(program);
-    if report(
-        &mut built
-            .diagnostics
-            .iter()
-            .filter(|error| is_own_error(module.source, error))
-            .map(|error| Diagnostic::from_oxc(error, path.clone())),
-    ) {
+    let before = diagnostics.len();
+    let errors = built.diagnostics.iter();
+    // Moved static members can use private names where the program couldn't.
+    let errors = errors.filter(|error| !syntax.is_moved && is_own_error(module.source, error));
+    diagnostics.extend(errors.map(|error| Diagnostic::from_oxc(error, path.clone())));
+    if diagnostics[before..].iter().any(Diagnostic::is_error) {
         return None;
     }
     let (mut scoping, nodes) = built.semantic.into_scoping_and_nodes();
@@ -233,7 +263,7 @@ pub fn parse<'a>(
     let mut parsed = Parsed {
         module,
         is_library: false,
-        has_swaps,
+        has_swaps: syntax.has_swaps,
         program,
         scoping,
         nodes,
@@ -245,8 +275,8 @@ pub fn parse<'a>(
         specifiers: Vec::new(),
         dynamic: Vec::new(),
         spans: FxHashMap::default(),
-        required: commonjs.required,
-        has_export_assignment: commonjs.has_export_assignment,
+        required: syntax.required,
+        has_export_assignment: syntax.has_export_assignment,
     };
     parsed.collect(diagnostics);
     Some(parsed)
@@ -616,6 +646,9 @@ impl<'a> Graph<'a> {
             seen.push(id);
             let module = graph.module(id);
             for (name, _) in &module.exports {
+                if is_hidden_export(name) {
+                    continue;
+                }
                 if (is_root || name != "default") && !names.contains(name) {
                     names.push(name.clone());
                 }

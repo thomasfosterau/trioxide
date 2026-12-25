@@ -1890,6 +1890,11 @@ impl Ex {
                 format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
+            _ if !ty.is_nullable => {
+                // Only for a part that never runs, like the argument for a parameter that every
+                // call leaves to its default value.
+                format!("js::Nullable::from_nullish({}).known()", self.by_ref())
+            }
             _ => match &*self.code {
                 "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
                 "js::Value::Null" => "js::Nullable::NULL".to_owned(),

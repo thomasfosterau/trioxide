@@ -21,6 +21,38 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+struct List {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::OptionalNumber>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalNumber;
+    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalNumber; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
 fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     return Ok(
@@ -38,37 +70,34 @@ fn half_direct(n: f64) -> js::Completion<f64> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let mut half = js::Value::Object(
-        js::function_create(
-            js::FunctionKind::Normal,
-            &js::key!("half"),
-            1,
-            [],
-            |call| Ok(
-                js::Value::number(
-                    js::Depth::replace(|| self::half_direct(
-                        js::to_number(&call.argument(0))?,
-                    ))?,
-                ),
-            ),
-        ),
-    );
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                js::Value::boolean(self::is_short_direct(&js::text!("four"))?),
-                js::Value::number(self::half_direct(3.0)?),
-                js::Method::member(
-                        &js::Value::Object(
-                            js::create_array_from_list([
-                                js::Value::number(1.0),
-                                js::Value::number(2.0),
-                            ]),
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    js::Value::boolean(self::is_short_direct(&js::text!("four"))?),
+                    js::Value::number(self::half_direct(3.0)?),
+                    copies
+                        .copy(
+                            &js::Nullable::of({
+                                let list = self::list_new_2([
+                                    js::OptionalNumber::from(1.0),
+                                    js::OptionalNumber::from(2.0),
+                                ]);
+                                list.map::<
+                                        List,
+                                    >(|
+                                    argument_0: js::OptionalNumber,
+                                    _: f64,
+                                | -> js::Completion<js::OptionalNumber> {
+                                    let argument0 = argument_0.number();
+                                    Ok(js::OptionalNumber::from(self::half_direct(argument0)?))
+                                })?
+                            }),
                         ),
-                        js::site!("map"),
-                    )?
-                    .call(js::only(&half), "(intermediate value).map")?,
-            ],
+                ];
+                copies.finish(values)
+            },
             "console.log",
         )?;
     Ok(())

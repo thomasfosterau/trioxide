@@ -36,13 +36,14 @@ use std::{
 use oxc_ast::ast::{
     Argument, ArrayExpression, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
     AssignmentExpression, AssignmentTarget, BinaryExpression, BindingPattern, CallExpression,
-    ChainElement, Class, ClassElement, ComputedMemberExpression, Declaration, DoWhileStatement,
-    ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
-    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey,
-    ReturnStatement, SimpleAssignmentTarget, Statement, StaticMemberExpression, Super,
-    TaggedTemplateExpression, ThisExpression, TryStatement, UnaryExpression, UpdateExpression,
-    VariableDeclaration, VariableDeclarator, WhileStatement,
+    ChainElement, Class, ClassElement, ComputedMemberExpression, ConditionalExpression,
+    Declaration, DoWhileStatement, ExportDefaultDeclarationKind, ExportSpecifier, Expression,
+    ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
+    IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
+    ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
+    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
+    VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -969,6 +970,10 @@ impl<'a> Candidate<'a> {
                     Declaration::ClassDeclaration(class) => Some(class),
                     _ => None,
                 },
+                Statement::ExportDefaultDeclaration(it) => match &it.declaration {
+                    ExportDefaultDeclarationKind::ClassDeclaration(class) => Some(class),
+                    _ => None,
+                },
                 _ => None,
             })
             .filter(|class| !is_decorated(class))
@@ -1101,19 +1106,25 @@ impl<'a> Candidate<'a> {
         if parent.is_some()
             && let Some(constructor) = self.constructor
         {
-            let Some((_, arguments)) = super_call(constructor) else {
+            let Some((index, _, arguments)) = super_call(constructor) else {
                 return false;
             };
             // `this` doesn't exist yet there.
-            let mut arguments = arguments.iter();
-            let has_no_this = arguments.all(|argument| {
-                let argument = argument.as_expression();
-                argument.is_some_and(|it| initialize(it, private_id, &mut Vec::new()))
-            });
-            if !has_no_this {
+            let mut exposes = Exposes::new(&[], private_id);
+            let mut has_spread = false;
+            for statement in &statements[..index] {
+                exposes.visit_statement(statement);
+            }
+            for argument in arguments {
+                match argument.as_expression() {
+                    Some(argument) => exposes.visit_expression(argument),
+                    None => has_spread = true,
+                }
+            }
+            if exposes.found || has_spread {
                 return false;
             }
-            statements = &statements[1..];
+            statements = &statements[index + 1..];
         }
         let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
         let mut is_hidden = parent.is_none_or(|it| it.is_hidden);
@@ -1132,8 +1143,13 @@ impl<'a> Candidate<'a> {
             if !is_hidden {
                 break;
             }
-            is_hidden = matches!(statement, Statement::ExpressionStatement(it)
-                if initialize(&it.expression, private_id, &mut definite));
+            is_hidden = if let Statement::ExpressionStatement(it) = statement {
+                initialize(&it.expression, private_id, &mut definite)
+            } else {
+                let mut exposes = Exposes::new(&definite, private_id);
+                exposes.visit_statement(statement);
+                !exposes.found
+            };
         }
         self.is_hidden = is_hidden;
         for (key, name) in definite {
@@ -1185,6 +1201,64 @@ impl<'a> Candidate<'a> {
     }
 }
 
+/// Finds out whether code of a constructor lets something else see `this`, other than fields that
+/// it already has, or leaves the constructor without throwing.
+struct Exposes<'d, 'a> {
+    /// The fields.
+    definite: &'d [(Key<'a>, &'a str)],
+    private_id: PrivateIds<'d>,
+    is_in_arrow: bool,
+    found: bool,
+}
+
+impl<'d, 'a> Exposes<'d, 'a> {
+    fn new(definite: &'d [(Key<'a>, &'a str)], private_id: PrivateIds<'d>) -> Self {
+        Self {
+            definite,
+            private_id,
+            is_in_arrow: false,
+            found: false,
+        }
+    }
+
+    fn is_definite(&self, object: &Expression<'_>, key: Key<'_>) -> bool {
+        matches!(object, Expression::ThisExpression(_))
+            && self.definite.iter().any(|(other, _)| *other == key)
+    }
+}
+
+impl<'a> Visit<'a> for Exposes<'_, 'a> {
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if !self.is_definite(&it.object, Key::Public(&it.property.name)) {
+            walk::walk_static_member_expression(self, it);
+        }
+    }
+
+    fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+        let key = (self.private_id)(it.field.node_id.get()).map(Key::Private);
+        if !key.is_some_and(|key| self.is_definite(&it.object, key)) {
+            walk::walk_private_field_expression(self, it);
+        }
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.found = true;
+    }
+
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        let outer = std::mem::replace(&mut self.is_in_arrow, true);
+        walk::walk_arrow_function_expression(self, it);
+        self.is_in_arrow = outer;
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        self.found |= !self.is_in_arrow;
+        walk::walk_return_statement(self, it);
+    }
+}
+
 /// Whether an expression that runs while an instance is made only uses `this` to assign fields,
 /// which are added to `definite`, and to read those.
 fn initialize<'a>(
@@ -1192,37 +1266,6 @@ fn initialize<'a>(
     private_id: PrivateIds<'_>,
     definite: &mut Vec<(Key<'a>, &'a str)>,
 ) -> bool {
-    struct Uses<'d, 'a> {
-        definite: &'d [(Key<'a>, &'a str)],
-        private_id: PrivateIds<'d>,
-        found: bool,
-    }
-    impl Uses<'_, '_> {
-        fn is_definite(&self, object: &Expression<'_>, key: Key<'_>) -> bool {
-            matches!(object, Expression::ThisExpression(_))
-                && self.definite.iter().any(|(other, _)| *other == key)
-        }
-    }
-    impl<'a> Visit<'a> for Uses<'_, 'a> {
-        fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-            if !self.is_definite(&it.object, Key::Public(&it.property.name)) {
-                walk::walk_static_member_expression(self, it);
-            }
-        }
-
-        fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
-            let key = (self.private_id)(it.field.node_id.get()).map(Key::Private);
-            if !key.is_some_and(|key| self.is_definite(&it.object, key)) {
-                walk::walk_private_field_expression(self, it);
-            }
-        }
-
-        fn visit_this_expression(&mut self, _: &ThisExpression) {
-            self.found = true;
-        }
-
-        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
-    }
     if let Expression::AssignmentExpression(it) = expression
         && it.operator == AssignmentOperator::Assign
     {
@@ -1245,13 +1288,32 @@ fn initialize<'a>(
             return is_hidden;
         }
     }
-    let mut uses = Uses {
-        definite,
-        private_id,
-        found: false,
+    let mut exposes = Exposes::new(definite, private_id);
+    exposes.visit_expression(expression);
+    !exposes.found
+}
+
+/// `void 0`, which nothing can give another meaning.
+pub fn is_void(it: &Expression<'_>) -> bool {
+    matches!(it, Expression::UnaryExpression(it)
+        if it.operator == UnaryOperator::Void && it.argument.is_literal())
+}
+
+/// Whether a branch of `x === undefined ? y : x` or the like is the variable that isn't
+/// `undefined` there.
+pub fn is_defined_part(it: &ConditionalExpression<'_>, part: &Expression<'_>) -> bool {
+    let Expression::BinaryExpression(test) = &it.test else {
+        return false;
     };
-    uses.visit_expression(expression);
-    !uses.found
+    let defined = match test.operator {
+        BinaryOperator::StrictEquality => &it.alternate,
+        BinaryOperator::StrictInequality => &it.consequent,
+        _ => return false,
+    };
+    (is_void(&test.right) || test.right.is_undefined())
+        && std::ptr::eq(defined, part)
+        && matches!((&test.left, part), (Expression::Identifier(tested), Expression::Identifier(it))
+            if tested.name == it.name)
 }
 
 /// The key that a class element's name is, and its text.
@@ -2914,6 +2976,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// The same for one that isn't `undefined` there.
+    fn defined_part(&mut self, expression: &Expression<'a>, whole: Ty) {
+        self.walk(expression);
+        let ty = Ty {
+            undefined: false,
+            ..self.ty(expression)
+        };
+        if self.is_checking && ty.class.is_some() && !self.fits(ty, whole) {
+            self.drop_class(ty.class);
+        }
+    }
+
     fn public<'e>(it: &'e StaticMemberExpression<'a>) -> Property<'e, 'a> {
         Property {
             object: &it.object,
@@ -3227,7 +3301,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 it.expressions.last().map_or(Ty::OTHER, |it| self.ty(it))
             }
             Expression::ConditionalExpression(it) => {
-                self.either(self.ty(&it.consequent), self.ty(&it.alternate))
+                let ty = |part: &Expression<'a>| {
+                    let ty = self.ty(part);
+                    let is_defined = is_defined_part(it, part);
+                    Ty {
+                        undefined: ty.undefined && !is_defined,
+                        ..ty
+                    }
+                };
+                self.either(ty(&it.consequent), ty(&it.alternate))
             }
             Expression::LogicalExpression(it) => self.ty_of_logical(it),
             Expression::AssignmentExpression(it) if it.operator == AssignmentOperator::Assign => {
@@ -3540,15 +3622,25 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::ParenthesizedExpression(it) => self.walk(&it.expression),
             Expression::SequenceExpression(it) => {
-                for expression in &it.expressions {
-                    self.walk(expression);
+                let last = it.expressions.len().saturating_sub(1);
+                for (index, expression) in it.expressions.iter().enumerate() {
+                    if index == last {
+                        self.walk(expression);
+                    } else {
+                        self.walk_discarded(expression);
+                    }
                 }
             }
             Expression::ConditionalExpression(it) => {
                 let ty = self.ty(expression);
                 self.condition(&it.test);
-                self.part(&it.consequent, ty);
-                self.part(&it.alternate, ty);
+                for part in [&it.consequent, &it.alternate] {
+                    if is_defined_part(it, part) {
+                        self.defined_part(part, ty);
+                    } else {
+                        self.part(part, ty);
+                    }
+                }
             }
             Expression::LogicalExpression(it) => {
                 let ty = self.ty(expression);
@@ -3644,6 +3736,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             _ => walk::walk_expression(self, expression),
         }
+    }
+
+    /// Goes through an expression whose value nothing uses.
+    fn walk_discarded(&mut self, expression: &Expression<'a>) {
+        if let Expression::Identifier(id) = expression
+            && let Some(symbol) = self.symbol(id)
+            && self.by_symbol.contains_key(&symbol)
+        {
+            // Inlined calls of static methods start with the class.
+            return;
+        }
+        self.walk(expression);
     }
 
     /// Finds what an expression only makes sense for if it isn't of the type it has.
@@ -4515,7 +4619,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let class = self.this.filter(|class| {
             let constructor = self.context.candidates[*class].constructor;
             let call = constructor.and_then(super_call);
-            call.is_some_and(|(call, _)| call == it.node_id.get())
+            call.is_some_and(|(_, call, _)| call == it.node_id.get())
         });
         let parent = class.and_then(|class| families.parent(class));
         let (Some(class), Some(parent)) = (class, parent) else {
@@ -4964,7 +5068,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
-        self.walk(&it.expression);
+        self.walk_discarded(&it.expression);
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {

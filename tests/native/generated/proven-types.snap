@@ -22,139 +22,82 @@ js::module_environment! {
     NAMESPACE
 }
 struct List {
-    elements: js::Elements<js::Value>,
+    elements: js::Elements<js::Nullable<Account>>,
 }
 impl js::List for List {
-    type Element = js::Value;
-    fn holding(elements: js::Elements<js::Value>) -> Self {
+    type Element = js::Nullable<Account>;
+    fn holding(elements: js::Elements<js::Nullable<Account>>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Value> {
+    fn elements(&self) -> &js::Elements<js::Nullable<Account>> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(elements: [js::Nullable<Account>; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn account_constructor_direct(this: &js::Value, owner: &js::JsString) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    js::put_value_at(this, js::site!("owner"), js::Value::String(owner.clone()))?;
+struct Account {
+    balance: ::std::cell::Cell<f64>,
+    open: ::std::cell::Cell<bool>,
+    owner: js::Field<js::OptionalString>,
+    count: js::Field<js::Value>,
+}
+fn account_constructor_direct(
+    this: &js::Instance<Account>,
+    owner: &js::JsString,
+) -> js::Completion {
+    (this).owner.set(js::OptionalString::from(owner.clone()));
     Ok(js::Value::Undefined)
 }
-fn account_new(class: &js::Value, argument_0: &js::JsString) -> js::Completion {
-    js::construct_with(class, |this| self::account_constructor_direct(this, argument_0))
-}
-fn account_deposit_direct(this: &js::Value, amount: f64) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
-    js::put_number_at(
-        this,
-        js::site!("balance"),
-        js::get_number_at(this, js::site!("balance"))? + (amount * 2.0),
-    )?;
-    if js::known_boolean(&js::get_v_at(this, js::site!("open"))?)
-        && (js::get_number_at(this, js::site!("balance"))? > 100.0)
-    {
-        js::put_number_at(
-            this,
-            js::site!("balance"),
-            js::get_number_at(this, js::site!("balance"))? - 1.0,
-        )?;
+fn account_deposit_direct(
+    this: &js::Instance<Account>,
+    amount: f64,
+) -> js::Completion<f64> {
+    (this).balance.set((this).balance.get() + (amount * 2.0));
+    if this.open.get() && (this.balance.get() > 100.0) {
+        (this).balance.set((this).balance.get() - 1.0);
     }
     return Ok({
-        let old = js::get_number_at(this, js::site!("balance"))?;
-        js::put_number_at(this, js::site!("balance"), old + 1.0)?;
+        let old = (this).balance.get();
+        (this).balance.set(old + 1.0);
         old
     });
 }
-fn account_visit_direct(this: &js::Value) -> js::Completion {
-    let _depth = js::Depth::enter()?;
-    js::put_number_at(
-        this,
-        js::site!("count"),
-        js::OptionalNumber::declared(&js::get_v_at(this, js::site!("count"))?)?.number()
-            + 1.0,
-    )?;
+fn account_visit_direct(this: &js::Instance<Account>) -> js::Completion {
+    (this)
+        .count
+        .set(
+            js::Value::number(
+                js::OptionalNumber::declared(&(this).count.get())?.number() + 1.0,
+            ),
+        );
     Ok(js::Value::Undefined)
+}
+fn account_new_2(argument_0: &js::JsString) -> js::Completion<js::Instance<Account>> {
+    let this = js::Instance::new(Account {
+        balance: ::std::default::Default::default(),
+        open: ::std::default::Default::default(),
+        owner: ::std::default::Default::default(),
+        count: ::std::default::Default::default(),
+    });
+    this.balance.set(0.0);
+    this.open.set(true);
+    self::account_constructor_direct(&this, argument_0)?;
+    Ok(this)
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let account = {
-        let (constructor, prototype) = js::class_create(
-            &js::key!("Account"),
-            None,
-            1,
-            [],
-            |call| js::Depth::replace(|| self::account_constructor_direct(
-                call.this,
-                js::known_string(&call.argument(0)),
-            )),
-        )?;
-        let mut fields = ::std::vec::Vec::new();
-        fields
-            .push(
-                js::FieldDefinition::new(js::key!("balance"), None)
-                    .constant(js::Value::number(0.0)),
-            );
-        fields
-            .push(
-                js::FieldDefinition::new(js::key!("open"), None)
-                    .constant(js::Value::boolean(true)),
-            );
-        fields.push(js::FieldDefinition::new(js::key!("owner"), None));
-        fields.push(js::FieldDefinition::new(js::key!("count"), None));
-        {
-            let key = js::key!("deposit");
-            js::define_method(
-                &prototype,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key,
-                    1,
-                    [],
-                    |call| Ok(
-                        js::Value::number(
-                            js::Depth::replace(|| self::account_deposit_direct(
-                                call.this,
-                                js::to_number(&call.argument(0))?,
-                            ))?,
-                        ),
-                    ),
-                ),
-                false,
-            )?;
-        }
-        {
-            let key = js::key!("visit");
-            js::define_method(
-                &prototype,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key,
-                    0,
-                    [],
-                    |call| js::Depth::replace(|| self::account_visit_direct(call.this)),
-                ),
-                false,
-            )?;
-        }
-        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
-        js::FieldDefinition::new(js::key!("kind"), None)
-            .constant(js::string!("account"))
-            .define(&constructor)?;
-        js::Value::Object(constructor)
-    };
+    let account_kind = js::text!("account");
     let accounts = self::list_new([
-        self::account_new(&account, &js::text!("a"))?,
-        self::account_new(&account, &js::text!("b"))?,
+        js::Nullable::of(self::account_new_2(&js::text!("a"))?),
+        js::Nullable::of(self::account_new_2(&js::text!("b"))?),
     ]);
     {
         let mut iterator = accounts.clone().iterate();
         while let Some(value) = iterator.next() {
-            let account_2 = value;
+            let account_2 = value.known();
             {
                 let mut turn = 0_i64;
                 while turn < i64::from(accounts.length()) {
@@ -176,10 +119,11 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::number(
-                    js::get_number_at(&accounts.at(0.0), js::site!("balance"))? + 1.0,
+                    accounts.read_at(0.0, |it| Ok(it.reading("balance")?.balance.get()))?
+                        + 1.0,
                 ),
                 js::add(&lied, &js::Value::number(1.0))?,
-                js::get_v_at(&accounts.at(0.0), js::site!("count"))?,
+                accounts.read_at(0.0, |it| Ok(it.reading("count")?.count.get()))?,
             ],
             "console.log",
         )?;

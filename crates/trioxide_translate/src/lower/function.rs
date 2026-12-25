@@ -19,6 +19,7 @@ use crate::{
     },
     names::Names,
     stack::is_leaf,
+    statics::function_name,
 };
 
 /// What a function runs.
@@ -82,7 +83,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers a function or method to a `js::Object`. `key` is code for its name.
     pub(super) fn function(&mut self, it: &Function<'a>, key: &str, is_method: bool) -> String {
         let key = match &it.id {
-            Some(id) => format!("js::key!({})", quote(&id.name)),
+            Some(id) => format!("js::key!({})", quote(function_name(&id.name))),
             None => key.to_owned(),
         };
         let id = it.node_id.get();
@@ -869,7 +870,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn function_declaration(&mut self, it: &Function<'a>) -> Option<String> {
         if let Some(function) = self.module.analysis.direct.get(&it.node_id.get()) {
             self.direct_function(it, function, Type::Any);
-            let key = format!("js::key!({})", quote(&function.name));
+            let key = format!("js::key!({})", quote(function_name(&function.name)));
             return function
                 .needs_object
                 .then(|| self.direct_object(it, function, &key));
@@ -878,7 +879,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return Some(self.function(it, "js::key!(\"default\")", false));
         }
         let (js_name, key) = match &it.id {
-            Some(id) => (id.name.as_str(), format!("js::key!({})", quote(&id.name))),
+            Some(id) => {
+                let name = quote(function_name(&id.name));
+                (id.name.as_str(), format!("js::key!({name})"))
+            }
             None => ("default", "js::key!(\"default\")".to_owned()),
         };
         let name = self.item_names.variable(js_name);
@@ -906,7 +910,9 @@ pub(super) fn length(params: &FormalParameters<'_>) -> usize {
     params
         .items
         .iter()
-        .take_while(|item| item.initializer.is_none())
+        .take_while(|item| {
+            item.initializer.is_none() && !crate::patterns::had_default(&item.pattern)
+        })
         .count()
 }
 
