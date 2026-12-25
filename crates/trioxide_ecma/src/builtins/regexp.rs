@@ -302,11 +302,13 @@ macro_rules! regexp_test {
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
                 $crate::regexp_literal($source, $flags)
         );
-        let text: &$crate::JsString = $text;
-        PATTERN.with(|pattern| match pattern {
-            Ok(pattern) => Ok(pattern.test(text, $is_remembered)),
-            Err(error) => Err(error.clone()),
-        })
+        // What `$text` borrows from lives as long as the `match`.
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.test(text, $is_remembered)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
     }};
 }
 

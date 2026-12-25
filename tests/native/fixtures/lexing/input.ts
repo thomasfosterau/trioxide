@@ -73,4 +73,8 @@ function tested(texts: string[]): void {
   for (const text of texts) {
     console.log(JSON.stringify(text), DIGITS.test(text), SPACE.test(text), /X/i.test(text));
   }
+  // A String that nothing else holds.
+  for (const value of [[12], { toString: () => "x" }, null] as unknown[]) {
+    console.log(DIGITS.test(String(value)), /x/.test(String(value) + "y"), /^n/.test(`${value}`));
+  }
 }
