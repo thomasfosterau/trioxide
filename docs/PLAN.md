@@ -1076,6 +1076,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
   promise as before, and so do results that can have a method `then`
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
+- An array literal in a constant of which the program only reads the length and elements, which is also what
+  `for (const x of [a, b])` becomes, is a Rust array on the stack (`trioxide_translate`'s `stack.rs`), and `[a[i], a[j]] = [a[j], a[i]]` swaps
+  the elements in place. `Array.from({ length: n }, f)` fills a list.
+- Variables that several functions share have the types that others have, in a cell if something
+  assigns them. A closure unpacks what it captured of constants once.
+- A `Part` of a concatenation borrows its text, so `a + b.slice(i, j) + 'c'` makes one string. `text += …` appends in
+  place if nothing else holds the string (`trioxide_ecma::text`). `toFixed` works on integers where the exact
+  result fits (`builtins/number.rs`).
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values
