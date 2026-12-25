@@ -351,6 +351,14 @@ impl Properties {
         matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
     }
 
+    /// The Number that the first property holds, which isn't an accessor's.
+    pub(crate) fn first_number(&self) -> Option<f64> {
+        match self.slots.first() {
+            Some(Slot::Data(Value::Number(number))) => Some(*number),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.slots.is_empty()

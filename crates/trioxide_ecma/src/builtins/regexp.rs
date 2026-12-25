@@ -1,11 +1,16 @@
 //! `RegExp` (ECMA-262 §22.2). The `regress` crate compiles and runs the patterns.
 
+mod simple;
+
 use std::{cell::RefCell, fmt, rc::Rc};
 
-use regress::{Match, Regex};
+use regress::{Match, Range, Regex};
+
+use self::simple::Simple;
 
 use crate::{
-    Attributes, Call, Completion, JsString, Object, PropertyKey, StringBuilder, Symbol, Value,
+    Attributes, Call, Completion, JsString, Object, Property, PropertyKey, StringBuilder, Symbol,
+    Value,
     builtins::{
         Slots,
         iterator::{self, Brand},
@@ -16,7 +21,9 @@ use crate::{
     get_v, get_v_at, is_regexp, key, literal,
     operations::{set, species_constructor, to_length},
     realm::{Intrinsics, intrinsics},
-    same_value, site, to_boolean, to_integer_or_infinity, to_object, to_string, to_uint32,
+    same_value, site,
+    string::Units,
+    to_boolean, to_integer_or_infinity, to_object, to_string, to_uint32,
 };
 
 /// `[[OriginalSource]]`, `[[OriginalFlags]]` and `[[RegExpMatcher]]`.
@@ -24,6 +31,8 @@ pub struct RegExp {
     pub(crate) source: JsString,
     pub(crate) flags: JsString,
     regex: Regex,
+    /// What runs instead of `regex`, if the pattern is that simple.
+    simple: Option<Simple>,
     is_ascii_safe: bool,
 }
 
@@ -44,6 +53,45 @@ const FLAGS: [(char, &str); 8] = [
     ('v', "unicodeSets"),
     ('y', "sticky"),
 ];
+
+/// A match.
+enum Found {
+    /// Without groups.
+    Simple(Range),
+    Grouped(Match),
+}
+
+impl Found {
+    fn start(&self) -> usize {
+        match self {
+            Self::Simple(range) => range.start,
+            Self::Grouped(found) => found.start(),
+        }
+    }
+
+    fn end(&self) -> usize {
+        match self {
+            Self::Simple(range) => range.end,
+            Self::Grouped(found) => found.end(),
+        }
+    }
+
+    /// The whole match, and those of the groups.
+    fn groups(&self) -> impl Iterator<Item = Option<Range>> {
+        let captures: &[Option<Range>] = match self {
+            Self::Simple(_) => &[],
+            Self::Grouped(found) => &found.captures,
+        };
+        std::iter::once(Some(self.start()..self.end())).chain(captures.iter().cloned())
+    }
+
+    fn last_group(&self) -> Option<Range> {
+        match self {
+            Self::Simple(_) => None,
+            Self::Grouped(found) => found.captures.last().cloned().flatten(),
+        }
+    }
+}
 
 impl RegExp {
     /// The part of `RegExpInitialize` that only depends on the pattern.
@@ -81,6 +129,7 @@ impl RegExp {
             flags: flags.clone(),
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
+            simple: Simple::new(source, &text),
             regex,
         }))
     }
@@ -96,7 +145,7 @@ impl RegExp {
     }
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
-    fn find(&self, text: &JsString, start: usize) -> Option<Match> {
+    fn find(&self, text: &JsString, start: usize) -> Option<Found> {
         let mut first = None;
         self.find_each(text, start, |found| {
             first = Some(found);
@@ -107,13 +156,28 @@ impl RegExp {
 
     /// Passes the matches at or after `start` to `take`, until it returns false. As when
     /// `lastIndex` moves on, one after an empty match starts later than that.
-    fn find_each(&self, text: &JsString, start: usize, take: impl FnMut(Match) -> bool) {
-        fn each(matches: impl Iterator<Item = Match>, mut take: impl FnMut(Match) -> bool) {
+    fn find_each(&self, text: &JsString, start: usize, mut take: impl FnMut(Found) -> bool) {
+        fn each(matches: impl Iterator<Item = Match>, mut take: impl FnMut(Found) -> bool) {
             for found in matches {
-                if !take(found) {
+                if !take(Found::Grouped(found)) {
                     return;
                 }
             }
+        }
+        if let Some(simple) = &self.simple {
+            let mut next = start;
+            while next <= text.len()
+                && let Some(range) = match text.units() {
+                    Units::Latin1(text) => simple.find(text, next),
+                    Units::Utf16(text) => simple.find(text, next),
+                }
+            {
+                next = range.end + usize::from(range.is_empty());
+                if !take(Found::Simple(range)) {
+                    return;
+                }
+            }
+            return;
         }
         if self.is_ascii_safe
             && let Some(text) = text.as_ascii()
@@ -161,15 +225,12 @@ fn slots(value: &Value) -> Option<Rc<RegExp>> {
 /// `RegExpAlloc` and `RegExpInitialize`.
 fn allocate(prototype: Object, regexp: Rc<RegExp>) -> Object {
     let object = Object::with_slots(Some(prototype), Slots::RegExp(RefCell::new(regexp)));
-    object.define(
-        key!("lastIndex"),
-        0.0.into(),
-        Attributes {
-            writable: true,
-            enumerable: false,
-            configurable: false,
-        },
-    );
+    let attributes = Attributes {
+        writable: true,
+        enumerable: false,
+        configurable: false,
+    };
+    object.start(&key!("lastIndex"), Property::data(0.0.into(), attributes));
     object
 }
 
@@ -310,10 +371,20 @@ fn unpatched(object: &Object) -> Option<Rc<RegExp>> {
 }
 
 fn last_index(object: &Object) -> Completion<usize> {
+    // It is the first property of a regular expression for good, as it isn't configurable.
+    if matches!(object.slots(), Slots::RegExp(_))
+        && let Some(index) = object.first_number()
+    {
+        return to_length(&index.into());
+    }
     to_length(&object.read(site!("lastIndex"))?)
 }
 
 fn set_last_index(object: &Object, index: usize) -> Completion<()> {
+    #[expect(clippy::cast_precision_loss, reason = "lengths are under 2^53")]
+    if matches!(object.slots(), Slots::RegExp(_)) && object.set_first_number(index as f64) {
+        return Ok(());
+    }
     set(object, &key!("lastIndex"), index.into())
 }
 
@@ -322,8 +393,8 @@ fn set_last_index(object: &Object, index: usize) -> Completion<()> {
 struct LastMatch {
     text: JsString,
     /// The match and its first nine groups.
-    ranges: [Option<regress::Range>; 10],
-    last_group: Option<regress::Range>,
+    ranges: [Option<Range>; 10],
+    last_group: Option<Range>,
 }
 
 thread_local! {
@@ -333,21 +404,20 @@ thread_local! {
 }
 
 impl LastMatch {
-    fn new(text: &JsString, found: &Match) -> Self {
+    fn new(text: &JsString, found: &Found) -> Self {
         let mut ranges = [const { None }; 10];
         for (range, group) in ranges.iter_mut().zip(found.groups()) {
             *range = group;
         }
-        let last_group = found.captures.last().cloned().flatten();
         Self {
             text: text.clone(),
             ranges,
-            last_group,
+            last_group: found.last_group(),
         }
     }
 
     /// Part of the last match's text; empty before anything has matched.
-    fn part(select: impl FnOnce(&Self) -> Option<regress::Range>) -> Value {
+    fn part(select: impl FnOnce(&Self) -> Option<Range>) -> Value {
         LAST_MATCH.with_borrow(|last| {
             let part = last.as_ref().and_then(|last| {
                 select(last).map(|range| last.text.substring(range.start, range.end))
@@ -364,7 +434,7 @@ impl LastMatch {
 
 /// `RegExp.$1` to `$9`, `lastMatch` and the others.
 fn set_up_last_match(constructor: &Object) {
-    fn matched(last: &LastMatch) -> regress::Range {
+    fn matched(last: &LastMatch) -> Range {
         last.ranges[0].clone().unwrap_or_default()
     }
     let ignore: function::Code = |_| Ok(Value::Undefined);
@@ -407,13 +477,13 @@ fn set_up_last_match(constructor: &Object) {
 }
 
 /// Makes `found` what `RegExp.$1` and the like are about.
-fn remember(text: &JsString, found: &Match) {
+fn remember(text: &JsString, found: &Found) {
     LAST_MATCH.set(Some(LastMatch::new(text, found)));
     LAST_INPUT.set(text.clone());
 }
 
 /// The start of `RegExpBuiltinExec`: matches, and updates `lastIndex`.
-fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<Match>> {
+fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<Found>> {
     let start = last_index(object)?;
     let keeps_index = regexp.has('g') || regexp.has('y');
     let start = if keeps_index { start } else { 0 };
@@ -426,13 +496,16 @@ fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<
         remember(text, found);
     }
     if keeps_index {
-        set_last_index(object, found.as_ref().map_or(0, Match::end))?;
+        set_last_index(object, found.as_ref().map_or(0, Found::end))?;
     }
     Ok(found)
 }
 
 /// The object of a match's named groups, or `undefined` if there are none.
-fn named_groups(found: &Match, value: &dyn Fn(Option<regress::Range>) -> Value) -> Value {
+fn named_groups(found: &Found, value: &dyn Fn(Option<Range>) -> Value) -> Value {
+    let Found::Grouped(found) = found else {
+        return Value::Undefined;
+    };
     let mut names = found.named_groups().peekable();
     if names.peek().is_none() {
         return Value::Undefined;
@@ -449,7 +522,7 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
     let Some(found) = find(object, regexp, text)? else {
         return Ok(Value::Null);
     };
-    let part = |range: Option<regress::Range>| match range {
+    let part = |range: Option<Range>| match range {
         Some(range) => text.substring(range.start, range.end).into(),
         None => Value::Undefined,
     };
@@ -463,7 +536,7 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
         ],
     );
     if regexp.has('d') {
-        let pair = |range: Option<regress::Range>| match range {
+        let pair = |range: Option<Range>| match range {
             Some(range) => create_array_from_list([range.start.into(), range.end.into()]).into(),
             None => Value::Undefined,
         };
@@ -528,7 +601,7 @@ fn step_over_empty(object: &Object, text: &JsString, unicode: bool) -> Completio
 }
 
 /// Every match of a global expression that isn't sticky, which leaves `lastIndex` at 0.
-fn all_matches(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Vec<Match>> {
+fn all_matches(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Vec<Found>> {
     set_last_index(object, 0)?;
     let mut matches = Vec::new();
     regexp.find_each(text, 0, |found| {
@@ -554,7 +627,7 @@ fn match_(call: &Call<'_>) -> Completion {
             if matches.is_empty() {
                 return Ok(Value::Null);
             }
-            let matched = |found: Match| text.substring(found.start(), found.end()).into();
+            let matched = |found: Found| text.substring(found.start(), found.end()).into();
             return Ok(create_array_from_list(matches.into_iter().map(matched)).into());
         }
     }
@@ -729,7 +802,7 @@ fn replace_unpatched(
     }
     let is_function = replacement.as_callable().is_some();
     let is_plain = template.index_of(&"$".into(), 0).is_none();
-    let part = |range: Option<regress::Range>| -> Value {
+    let part = |range: Option<Range>| -> Value {
         range.map_or(Value::Undefined, |range| {
             text.substring(range.start, range.end).into()
         })

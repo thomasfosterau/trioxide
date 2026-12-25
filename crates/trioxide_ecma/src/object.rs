@@ -573,6 +573,11 @@ impl Object {
         self.0.properties.borrow()
     }
 
+    /// Gives an object without properties, which nothing refers to yet, its first one.
+    pub(crate) fn start(&self, key: &PropertyKey, property: Property) {
+        self.0.properties.borrow_mut().insert(key, property);
+    }
+
     /// Gives an object without properties, which nothing refers to yet, those of a literal.
     pub(crate) fn start_with<const N: usize>(&self, literal: &'static Literal, values: [Value; N]) {
         self.0.header.renew();
@@ -1258,6 +1263,27 @@ impl Object {
             return false;
         };
         match properties.value_at_mut(position) {
+            Some(Value::Number(number)) => {
+                *number = new;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Number that the first property holds, which isn't an accessor's.
+    pub(crate) fn first_number(&self) -> Option<f64> {
+        self.0.properties.borrow().first_number()
+    }
+
+    /// Overwrites a Number that [`first_number`](Self::first_number) would find, or returns
+    /// false if there is none or it can't be assigned.
+    pub(crate) fn set_first_number(&self, new: f64) -> bool {
+        let mut properties = self.0.properties.borrow_mut();
+        if properties.is_empty() || !properties.is_writable(0) {
+            return false;
+        }
+        match properties.value_at_mut(0) {
             Some(Value::Number(number)) => {
                 *number = new;
                 true
