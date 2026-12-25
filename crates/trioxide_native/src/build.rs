@@ -396,12 +396,24 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/asymmetric.rs"),
     ),
     (
+        "asymmetric/curve448.rs",
+        include_str!("../../trioxide_host/src/asymmetric/curve448.rs"),
+    ),
+    (
         "asymmetric/curves.rs",
         include_str!("../../trioxide_host/src/asymmetric/curves.rs"),
     ),
     (
+        "asymmetric/groups.rs",
+        include_str!("../../trioxide_host/src/asymmetric/groups.rs"),
+    ),
+    (
         "asymmetric/keys.rs",
         include_str!("../../trioxide_host/src/asymmetric/keys.rs"),
+    ),
+    (
+        "asymmetric/pss.rs",
+        include_str!("../../trioxide_host/src/asymmetric/pss.rs"),
     ),
     (
         "asymmetric/rsa.rs",

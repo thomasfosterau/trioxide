@@ -592,10 +592,14 @@ const DIFFIE_HELLMAN: &[&str] = &[
     "DiffieHellmanGroup",
     "createDiffieHellman",
     "createDiffieHellmanGroup",
+    // The type of key.
+    "dh",
     "getDiffieHellman",
 ];
 /// A word in the name of each asymmetric algorithm of Web Crypto.
-const ASYMMETRIC_NAMES: &[&str] = &["ECDH", "ECDSA", "Ed25519", "RSA", "RSASSA", "X25519"];
+const ASYMMETRIC_NAMES: &[&str] = &[
+    "ECDH", "ECDSA", "Ed25519", "Ed448", "RSA", "RSASSA", "X25519", "X448",
+];
 /// What transfers something.
 const TRANSFERS: &[&str] = &["postMessage", "transfer", "transferList"];
 /// What programs name that have both Node's streams and web streams.

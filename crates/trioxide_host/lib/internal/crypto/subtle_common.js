@@ -4,11 +4,11 @@ export const failure = (message, name) => new DOMException(message, name);
 
 export const FAILED = 'The operation failed for an operation-specific reason';
 
-/** What a native function calls back with, which is nothing if it fails. */
+/** What a native function calls back with, which is nothing or the reason if it fails. */
 export function job(start) {
   return new Promise((resolve, reject) => {
     start((result) => {
-      if (result !== undefined) resolve(result);
+      if (result !== undefined && typeof result !== 'string') resolve(result);
       else reject(failure(FAILED, 'OperationError'));
     });
   });

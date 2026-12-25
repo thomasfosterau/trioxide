@@ -42,15 +42,21 @@ const OPERATIONS = {
   ECDH: { public: [], private: ['deriveKey', 'deriveBits'], article: 'an ECDH' },
   Ed25519: { public: ['verify'], private: ['sign'], article: 'an Ed25519' },
   X25519: { public: [], private: ['deriveKey', 'deriveBits'], article: 'an X25519' },
+  Ed448: { public: ['verify'], private: ['sign'], article: 'an Ed448' },
+  X448: { public: [], private: ['deriveKey', 'deriveBits'], article: 'an X448' },
 };
+
+/** How many bytes the public keys of the curves that have only one coordinate have. */
+const SIZES = { __proto__: null, Ed25519: 32, X25519: 32, Ed448: 57, X448: 56 };
+const signsData = (name) => name === 'Ed25519' || name === 'Ed448';
 
 const isRsa = (name) => name.startsWith('RSA');
 const isCurve = (name) => name.startsWith('EC');
-const forEncryption = (name) => ['RSA-OAEP', 'ECDH', 'X25519'].includes(name);
+const forEncryption = (name) => ['RSA-OAEP', 'ECDH', 'X25519', 'X448'].includes(name);
 
 /** What an algorithm is called in a JSON Web Key, given its hash. */
 function jwkName({ name, hash }) {
-  if (name === 'Ed25519') return name;
+  if (signsData(name)) return name;
   const bits = hash?.name.slice(4);
   switch (name) {
     case 'RSASSA-PKCS1-v1_5':
@@ -93,11 +99,11 @@ async function generate(algorithm, extractable, usages) {
   const all = [...operations.public, ...operations.private];
   checkUsages(usages, all, `Unsupported key usage for ${operations.article} key`);
   if (kind[0] === 'rsa' && (kind[2] < 3 || kind[2] % 2 === 0)) throw failure(FAILED, 'OperationError');
-  const key = await job((done) => generate_key(...kind, done));
+  const key = await job((done) => generate_key(...kind, undefined, done));
   const allowed = (type) => operations[type].filter((usage) => usages.includes(usage));
   const publicKey = cryptoKey('public', public_key(key), own, allowed('public'), true);
   const privateKey = cryptoKey('private', key, own, allowed('private'), extractable);
-  return name.endsWith('25519')
+  return name in SIZES
     ? { __proto__: null, privateKey, publicKey }
     : { __proto__: null, publicKey, privateKey };
 }
@@ -121,7 +127,7 @@ function fromJwk(jwk, algorithm, extractable, usages, check) {
   checkJwk(jwk, usages, extractable, forEncryption(name) ? 'enc' : 'sig');
   if (jwk.alg !== undefined) {
     if (kty === 'RSA' && jwk.alg !== jwkName(algorithm)) throw mismatch();
-    if (name === 'Ed25519' && jwk.alg !== name && jwk.alg !== 'EdDSA') throw mismatch();
+    if (signsData(name) && jwk.alg !== name && jwk.alg !== 'EdDSA') throw mismatch();
     const curves = { __proto__: null, ES256: 'P-256', ES384: 'P-384', ES512: 'P-521' };
     if (name === 'ECDSA' && curves[jwk.alg] !== namedCurve) throw mismatch();
   }
@@ -162,8 +168,8 @@ function importKey(algorithm, format, data, extractable, usages) {
     default:
       if (isRsa(name)) return undefined;
       check(false);
-      if (!isCurve(name) && data.byteLength !== 32) {
-        throw failure(`${name} raw keys must be exactly 32-bytes`, 'DataError');
+      if (!isCurve(name) && data.byteLength !== SIZES[name]) {
+        throw failure(`${name} raw keys must be exactly ${SIZES[name]}-bytes`, 'DataError');
       }
       key = key_from_parts(isCurve(name) ? namedCurve : name.toLowerCase(), false, data);
   }
@@ -264,6 +270,16 @@ const NAMED_CURVE = [
 ];
 
 defineParameters({
+  Ed448Params: {
+    context: [
+      convertBufferSource,
+      false,
+      ({ byteLength }) => {
+        if (byteLength > 0) throw failure('Non zero-length context is not supported.', 'NotSupportedError');
+      },
+    ],
+    name: NAME,
+  },
   RsaHashedKeyGenParams: { hash: HASH, modulusLength: [convertLong, true], name: NAME, publicExponent: BYTES },
   RsaHashedImportParams: { hash: HASH, name: NAME },
   RsaPssParams: { name: NAME, saltLength: [convertLong, true] },
@@ -298,6 +314,8 @@ for (const [name, keys, importing, using] of [
   ['ECDH', 'EcKeyGenParams', 'EcKeyImportParams', 'EcdhKeyDeriveParams'],
   ['Ed25519', null, null, null],
   ['X25519', null, null, 'EcdhKeyDeriveParams'],
+  ['Ed448', null, null, 'Ed448Params'],
+  ['X448', null, null, 'EcdhKeyDeriveParams'],
 ]) {
   support('generateKey', name, keys);
   support('importKey', name, importing);

@@ -42,8 +42,6 @@ const Base = provided('Writable') ?? class {};
 const PKCS1 = 1;
 const NO_PADDING = 3;
 const OAEP = 4;
-const PSS = 6;
-const AS_LONG_AS_FITS = -2;
 
 const wrongKind = () =>
   opensslError('03000096', 'digital envelope routines', 'operation not supported for this keytype');
@@ -55,49 +53,60 @@ function integerOption(options, name) {
   throw invalidArgumentValue(`options.${name}`, value);
 }
 
-/** What the options of a signature say besides the key: `[padding, salt, isDer]`. */
+/** What the options of a signature say besides the key: `[padding, salt, isDer]`. Without them the
+ * key decides. */
 function schemeOf(options) {
   const padding = integerOption(options, 'padding');
-  const salt = integerOption(options, 'saltLength') ?? AS_LONG_AS_FITS;
+  const salt = integerOption(options, 'saltLength');
   const { dsaEncoding = 'der' } = typeof options === 'object' ? options : {};
   if (dsaEncoding !== 'der' && dsaEncoding !== 'ieee-p1363') {
     throw invalidArgumentValue('options.dsaEncoding', dsaEncoding);
   }
-  return [padding || PKCS1, salt, dsaEncoding === 'der'];
+  return [padding ?? 0, salt, dsaEncoding === 'der'];
 }
 
-/** Why there is no signature. */
-function reasonFor(isPrivate, key, algorithm, padding) {
-  const [type] = key_details(isPrivate, key);
-  if (type === 'x25519') return wrongKind();
-  if (type !== 'rsa') return new Error('Signing failed');
-  if (padding !== PKCS1 && padding !== PSS) {
-    return opensslError('1C8000A5', 'Provider routines', 'illegal or unsupported padding mode');
+/** OpenSSL's number and library of a reason why there is no signature. */
+const REASONS = {
+  __proto__: null,
+  'data too large for key size': ['0200006E', 'rsa routines'],
+  'digest not allowed': ['1C8000AE', 'Provider routines'],
+  'illegal or unsupported padding mode': ['1C8000A5', 'Provider routines'],
+  'invalid digest': ['1C80007A', 'Provider routines'],
+  'invalid padding mode': ['1C8000A8', 'Provider routines'],
+  'invalid salt length': ['1C800070', 'Provider routines'],
+  'operation not supported for this keytype': ['03000096', 'digital envelope routines'],
+  'pss saltlen too small': ['1C8000AC', 'Provider routines'],
+};
+
+const reasonFor = (reason) => (reason in REASONS ? opensslError(...REASONS[reason], reason) : new Error(reason));
+
+/** Whether signing isn't with a hash of the data, but with the data itself. */
+const signsData = (type) => type === 'ed25519' || type === 'ed448';
+
+function checkAlgorithm(isPrivate, key, algorithm) {
+  if (algorithm != null && signsData(key_details(isPrivate, key)[0])) {
+    return 'invalid digest';
   }
-  if (padding === PSS && !/^shake/i.test(algorithm)) return tooLarge();
-  return opensslError('1C8000AE', 'Provider routines', 'digest not allowed');
-}
-
-/** Ed25519 hashes the data itself, and the others use SHA-256 unless they are told. */
-function algorithmFor(isPrivate, key, algorithm) {
-  if (key_details(isPrivate, key)[0] !== 'ed25519') return algorithm ?? 'sha256';
-  if (algorithm != null) throw opensslError('1C80007A', 'Provider routines', 'invalid digest');
   return undefined;
 }
 
 const keyRequired = () => codedError(Error, 'ERR_CRYPTO_SIGN_KEY_REQUIRED', 'No key provided to sign');
 
-/** Calls back with what a native function returns, or throws or returns it. */
-function finish(callback, start, reason) {
+/** Calls back with what a native function returns, or throws or returns it. A string says why there
+ * is nothing. */
+function finish(callback, problem, start) {
   if (callback === undefined) {
-    const result = start();
-    if (result === undefined) throw reason();
+    const result = problem ?? start();
+    if (typeof result === 'string') throw reasonFor(result);
     return result;
   }
-  start((result) => {
-    if (result === undefined) callback(reason());
+  const done = (result) => {
+    if (typeof result === 'string') callback(reasonFor(result));
     else callback(null, result);
-  });
+  };
+  if (problem === undefined) start(done);
+  else setImmediate(done, problem);
+  return undefined;
 }
 
 function checkOneShot(algorithm, callback) {
@@ -116,12 +125,8 @@ function sign(algorithm, data, options, callback) {
   const scheme = schemeOf(options);
   const key = privateKeyOf(options);
   checkDigest(algorithm);
-  const own = algorithmFor(true, key, algorithm);
-  return finish(
-    callback,
-    (done) => signWith(key, own, bytes, ...scheme, done),
-    () => reasonFor(true, key, own, scheme[0]),
-  );
+  const problem = checkAlgorithm(true, key, algorithm);
+  return finish(callback, problem, (done) => signWith(key, algorithm, bytes, ...scheme, done));
 }
 
 export function verify(algorithm, data, options, signature, callback) {
@@ -133,12 +138,8 @@ export function verify(algorithm, data, options, signature, callback) {
   }
   const key = publicKeyOf(options);
   checkDigest(algorithm);
-  const own = algorithmFor(false, key, algorithm);
-  return finish(
-    callback,
-    (done) => verifyWith(key, own, bytes, ...scheme, signature, done),
-    () => reasonFor(false, key, own, scheme[0]),
-  );
+  const problem = checkAlgorithm(false, key, algorithm);
+  return finish(callback, problem, (done) => verifyWith(key, algorithm, bytes, ...scheme, signature, done));
 }
 
 /** The algorithm and the data of a Signer, which won't get more. */
@@ -185,7 +186,7 @@ class Signer extends Base {
 }
 
 function checkKind(isPrivate, key) {
-  if (key_details(isPrivate, key)[0] === 'ed25519') {
+  if (signsData(key_details(isPrivate, key)[0])) {
     throw codedError(Error, 'ERR_CRYPTO_UNSUPPORTED_OPERATION', 'Unsupported crypto operation');
   }
 }
@@ -198,7 +199,7 @@ export class Sign extends Signer {
     const [algorithm, data] = end(this);
     checkKind(true, key);
     const signature = signWith(key, algorithm, data, ...scheme);
-    if (signature === undefined) throw reasonFor(true, key, algorithm, scheme[0]);
+    if (typeof signature === 'string') throw reasonFor(signature);
     return encoded(signature, encoding);
   }
 }
@@ -211,7 +212,8 @@ export class Verify extends Signer {
     const [algorithm, data] = end(this);
     checkKind(false, key);
     const isValid = verifyWith(key, algorithm, data, ...scheme, bytes);
-    if (isValid === undefined) throw reasonFor(false, key, algorithm, scheme[0]);
+    if (isValid === 'digest not allowed') return false;
+    if (typeof isValid === 'string') throw reasonFor(isValid);
     return isValid;
   }
 }
@@ -228,7 +230,18 @@ const RECOVER = 3;
 /** Why RSA didn't do something. */
 function cipherReason(operation, isPrivate, key, data, padding) {
   const [type, bits] = key_details(isPrivate, key);
-  if (type !== 'rsa') return wrongKind();
+  if (type === 'rsa-pss') {
+    return operation === SIGN
+      ? opensslError('1C8000A5', 'Provider routines', 'illegal or unsupported padding mode')
+      : opensslError('1C8000B2', 'Provider routines', 'operation not supported for this keytype');
+  }
+  if (type !== 'rsa') {
+    const signs = type === 'ec' || type === 'dsa' || signsData(type);
+    if (signs && operation === SIGN) return new Error('error:00000000:lib(0)::reason(0)');
+    return signs && operation === RECOVER
+      ? opensslError('030000ED', 'digital envelope routines', 'provider signature not supported')
+      : wrongKind();
+  }
   if (![PKCS1, NO_PADDING, OAEP].includes(padding) || (padding === OAEP && operation > DECRYPT)) {
     return opensslError('02000076', 'rsa routines', 'unknown padding type');
   }
@@ -272,15 +285,13 @@ function diffieHellman(options) {
   if (privateKey.type !== 'private') throw invalidKeyType(privateKey.type, 'private');
   if (publicKey.type === 'secret') throw invalidKeyType(publicKey.type, 'private or public');
   const types = [privateKey.asymmetricKeyType, publicKey.asymmetricKeyType];
-  if (types[0] !== types[1] || (types[0] !== 'ec' && types[0] !== 'x25519')) {
+  if (types[0] !== types[1] || !['dh', 'ec', 'x25519', 'x448'].includes(types[0])) {
     const message = `Incompatible key types for Diffie-Hellman: ${types.join(' and ')}`;
     throw codedError(Error, 'ERR_CRYPTO_INCOMPATIBLE_KEY', message);
   }
   const secret = agree(keyObjectBytes(privateKey), publicKeyOf(publicKey));
-  if (secret !== undefined) return secret;
-  throw types[0] === 'ec'
-    ? opensslError('1C8000CB', 'Provider routines', 'mismatching domain parameters')
-    : opensslError('1C8000A4', 'Provider routines', 'failed during derivation');
+  if (typeof secret !== 'string') return secret;
+  throw opensslError(secret.startsWith('mismatching') ? '1C8000CB' : '1C8000A4', 'Provider routines', secret);
 }
 
 const failed = (message) => codedError(Error, 'ERR_CRYPTO_OPERATION_FAILED', message);
@@ -325,7 +336,7 @@ export class ECDH {
   }
 
   generateKeys(encoding, format) {
-    this.#private = generate_key(this.#curve, 0, 0);
+    this.#private = generate_key(this.#curve, 0, 0, undefined);
     this.#public = public_key(this.#private);
     return this.getPublicKey(encoding, format);
   }

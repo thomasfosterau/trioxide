@@ -3,7 +3,7 @@
 
 import { Buffer } from 'buffer';
 import { isBuffer, opensslError, toBytes } from 'internal/crypto/common';
-import { checkInteger, codedError, invalidArgumentType } from 'internal/errors';
+import { checkInteger, checkString, codedError, invalidArgumentType } from 'internal/errors';
 import { provide } from 'internal/optional';
 import { fill_random } from 'native:crypto';
 import { generate_prime, is_prime, power } from 'native:primes';
@@ -119,9 +119,9 @@ function keyBits(bits) {
 }
 
 /** A new prime of that many bits, for which the generator makes many numbers. */
-function newPrime(bits, generator) {
+function newPrime(bits, generator, done) {
   const [add, rem] = { 2: [24, 23], 5: [60, 59] }[generator] ?? [12, 11];
-  return trimmed(generate_prime(bits, true, Buffer.of(add), Buffer.of(rem)));
+  return generate_prime(bits, true, Buffer.of(add), Buffer.of(rem), done);
 }
 
 const encoded = (bytes, encoding) =>
@@ -235,7 +235,7 @@ function DiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding) {
   if (sizeOrKey < LEAST_BITS || sizeOrKey > MOST_BITS) {
     throw codedError(TypeError, 'ERR_INVALID_ARG_VALUE', 'Invalid DH parameters');
   }
-  start(this, new Exchange(newPrime(sizeOrKey, generator), root, keyBits(sizeOrKey)), 0);
+  start(this, new Exchange(trimmed(newPrime(sizeOrKey, generator)), root, keyBits(sizeOrKey)), 0);
 }
 
 function DiffieHellmanGroup(name) {
@@ -302,5 +302,69 @@ function createDiffieHellman(sizeOrKey, keyEncoding, generator, genEncoding) {
 function createDiffieHellmanGroup(name) {
   return new DiffieHellmanGroup(name);
 }
+
+// Keys of type 'dh', for generateKeyPair
+
+const reason = (number, text) => `error:${number}:Diffie-Hellman routines::${text}`;
+
+/** Why there is no key for a prime of that many bits, if there is none. */
+function sizeProblem(bits) {
+  if (bits < LEAST_BITS) return reason('0280007E', 'modulus too small');
+  return bits > MOST_BITS ? reason('02800067', 'modulus too large') : undefined;
+}
+
+/** The private key of an exchange that has none yet, or why there is none. `encode` is
+ * `key_from_parts`. */
+function newKey(exchange, encode) {
+  if (exchange.prime.at(-1) % 2 === 0) return 'error:0180006C:bignum routines::no inverse';
+  exchange.generate();
+  return encode('dh', true, exchange.prime, exchange.generator, exchange.privateKey);
+}
+
+function incompatible(first, second) {
+  const message = `Option "${first}" cannot be used in combination with option "${second}"`;
+  return codedError(TypeError, 'ERR_INCOMPATIBLE_OPTION_PAIR', message);
+}
+
+/** Checks the options, and returns the function that returns the key or calls back with it. */
+provide('newExchangeKey', (options, encode) => {
+  const { group, primeLength, prime, generator } = options;
+  const inOne = (make) => (done) => {
+    if (done === undefined) return make();
+    setImmediate(() => done(make()));
+    return undefined;
+  };
+  if (group != null) {
+    for (const other of ['prime', 'primeLength', 'generator']) {
+      if (options[other] != null) throw incompatible('group', other);
+    }
+    checkString(group, 'options.group');
+    const known = GROUPS[group.toLowerCase()];
+    if (known === undefined) throw codedError(Error, 'ERR_CRYPTO_UNKNOWN_DH_GROUP', 'Unknown DH group');
+    return inOne(() => newKey(new Exchange(groupPrime(known), Buffer.of(2)), encode));
+  }
+  if (prime != null) {
+    if (primeLength != null) throw incompatible('prime', 'primeLength');
+    if (!ArrayBuffer.isView(prime)) {
+      throw invalidArgumentType('options.prime', 'an instance of Buffer, TypedArray, or DataView', prime);
+    }
+  } else if (primeLength != null) checkInteger(primeLength, 'options.primeLength', 0, INT32);
+  else {
+    const message = 'At least one of the group, prime, or primeLength options is required';
+    throw codedError(TypeError, 'ERR_MISSING_OPTION', message);
+  }
+  if (generator != null) checkInteger(generator, 'options.generator', 0, INT32);
+  const root = generator ?? 2;
+  const base = fromNumber(BigInt(root));
+  if (prime != null) {
+    const modulus = trimmed(prime);
+    return inOne(() => sizeProblem(bitsOf(modulus)) ?? newKey(new Exchange(modulus, base), encode));
+  }
+  const problem = sizeProblem(primeLength) ?? (root < 2 ? reason('02800065', 'bad generator') : undefined);
+  if (problem !== undefined) return inOne(() => problem);
+  const finish = (made) => newKey(new Exchange(trimmed(made), base, keyBits(primeLength)), encode);
+  return (done) =>
+    done === undefined ? finish(newPrime(primeLength, root)) : newPrime(primeLength, root, (made) => done(finish(made)));
+});
 
 provide('diffieHellman', { DiffieHellman, DiffieHellmanGroup, createDiffieHellman, createDiffieHellmanGroup });

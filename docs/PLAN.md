@@ -1176,11 +1176,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   CTR, GCM and key wrapping) and ChaCha20-Poly1305. Encrypting a chunk at a time with
   authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
   ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
-  P-521 and secp256k1, Ed25519 and X25519 are a part of their own (`native:asymmetric`), in which
-  a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Primes and `DiffieHellman`
-  (`native:primes`) use the crates that RSA does, and do what OpenSSL does with parameters that aren't
-  good. Missing are DSA, keys of type `rsa-pss` and `dh`, Ed448, X448, encrypted keys in PKCS#1 or SEC 1, and RSA
-  keys below 1024 or above 8192 bits. `crypto.subtle` says that it doesn't know the algorithms
+  P-521 and secp256k1, DSA, Ed25519, X25519, Ed448 and X448 are a part of their own
+  (`native:asymmetric`), in which a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo.
+  Primes and the Diffie-Hellman key exchange (`native:primes`) use the crates that RSA does, and do
+  what OpenSSL does with parameters that aren't good. RSA's crate has the same hash function for the
+  data and the mask of PSS, where keys can ask for two, so `pss.rs` encodes that itself. Missing are
+  RSA keys below 1024 or above 8192 bits, and ciphers for keys other than AES in CBC mode. `crypto.subtle` says that it doesn't know the algorithms
   that are missing. `X509Certificate` has its own reader of DER (`x509.rs`).
 - `node:tls` (`lib/internal/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is
   rustls: it takes what arrived and what the program sends, and returns what to send and what the
