@@ -480,6 +480,7 @@ pub fn program(
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
     processes: &[ModuleId],
+    cluster: Option<ModuleId>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
 ) -> Result<Program, Vec<Diagnostic>> {
@@ -502,6 +503,13 @@ pub fn program(
         || graph.0.iter().any(Module::has_dynamic_import);
     let entry = graph.0.iter().find(|module| module.id == entry);
     if !processes.is_empty() {
+        if let Some(cluster) = cluster {
+            let name = &graph.module(cluster).name;
+            let _ = writeln!(
+                main,
+                "js::evaluate_module(&coroutine, &{name}::MODULE).await?;"
+            );
+        }
         let _ = writeln!(
             main,
             "js::evaluate_module(&coroutine, js::process_module(&[{}])?).await?;",

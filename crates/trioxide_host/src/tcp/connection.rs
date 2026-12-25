@@ -65,6 +65,11 @@ impl Connection {
             // SAFETY: it's open, and the program gave it away.
             unsafe { OwnedFd::from_raw_fd(descriptor) }
         };
+        Self::of_owned(own)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn of_owned(own: std::os::fd::OwnedFd) -> io::Result<Self> {
         let socket = SockRef::from(&own);
         let is_stream = socket.r#type().is_ok_and(|own| own == Type::STREAM);
         let domain = socket.domain().ok().filter(|_| is_stream);
@@ -206,24 +211,29 @@ impl Listener {
     /// on Linux. `mode` has the permissions that the file gets, or 0.
     #[cfg(unix)]
     pub(super) fn bind(path: &Path, backlog: u32, mode: u32) -> io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-
-        use socket2::{SockAddr, Socket};
-
-        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        socket.set_nonblocking(true)?;
-        socket.bind(&SockAddr::unix(path)?)?;
-        let listening = socket
-            .listen(i32::try_from(backlog).unwrap_or(i32::MAX))
-            .and_then(|()| match mode {
-                0 => Ok(()),
-                mode => std::fs::set_permissions(path, PermissionsExt::from_mode(mode)),
-            });
-        if let Err(error) = listening {
+        let socket = Self::bind_path(path, mode)?;
+        if let Err(error) = socket.listen(i32::try_from(backlog).unwrap_or(i32::MAX)) {
             let _ = std::fs::remove_file(path);
             return Err(error);
         }
         UnixListener::from_std(socket.into()).map(Self::Unix)
+    }
+
+    /// The socket, which doesn't listen yet.
+    #[cfg(unix)]
+    pub(super) fn bind_path(path: &Path, mode: u32) -> io::Result<socket2::Socket> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let socket = socket2::Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&socket2::SockAddr::unix(path)?)?;
+        if mode != 0
+            && let Err(error) = std::fs::set_permissions(path, PermissionsExt::from_mode(mode))
+        {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        Ok(socket)
     }
 
     /// Makes a Unix socket, which nothing here can on this system.
@@ -238,6 +248,9 @@ pub(super) enum Place {
     Address(SocketAddr),
     /// The file of a Unix socket, which goes with the listener.
     Path(PathBuf),
+    /// The file of a Unix socket that another process made.
+    #[cfg(unix)]
+    Elsewhere,
 }
 
 impl Drop for Place {

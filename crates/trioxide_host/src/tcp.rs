@@ -5,6 +5,11 @@
 
 mod connection;
 mod descriptor;
+#[cfg(unix)]
+mod passing;
+#[cfg(not(unix))]
+#[path = "tcp/no_passing.rs"]
+mod passing;
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +23,7 @@ use std::{
 use std::collections::{HashMap, VecDeque};
 
 use connection::{Connection, Listener, Place};
-use socket2::TcpKeepalive;
+use socket2::{SockRef, TcpKeepalive};
 use tokio::{
     net::{TcpSocket, TcpStream},
     sync::Notify,
@@ -26,7 +31,11 @@ use tokio::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-use crate::{buffer, failure::failure, reactor::reactor};
+pub use passing::{
+    hold, hold_bound, hold_path, listen_held, open_held, take_descriptors, write_with,
+};
+
+use crate::{buffer, failure::failure, held, reactor::reactor};
 
 /// Bytes read at once at most, as in Node.
 const READ_SIZE: usize = 1 << 16;
@@ -45,13 +54,20 @@ struct Handle {
 }
 
 enum Kind {
-    Listener { place: Place, task: AbortHandle },
+    Listener {
+        #[cfg_attr(not(unix), expect(dead_code, reason = "for other processes"))]
+        listener: Rc<Listener>,
+        place: Place,
+        task: AbortHandle,
+    },
     Stream(Rc<Stream>),
 }
 
 struct Stream {
     socket: Connection,
     is_reading: Cell<bool>,
+    /// Whether the program wants the descriptors that another process sends along.
+    takes_descriptors: Cell<bool>,
     reading_changed: Notify,
     reader: Cell<Option<AbortHandle>>,
     writes: RefCell<VecDeque<Write>>,
@@ -64,6 +80,8 @@ struct Write {
     written: usize,
     /// Whether to end the socket's writing side instead.
     is_end: bool,
+    /// What goes along with the first byte.
+    descriptor: Option<held::Own>,
     callback: Value,
 }
 
@@ -110,6 +128,7 @@ impl Sockets {
         self.insert(Kind::Stream(Rc::new(Stream {
             socket,
             is_reading: Cell::new(false),
+            takes_descriptors: Cell::new(false),
             reading_changed: Notify::new(),
             reader: Cell::default(),
             writes: RefCell::default(),
@@ -156,8 +175,30 @@ fn socket_address(call: &Call<'_>) -> Completion<Option<SocketAddr>> {
     Ok(ip.ok().zip(port.ok()).map(SocketAddr::from))
 }
 
-/// `listen(ip, port, backlog, connected)`: the listener, or an error. `connected` is called
-/// with each connection.
+fn bind(at: SocketAddr, is_only_v6: bool, reuses_port: bool) -> io::Result<TcpSocket> {
+    let socket = if at.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    // As libuv: on Windows it would let two servers share a port.
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    if at.is_ipv6() && is_only_v6 {
+        SockRef::from(&socket).set_only_v6(true)?;
+    }
+    if reuses_port {
+        #[cfg(target_os = "linux")]
+        socket.set_reuseport(true)?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(ErrorKind::Unsupported.into());
+    }
+    socket.bind(at)?;
+    Ok(socket)
+}
+
+/// `listen(ip, port, backlog, connected, isOnlyV6, reusesPort)`: the listener, or an error.
+/// `connected` is called with each connection.
 pub fn listen(call: &Call<'_>) -> Completion {
     let Some(at) = socket_address(call)? else {
         return Ok(failure(&ErrorKind::InvalidInput.into()));
@@ -166,15 +207,8 @@ pub fn listen(call: &Call<'_>) -> Completion {
     let reactor = reactor();
     let _guard = reactor.runtime.enter();
     let bound = (|| {
-        let socket = if at.is_ipv4() {
-            TcpSocket::new_v4()?
-        } else {
-            TcpSocket::new_v6()?
-        };
-        // As libuv: on Windows it would let two servers share a port.
-        #[cfg(not(windows))]
-        socket.set_reuseaddr(true)?;
-        socket.bind(at)?;
+        let [is_only_v6, reuses_port] = [4, 5].map(|index| js::to_boolean(&call.argument(index)));
+        let socket = bind(at, is_only_v6, reuses_port)?;
         let listener = socket.listen(backlog)?;
         Ok((listener.local_addr()?, listener))
     })();
@@ -189,8 +223,11 @@ pub fn listen(call: &Call<'_>) -> Completion {
 
 fn serve(listener: Listener, place: Place, connected: Value) -> Value {
     let connected = js::bind_async_context(connected);
-    let task = reactor().tasks.spawn_local(accept(listener, connected));
+    let listener = Rc::new(listener);
+    let task = accept(listener.clone(), connected);
+    let task = reactor().tasks.spawn_local(task);
     let kind = Kind::Listener {
+        listener,
         place,
         task: task.abort_handle(),
     };
@@ -214,7 +251,7 @@ pub fn listen_at(call: &Call<'_>) -> Completion {
     })
 }
 
-async fn accept(listener: Listener, connected: Value) {
+async fn accept(listener: Rc<Listener>, connected: Value) {
     loop {
         match listener.accept().await {
             Ok(socket) => {
@@ -318,7 +355,8 @@ pub fn ip_version(call: &Call<'_>) -> Completion {
 }
 
 /// `read_start(stream, read)`: calls `read` with what arrives: a buffer, `undefined` at the
-/// end, or an error. The function of the first call stays.
+/// end, or an error. Numbers of descriptors may come after it. The function of the first call
+/// stays.
 pub fn read_start(call: &Call<'_>) -> Completion {
     let reactor = reactor();
     if let Some(stream) = sockets().stream(&call.argument(0))
@@ -358,10 +396,19 @@ async fn read(stream: Rc<Stream>, callback: Value) {
             stream.reading_changed.notified().await;
             continue;
         }
+        let mut received: Vec<held::Own> = Vec::new();
         let result = match stream.socket.readable().await {
             _ if !stream.is_reading.get() => continue,
             Ok(()) => READ_BUFFER.with_borrow_mut(|buffer| {
-                let length = stream.socket.try_read(buffer)?;
+                let length = if stream.takes_descriptors.get() {
+                    #[cfg(unix)]
+                    let length = stream.socket.try_receive(buffer, &mut received)?;
+                    #[cfg(not(unix))]
+                    let length = stream.socket.try_read(buffer)?;
+                    length
+                } else {
+                    stream.socket.try_read(buffer)?
+                };
                 Ok(buffer[..length].to_vec())
             }),
             Err(error) => Err(error),
@@ -375,6 +422,7 @@ async fn read(stream: Rc<Stream>, callback: Value) {
         }
         let own = stream.clone();
         let read = callback.clone();
+        let received = Cell::new(received);
         let event = js::native_closure("read", move |_| {
             // Closing the socket drops what it didn't get to.
             if own.is_closed.get() {
@@ -385,7 +433,10 @@ async fn read(stream: Rc<Stream>, callback: Value) {
                 Ok(bytes) => buffer::create(bytes.clone()),
                 Err(error) => failure(error),
             };
-            js::call(&read, &Value::Undefined, &[data])
+            let arguments: Vec<Value> = std::iter::once(data)
+                .chain(received.take().into_iter().map(held::hold))
+                .collect();
+            js::call(&read, &Value::Undefined, &arguments)
         });
         reactor.emit(&event, Vec::new);
         if is_last {
@@ -403,25 +454,36 @@ fn is_retried(error: &io::Error) -> bool {
 /// `true` if it wrote all of it; otherwise it calls `written` later, with an error or
 /// `undefined`.
 pub fn write(call: &Call<'_>) -> Completion {
+    let bytes = chunks(&call.argument(1))?;
+    Ok(submit(&call.argument(0), bytes, None, false, call.argument(2)).into())
+}
+
+fn chunks(chunks: &Value) -> Completion<Vec<u8>> {
     let mut bytes = Vec::new();
-    for pair in js::create_list_from_array_like(&call.argument(1))?.chunks(2) {
+    for pair in js::create_list_from_array_like(chunks)?.chunks(2) {
         if let [data, encoding] = pair {
             buffer::append(&mut bytes, data, encoding);
         }
     }
-    Ok(submit(call, bytes, false).into())
+    Ok(bytes)
 }
 
 /// `shutdown(stream, done)`: ends the writing side once everything is written. Returns `true`
 /// if that is now, like [`write`].
 pub fn shutdown(call: &Call<'_>) -> Completion {
-    Ok(submit(call, Vec::new(), true).into())
+    Ok(submit(&call.argument(0), Vec::new(), None, true, call.argument(1)).into())
 }
 
-fn submit(call: &Call<'_>, bytes: Vec<u8>, is_end: bool) -> bool {
+fn submit(
+    stream: &Value,
+    bytes: Vec<u8>,
+    descriptor: Option<held::Own>,
+    is_end: bool,
+    callback: Value,
+) -> bool {
     let reactor = reactor();
-    let callback = js::bind_async_context(call.argument(if is_end { 1 } else { 2 }));
-    let Some(stream) = sockets().stream(&call.argument(0)) else {
+    let callback = js::bind_async_context(callback);
+    let Some(stream) = sockets().stream(stream) else {
         reactor.emit(&callback, || vec![failure(&ErrorKind::BrokenPipe.into())]);
         return false;
     };
@@ -429,6 +491,7 @@ fn submit(call: &Call<'_>, bytes: Vec<u8>, is_end: bool) -> bool {
         bytes,
         written: 0,
         is_end,
+        descriptor,
         callback,
     };
     if stream.writes.borrow().is_empty() {
@@ -461,6 +524,13 @@ impl Stream {
                 .socket
                 .options()
                 .map_or(Ok(()), |socket| socket.shutdown(std::net::Shutdown::Write));
+        }
+        #[cfg(unix)]
+        if let Some(sent) = &write.descriptor {
+            use std::os::fd::AsFd;
+
+            write.written += self.socket.try_send(&write.bytes, sent.as_fd())?;
+            write.descriptor = None;
         }
         while write.written < write.bytes.len() {
             write.written += self.socket.try_write(&write.bytes[write.written..])?;

@@ -15,12 +15,18 @@ import {
   received,
   systemError,
 } from 'internal/errors';
+import { NativeHandle } from 'internal/handles';
+import { provide, provided } from 'internal/optional';
+import { hold_descriptor } from 'native:held';
 import {
   addresses,
   bind,
+  bind_held,
   buffer_size,
   close,
   connect,
+  hold,
+  hold_bound,
   membership,
   queued,
   receive,
@@ -113,9 +119,44 @@ function open(socket, ip, port) {
   const state = socket[kState];
   const handle = bind(ip, port, Boolean(state.reuseAddr), Boolean(state.reusePort), Boolean(state.ipv6Only));
   if (typeof handle !== 'number') return handle;
+  use(state, handle);
+  return undefined;
+}
+
+function use(state, handle) {
   state.handle = handle;
   if (!state.isReferenced) reference(handle, false);
-  return undefined;
+}
+
+/** Uses a socket that has an address. */
+function startWith(socket, own, onClose) {
+  const state = socket[kState];
+  const handle = bind_held(own.id);
+  if (typeof handle !== 'number') {
+    state.bindState = UNBOUND;
+    socket.emit('error', systemError(handle, 'open'));
+    return;
+  }
+  if (state.handle !== undefined) close(state.handle);
+  state.onClose = onClose;
+  use(state, handle);
+  start(socket);
+}
+
+/** Has the process that started this one bind a socket, if they are of a `node:cluster`. */
+function bindElsewhere(socket, query, isExclusive) {
+  const cluster = provided('cluster');
+  if (cluster?.isWorker !== true || isExclusive) return false;
+  const state = socket[kState];
+  const flags = (state.ipv6Only ? 1 : 0) | (state.reuseAddr ? 4 : 0);
+  cluster._getServer(socket, { ...query, addressType: socket.type, flags }, (error, own, onClose) => {
+    if (error) {
+      state.bindState = UNBOUND;
+      socket.emit('error', error);
+    } else if (state.isOpen) startWith(socket, own, onClose);
+    else own.close();
+  });
+  return true;
 }
 
 function start(socket) {
@@ -224,12 +265,22 @@ Object.assign(Socket.prototype, {
       this.on('error', remove);
       this.on('listening', listening);
     }
+    let isExclusive = Boolean(state.reusePort);
     let [port, address] = args;
     if (port !== null && typeof port === 'object') {
-      if (Number.isInteger(port.fd) && port.fd > 0) {
-        const text = "Compiled programs can't use the descriptor of another socket";
-        throw codedError(TypeError, 'ERR_INVALID_FD_TYPE', text);
+      if (port instanceof NativeHandle) {
+        startWith(this, port);
+        return this;
       }
+      const { exclusive, fd } = port;
+      if (Number.isInteger(fd) && fd > 0) {
+        if (bindElsewhere(this, { address: null, port: null, fd }, exclusive)) return this;
+        const own = hold_descriptor(fd);
+        if (own === undefined) throw systemError(['EINVAL', -22], 'open');
+        startWith(this, new NativeHandle(own));
+        return this;
+      }
+      isExclusive = Boolean(exclusive || state.reusePort);
       ({ address, port } = port);
     } else if (typeof address === 'function') address = '';
     if (typeof port === 'function') port = 0;
@@ -241,6 +292,7 @@ Object.assign(Socket.prototype, {
         this.emit('error', error);
         return;
       }
+      if (bindElsewhere(this, { address: ip, port: port || 0, fd: -1 }, isExclusive)) return;
       const failure = state.handle === undefined ? open(this, ip, port || 0) : undefined;
       if (failure !== undefined) {
         state.bindState = UNBOUND;
@@ -367,6 +419,7 @@ Object.assign(Socket.prototype, {
     check(this);
     state.isOpen = false;
     if (state.handle !== undefined) close(state.handle);
+    state.onClose?.();
     process.nextTick(() => this.emit('close'));
     return this;
   },
@@ -464,5 +517,18 @@ Object.assign(Socket.prototype, {
     return handle === undefined ? 0 : queued(handle)[1];
   },
 });
+
+function holdSocket({ [kState]: { handle, isOpen } }) {
+  const own = isOpen && handle !== undefined ? hold(handle) : undefined;
+  return typeof own === 'number' ? new NativeHandle(own, true) : undefined;
+}
+
+/** A socket with an address that other processes use, or an error. */
+function bindForOthers(address, port, flags) {
+  const own = hold_bound(address, port, (flags & 4) !== 0, (flags & 1) !== 0);
+  return typeof own === 'number' ? new NativeHandle(own, true) : own;
+}
+
+provide('dgram', { bind: bindForOthers, createSocket, hold: holdSocket, isSocket: (it) => it instanceof Socket });
 
 export default { createSocket, Socket };

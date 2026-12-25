@@ -38,6 +38,8 @@ mod failure;
 pub mod fs;
 #[cfg(feature = "global")]
 pub mod global;
+#[cfg(feature = "held")]
+pub mod held;
 #[cfg(feature = "histogram")]
 pub mod histogram;
 #[cfg(feature = "http")]

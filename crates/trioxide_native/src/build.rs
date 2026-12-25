@@ -465,6 +465,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "global.rs",
         include_str!("../../trioxide_host/src/global.rs"),
     ),
+    ("held.rs", include_str!("../../trioxide_host/src/held.rs")),
     (
         "histogram.rs",
         include_str!("../../trioxide_host/src/histogram.rs"),
@@ -549,6 +550,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tcp/descriptor.rs",
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
+    ),
+    (
+        "tcp/no_passing.rs",
+        include_str!("../../trioxide_host/src/tcp/no_passing.rs"),
+    ),
+    (
+        "tcp/passing.rs",
+        include_str!("../../trioxide_host/src/tcp/passing.rs"),
     ),
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),

@@ -199,7 +199,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             workers: input.workers,
         });
     let mut processes = Vec::new();
-    if mentions("child_process") {
+    let cluster = library.get(library::CLUSTER, true);
+    if mentions("child_process") || cluster.is_some() {
         processes.push(input.entry);
         let others = input.workers.iter().filter(|id| **id != input.entry);
         processes.extend(others);
@@ -209,6 +210,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         input.entry,
         threads.as_ref(),
         &processes,
+        cluster,
         &cyclic,
         &missing.globals,
     )?;
