@@ -197,6 +197,8 @@ impl<'a> Lowerer<'_, 'a> {
         if let Statement::BlockStatement(it) = statement {
             self.block(it, out);
         } else {
+            // Sloppy code can have a function there.
+            self.hoist_block(std::slice::from_ref(statement), out, None);
             self.statement(statement, out);
         }
     }
@@ -205,7 +207,15 @@ impl<'a> Lowerer<'_, 'a> {
         match declaration {
             Declaration::VariableDeclaration(it) => self.variable_declaration(it, out),
             // Hoisted.
-            Declaration::FunctionDeclaration(_) => {}
+            Declaration::FunctionDeclaration(it) => {
+                if let Some(variable) = self.module.block_assignments.get(&it.node_id.get())
+                    && let Some(own) = it.id.as_ref().and_then(|id| id.symbol_id.get())
+                {
+                    let value = self.read(own);
+                    out.push_str(&self.write(*variable, &value));
+                    out.push('\n');
+                }
+            }
             Declaration::ClassDeclaration(it) => self.class_declaration(it, out),
             other => {
                 self.unsupported(

@@ -16,10 +16,11 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
-use oxc_semantic::SemanticBuilder;
+use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::SourceType;
 use oxc_syntax::{module_record::ExportExportName, reference::ReferenceId, scope::ScopeFlags};
 use rustc_hash::{FxHashMap, FxHashSet};
+use trioxide_common::sloppy::{SLOPPY_CODE, SLOPPY_START};
 
 /// What the wrapper gives the code of a `CommonJS` file.
 const PARAMETERS: [&str; 5] = ["exports", "require", "module", "__filename", "__dirname"];
@@ -99,6 +100,8 @@ pub(crate) struct Found {
     pub names: Vec<String>,
     /// What it passes on the names of.
     pub reexports: Vec<String>,
+    /// Whether its code isn't strict.
+    pub is_sloppy: bool,
 }
 
 fn is_required(program: &Program<'_>) -> bool {
@@ -158,12 +161,39 @@ pub(crate) fn find(
         .iter()
         .chain(&["arguments"])
         .any(|name| unresolved.contains_key(*name));
-    if (is_entry || source_type.is_typescript()) && !is_used && !is_required(&parsed.program) {
+    // What compilers make of TypeScript is strict.
+    let is_sloppy = !source_type.is_typescript()
+        && !parsed
+            .program
+            .directives
+            .iter()
+            .any(oxc_ast::ast::Directive::is_use_strict);
+    if (is_entry || source_type.is_typescript())
+        && !is_used
+        && !is_required(&parsed.program)
+        && !(is_sloppy && needs_sloppy(source, source_type, semantic.scoping()))
+    {
         return None;
     }
     let require = unresolved.get("require");
     let require = require.into_iter().flatten().copied().collect();
-    Some(scan(&parsed.program, require, true))
+    Some(Found {
+        is_sloppy,
+        ..scan(&parsed.program, require, true)
+    })
+}
+
+/// Whether a file without anything of `CommonJS` obviously needs sloppy mode: it is no strict code,
+/// or makes global variables.
+fn needs_sloppy(source: &str, source_type: SourceType, scoping: &Scoping) -> bool {
+    let mut unresolved = scoping.root_unresolved_references().values().flatten();
+    if unresolved.any(|id| scoping.get_reference(*id).is_write()) {
+        return true;
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type.with_module(true)).parse();
+    let semantic = SemanticBuilder::new().with_check_syntax_error(true);
+    !parsed.diagnostics.is_empty() || !semantic.build(&parsed.program).diagnostics.is_empty()
 }
 
 /// What an ES module requires with functions that `createRequire` made for it, or takes from
@@ -557,11 +587,20 @@ const RUNTIME: &str = "global:internal/commonjs";
 
 /// The module that registers the file. Nothing comes before the code but on its first line.
 /// Returns how long that is, too.
-pub(crate) fn wrap(source: &str, required: &[(String, Required)]) -> (String, u32) {
+pub(crate) fn wrap(
+    source: &str,
+    required: &[(String, Required)],
+    is_sloppy: bool,
+) -> (String, u32) {
     let (imports, links) = links(required);
+    let (start, define) = if is_sloppy {
+        (SLOPPY_START, "$sloppy")
+    } else {
+        ("import{define as $define}from", "$define")
+    };
     let start = format!(
-        "import{{define as $define}}from\"{RUNTIME}\";{imports}export const $module=$define(\
-         import.meta.filename,{links},function(exports,require,module,__filename,__dirname){{"
+        "{start}\"{RUNTIME}\";{imports}export const $module={define}(\
+         import.meta.filename,{links},{SLOPPY_CODE}"
     );
     let source = without_hashbang(source);
     let length = u32::try_from(start.len()).expect("a program is smaller than 4 GB");

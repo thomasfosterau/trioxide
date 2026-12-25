@@ -455,7 +455,7 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
         crate::string!("[object Function]")
     } else {
         match object.slots() {
-            Slots::Arguments => crate::string!("[object Arguments]"),
+            Slots::Arguments(_) => crate::string!("[object Arguments]"),
             Slots::Error => crate::string!("[object Error]"),
             Slots::Boolean(_) => crate::string!("[object Boolean]"),
             Slots::Number(_) => crate::string!("[object Number]"),

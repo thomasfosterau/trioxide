@@ -14,7 +14,8 @@ use rustc_hash::FxHashMap;
 use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
 use crate::{
     analysis::{
-        Analysis, Capture, Direct, FrameId, FunctionPlace, PROGRAM, Storage, Type, Variable,
+        Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
+        Variable,
     },
     names::Names,
 };
@@ -182,6 +183,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if let Some(params) = params {
             self.parameters(params, &mut start);
         }
+        self.create_arguments(&mut start);
         let mut run = String::new();
         self.hoist_variables(&mut run, None);
         match code {
@@ -279,18 +281,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// What a function sets up before its parameters.
     fn prologue(&mut self, own_name: Option<SymbolId>, out: &mut String) {
-        out.push_str(&self.capture_list());
         let frame = &self.module.analysis.frames[self.frame.0];
+        if frame.is_sloppy && frame.uses_this && frame.kind != FrameKind::Arrow {
+            out.push_str(
+                "let own_this = js::sloppy::this_value(call.this); let call = &call.with_this(&own_this);\n",
+            );
+        }
+        out.push_str(&self.capture_list());
         if frame.is_derived_constructor && self.body.receiver.is_none() {
             out.push_str("let this = js::Binding::uninitialized();\n");
         }
         if frame.uses_argument_count {
             out.push_str("let argument_count = call.argument_count();\n");
-        }
-        if frame.uses_arguments && !frame.shared.contains(&Capture::Arguments) {
-            out.push_str(
-                "let arguments = js::Value::Object(js::create_arguments_object(call.arguments));\n",
-            );
         }
         out.push_str(&self.own_this());
         for shared in &frame.shared {
@@ -298,10 +300,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 Capture::This if self.is_fixed(Capture::This) => continue,
                 Capture::This if self.body.receiver.is_some() => ("this", "this.clone()"),
                 Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
-                Capture::Arguments => (
-                    "arguments",
-                    "js::create_arguments_object(call.arguments).into()",
-                ),
                 Capture::NewTarget => ("new_target", "call.new_target()"),
                 Capture::HomeObject => ("home_object", "call.home_object()"),
                 Capture::ActiveFunction => ("active_function", "call.function.into()"),
@@ -328,6 +326,31 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 _ => writeln!(out, "let {name} = js::Value::from(call.function);"),
             };
         }
+    }
+
+    /// `arguments`, which sloppy code ties to the parameters.
+    fn create_arguments(&self, out: &mut String) {
+        let frame = &self.module.analysis.frames[self.frame.0];
+        if !frame.uses_arguments {
+            return;
+        }
+        let object = if frame.is_sloppy {
+            let mapped = frame.mapped.iter().map(|symbol| match symbol {
+                Some(symbol) => format!("Some(&{})", self.name(Capture::Symbol(*symbol))),
+                None => "None".to_owned(),
+            });
+            format!(
+                "js::sloppy::create_mapped_arguments_object(call.function, call.arguments, &[{}])",
+                mapped.collect::<Vec<_>>().join(", ")
+            )
+        } else {
+            "js::create_unmapped_arguments_object(call.arguments)".to_owned()
+        };
+        let _ = if frame.shared.contains(&Capture::Arguments) {
+            writeln!(out, "let arguments = js::Binding::new({object}.into());")
+        } else {
+            writeln!(out, "let arguments = js::Value::Object({object});")
+        };
     }
 
     fn parameters(&mut self, params: &FormalParameters<'a>, out: &mut String) {
@@ -460,7 +483,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         mut statics: Option<&mut String>,
     ) {
         let mut functions: Vec<&Function<'a>> = Vec::new();
-        for statement in statements {
+        for mut statement in statements {
+            while let Statement::LabeledStatement(it) = statement {
+                statement = &it.body;
+            }
             let mut ids = Vec::new();
             let declaration = match statement {
                 Statement::ExportDeclaration(it) => Some(&it.declaration),

@@ -117,14 +117,22 @@ pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()>
     }
 }
 
-/// `value[property] = new` in strict code.
+/// Replaces an element of an array, if it has it.
 #[inline]
-pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
+pub(super) fn replace_element(value: &Value, property: &Value, new: &Value) -> bool {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
         && let Some(array) = object.as_array()
         && let Some(index) = exact_index(index.get())
-        && array.replace(index, &new)
     {
+        return array.replace(index, new);
+    }
+    false
+}
+
+/// `value[property] = new` in strict code.
+#[inline]
+pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
+    if replace_element(value, property, &new) {
         return Ok(());
     }
     if value.is_nullish() && !matches!(property, Value::Symbol(_)) {

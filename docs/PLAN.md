@@ -1147,8 +1147,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
   Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
-  required runs then, not before. So far the files are strict: what only sloppy mode allows is an error,
-  and `this` is `undefined` in functions that are called without one. `node:module` lacks what loads or
+  required runs then, not before. A file without `'use strict'` is sloppy
+  (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
+  `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
+  fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
+  the whole-program analysis leave such files alone, so strict ones are faster. `with`, `eval` and a function's `caller` and `arguments`
+  are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
