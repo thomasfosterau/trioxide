@@ -52,6 +52,7 @@ const MODULES: &[Source] = sources![
     "inspector/promises",
     "internal/assert/call_tracker",
     "internal/assert/error",
+    "internal/async_hooks",
     "internal/blob",
     "internal/blocklist",
     "internal/broadcast",
@@ -268,6 +269,16 @@ const BLOB_NAMES: &[&str] = &["Blob", "File"];
 /// they take long to compile. What isn't there says so when it's called.
 const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("assert", "internal/assert/call_tracker", &["CallTracker"]),
+    (
+        "async_hooks",
+        "internal/async_hooks",
+        &[
+            "createHook",
+            "executionAsyncId",
+            "executionAsyncResource",
+            "triggerAsyncId",
+        ],
+    ),
     ("buffer", "internal/object_urls", &["resolveObjectURL"]),
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),

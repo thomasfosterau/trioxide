@@ -177,7 +177,7 @@ pub fn query(call: &Call<'_>) -> Completion {
             from6.unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
         ],
     };
-    let done = js::bind_async_context(call.argument(8));
+    let done = js::bind_async_operation(call.argument(8), "QUERYWRAP", true);
     let id = LAST_ID.get() + 1;
     LAST_ID.set(id);
     let reactor = reactor();

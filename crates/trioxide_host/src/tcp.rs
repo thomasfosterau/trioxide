@@ -229,7 +229,7 @@ pub fn listen(call: &Call<'_>) -> Completion {
 }
 
 fn serve(listener: Listener, place: Place, connected: Value) -> Value {
-    let connected = js::bind_async_context(connected);
+    let connected = js::bind_async_operation(connected, "TCPSERVERWRAP", false);
     let listener = Rc::new(listener);
     let task = accept(listener.clone(), connected);
     let task = reactor().tasks.spawn_local(task);
@@ -343,7 +343,7 @@ fn begin(
     connected: Value,
     connecting: impl Future<Output = io::Result<Connection>> + 'static,
 ) -> Value {
-    let connected = js::bind_async_context(connected);
+    let connected = js::bind_async_operation(connected, "TCPCONNECTWRAP", true);
     let reactor = reactor();
     let sockets = sockets();
     let id = sockets.next_id();
@@ -373,7 +373,7 @@ fn begin(
 /// none.
 pub fn lookup(call: &Call<'_>) -> Completion {
     let host = crate::text(call, 0)?.to_string();
-    let found = js::bind_async_context(call.argument(1));
+    let found = js::bind_async_operation(call.argument(1), "GETADDRINFOREQWRAP", true);
     let reactor = reactor();
     reactor.pending.update(|count| count + 1);
     reactor.tasks.spawn_local(async move {
@@ -415,7 +415,10 @@ pub fn read_start(call: &Call<'_>) -> Completion {
             stream.reader.set(Some(reader));
             stream.reading_changed.notify_one();
         } else {
-            let task = read(stream.clone(), js::bind_async_context(call.argument(1)));
+            let task = read(
+                stream.clone(),
+                js::bind_async_operation(call.argument(1), "TCPWRAP", false),
+            );
             let task = reactor.tasks.spawn_local(task).abort_handle();
             stream.reader.set(Some(task));
         }
@@ -531,7 +534,7 @@ fn submit(
     callback: Value,
 ) -> bool {
     let reactor = reactor();
-    let callback = js::bind_async_context(callback);
+    let callback = js::bind_async_operation(callback, "WRITEWRAP", true);
     let Some(stream) = sockets().stream(stream) else {
         reactor.emit(&callback, || vec![failure(&ErrorKind::BrokenPipe.into())]);
         return false;
@@ -642,7 +645,7 @@ pub fn close(call: &Call<'_>) -> Completion {
         }
         None => {}
     }
-    let closed = js::bind_async_context(call.argument(1));
+    let closed = js::bind_async_operation(call.argument(1), "TCPWRAP", true);
     if closed.as_callable().is_some() {
         reactor.pending.update(|count| count + 1);
         // The tasks it stopped are dropped before this one runs, and their sockets with them.

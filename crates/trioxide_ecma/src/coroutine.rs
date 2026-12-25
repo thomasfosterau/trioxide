@@ -368,7 +368,7 @@ pub(crate) fn async_generator_enqueue(
     generator: &Value,
     with: StatementCompletion<Value>,
 ) -> Completion {
-    let capability = promise::own_capability();
+    let capability = promise::own_capability(None);
     let result = capability.promise.clone();
     match generator.as_object() {
         Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {

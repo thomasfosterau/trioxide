@@ -252,6 +252,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "context.rs",
         include_str!("../../trioxide_ecma/src/context.rs"),
     ),
+    ("hooks.rs", include_str!("../../trioxide_ecma/src/hooks.rs")),
     (
         "coroutine.rs",
         include_str!("../../trioxide_ecma/src/coroutine.rs"),
