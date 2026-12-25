@@ -1512,7 +1512,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ..Ex::value(argument)
             });
         }
-        let is_awaited = self.awaited == Some(call);
+        let is_awaited = self.awaited.contains(&call);
         let results = targets.iter().map(|(_, target)| {
             if target.is_async && !is_awaited {
                 Type::Any

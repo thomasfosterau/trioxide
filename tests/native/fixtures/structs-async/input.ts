@@ -210,6 +210,20 @@ async function objects(): Promise<unknown[]> {
   return [f.name, f.length, await f(3), await used(4), await used(5, 3), used(1) instanceof Promise];
 }
 
+async function described(options: { size: number }, later?: () => void): Promise<string> {
+  await null;
+  later?.();
+  return `size ${options.size}`;
+}
+
+// An awaited call within the arguments of another one.
+async function nested(): Promise<unknown[]> {
+  const inner = await described({ size: await used(6) });
+  const twice = await used(await used(await used(1)), await used(1, 5));
+  const later = await described({ size: 1 }, () => void used(2));
+  return [inner, twice, later, `${await described({ size: await step('nested', 2) })}!`];
+}
+
 async function* numbers(count: number): AsyncGenerator<number> {
   for (let i = 0; i < count; i++) yield (await used(i)) + (await step('generator', 1));
 }
@@ -222,5 +236,6 @@ export async function main(): Promise<void> {
   console.log(await sources());
   console.log(await contexts());
   console.log(await objects());
+  console.log(await nested());
   for await (const value of numbers(3)) console.log(value);
 }

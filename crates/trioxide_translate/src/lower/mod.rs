@@ -543,8 +543,8 @@ struct Lowerer<'g, 'a> {
     chains: Vec<Chain>,
     /// The lists of resources `using` declarations add to.
     disposables: Vec<String>,
-    /// The call that an `await` is of, which is lowered as a part of that.
-    awaited: Option<NodeId>,
+    /// The calls that an `await` is of, which are lowered as a part of that.
+    awaited: FxHashSet<NodeId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -726,7 +726,7 @@ pub fn program(
             jumps: Vec::new(),
             chains: Vec::new(),
             disposables: Vec::new(),
-            awaited: None,
+            awaited: FxHashSet::default(),
             next_id: 0,
             items: String::new(),
             item_names,

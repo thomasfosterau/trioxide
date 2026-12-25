@@ -19,7 +19,7 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     pub(super) fn await_expression(&mut self, it: &AwaitExpression<'a>) -> Ex {
         if let Some(call) = self.module.analysis.awaited_call(it) {
-            self.awaited = Some(call.node_id.get());
+            self.awaited.insert(call.node_id.get());
             return self.call(call);
         }
         let value = self.expression(&it.argument);
@@ -52,7 +52,7 @@ impl<'a> Lowerer<'_, 'a> {
         if !function.is_async() {
             return returned(function.returns, format!("{path}({arguments})?"));
         }
-        if self.awaited != Some(call) {
+        if !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
         let mut body = format!("{path}(&coroutine, {arguments})");
