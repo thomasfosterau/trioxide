@@ -127,6 +127,11 @@ const MODULES: &[Source] = sources![
     "internal/worker/errors",
     "internal/worker/stdio",
     "internal/x509",
+    "internal/zlib/base",
+    "internal/zlib/brotli",
+    "internal/zlib/constants",
+    "internal/zlib/deflate",
+    "internal/zlib/zstd",
     "net",
     "os",
     "path",
@@ -149,6 +154,7 @@ const MODULES: &[Source] = sources![
     "util",
     "util/types",
     "worker_threads",
+    "zlib",
 ];
 
 /// The module that sets up a worker before its own does.
@@ -276,6 +282,34 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
             "getSystemErrorMap",
             "getSystemErrorMessage",
             "getSystemErrorName",
+        ],
+    ),
+    (
+        "zlib",
+        "internal/zlib/brotli",
+        &[
+            "BrotliCompress",
+            "BrotliDecompress",
+            "brotliCompress",
+            "brotliCompressSync",
+            "brotliDecompress",
+            "brotliDecompressSync",
+            "createBrotliCompress",
+            "createBrotliDecompress",
+        ],
+    ),
+    (
+        "zlib",
+        "internal/zlib/zstd",
+        &[
+            "ZstdCompress",
+            "ZstdDecompress",
+            "zstdCompress",
+            "zstdCompressSync",
+            "zstdDecompress",
+            "zstdDecompressSync",
+            "createZstdCompress",
+            "createZstdDecompress",
         ],
     ),
 ];

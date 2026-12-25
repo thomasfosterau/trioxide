@@ -399,9 +399,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/asymmetric/rsa.rs"),
     ),
     (
+        "brotli.rs",
+        include_str!("../../trioxide_host/src/brotli.rs"),
+    ),
+    (
         "buffer.rs",
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),
+    ("codec.rs", include_str!("../../trioxide_host/src/codec.rs")),
     (
         "crypto.rs",
         include_str!("../../trioxide_host/src/crypto.rs"),
@@ -424,6 +429,11 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
     ("zlib.rs", include_str!("../../trioxide_host/src/zlib.rs")),
+    ("zstd.rs", include_str!("../../trioxide_host/src/zstd.rs")),
+    (
+        "deflate.rs",
+        include_str!("../../trioxide_host/src/deflate.rs"),
+    ),
     (
         "digest.rs",
         include_str!("../../trioxide_host/src/digest.rs"),

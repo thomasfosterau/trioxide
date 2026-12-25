@@ -13,11 +13,17 @@
 pub mod asymmetric;
 #[cfg(feature = "async_context")]
 pub mod async_context;
+#[cfg(feature = "brotli")]
+pub mod brotli;
 pub mod buffer;
+#[cfg(feature = "codec")]
+mod codec;
 #[cfg(feature = "crypto")]
 pub mod crypto;
 #[cfg(feature = "decode")]
 pub mod decode;
+#[cfg(feature = "deflate")]
+pub mod deflate;
 #[cfg(feature = "digest")]
 pub mod digest;
 #[cfg(feature = "fs")]
@@ -58,6 +64,8 @@ pub mod websocket;
 pub mod x509;
 #[cfg(feature = "zlib")]
 pub mod zlib;
+#[cfg(feature = "zstd")]
+pub mod zstd;
 
 use trioxide_ecma as js;
 
