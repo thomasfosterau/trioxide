@@ -3,7 +3,7 @@
 import { Buffer } from 'buffer';
 import { toBytes } from 'internal/crypto/common';
 import { cryptoKeySlots } from 'internal/crypto/key';
-import { provided, required } from 'internal/optional';
+import { provide, provided, required } from 'internal/optional';
 import {
   checkFunction,
   checkInteger,
@@ -64,6 +64,8 @@ set_clone_steps(KeyObject.prototype, {
     return type === 'secret' ? new SecretKeyObject(bytes) : required('keyObject', `${type} keys`)(type, bytes);
   },
 });
+
+provide('isKeyObject', (value) => value instanceof KeyObject);
 
 class SecretKeyObject extends KeyObject {
   constructor(bytes) {

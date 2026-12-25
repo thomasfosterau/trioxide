@@ -1,6 +1,7 @@
 // CryptoKey, whose bytes only the library sees.
 
 import { Buffer } from 'buffer';
+import { provide } from 'internal/optional';
 import { custom, defineClone, defineInterface, illegalConstructor, invalidThis, showAs } from 'internal/streams/common';
 
 const INTERNAL = Symbol('internal');
@@ -51,6 +52,7 @@ export class CryptoKey {
 Object.defineProperty(CryptoKey.prototype, custom, { enumerable: false });
 Object.defineProperty(CryptoKey, 'length', { value: 0, configurable: true });
 defineInterface(CryptoKey, ['type', 'extractable', 'algorithm', 'usages']);
+provide('isCryptoKey', (value) => value instanceof CryptoKey);
 // Keys never change, so nothing can tell a copy from the key.
 defineClone(CryptoKey, {
   name: 'CryptoKey',

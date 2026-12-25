@@ -455,6 +455,15 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "messaging.rs",
         include_str!("../../trioxide_host/src/messaging.rs"),
     ),
+    ("os.rs", include_str!("../../trioxide_host/src/os.rs")),
+    (
+        "os/unix.rs",
+        include_str!("../../trioxide_host/src/os/unix.rs"),
+    ),
+    (
+        "os/windows.rs",
+        include_str!("../../trioxide_host/src/os/windows.rs"),
+    ),
     (
         "performance.rs",
         include_str!("../../trioxide_host/src/performance.rs"),

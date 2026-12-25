@@ -32,6 +32,8 @@ pub mod http;
 pub mod mailbox;
 #[cfg(feature = "messaging")]
 pub mod messaging;
+#[cfg(feature = "os")]
+pub mod os;
 #[cfg(feature = "performance")]
 pub mod performance;
 #[cfg(feature = "process")]

@@ -30,6 +30,12 @@ impl Proxy {
             .map(|(target, _)| target.clone())
     }
 
+    /// The handler, unless the proxy is revoked.
+    pub(crate) fn handler(&self) -> Option<Object> {
+        let state = self.state.borrow();
+        state.as_ref().map(|(_, handler)| handler.clone())
+    }
+
     pub(crate) fn revoke(&self) {
         *self.state.borrow_mut() = None;
     }
