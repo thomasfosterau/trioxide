@@ -386,5 +386,17 @@ export function urlToHttpOptions(url) {
   return options;
 }
 
+export const domainToASCII = (domain) => required('url/domains', '`domainToASCII`').domainToASCII(`${domain}`);
+export const domainToUnicode = (domain) => required('url/domains', '`domainToUnicode`').domainToUnicode(`${domain}`);
+
 export { format };
-export default { URL, URLSearchParams, fileURLToPath, format, pathToFileURL, urlToHttpOptions };
+export default {
+  URL,
+  URLSearchParams,
+  domainToASCII,
+  domainToUnicode,
+  fileURLToPath,
+  format,
+  pathToFileURL,
+  urlToHttpOptions,
+};

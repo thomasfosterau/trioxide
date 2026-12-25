@@ -24,6 +24,7 @@ cbc = { version = "=0.2.1", optional = true }
 chacha20 = { version = "=0.10.2", features = ["cipher"], optional = true }
 ctr = { version = "=0.10.1", optional = true }
 ecb = { version = "=0.2.1", optional = true }
+dns-lookup = { version = "=4.0.2", optional = true }
 ed25519-dalek = { version = "=3.0.0", optional = true, default-features = false, features = ["alloc", "fast", "zeroize"] }
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
 getrandom = { version = "=0.4.4", features = ["sys_rng"], optional = true }
@@ -64,7 +65,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "crypto", "decode", "deflate", "digest", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "url", "util", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "child", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "util", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
@@ -85,6 +86,7 @@ crypto = [
 decode = ["dep:brotli-decompressor", "zlib"]
 deflate = ["codec", "dep:zlib-rs"]
 digest = ["dep:sha2"]
+dns = ["dep:dns-lookup", "dep:getrandom", "reactor", "tokio/io-util", "tokio/net"]
 fs = ["dep:rustix", "reactor"]
 global = []
 histogram = []
@@ -100,6 +102,7 @@ tcp = ["dep:rustix", "dep:socket2", "reactor", "rustix/event", "tokio/net", "tok
 threads = ["mailbox"]
 tls = ["dep:getrandom", "dep:rustls", "dep:webpki-roots"]
 tty = ["dep:rustix", "rustix/termios"]
+udp = ["dep:rustix", "dep:socket2", "reactor", "rustix/net", "socket2/all", "tokio/net"]
 url = ["dep:url"]
 util = []
 websocket = ["dep:getrandom", "dep:sha1", "zlib"]
