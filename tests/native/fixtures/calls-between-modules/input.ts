@@ -17,7 +17,7 @@ export function main(): void {
   console.log(even(3), even(4), greet('you'), greet());
   console.log(changing(), (replaceChanging(), changing()));
   console.log(optional(1), optional(1, 'two'), (optional as any)(1, 'two', 3));
-  console.log((add as any)('a', 'b'), add.name, add.length, [1, 2].map(even));
+  console.log((add as any)(4), add.name, add.length, [1, 2].map(even));
   console.log(add(...([4, 5] as [number, number])), math.add(1, 1), add === math.add);
   tick();
   tick();

@@ -1099,6 +1099,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   with the wrong value. A property that the program tests itself (`typeof`, comparisons with
   `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
   themselves, unions, and everything without `strictNullChecks`.
+- A variable that is declared to be a Number, String or Boolean, or gets that type from its context,
+  has that Rust type even if its value comes from code that isn't typed, such as the parameters of
+  a callback. What isn't of the type throws a `TypeError` where it would be stored; `undefined`
+  is kept, as reading past the end of an array gives that whatever the type. `declared_names.rs`
+  in `trioxide` writes the types into the names of variables (`amount$trioxide_n`), as the JS passes
+  keep those; `trioxide_translate` leaves them out of everything a program can see. Not trusted are
+  variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
+  for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
+  browsers say are Numbers, and everything without `strictNullChecks`.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

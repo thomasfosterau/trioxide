@@ -1,13 +1,40 @@
-//! What a program declares the results of `JSON.parse` to be.
+//! What a program declares its variables and the results of `JSON.parse` to be.
 //!
-//! `trioxide` writes a description of the type as the second argument of the call, as the passes
-//! before this print no types: `n`, `s` and `b` for a Number, String and Boolean, `[…]` for arrays,
-//! `{name:…,…}` for objects, `*` for anything, then `~` if it can be `null` and `?` if a property
-//! can be left out.
+//! The passes before this print no types. So for `JSON.parse`, `trioxide` writes a description of the
+//! type as the second argument of the call: `n`, `s` and `b` for a Number, String and Boolean, `[…]`
+//! for arrays, `{name:…,…}` for objects, `*` for anything, then `~` if it can be `null` and `?` if a
+//! property can be left out. The names of variables end in one of the first three after [`TYPE`].
 
 use oxc_ast::ast::{Argument, CallExpression, Expression};
 
 use crate::structs::{Primitive, is_inherited, is_json_call};
+
+/// What separates a variable's name from its type.
+const TYPE: &str = "$trioxide_";
+
+/// The name of a variable that is declared to be of the type that `letter` stands for.
+pub fn typed_name(name: &str, letter: char) -> String {
+    format!("{name}{TYPE}{letter}")
+}
+
+/// A variable's name without its type.
+pub fn untyped_name(name: &str) -> &str {
+    name.split_once(TYPE).map_or(name, |(name, _)| name)
+}
+
+/// What a variable is declared to be, if it isn't `undefined`. Passes number the names of
+/// variables that they copy, and derive names for others from them in different ways.
+pub fn declared_primitive(name: &str) -> Option<Primitive> {
+    let (_, rest) = name.split_once(TYPE)?;
+    let ty = match rest.chars().next()? {
+        'n' => Primitive::Number,
+        's' => Primitive::String,
+        'b' => Primitive::Boolean,
+        _ => return None,
+    };
+    let is_copy = |number: &str| !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit());
+    (rest.len() == 1 || rest[1..].strip_prefix('_').is_some_and(is_copy)).then_some(ty)
+}
 
 /// The type of a value.
 #[derive(Debug, Clone, PartialEq, Eq)]

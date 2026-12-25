@@ -33,6 +33,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    declared::declared_primitive,
     facts::Known,
     globals::{self, Pattern},
     integers::Range,
@@ -2755,6 +2756,15 @@ impl Direct {
     }
 }
 
+/// The type of a variable that the program declares to be a primitive value or `undefined`.
+fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
+    Some(match declared_primitive(scoping.symbol_name(symbol))? {
+        Primitive::Number => Type::OptionalNumber,
+        Primitive::Boolean => Type::OptionalBoolean,
+        Primitive::String => Type::OptionalString,
+    })
+}
+
 /// Finds the variables, results and fields that only ever hold Numbers, or only Booleans.
 fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'_, '_>]) {
     let settle = |ty: &mut Type| {
@@ -2986,6 +2996,7 @@ impl Analysis {
                     matches!(variable.storage, Storage::Local | Storage::Cell)
                         && !matches!(variable.ty, Type::Instance(_))
                 }) && (self.known.symbol(**symbol) != Type::Any
+                    || declared_type(scoping, **symbol).is_some()
                     || !assignments
                         .iter()
                         .any(|how| matches!(how, Assigned::Anything)))
@@ -3091,6 +3102,10 @@ impl Analysis {
                         Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
+                let ty = match ty {
+                    Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    ty => ty,
+                };
                 if ty != current {
                     changed = true;
                     if let Some(variable) = self.variables.get_mut(symbol) {

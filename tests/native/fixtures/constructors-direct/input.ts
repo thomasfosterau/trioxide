@@ -95,7 +95,7 @@ export function main(): void {
   console.log(Reflect.construct(Point, [7, 8]), new Base('base'), new Derived());
   console.log(attempt(() => (Point as any)(1, 2)), Point.length, Ordered.length, Point.name);
   console.log(new (class extends Point {})(3, 4));
-  const kinds = [Early, Base].map((kind) => new (kind as any)('x'));
+  const kinds = [Early, Base].map((kind) => new (kind as any)(kind === Early ? true : 'x'));
   console.log(kinds);
   console.log(new Changing(1));
   Changing = Reassigned;

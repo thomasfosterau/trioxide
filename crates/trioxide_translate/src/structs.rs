@@ -68,7 +68,7 @@ pub use self::{
 };
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
-    declared::{Declared, DeclaredShape, json_parse},
+    declared::{Declared, DeclaredShape, declared_primitive, json_parse},
     intrinsics::Changes,
     module::Variable,
 };
@@ -2735,9 +2735,29 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.canonical(self.slots.get(&slot).copied().unwrap_or_default())
     }
 
+    /// The type of what a slot holds, if values of a type go there. Any that isn't what the program
+    /// declares throws.
+    fn held(&self, slot: Slot, ty: Ty) -> Ty {
+        let Slot::Variable((module, symbol)) = slot else {
+            return ty;
+        };
+        if ty.others != Kinds::ANY || ty.class.is_some() {
+            return ty;
+        }
+        let name = self.context.modules[module].scoping.symbol_name(symbol);
+        let declared = match declared_primitive(name) {
+            Some(Primitive::Number) => Ty::NUMBER,
+            Some(Primitive::Boolean) => Ty::BOOLEAN,
+            Some(Primitive::String) => Ty::STRING,
+            None => return ty,
+        };
+        declared.join(Ty::UNDEFINED)
+    }
+
     fn join(&mut self, slot: Slot, ty: Ty) {
         let current = self.slot(slot);
-        let joined = self.either(current, ty);
+        // What it is held to has to come first, so that types only ever get wider.
+        let joined = self.either(current, self.held(slot, ty));
         if joined != current {
             self.has_changed = true;
             self.slots.insert(slot, joined);

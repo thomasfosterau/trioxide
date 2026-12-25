@@ -13,7 +13,7 @@ function attempt(action: () => unknown): void {
 }
 
 export async function main(): Promise<void> {
-  for (const fd of [0.5, -1, 1, 999, 'x' as never]) console.log(fd, tty.isatty(fd));
+  for (const fd of [0.5, -1, 1, 999, 'x'] as number[]) console.log(fd, tty.isatty(fd));
   const file = fs.openSync('/dev/null', 'r');
   attempt(() => new tty.ReadStream(-1));
   attempt(() => new tty.WriteStream(1.5));

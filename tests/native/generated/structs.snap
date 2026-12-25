@@ -24,6 +24,19 @@ js::module_environment! {
 js::instance_environment! {
     COUNTER_2 : Counter,
 }
+struct Function {
+    header: js::Header,
+    captures: js::Captures,
+    code: fn(&js::Captures) -> js::Completion<f64>,
+}
+impl js::Cyclic for Function {
+    fn header(&self) -> &js::Header {
+        &self.header
+    }
+    fn trace(&self, links: &mut js::Links<'_, '_>) {
+        links.captures(&self.captures);
+    }
+}
 struct List {
     elements: js::Elements<js::Value>,
 }
@@ -97,26 +110,23 @@ fn increment_direct() -> js::Completion<f64> {
     {
         let object = own.known_instance::<Counter>("own")?;
         (&object)
-            .link_value(
+            .link(
                 |it| &it.changed,
-                js::Value::Object(
-                    js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        0,
-                        [&own],
-                        |call| {
+                js::Nullable::Object(
+                    js::Instance::new(Function {
+                        header: js::Header::new(),
+                        captures: js::Captures::new([&own], []),
+                        code: |call| {
+                            let _depth = js::Depth::enter()?;
                             let [own] = call.captures();
-                            Ok(
-                                js::Value::number({
-                                    let object = own.known_instance::<Counter>("own")?;
-                                    let old = (&object).count.get();
-                                    (&object).count.set(old + 1.0);
-                                    old
-                                }),
-                            )
+                            Ok({
+                                let object = own.known_instance::<Counter>("own")?;
+                                let old = (&object).count.get();
+                                (&object).count.set(old + 1.0);
+                                old
+                            })
                         },
-                    ),
+                    }),
                 ),
             );
     }
@@ -260,14 +270,14 @@ fn listed_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
 struct Counter {
     header: js::Header,
     count: ::std::cell::Cell<f64>,
-    changed: js::ValueLink,
+    changed: js::Link<Function>,
 }
 impl js::Cyclic for Counter {
     fn header(&self) -> &js::Header {
         &self.header
     }
     fn trace(&self, links: &mut js::Links<'_, '_>) {
-        links.value(&self.changed);
+        links.link(&self.changed);
     }
 }
 fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
@@ -304,7 +314,7 @@ fn counter_new() -> js::Completion<js::Instance<Counter>> {
         changed: ::std::default::Default::default(),
     });
     this.count.set(0.0);
-    this.link_value(|it| &it.changed, js::Value::Null);
+    this.link(|it| &it.changed, js::Nullable::Null);
     Ok(this)
 }
 struct Branch {

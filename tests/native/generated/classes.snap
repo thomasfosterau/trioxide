@@ -118,16 +118,18 @@ pub fn evaluate() -> js::Completion<()> {
                             }
                         };
                         js::require_object_coercible(&source, "", "unit")?;
-                        let unit = {
+                        let unit = js::OptionalString::declared({
                             let value = js::get_v(&source, &js::key!("unit"))?;
                             if value.is_undefined() { js::string!("cm") } else { value }
-                        };
+                        })?;
                         let rest = js::rest_object(&source, &[js::key!("unit")])?;
                         let mut iterator = js::iterate(
                             &js::get_v_at(call.this, js::site!("tags"))?,
                             "",
                         )?;
-                        let first = iterator.next_or_undefined()?;
+                        let first = js::OptionalString::declared(
+                            iterator.next_or_undefined()?,
+                        )?;
                         let others = iterator.rest()?;
                         return Ok(
                             js::Value::Object(
@@ -135,9 +137,9 @@ pub fn evaluate() -> js::Completion<()> {
                                     js::get_v_at(call.this, js::site!("name"))?,
                                     js::Method::member(call.this, js::site!("area"))?
                                         .call(&[], "this.area")?,
-                                    unit.clone(),
+                                    unit.clone().value(),
                                     rest.clone(),
-                                    first.clone(),
+                                    first.clone().value(),
                                     others.clone(),
                                 ]),
                             ),

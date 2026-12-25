@@ -1,0 +1,5 @@
+NaN
+0
+1!
+TypeError: Found 0, where the program's types say a boolean
+4

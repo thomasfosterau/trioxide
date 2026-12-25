@@ -23,6 +23,8 @@ use oxc_str::Ident;
 use oxc_syntax::{operator::AssignmentOperator, scope::ScopeFlags};
 use rustc_hash::FxHashSet;
 
+use crate::declared::untyped_name;
+
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
 const ELEMENT: &str = ".for";
 
@@ -37,7 +39,7 @@ pub fn name_in_errors(variable: &str) -> &str {
     if variable.starts_with(PARAMETER) {
         ""
     } else {
-        variable
+        untyped_name(variable)
     }
 }
 

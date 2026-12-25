@@ -24,6 +24,7 @@
 //! Analysis, optimisation passes and WASM islands plug in behind the same API.
 
 mod analysis;
+mod declared_names;
 mod error;
 mod islands;
 mod json_types;

@@ -5,7 +5,7 @@ export function main() {
   console.log(a.toSorted(), a.sort((x, y) => y - x), a.reverse(), a.with(0, 9), a.toSpliced(1, 2, 7, 8), a.splice(1, 2, 10), a);
   console.log(a.indexOf(10), a.includes(NaN), [NaN].includes(NaN), a.find((x) => x > 3), a.findLast((x) => x > 3), a.findIndex((x) => x > 100), a.at(-1));
   console.log([[1, [2, [3]]], 4].flat(Infinity), [1, 2].flatMap((x) => [x, x * 2]), Array.from("abc", (c, i) => c + i), Array.of(7), Array(3), Array(3).fill(0), [, 1, , 2]);
-  console.log([3, 20, 100].sort(), ["b", undefined, "a"].sort(), [1, 2, 3].reduceRight((x, y) => x + "-" + y as any), [1, 2, 3, 4].copyWithin(0, 2), [1, 2, 3].fill(0, 1));
+  console.log([3, 20, 100].sort(), ["b", undefined, "a"].sort(), [1, 2, 3].reduceRight((x: any, y) => x + "-" + y), [1, 2, 3, 4].copyWithin(0, 2), [1, 2, 3].fill(0, 1));
   const sparse = [1]; sparse[4] = 5; sparse.length = 6;
   console.log(sparse, sparse.length, 2 in sparse, sparse.map((x) => x * 2), Object.keys(sparse), sparse.join("|"));
   const extra: any = [1, 2]; extra.name = "x"; extra["-1"] = 0; console.log(extra, extra.length);

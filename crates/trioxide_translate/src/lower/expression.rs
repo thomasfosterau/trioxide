@@ -1571,12 +1571,18 @@ impl<'a> Lowerer<'_, 'a> {
         let result = number_operator(
             operator,
             &Ex::number(format!("js::number_operand(&{x})?")).simple(),
-            &Ex::number(y.clone()).simple(),
+            &convert(&Ex {
+                ty: right.ty,
+                ..Ex::value(y.clone())
+            }),
         );
+        let right = match right.ty {
+            Type::Number => right.code.clone(),
+            _ => right.owned(),
+        };
         Ex::number(format!(
-            "{{ let {x} = {}; let {y} = {}; {} }}",
+            "{{ let {x} = {}; let {y} = {right}; {} }}",
             left.owned(),
-            right.code,
             result.code
         ))
     }
@@ -1610,7 +1616,22 @@ impl<'a> Lowerer<'_, 'a> {
             | Op::Inequality
             | Op::In
             | Op::Instanceof => None,
-            _ if !are_numbers => None,
+            // Next to a String, addition gives "undefined".
+            Op::Addition if !are_numbers => None,
+            _ if !are_numbers
+                && left.ty != Type::OptionalNumber
+                && right.ty != Type::OptionalNumber =>
+            {
+                None
+            }
+            // As an operand, `undefined` is NaN.
+            _ if !are_numbers => {
+                let number = |it: &Ex| match it.ty {
+                    Type::OptionalNumber => it.defined(),
+                    _ => it.clone(),
+                };
+                Some(self.binary_operator(operator, &number(left), &number(right)))
+            }
             _ => Some(self.binary_operator(operator, &left.defined(), &right.defined())),
         }
     }

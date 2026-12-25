@@ -2,6 +2,8 @@
 
 use rustc_hash::FxHashSet;
 
+use crate::declared::untyped_name;
+
 /// Names a generated function can't use for the program's variables.
 const RESERVED: &[&str] = &[
     // What generated code calls its own things.
@@ -77,12 +79,12 @@ pub struct Names(FxHashSet<String>);
 impl Names {
     /// A variable's name.
     pub fn variable(&mut self, name: &str) -> String {
-        self.unique(snake_case(name))
+        self.unique(snake_case(untyped_name(name)))
     }
 
     /// A static's or constant's name.
     pub fn constant(&mut self, name: &str) -> String {
-        self.unique(snake_case(name).to_uppercase())
+        self.unique(snake_case(untyped_name(name)).to_uppercase())
     }
 
     /// A name for something generated that is in scope while the program's code is.

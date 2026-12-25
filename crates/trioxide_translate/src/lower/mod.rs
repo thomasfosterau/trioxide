@@ -31,6 +31,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use crate::{
     CODE, Program,
     analysis::{Capture, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable},
+    declared::untyped_name,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
 };
@@ -397,11 +398,15 @@ impl Ex {
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
-            (Type::OptionalNumber, _) => format!("js::OptionalNumber::known({})", self.by_ref()),
+            (Type::OptionalNumber, _) => {
+                format!("js::OptionalNumber::declared({})?", self.by_ref())
+            }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
             }
-            (Type::OptionalBoolean, _) => format!("js::OptionalBoolean::known({})", self.by_ref()),
+            (Type::OptionalBoolean, _) => {
+                format!("js::OptionalBoolean::declared({})?", self.by_ref())
+            }
             (Type::OptionalString, Type::String) => {
                 format!("js::OptionalString::from({})", self.string_owned())
             }
@@ -409,7 +414,9 @@ impl Ex {
                 self.string_owned()
             }
             (Type::String, _) => format!("js::into_string({})", self.owned()),
-            (Type::OptionalString, _) => format!("js::OptionalString::known({})", self.owned()),
+            (Type::OptionalString, _) => {
+                format!("js::OptionalString::declared({})?", self.owned())
+            }
             _ => self.owned(),
         }
     }
@@ -805,7 +812,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn js_name(&self, symbol: SymbolId) -> &'g str {
-        self.module.scoping.symbol_name(symbol)
+        untyped_name(self.module.scoping.symbol_name(symbol))
     }
 
     /// A temporary's name. Later temporaries can shadow it.

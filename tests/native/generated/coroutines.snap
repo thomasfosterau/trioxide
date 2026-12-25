@@ -30,23 +30,25 @@ fn count(call: &js::Call<'_>) -> js::Completion {
             move |coroutine| async move {
                 let call = call.borrow();
                 {
-                    let mut index = js::Value::number(0.0);
-                    while js::is_less_than(&index, &js::Value::number(limit))? {
+                    let mut index = js::OptionalNumber::from(0.0);
+                    while index.number() < limit {
                         {
-                            let skip = coroutine.yield_value(index.clone()).await?;
-                            index = js::add(
-                                &index,
-                                &{
-                                    let left = skip.clone();
-                                    if left.is_nullish() {
-                                        js::Value::number(0.0)
-                                    } else {
-                                        left
-                                    }
-                                },
+                            let skip = coroutine.yield_value(index.value()).await?;
+                            index = js::OptionalNumber::declared(
+                                &js::add(
+                                    &index.value(),
+                                    &{
+                                        let left = skip.clone();
+                                        if left.is_nullish() {
+                                            js::Value::number(0.0)
+                                        } else {
+                                            left
+                                        }
+                                    },
+                                )?,
                             )?;
                         }
-                        index = js::increment(&index)?;
+                        index = js::OptionalNumber::from(index.number() + 1.0);
                     }
                 }
                 return Ok(js::string!("done"));
@@ -64,10 +66,11 @@ fn delayed(call: &js::Call<'_>) -> js::Completion {
                 let call = call.borrow();
                 {
                     let mut iterator = js::get_iterator(&values, "values")?;
-                    while let Some(value) = iterator.step_value()? {
+                    while let Some(value_2) = iterator.step_value()? {
                         match iterator
                             .close_after(
                                 async {
+                                    let value = js::OptionalNumber::declared(&value_2)?;
                                     coroutine
                                         .async_yield_value(
                                             coroutine
@@ -77,7 +80,7 @@ fn delayed(call: &js::Call<'_>) -> js::Completion {
                                                             js::site!("resolve"),
                                                         )?
                                                         .call(
-                                                            &[js::Value::number(js::number_operand(&value)? * 2.0)],
+                                                            &[js::Value::number(value.number() * 2.0)],
                                                             "Promise.resolve",
                                                         )?,
                                                 )
@@ -158,7 +161,7 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                             )?,
                             "delayed(...)",
                         )?;
-                        while let Some(value) = {
+                        while let Some(value_2) = {
                             let result = coroutine
                                 .await_value(iterator.start_next()?)
                                 .await?;
@@ -168,8 +171,9 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                 .close_after_async(
                                     &coroutine,
                                     async {
+                                        let value = js::OptionalNumber::declared(&value_2)?;
                                         js::Method::member(&all, js::site!("push"))?
-                                            .call(js::only(&value), "all.push")?;
+                                            .call(&[value.value()], "all.push")?;
                                         Ok::<(), js::Abrupt>(())
                                     }
                                         .await,

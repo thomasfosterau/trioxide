@@ -140,7 +140,7 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     {
         let discriminant = 'chain2: {
-            js::OptionalNumber::known(
+            js::OptionalNumber::declared(
                 &js::get_v_at(
                     &{
                         let base = self::search_direct(
@@ -170,7 +170,7 @@ pub fn evaluate() -> js::Completion<()> {
                     },
                     js::site!("length"),
                 )?,
-            )
+            )?
         };
         's1: {
             let case = if discriminant == 1.0 {

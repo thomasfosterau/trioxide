@@ -152,7 +152,7 @@ function access() {
       access?.get?.(target) === value,
     );
   }
-  contexts.find((context) => context.kind === 'setter')?.access?.set?.(box, 'set');
+  contexts.find((context) => context.kind === 'setter')?.access?.set?.(box, 11);
   console.log(box.field, box.touch());
   console.log(Object.keys(contexts[0]).sort().join());
 }
