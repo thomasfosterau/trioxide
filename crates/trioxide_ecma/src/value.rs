@@ -7,7 +7,7 @@ pub use num_bigint::BigInt;
 use crate::{JsString, Object};
 
 /// A language value: one variant per language type.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub enum Value {
     /// The Undefined type.
     #[default]
@@ -26,6 +26,23 @@ pub enum Value {
     BigInt(Rc<BigInt>),
     /// The Object type.
     Object(Object),
+}
+
+/// Counts a reference, if the value is one, and copies the value as it is, which is much less code
+/// than one way to copy for each variant.
+impl Clone for Value {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Undefined | Self::Null | Self::Boolean(_) | Self::Number(_) => {}
+            Self::String(text) => std::mem::forget(text.clone()),
+            Self::Symbol(symbol) => std::mem::forget(symbol.clone()),
+            Self::BigInt(number) => std::mem::forget(Rc::clone(number)),
+            Self::Object(object) => std::mem::forget(object.clone()),
+        }
+        // SAFETY: the copy owns the reference that was counted above and not given back.
+        unsafe { std::ptr::read(self) }
+    }
 }
 
 impl Value {

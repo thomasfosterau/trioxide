@@ -2,8 +2,8 @@
 
 use crate::{
     Attributes, Completion, JsString, Object, PropertyKey, StringBuilder, Throw, Value,
-    builtins::Slots, call, create_array_from_list, error, get_v, is_array, key,
-    length_of_array_like, realm::Intrinsics, to_number, to_string,
+    builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, length_of_array_like,
+    realm::Intrinsics, site, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -37,7 +37,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 return Err(error::syntax_error("Invalid value for JSON.rawJSON"));
             }
             crate::call(
-                &get_v(call.this, &key!("parse"))?,
+                &get_v_at(call.this, site!("parse"))?,
                 call.this,
                 &[text.clone().into()],
             )?;
@@ -479,7 +479,7 @@ impl Serializer {
         mut value: Value,
     ) -> Completion<bool> {
         if matches!(value, Value::Object(_) | Value::BigInt(_)) {
-            let to_json = get_v(&value, &key!("toJSON"))?;
+            let to_json = get_v_at(&value, site!("toJSON"))?;
             if to_json.as_callable().is_some() {
                 value = call(&to_json, &value, &[key.to_js_string().into()])?;
             }
@@ -511,7 +511,7 @@ impl Serializer {
                 return Err(error::type_error("Do not know how to serialize a BigInt"));
             }
             Value::Object(object) if matches!(object.slots(), Slots::RawJson) => {
-                let raw = get_v(&value, &key!("rawJSON"))?;
+                let raw = get_v_at(&value, site!("rawJSON"))?;
                 self.text.push(&to_string(&raw)?);
             }
             Value::Object(object) if !object.is_callable() => self.container(object, &value)?,
@@ -543,6 +543,7 @@ impl Serializer {
         self.text.push_str(if is_array { "[" } else { "{" });
         let mut empty = true;
         if is_array {
+            let list = object.as_array();
             for index in 0..length_of_array_like(object)? {
                 if !empty {
                     self.text.push_str(",");
@@ -550,10 +551,31 @@ impl Serializer {
                 empty = false;
                 self.new_line();
                 let key = PropertyKey::from_index(index);
-                let element = object.get(&key, value)?;
+                let known = match (list, &key) {
+                    (Some(list), PropertyKey::Index(index)) => list.get(*index),
+                    _ => None,
+                };
+                let element = match known {
+                    Some(element) => element,
+                    None => object.get(&key, value)?,
+                };
                 if !self.property(object, &key, element)? {
                     self.text.push_str("null");
                 }
+            }
+        } else if self.allowed.is_none()
+            && let Some(shape) = object.plain_shape()
+        {
+            for (position, (key, attributes)) in shape.entries().iter().enumerate() {
+                if !attributes.enumerable || key.is_symbol() {
+                    continue;
+                }
+                let element = match object.value_in_shape(shape, position) {
+                    Some(element) => element,
+                    // Something that this called changed the object.
+                    None => object.get(key, value)?,
+                };
+                self.member(object, key, element, &mut empty)?;
             }
         } else {
             let keys = match &self.allowed {
@@ -561,20 +583,8 @@ impl Serializer {
                 None => enumerable_keys(object)?,
             };
             for key in keys {
-                let before = self.text.len();
-                if !empty {
-                    self.text.push_str(",");
-                }
-                self.new_line();
-                quote(&key.to_js_string(), &mut self.text);
-                self.text
-                    .push_str(if self.gap.is_empty() { ":" } else { ": " });
                 let element = object.get(&key, value)?;
-                if self.property(object, &key, element)? {
-                    empty = false;
-                } else {
-                    self.text.truncate(before);
-                }
+                self.member(object, &key, element, &mut empty)?;
             }
         }
         self.indent -= 1;
@@ -583,6 +593,30 @@ impl Serializer {
         }
         self.text.push_str(if is_array { "]" } else { "}" });
         self.stack.pop();
+        Ok(())
+    }
+
+    /// One property of an object, with what separates it from others.
+    fn member(
+        &mut self,
+        object: &Object,
+        key: &PropertyKey,
+        value: Value,
+        is_first: &mut bool,
+    ) -> Completion<()> {
+        let before = self.text.len();
+        if !*is_first {
+            self.text.push_str(",");
+        }
+        self.new_line();
+        quote(&key.to_js_string(), &mut self.text);
+        self.text
+            .push_str(if self.gap.is_empty() { ":" } else { ": " });
+        if self.property(object, key, value)? {
+            *is_first = false;
+        } else {
+            self.text.truncate(before);
+        }
         Ok(())
     }
 

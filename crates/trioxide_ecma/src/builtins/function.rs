@@ -7,8 +7,9 @@ use crate::{
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
     function::{BoundFunction, builtin_constructor, function_to_string},
-    get_v, key, ordinary_has_instance,
+    get_v_at, key, ordinary_has_instance,
     realm::Intrinsics,
+    site,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -43,7 +44,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let bound_count = call.arguments.len().saturating_sub(1);
             let mut length = 0.0;
             if target.get_own_property(&key!("length"))?.is_some()
-                && let Value::Number(own) = get_v(call.this, &key!("length"))?
+                && let Value::Number(own) = get_v_at(call.this, site!("length"))?
             {
                 length = if own.is_infinite() {
                     own.max(0.0)
@@ -52,7 +53,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     (own - crate::value::length_to_number(bound_count)).max(0.0)
                 };
             }
-            let name = match get_v(call.this, &key!("name"))? {
+            let name = match get_v_at(call.this, site!("name"))? {
                 Value::String(name) => format!("bound {name}"),
                 _ => "bound ".into(),
             };
