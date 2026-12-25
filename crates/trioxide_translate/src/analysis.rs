@@ -3004,6 +3004,9 @@ impl Analysis {
                         Type::Number | Type::Unknown => current,
                         _ => Type::Any,
                     },
+                    structs::Assigned::Property(object, name) => self
+                        .struct_field(object, name)
+                        .map_or(Type::Any, |(_, field)| field.ty),
                     structs::Assigned::Undefined => Type::Undefined,
                 });
                 if ty != current {

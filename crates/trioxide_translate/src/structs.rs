@@ -292,6 +292,8 @@ pub enum Assigned<'a> {
     Compound(&'a AssignmentExpression<'a>),
     /// `++` and `--`.
     Update,
+    /// The property of an object that a literal spreads.
+    Property(&'a Expression<'a>, &'a str),
     Undefined,
 }
 
@@ -660,6 +662,9 @@ enum Slot {
     Result(FunctionPlace),
     /// The elements of a kind of list.
     Element(usize),
+    /// Whether some objects of a kind lack a property, by the number of its name. It isn't
+    /// `undefined` in those, which matters to what spreads them.
+    Lacks(usize, usize),
 }
 
 impl<'a> Candidate<'a> {
@@ -1075,10 +1080,14 @@ impl<'a> Literals<'a> {
         self.records.push(record);
     }
 
-    /// The numbers of the properties' names, if they are all plain and different.
+    /// The numbers of the properties' names, if they are all plain and different. What the
+    /// literal spreads is left to [`Walker::walk_object`].
     fn record(&mut self, it: &ObjectExpression<'a>) -> Option<Vec<usize>> {
         let mut record = Vec::new();
-        for (name, _) in properties(it)? {
+        for part in parts(it)? {
+            let Part::Property(name, _) = part else {
+                continue;
+            };
             let next = self.names.len();
             let number = *self.by_name.entry(name).or_insert(next);
             if number == next {
@@ -1130,19 +1139,25 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 }
 
-/// The properties of an object literal, if they are all `name: value` with names that
-/// `Object.prototype` doesn't have.
-pub fn properties<'e, 'a>(
-    it: &'e ObjectExpression<'a>,
-) -> Option<Vec<(&'a str, &'e Expression<'a>)>> {
+/// A part of an object literal.
+#[derive(Debug, Clone, Copy)]
+pub enum Part<'e, 'a> {
+    Property(&'a str, &'e Expression<'a>),
+    Spread(&'e Expression<'a>),
+}
+
+/// The parts of an object literal, if they are all `name: value` with names that
+/// `Object.prototype` doesn't have, or `...value`.
+pub fn parts<'e, 'a>(it: &'e ObjectExpression<'a>) -> Option<Vec<Part<'e, 'a>>> {
     let property = |property: &'e ObjectPropertyKind<'a>| match property {
         ObjectPropertyKind::ObjectProperty(it) => match &it.key {
             PropertyKey::StaticIdentifier(key) if !is_inherited(&key.name) => {
-                Some((key.name.as_str(), &it.value))
+                Some(Part::Property(key.name.as_str(), &it.value))
             }
             _ => None,
         },
-        _ => None,
+        ObjectPropertyKind::SpreadProperty(it) => Some(Part::Spread(&it.argument)),
+        ObjectPropertyKind::MethodProperty(_) => None,
     };
     it.properties.iter().map(property).collect()
 }
@@ -1389,6 +1404,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let slot = match slot {
                 Slot::Element(list) => Slot::Element(self.kind(list)),
                 Slot::Field(class, field) => Slot::Field(self.kind(class), field),
+                Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
                 slot => slot,
             };
             self.join(slot, ty);
@@ -1562,7 +1578,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     use_in(*module, ty, all);
                     found[*module].0.returns.insert(*function, ty);
                 }
-                Slot::Field(..) | Slot::Element(_) => {}
+                Slot::Field(..) | Slot::Element(_) | Slot::Lacks(..) => {}
             }
         }
         for ((module, node), ty) in std::mem::take(&mut self.types) {
@@ -2609,25 +2625,103 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_object(&mut self, it: &ObjectExpression<'a>) {
-        let (Some(kind), Some(properties)) = (self.made(it.node_id.get()), properties(it)) else {
+        let (Some(kind), Some(parts)) = (self.made(it.node_id.get()), parts(it)) else {
             walk::walk_object_expression(self, it);
             return;
         };
-        for (name, value) in &properties {
-            let name = self.literals.by_name[name];
-            // What a value contains can make kinds the same.
-            self.flow(value, Slot::Field(self.kind(kind), name));
+        // The properties it has by then, and whether that is certain.
+        let mut given: Vec<(usize, bool)> = Vec::new();
+        for part in parts {
+            match part {
+                Part::Property(name, value) => {
+                    let name = self.literals.by_name[name];
+                    // What a value contains can make kinds the same.
+                    self.flow(value, Slot::Field(self.kind(kind), name));
+                    given.retain(|(other, _)| *other != name);
+                    given.push((name, true));
+                }
+                Part::Spread(from) => self.walk_spread_object(from, kind, &mut given),
+            }
         }
         let kind = self.kind(kind);
         for name in self.names(kind).unwrap_or_default() {
-            let is_given = |(given, _): &(&str, _)| *given == self.literals.names[name];
-            if !properties.iter().any(is_given) {
+            let is_given = given.iter().find(|(other, _)| *other == name);
+            if is_given.is_none_or(|(_, is_certain)| !is_certain) {
+                self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
+            }
+            if is_given.is_none() {
                 self.join(Slot::Field(kind, name), Ty::UNDEFINED);
                 self.value(kind, name, Assigned::Undefined);
             }
         }
         if self.is_checking {
             self.evaluated.push(kind);
+        }
+    }
+
+    /// Goes through `...from` in a literal of the kind `to`, which gets its properties.
+    fn walk_spread_object(
+        &mut self,
+        from: &Expression<'a>,
+        to: usize,
+        given: &mut Vec<(usize, bool)>,
+    ) {
+        let ty = self.ty(from);
+        // Spreading those gives no properties.
+        let may_be_nothing = ty.undefined || ty.null;
+        let Some((source, names)) = ty.only().and_then(|source| {
+            let names = self.names(source)?;
+            Some((source, names))
+        }) else {
+            // Something this knows nothing of, or that isn't such an object.
+            if self.is_checking {
+                self.visit_expression(from);
+                self.drop_class(Some(to));
+            } else {
+                self.walk(from);
+            }
+            return;
+        };
+        self.walk(from);
+        for name in names {
+            let to = self.kind(to);
+            self.has_property(to, name);
+            let value = self.slot(Slot::Field(source, name));
+            self.join(Slot::Field(to, name), value);
+            let may_lack = may_be_nothing || self.slot(Slot::Lacks(source, name)) != Ty::default();
+            if may_be_nothing {
+                self.join(Slot::Field(to, name), Ty::UNDEFINED);
+                self.value(to, name, Assigned::Undefined);
+            }
+            let before = given.iter().position(|(other, _)| *other == name);
+            if self.is_checking {
+                if !self.fits(value, self.slot(Slot::Field(to, name))) {
+                    self.drop_class(value.class);
+                }
+                if may_lack && before.is_some() {
+                    // Which of the two values it gets isn't known.
+                    self.drop_class(Some(to));
+                }
+                let expression = self.alloc(from);
+                let property = Assigned::Property(expression, self.literals.names[name]);
+                self.value(to, name, property);
+            }
+            match before {
+                Some(before) => given[before].1 |= !may_lack,
+                None => given.push((name, !may_lack)),
+            }
+        }
+    }
+
+    /// Adds a property to a kind of object.
+    fn has_property(&mut self, kind: usize, name: usize) {
+        let literal = kind - self.context.candidates.len();
+        if let Some(names) = &mut self.records.borrow_mut()[literal]
+            && !names.contains(&name)
+        {
+            names.push(name);
+            self.has_changed = true;
+            self.known.borrow_mut().clear();
         }
     }
 

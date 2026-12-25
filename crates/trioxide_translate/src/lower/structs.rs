@@ -18,7 +18,7 @@ use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
     structs::{
-        InstanceTest, InstanceType, ListMethod, Struct, StructClass, StructId, properties,
+        InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId, parts,
         taken_apart,
     },
 };
@@ -953,45 +953,98 @@ impl<'a> Lowerer<'_, 'a> {
     /// An object literal whose object is a struct.
     pub(super) fn object_literal(&mut self, it: &ObjectExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
-        let properties = properties(it)?;
-        let fields = self.structure(ty.of).0.fields.iter();
-        let positions: Vec<_> = fields
-            .map(|field| properties.iter().position(|(name, _)| *name == field.name))
-            .collect();
-        let mut values = vec![String::new(); properties.len()];
-        for (field, position) in positions.iter().enumerate() {
-            if let Some(position) = *position {
-                let stored = self.field_access(ty.of, field).stored();
-                let (name, value) = properties[position];
-                let key = format!("js::key!({})", quote(name));
-                values[position] = self.named(value, &key).represented_as(stored);
-            }
-        }
-        let is_in_order = positions
-            .iter()
-            .enumerate()
-            .all(|(field, position)| *position == Some(field));
+        let parts = parts(it)?;
+        let fields = self.field_names(ty.of);
         let new = self.maker(ty.of);
-        if is_in_order {
+        let places: Option<Vec<_>> = parts
+            .iter()
+            .map(|part| match part {
+                Part::Property(name, _) => fields.iter().position(|field| field == name),
+                Part::Spread(_) => None,
+            })
+            .collect();
+        if places.is_some_and(|places| places.into_iter().eq(0..fields.len())) {
+            let mut values = Vec::new();
+            for (field, part) in parts.into_iter().enumerate() {
+                if let Part::Property(name, value) = part {
+                    values.push(self.given_value(ty.of, field, name, value));
+                }
+            }
             return Some(Ex::instance(format!("{new}({})", values.join(", ")), ty));
         }
         // The values are evaluated in the literal's order.
         let mut code = "{ ".to_owned();
-        let mut names = Vec::new();
-        for (index, value) in values.into_iter().enumerate() {
-            let name = self.temporary(&format!("value_{index}"));
-            let _ = write!(code, "let {name} = {value}; ");
-            names.push(name);
+        let mut given = vec![None; fields.len()];
+        // A literal's own property hides what is spread before it.
+        let is_replaced = |field: &String, from: usize| {
+            let mut later = parts[from..].iter();
+            later.any(|part| matches!(part, Part::Property(name, _) if field == name))
+        };
+        for (index, part) in parts.iter().copied().enumerate() {
+            match part {
+                Part::Property(name, value) => {
+                    let Some(field) = fields.iter().position(|field| field == name) else {
+                        continue;
+                    };
+                    let value = self.given_value(ty.of, field, name, value);
+                    let name = self.temporary(&format!("value_{index}"));
+                    let _ = write!(code, "let {name} = {value}; ");
+                    given[field] = Some(name);
+                }
+                Part::Spread(object) => {
+                    let Type::Instance(from) = self.type_of(object) else {
+                        continue;
+                    };
+                    let value = self.expression(object);
+                    let source = self.temporary(&format!("source_{index}"));
+                    let _ = write!(code, "let {source} = {}; ", value.by_ref());
+                    let own = self.field_names(from.of);
+                    for (position, property) in own.iter().enumerate() {
+                        let Some(field) = fields.iter().position(|it| it == property) else {
+                            continue;
+                        };
+                        if is_replaced(property, index) {
+                            continue;
+                        }
+                        let stored = self.field_access(ty.of, field).stored();
+                        let access = self.field_access(from.of, position);
+                        let value = if from.is_nullable {
+                            let value = access.get("it").represented_as(stored);
+                            format!("{source}.object().map(|it| {value}).unwrap_or_default()")
+                        } else {
+                            access.get(&source).represented_as(stored)
+                        };
+                        let name = self.temporary(&format!("value_{index}_{position}"));
+                        let _ = write!(code, "let {name} = {value}; ");
+                        given[field] = Some(name);
+                    }
+                }
+            }
         }
-        let arguments: Vec<_> = positions
-            .iter()
-            .map(|position| match position {
-                Some(position) => &names[*position],
-                None => "::std::default::Default::default()",
-            })
+        let arguments: Vec<_> = given
+            .into_iter()
+            .map(|name| name.unwrap_or_else(|| "::std::default::Default::default()".to_owned()))
             .collect();
         let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
+    }
+
+    fn field_names(&self, of: StructId) -> Vec<String> {
+        let fields = self.structure(of).0.fields.iter();
+        fields.map(|field| field.name.clone()).collect()
+    }
+
+    /// The value that a literal gives a field.
+    fn given_value(
+        &mut self,
+        of: StructId,
+        field: usize,
+        name: &str,
+        value: &Expression<'a>,
+    ) -> String {
+        let stored = self.field_access(of, field).stored();
+        let key = format!("js::key!({})", quote(name));
+        self.named(value, &key).represented_as(stored)
     }
 
     /// Lowers a class to a struct with functions for what the program calls of it. Nothing needs
