@@ -1055,11 +1055,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `async_hooks`, `buffer`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
   `watchFile`, `glob` and `openAsBlob`), `http`, `https`, `net`, `os`, `path` (without the
   experimental `matchesGlob`), `perf_hooks`, `process`, `punycode`, `querystring`, `stream`,
-  `string_decoder`, `sys`, `timers`, `tls`, `url`, `util` and `worker_threads`, and only those a
-  program reaches are translated and linked with it.
+  `string_decoder`, `sys`, `timers`, `tls`, `url`, `util`, `worker_threads` and `zlib`, and only
+  those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
-  for the client of `node:http`, either side of `node:https` and parts of `node:tls` and `node:util`, takes one of its exports
+  for the client of `node:http`, either side of `node:https` and parts of `node:tls`, `node:util` and `node:zlib`, takes one of its exports
   (`OPTIONAL_EXPORTS`), and throws an error that says so otherwise. They import the few functions
   that have to be Rust (sockets, the HTTP parser, encodings, URLs) from `native:<module>`, a
   module of the `trioxide_host` crate. `Buffer`, `URL`, `URLSearchParams`, `Blob`, `Headers`,
