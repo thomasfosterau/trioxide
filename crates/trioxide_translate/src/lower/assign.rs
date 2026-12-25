@@ -18,11 +18,11 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer, quote,
+    Destructured, Ex, Kind, Lowerer, Unit, quote,
     structs::{self, ElementAccess, FieldAccess},
 };
 use crate::{
-    analysis::{Capture, Storage, Type},
+    analysis::{Capture, Storage, Type, Variable},
     statics::is_member,
     structs::{InstanceType, element_name},
 };
@@ -123,6 +123,10 @@ impl<'a> Lowerer<'_, 'a> {
             Storage::Local if self.is_hoisted(symbol) => {
                 writeln!(out, "{name} = {};", value.represented_as(variable.ty))
             }
+            Storage::Local if let Some(unit) = self.held_as_unit(symbol, variable, value) => {
+                self.units.insert(symbol, unit.or_empty);
+                writeln!(out, "let {name} = {};", unit.code)
+            }
             Storage::Local | Storage::Fixed => {
                 let mutable = if scoping.symbol_is_mutated(symbol) {
                     "mut "
@@ -178,6 +182,21 @@ impl<'a> Lowerer<'_, 'a> {
                 writeln!(out, "{}", initialize(&name, variable.ty, value))
             }
         };
+    }
+
+    /// The code unit that `value` is, if a variable can hold that instead.
+    fn held_as_unit(&self, symbol: SymbolId, variable: Variable, value: &Ex) -> Option<Unit> {
+        let unit = value.unit.as_ref()?;
+        let is_text = matches!(
+            (variable.ty, unit.or_empty),
+            (Type::String | Type::OptionalString, true) | (Type::OptionalString, false)
+        );
+        let what = Capture::Symbol(symbol);
+        let mut frames = self.module.analysis.frames.iter();
+        (is_text
+            && !self.module.scoping.symbol_is_mutated(symbol)
+            && !frames.any(|frame| frame.captures.contains(&what)))
+        .then(|| unit.clone())
     }
 
     /// Whether a variable is a `var`, which functions declare when they start.

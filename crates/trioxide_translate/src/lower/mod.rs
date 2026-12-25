@@ -15,6 +15,7 @@ mod records;
 mod statement;
 mod strings;
 mod structs;
+mod views;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -592,6 +593,11 @@ struct Lowerer<'g, 'a> {
     uses_import_meta: bool,
     /// Where the value of the next pattern comes from.
     destructured: Destructured,
+    /// The strings whose code units the loops around here have at hand.
+    views: Vec<views::View>,
+    /// The variables that hold a code unit for a String of at most one, and whether they are the
+    /// empty String without one, and not `undefined`.
+    units: FxHashMap<SymbolId, bool>,
 }
 
 /// How errors refer to a value a pattern takes apart, which follows V8.
@@ -785,6 +791,8 @@ pub fn program(
             errors: Vec::new(),
             uses_import_meta: false,
             destructured: Destructured::Nested,
+            views: Vec::new(),
+            units: FxHashMap::default(),
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {
@@ -913,6 +921,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ty: variable.ty,
                 ..Ex::reference(name)
             };
+        }
+        if let Some(or_empty) = self.units.get(&symbol) {
+            return strings::unit_as(variable.ty, name, *or_empty).pure();
         }
         // Its value could change before it is used.
         let is_pure =

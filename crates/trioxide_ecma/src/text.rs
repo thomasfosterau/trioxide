@@ -9,7 +9,7 @@ use crate::{
     error,
     list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
-    string::{StringBuilder, Units},
+    string::{StringBuilder, Units, latin1_unit},
 };
 
 /// Longer strings aren't copied when something is added to them.
@@ -21,6 +21,8 @@ pub struct Part<'t>(Content<'t>);
 enum Content<'t> {
     Text(&'t JsString),
     Units(Units<'t>),
+    /// More than U+00FF.
+    Unit([u16; 1]),
     Ascii(&'static str),
     Number(NumberText),
 }
@@ -36,6 +38,18 @@ impl<'t> Part<'t> {
     #[inline]
     pub const fn ascii(text: &'static str) -> Self {
         Self(Content::Ascii(text))
+    }
+
+    /// The String of `unit`, or `otherwise`.
+    #[inline]
+    pub fn unit(unit: Option<u16>, otherwise: &'static str) -> Self {
+        let Some(unit) = unit else {
+            return Self::ascii(otherwise);
+        };
+        Self(match latin1_unit(unit) {
+            Some(units) => Content::Units(Units::Latin1(units)),
+            None => Content::Unit([unit]),
+        })
     }
 
     /// `text.slice(start, end)`.
@@ -80,6 +94,7 @@ impl<'t> Part<'t> {
             Content::Text(text) => text.len(),
             Content::Ascii(text) => text.len(),
             Content::Units(units) => units.len(),
+            Content::Unit(_) => 1,
             Content::Number(number) => number.as_bytes().len(),
         }
     }
@@ -89,6 +104,7 @@ impl<'t> Part<'t> {
         match &self.0 {
             Content::Text(text) => text.units(),
             Content::Units(units) => *units,
+            Content::Unit(unit) => Units::Utf16(unit),
             Content::Ascii(text) => Units::Latin1(text.as_bytes()),
             Content::Number(number) => Units::Latin1(number.as_bytes()),
         }
@@ -256,6 +272,22 @@ impl JsString {
         })
     }
 
+    /// The String of `unit`, or `undefined`.
+    #[inline]
+    #[must_use]
+    pub fn of_unit(unit: Option<u16>) -> OptionalString {
+        unit.map_or(OptionalString::UNDEFINED, |unit| {
+            Self::from_unit(unit).into()
+        })
+    }
+
+    /// The String of `unit`, or the empty one.
+    #[inline]
+    #[must_use]
+    pub fn of_unit_or_empty(unit: Option<u16>) -> Self {
+        unit.map_or_else(Self::empty, Self::from_unit)
+    }
+
     /// `this[index]`.
     #[inline]
     pub fn element(&self, index: impl ListKey) -> OptionalString {
@@ -307,6 +339,12 @@ impl JsString {
     pub fn char_code_at(&self, position: f64) -> f64 {
         let unit = place(position).and_then(|place| self.code_unit_at(place));
         unit.map_or(f64::NAN, f64::from)
+    }
+
+    /// `charCodeAt`, for a position that the compiler knows to be inside.
+    #[inline]
+    pub fn known_code_at(&self, index: impl ListKey) -> u32 {
+        self.units().known_code_at(index)
     }
 
     /// `charCodeAt`, for a position that can be an integer.
@@ -498,6 +536,48 @@ impl JsString {
         out.push_range(self, end, self.len());
         check_length(out.len())?;
         Ok(out.finish())
+    }
+}
+
+impl Units<'_> {
+    /// The string's `length`.
+    #[expect(clippy::cast_possible_truncation, reason = "no string is longer")]
+    #[inline]
+    #[must_use]
+    pub fn length(self) -> u32 {
+        self.len() as u32
+    }
+
+    /// The code unit that `text[index]` is made of.
+    #[inline]
+    pub fn unit(self, index: impl ListKey) -> Option<u16> {
+        let index = index.index()? as usize;
+        match self {
+            Self::Latin1(units) => units.get(index).copied().map(u16::from),
+            Self::Utf16(units) => units.get(index).copied(),
+        }
+    }
+
+    /// `text[index]`.
+    #[inline]
+    pub fn element(self, index: impl ListKey) -> OptionalString {
+        match self.unit(index) {
+            Some(unit) => JsString::from_unit(unit).into(),
+            None => OptionalString::UNDEFINED,
+        }
+    }
+
+    /// `text.charCodeAt(index)`, for a position that the compiler knows to be inside.
+    #[inline]
+    pub fn known_code_at(self, index: impl ListKey) -> u32 {
+        self.unit(index)
+            .map_or_else(|| crate::operations::disproved(), u32::from)
+    }
+
+    /// `text.charCodeAt(index)`, for a position that can be an integer.
+    #[inline]
+    pub fn code_at(self, index: impl ListKey) -> f64 {
+        self.unit(index).map_or(f64::NAN, f64::from)
     }
 }
 

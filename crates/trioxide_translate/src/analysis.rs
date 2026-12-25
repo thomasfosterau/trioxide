@@ -35,6 +35,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    bounds,
     declared::declared_primitive,
     facts::Known,
     globals::{self, Pattern},
@@ -362,6 +363,8 @@ pub struct Analysis {
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
+    /// See [`bounds::find`].
+    pub inside: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2225,6 +2228,11 @@ impl<'s, 'a> Draft<'s, 'a> {
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
+            inside: bounds::find(
+                collector.nodes.program(),
+                collector.scoping,
+                collector.nodes,
+            ),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {

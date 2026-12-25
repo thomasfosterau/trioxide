@@ -1863,7 +1863,12 @@ fn with_literal(operator: BinaryOperator, left: &Ex, right: &Ex) -> Option<Ex> {
             right.compared_with(flipped, text)
         }
         _ => {
-            let (left, right) = (left.tag.as_ref()?, right.tag.as_ref()?);
+            let (left, right) = match (&left.unit, &right.unit) {
+                (Some(left), Some(right)) if left.or_empty == right.or_empty => {
+                    (&left.code, &right.code)
+                }
+                _ => (left.tag.as_ref()?, right.tag.as_ref()?),
+            };
             let symbol = match operator {
                 Op::StrictEquality | Op::Equality => "==",
                 Op::StrictInequality | Op::Inequality => "!=",

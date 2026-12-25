@@ -135,15 +135,14 @@ fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
 }
 fn mix_direct(hash: f64, word: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let scrambled = f64::from(
+    let scrambled = i64::from(
         ((js::number_to_int32(word) << 15)
             | (js::number_to_uint32(word) >> 17).cast_signed())
             .wrapping_mul((461845907_i32)),
     );
     return Ok(
         f64::from(
-            (((!(js::number_to_int32(hash) ^ js::number_to_int32(scrambled)))
-                .cast_unsigned() >> 0)
+            (((!(js::number_to_int32(hash) ^ (scrambled as i32))).cast_unsigned() >> 0)
                 .cast_signed()
                 .wrapping_mul((5_i32))) | (0_i32),
         ),

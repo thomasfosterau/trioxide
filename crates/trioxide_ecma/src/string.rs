@@ -111,9 +111,10 @@ const MOST_SHORT: usize = 30;
 
 /// A string's code units.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Units<'s> {
+pub enum Units<'s> {
     /// All at most U+00FF.
     Latin1(&'s [u8]),
+    /// Any others.
     Utf16(&'s [u16]),
 }
 
@@ -345,8 +346,9 @@ impl JsString {
         }
     }
 
+    /// Its code units, joined if it was made of several parts.
     #[inline]
-    pub(crate) fn units(&self) -> Units<'_> {
+    pub fn units(&self) -> Units<'_> {
         match self.target() {
             Target::Literal(literal) => Units::Latin1(literal.units),
             Target::Counted(inner) => inner.flat().units(),
@@ -574,6 +576,12 @@ impl Drop for JsString {
             unsafe { Rc::decrement_strong_count(self.0.as_ptr().cast::<Inner>()) }
         }
     }
+}
+
+/// A text of one code unit, if that is at most U+00FF.
+#[inline]
+pub(crate) fn latin1_unit(unit: u16) -> Option<&'static [u8]> {
+    UNITS.get(usize::from(unit)).map(|text| text.units)
 }
 
 /// The strings of one code unit up to U+00FF.
