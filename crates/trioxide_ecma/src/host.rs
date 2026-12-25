@@ -421,6 +421,13 @@ fn rejection_error(reason: &Value) -> Throw {
     throw
 }
 
+/// Runs a task at once as the event loop does, with the jobs and ticks that it causes. For what the
+/// event loop called itself, when that has several things to tell the program.
+pub fn run_now(task: impl FnOnce() -> Completion + 'static) {
+    run_task(Box::new(task));
+    run_microtasks();
+}
+
 fn run_task(task: Task) {
     if let Err(throw) = task() {
         report_uncaught(&throw);

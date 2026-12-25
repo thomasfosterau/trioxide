@@ -1597,6 +1597,9 @@ const isStream = (value) =>
   Boolean(value._readableState || value._writableState || typeof value.write === 'function' || typeof value.pipe === 'function');
 
 /** Calls back once a stream has ended, finished or failed. Returns what undoes it. */
+/** Whether nothing is left in one side of a stream, also when it didn't say so yet. */
+const isDone = (state, isTold) => isTold || (state.ended && state.length === 0);
+
 export function finished(stream, options, callback) {
   let own = options ?? {};
   let done = callback;
@@ -1637,8 +1640,10 @@ export function finished(stream, options, callback) {
   const onClose = () => {
     const errored = w?.errored || r?.errored;
     if (errored && typeof errored !== 'boolean') return call(errored);
-    if (isReadable && !isEnded && !(r && r.endEmitted)) return call(prematureClose());
-    if (isWritable && !isFinished && !stream.writableFinished) return call(prematureClose());
+    if (isReadable && !isEnded && !(r && isDone(r, r.endEmitted))) return call(prematureClose());
+    if (isWritable && !isFinished && !(w ? isDone(w, w.finished) : stream.writableFinished)) {
+      return call(prematureClose());
+    }
     return call();
   };
   stream.on('end', onEnd);
@@ -1819,6 +1824,43 @@ export function addAbortSignal(signal, stream) {
   return stream;
 }
 
+// One of two streams, where each reads what is written to the other.
+class DuplexSide extends Duplex {
+  #other = null;
+  #written = null;
+
+  static pair(options) {
+    const pair = [new DuplexSide(options), new DuplexSide(options)];
+    pair[0].#other = pair[1];
+    pair[1].#other = pair[0];
+    return pair;
+  }
+
+  _read() {
+    const written = this.#written;
+    this.#written = null;
+    written?.();
+  }
+
+  _write(chunk, encoding, callback) {
+    if (chunk.length === 0) {
+      process.nextTick(callback);
+      return;
+    }
+    this.#other.push(chunk);
+    this.#other.#written = callback;
+  }
+
+  _final(callback) {
+    this.#other.on('end', callback);
+    this.#other.push(null);
+  }
+}
+
+export function duplexPair(options) {
+  return DuplexSide.pair(options);
+}
+
 export const promises = {
   finished(stream, options) {
     return new Promise((resolve, reject) => {
@@ -1860,6 +1902,7 @@ Object.assign(Stream, {
   Transform,
   Writable,
   addAbortSignal,
+  duplexPair,
   finished,
   getDefaultHighWaterMark,
   isDisturbed,

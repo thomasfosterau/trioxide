@@ -67,7 +67,7 @@ before(async () => {
   }
   mkdirSync(out, { recursive: true });
   writeFileSync(path.join(out, 'package.json'), '{ "type": "module" }');
-  await Promise.all(['client', 'request', 'server', 'module', 'options'].map(async (name) => {
+  await Promise.all(['client', 'request', 'server', 'module', 'options', 'http2'].map(async (name) => {
     const source = path.join(here, `${name}.ts`);
     writeFileSync(path.join(out, `${name}.js`), (await run(trioxide, ['strip', '--root', here, source])).stdout);
     await run(trioxide, ['native', source, '--root', here, '-o', path.join(out, name)]);
@@ -298,4 +298,34 @@ test('the rarer options of node:tls', async () => {
   });
   assert.match(lines[0], /Failed to parse CRL/);
   assert.ok(lines.includes('https undefined true'));
+});
+
+test('node:http2 over TLS', async () => {
+  const read = (name) => readFileSync(path.join(out, name), 'utf8');
+  const file = path.join(out, 'file.txt');
+  writeFileSync(file, 'some text\n'.repeat(20_000));
+  const env = { CA: read('ca.pem'), CERT: read('localhost.pem'), KEY: read('localhost.key'), FILE: file };
+  const lines = await compare('', 'http2', env);
+  assert.ok(lines.includes('403 text/plain 187'), lines.join('\n'));
+
+  // Each side in Node and compiled.
+  const commands = { node: [process.execPath, [path.join(out, 'http2.js')]], native: [path.join(out, 'http2'), []] };
+  const visitWith = async ([server, serverArgs], [client, clientArgs]) => {
+    const own = { ...process.env, ...env, NODE_NO_WARNINGS: '1' };
+    const child = spawn(server, serverArgs, { env: { ...own, SERVE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    let served = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (served += chunk));
+    while (!served.includes('\n')) await once(child.stdout, 'data');
+    const [port, ...rest] = served.split('\n');
+    assert.deepEqual(rest, ['']);
+    const { stdout } = await run(client, clientArgs, { env: { ...own, VISIT: `https://localhost:${port}` } });
+    child.stdin.end();
+    await once(child, 'close');
+    return { seen: stdout.split('\n'), served: served.split('\n').slice(1) };
+  };
+  const expected = await visitWith(commands.node, commands.node);
+  assert.match(expected.seen[0], /^true true h2 true TLSv1\.3/);
+  for (const [server, client] of [['node', 'native'], ['native', 'node'], ['native', 'native']]) {
+    assert.deepEqual(await visitWith(commands[server], commands[client]), expected, `${server} and ${client}`);
+  }
 });

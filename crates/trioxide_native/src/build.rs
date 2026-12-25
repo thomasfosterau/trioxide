@@ -470,6 +470,43 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "http/headers.rs",
         include_str!("../../trioxide_host/src/http/headers.rs"),
     ),
+    ("http2.rs", include_str!("../../trioxide_host/src/http2.rs")),
+    (
+        "http2/frame.rs",
+        include_str!("../../trioxide_host/src/http2/frame.rs"),
+    ),
+    (
+        "http2/hpack.rs",
+        include_str!("../../trioxide_host/src/http2/hpack.rs"),
+    ),
+    (
+        "http2/huffman.rs",
+        include_str!("../../trioxide_host/src/http2/huffman.rs"),
+    ),
+    (
+        "http2/messaging.rs",
+        include_str!("../../trioxide_host/src/http2/messaging.rs"),
+    ),
+    (
+        "http2/session.rs",
+        include_str!("../../trioxide_host/src/http2/session.rs"),
+    ),
+    (
+        "http2/session/receive.rs",
+        include_str!("../../trioxide_host/src/http2/session/receive.rs"),
+    ),
+    (
+        "http2/session/send.rs",
+        include_str!("../../trioxide_host/src/http2/session/send.rs"),
+    ),
+    (
+        "http2/session/tests.rs",
+        include_str!("../../trioxide_host/src/http2/session/tests.rs"),
+    ),
+    (
+        "http2/stream.rs",
+        include_str!("../../trioxide_host/src/http2/stream.rs"),
+    ),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     (
         "mailbox.rs",
