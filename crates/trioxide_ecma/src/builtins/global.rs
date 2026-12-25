@@ -56,7 +56,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(text.finish().into())
         }),
         ("queueMicrotask", 1, |call| {
-            let callback = crate::bind_async_context(callback(call, 0)?);
+            let callback = crate::bind_async_operation(callback(call, 0)?, "Microtask", true);
             enqueue_job(move || {
                 if let Err(throw) = crate::call(&callback, &Value::Undefined, &[]) {
                     crate::host::report_uncaught(&throw);

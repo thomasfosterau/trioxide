@@ -32,6 +32,7 @@ mod environment;
 mod error;
 mod function;
 mod heap;
+mod hooks;
 mod host;
 mod inspect;
 mod instance;
@@ -95,10 +96,11 @@ pub use self::{
         make_method, native_closure, native_function, shared_closure, with_values,
     },
     heap::Header,
+    hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
-        EventSource, LoopTimes, flush_output, has_events, keep_running, loop_times, now,
-        queue_background_event, queue_closing, queue_event, run, run_now, set_event_source,
-        set_exit_action, set_process_events, write_standard,
+        EventSource, LoopTimes, begin_with_ticks, flush_output, has_events, keep_running,
+        loop_times, now, queue_background_event, queue_closing, queue_event, run, run_now,
+        set_event_source, set_exit_action, set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,

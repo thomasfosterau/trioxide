@@ -3,6 +3,7 @@
 import { Module, isBuiltin, makeRequire } from 'internal/commonjs';
 import { invalidArgumentValue } from 'internal/errors';
 import { isUrl, pathOf } from 'internal/file_url';
+import { provided, required } from 'internal/optional';
 import { isAbsolute } from 'path';
 
 const { _cache, _extensions, _load, _nodeModulePaths, _resolveFilename, _resolveLookupPaths, builtinModules } = Module;
@@ -49,10 +50,16 @@ function findSourceMap() {}
 const support = { __proto__: null, enabled: false, nodeModules: false, generatedCode: false };
 const getSourceMapsSupport = () => ({ __proto__: null, ...support });
 
+const SourceMap = provided('module/sourceMap');
+const findPackageJSON = (...args) =>
+  (provided('module/packageJson') ?? required('module/packageJson', '`findPackageJSON`'))(...args);
+
 Object.assign(Module, {
+  SourceMap,
   constants,
   createRequire,
   enableCompileCache,
+  findPackageJSON,
   findSourceMap,
   flushCompileCache,
   getCompileCacheDir,
@@ -64,6 +71,7 @@ Object.assign(Module, {
 
 export {
   Module,
+  SourceMap,
   _cache,
   _extensions,
   _load,
@@ -75,6 +83,7 @@ export {
   createRequire,
   Module as default,
   enableCompileCache,
+  findPackageJSON,
   findSourceMap,
   flushCompileCache,
   getCompileCacheDir,

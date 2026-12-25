@@ -4,6 +4,7 @@
 
 import { checkString, codedError, invalidArgumentValue } from 'internal/errors';
 import { builtInModules as builtIn } from 'internal/optional';
+import { begin_with_ticks } from 'native:async_context';
 import { dirname, isAbsolute, resolve } from 'path';
 
 /** The files of the program by their paths: the code of each, or the exports of an ES module */
@@ -220,6 +221,7 @@ Module._load = function (request, parent, isMain) {
   const module = new Module(filename, parent);
   if (isMain) {
     main = module;
+    begin_with_ticks();
     // Not by its name, which would bring all of `node:process`.
     globalThis.process.mainModule = module;
     module.id = '.';

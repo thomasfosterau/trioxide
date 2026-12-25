@@ -1451,6 +1451,12 @@ defineAll(Writable.prototype, {
   [EventEmitter.captureRejectionSymbol](error) {
     this.destroy(error);
   },
+  async [Symbol.asyncDispose]() {
+    if (!this.destroyed) this.destroy(this.writableFinished ? null : new AbortError());
+    await new Promise((resolve, reject) => {
+      finished(this, (error) => (error && error.name !== 'AbortError' ? reject(error) : resolve()));
+    });
+  },
   pipe() {
     fail(this, codedError(Error, 'ERR_STREAM_CANNOT_PIPE', 'Cannot pipe, not readable'));
   },
@@ -1917,6 +1923,48 @@ export const promises = {
   },
 };
 
+/** Destroys a stream of any kind, which gets an `AbortError` if it wasn't finished. */
+function destroyAny(stream, given) {
+  if (!stream || isDestroyed(stream)) return;
+  const isOver = stream.writableFinished !== false && stream.readableEnded !== false;
+  const error = given || (isOver ? given : new AbortError());
+  if (typeof stream.destroy === 'function') stream.destroy(error);
+  else if (typeof stream.close === 'function') stream.close();
+  else {
+    process.nextTick(() => {
+      if (error) stream.emit('error', error);
+      stream.emit('close');
+    });
+  }
+}
+
+export function isDestroyed(stream) {
+  if (!isStream(stream)) return null;
+  return Boolean(stream.destroyed || (stream._writableState ?? stream._readableState)?.destroyed);
+}
+
+export function isWritable(stream) {
+  if (typeof stream?.writable !== 'boolean') return null;
+  return !isDestroyed(stream) && stream.writable && !stream.writableEnded;
+}
+
+export const _isArrayBufferView = ArrayBuffer.isView;
+export const _isUint8Array = (value) => value?.[Symbol.toStringTag] === 'Uint8Array';
+export const _uint8ArrayToBuffer = ({ buffer, byteLength, byteOffset }) =>
+  Buffer.from(buffer, byteOffset, byteLength);
+
+Readable.wrap = (source, options) =>
+  new Readable({
+    objectMode: source.readableObjectMode ?? source.objectMode ?? true,
+    ...options,
+    destroy(error, callback) {
+      destroyAny(source, error);
+      callback(error);
+    },
+  }).wrap(source);
+
+export { destroyAny as destroy };
+
 export function isDisturbed(stream) {
   return Boolean(stream.readableDidRead || stream.readableAborted);
 }
@@ -1930,6 +1978,10 @@ export function isReadable(stream) {
 }
 
 Object.assign(Stream, {
+  _isArrayBufferView,
+  _isUint8Array,
+  _uint8ArrayToBuffer,
+  destroy: destroyAny,
   Duplex,
   PassThrough,
   Readable,
@@ -1941,9 +1993,11 @@ Object.assign(Stream, {
   duplexPair,
   finished,
   getDefaultHighWaterMark,
+  isDestroyed,
   isDisturbed,
   isErrored,
   isReadable,
+  isWritable,
   pipeline,
   promises,
   setDefaultHighWaterMark,

@@ -1062,8 +1062,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
   `async_hooks`, `buffer`, `child_process`, `cluster`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
-  `dns`, `domain`, `events`, `fs` (without
-  `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
+  `dns`, `domain`, `events`, `fs` (`watch` is
+  only for Linux), `http`, `http2`, `https`, `inspector` (nothing can debug a compiled program, which this says), `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `sea`, `stream`, `string_decoder`, `sys`, `test`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
@@ -1149,10 +1149,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
   required runs then, not before. So far the files are strict: what only sloppy mode allows is an error,
   and `this` is `undefined` in functions that are called without one. `node:module` lacks what loads or
-  changes code: `register`, `registerHooks`, `stripTypeScriptTypes`, `syncBuiltinESMExports`,
-  `findPackageJSON` and `SourceMap`.
-- `node:async_hooks` has `AsyncLocalStorage` and `AsyncResource`, but not `createHook` or the ids of
-  resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
+  changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
+  `syncBuiltinESMExports`.
+- `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
+  (`internal/async_hooks.js`). The runtime (`trioxide_ecma`'s `hooks.rs`) then tells of timers, promises, jobs
+  and the event loop's operations. The types and classes of Node's own resources are not all the same.
+  Otherwise nothing is told, and only the context goes along. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost
   nothing while there is none.
 - The parts of `node:stream` that make one stream of others (`streams/duplexify.js`) and that go between
