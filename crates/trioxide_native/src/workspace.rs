@@ -16,8 +16,13 @@ pub fn lock(staging: &Path) -> Result<File, BuildError> {
     Ok(lock)
 }
 
-/// Runs cargo in the workspace, with its `target` directory.
-pub fn cargo(staging: &Path, args: &[&str]) -> Result<(), BuildError> {
+/// Runs cargo in the workspace, with a target directory and additional flags for `rustc`.
+pub fn cargo(
+    staging: &Path,
+    target: &Path,
+    flags: &[String],
+    args: &[&str],
+) -> Result<(), BuildError> {
     let probe = Probe {
         path: None,
         cwd: Some(staging.to_path_buf()),
@@ -28,7 +33,13 @@ pub fn cargo(staging: &Path, args: &[&str]) -> Result<(), BuildError> {
         .args(args)
         .args(["--color", "never"])
         .arg("--target-dir")
-        .arg(staging.join("target"));
+        .arg(target);
+    if !flags.is_empty() {
+        // cargo joins these with those of the workspace's own configuration.
+        command
+            .arg("--config")
+            .arg(format!("build.rustflags = {flags:?}"));
+    }
     for (name, _) in std::env::vars_os() {
         if toolchain::is_scrubbed(&name) {
             command.env_remove(name);

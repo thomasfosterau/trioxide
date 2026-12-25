@@ -80,6 +80,11 @@ enum Command {
         /// The binary to write. Default: the entry's name without its extension.
         #[arg(long, short)]
         out: Option<PathBuf>,
+        /// Optimise for how the program is used: a shell command that uses it, and finds its path
+        /// in `TRIOXIDE_PROGRAM`. The program is built twice, first with counters for this
+        /// command. Needs `rustup component add llvm-tools`.
+        #[arg(long, value_name = "COMMAND")]
+        train: Option<String>,
     },
     /// Compile a small SvelteKit app to run in WASM (experimental).
     ///
@@ -368,7 +373,15 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
             entry,
             environment,
             out,
-        } => native(global, entry, *environment, out.as_deref(), renderer),
+            train,
+        } => native(
+            global,
+            entry,
+            *environment,
+            train.as_deref(),
+            out.as_deref(),
+            renderer,
+        ),
         Command::Svelte { app, out } => svelte(global, app, out.as_deref(), renderer),
         Command::Explain {
             target,
@@ -384,6 +397,7 @@ fn native(
     global: &GlobalArgs,
     entry: &Path,
     environment: Option<EnvironmentArg>,
+    training: Option<&str>,
     out: Option<&Path>,
     renderer: &Renderer,
 ) -> Result<(), Failure> {
@@ -427,7 +441,7 @@ fn native(
         None => absolute(Path::new(entry.file_stem().unwrap_or_default()))?
             .with_extension(std::env::consts::EXE_EXTENSION),
     };
-    project.build_native(&program, &out)?;
+    project.build_native(&program, training, &out)?;
     Ok(())
 }
 
