@@ -155,6 +155,28 @@ impl Analysis {
         (1..=most).contains(&it.arguments.len()).then_some(function)
     }
 
+    /// The Number whose `toFixed` a call calls, and how many digits that is given.
+    pub fn to_fixed<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        if self.changes.globals
+            || it.optional
+            || member.optional
+            || member.property.name != "toFixed"
+            || it.arguments.len() != 1
+        {
+            return None;
+        }
+        let digits = it.arguments.first()?.as_expression()?;
+        let is_number = |it| self.type_of(scoping, it) == Type::Number;
+        (is_number(&member.object) && is_number(digits)).then_some((&member.object, digits))
+    }
+
     /// The regular expression whose `test` a call calls, and what that is given.
     pub fn pattern_test<'e, 'a>(
         &self,

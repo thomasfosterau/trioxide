@@ -21,7 +21,7 @@ pub(crate) mod iterator;
 pub(crate) mod json;
 mod math;
 pub(crate) mod message;
-mod number;
+pub mod number;
 mod object;
 mod promise;
 mod reflect;

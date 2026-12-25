@@ -3487,6 +3487,7 @@ impl Analysis {
                 Type::Boolean
             }
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
+            it if self.to_fixed(scoping, it).is_some() => Type::String,
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
@@ -3494,7 +3495,8 @@ impl Analysis {
                     | ListMethod::IndexOf
                     | ListMethod::FindIndex => Type::Number,
                     ListMethod::Includes | ListMethod::Some | ListMethod::Every => Type::Boolean,
-                    ListMethod::Join | ListMethod::ForEach | ListMethod::Map => Type::Any,
+                    ListMethod::Join => Type::String,
+                    ListMethod::ForEach | ListMethod::Map => Type::Any,
                     ListMethod::Reduce => Callback::of(it)
                         .and_then(|it| self.direct.get(&it.function.node_id()))
                         .map_or(Type::Any, |function| function.returns),

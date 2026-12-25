@@ -7,7 +7,7 @@ use oxc_ast::ast::{
 use oxc_syntax::operator::BinaryOperator;
 
 use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote};
-use crate::analysis::Type;
+use crate::analysis::{Type, Variable};
 
 impl Ex {
     /// A `js::JsString` that nothing else owns.
@@ -25,6 +25,15 @@ impl Ex {
             parts: Some(parts),
             ..Self::string(code)
         }
+    }
+
+    /// The code for what this adds to the end of the variable `name`, if it only does that.
+    pub(super) fn added_to(&self, name: &str) -> Option<String> {
+        let (first, rest) = self.parts.as_ref()?.split_first()?;
+        let rest = rest.join(", ");
+        let mut words = rest.split(|it: char| !it.is_alphanumeric() && it != '_');
+        (*first == format!("js::Part::text(&{name})") && !words.any(|word| word == name))
+            .then_some(rest)
     }
 
     /// A String as a `&js::JsString`.
@@ -203,6 +212,17 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// Whether this is a variable whose value never changes, which is in a Rust variable.
+    fn is_unchanged(&self, it: &Expression<'a>) -> bool {
+        let Expression::Identifier(id) = it.without_parentheses() else {
+            return false;
+        };
+        self.symbol(id).is_some_and(|symbol| {
+            !self.module.scoping.symbol_is_mutated(symbol)
+                && self.variable(symbol).is_some_and(Variable::is_held)
+        })
+    }
+
     /// Where a String is that something is done with, and the value itself if evaluating
     /// `others`, which happens in between, could do more than calculate.
     fn text_place(&self, text: &Ex, others: &[&Expression<'a>]) -> Stored {
@@ -318,7 +338,23 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             around.place.clone()
         };
+        if method.rust == "char_code_at" && operands[1].integer.is_some() {
+            let code = format!("{text}.code_at({})", operands[1].index());
+            return Some(returned(Type::Number, around.wrap(&code)));
+        }
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
-        Some(returned(method.returns(&types), around.wrap(&code)))
+        let is_part =
+            matches!(method.rust, "slice" | "between") && !is_optional && self.is_unchanged(object);
+        Some(Ex {
+            parts: is_part.then(|| {
+                vec![format!(
+                    "js::Part::{}({}, {})",
+                    method.rust,
+                    operands[0].string_ref(),
+                    arguments.join(", ")
+                )]
+            }),
+            ..returned(method.returns(&types), around.wrap(&code))
+        })
     }
 }

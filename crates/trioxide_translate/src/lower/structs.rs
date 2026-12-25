@@ -767,7 +767,7 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => None,
                 };
                 let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
-                Ex::value(format!("{list}.join({separator})?"))
+                Ex::string(format!("{list}.join({separator})?"))
             }
             ListMethod::Push => {
                 let push = if arguments.len() == 1 {

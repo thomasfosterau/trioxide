@@ -1124,7 +1124,7 @@ pub fn array_length(length: f64) -> Completion<u32> {
 /// What the module does with a list of Numbers or of values.
 impl<L: List> Instance<L> {
     /// `list.join(separator)`.
-    pub fn join(&self, separator: &str) -> Completion {
+    pub fn join(&self, separator: &str) -> Completion<JsString> {
         let length = self.elements().0.borrow().length();
         // Holes past the elements that are stored can be many.
         let expected = self.elements().0.borrow().dense.len() * (separator.len() + 4);
@@ -1144,7 +1144,7 @@ impl<L: List> Instance<L> {
             }
             check_length(total)?;
         }
-        Ok(Value::String(text.finish()))
+        Ok(text.finish())
     }
 }
 

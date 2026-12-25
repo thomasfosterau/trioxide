@@ -94,10 +94,19 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
                 let ty = self.type_of(expression);
-                let consequent = self.expression(&it.consequent).represented_as(ty);
-                let alternate = self.expression(&it.alternate).represented_as(ty);
+                let consequent = self.expression(&it.consequent);
+                let alternate = self.expression(&it.alternate);
+                let parts = match (&consequent.text, &alternate.text) {
+                    (Some(one), Some(other)) => Some(vec![format!(
+                        "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
+                    )]),
+                    _ => None,
+                };
+                let consequent = consequent.represented_as(ty);
+                let alternate = alternate.represented_as(ty);
                 Ex {
                     ty,
+                    parts,
                     ..Ex::value(format!(
                         "if {test} {{ {consequent} }} else {{ {alternate} }}"
                     ))
@@ -655,6 +664,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(call) = self.string_call(it) {
             return call;
+        }
+        if let Some((number, digits)) = self.module.analysis.to_fixed(&self.module.scoping, it) {
+            let operands = self.operands(&[number, digits]);
+            return Ex::string(format!(
+                "js::to_fixed({}, {})?",
+                operands[0].to_number(),
+                operands[1].to_number()
+            ));
         }
         if let Some(call) = self.global_call(it) {
             return call;

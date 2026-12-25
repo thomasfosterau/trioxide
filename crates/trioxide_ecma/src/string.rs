@@ -33,12 +33,12 @@ pub(crate) enum Flat {
     /// So many, all at most U+00FF, that need no allocation of their own.
     Short(u8, [u8; MOST_SHORT]),
     /// All at most U+00FF.
-    Latin1(Box<[u8]>),
-    Utf16(Box<[u16]>),
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>),
 }
 
 /// As many as don't make [`Flat`] larger.
-const MOST_SHORT: usize = 22;
+const MOST_SHORT: usize = 30;
 
 /// A string's code units.
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +46,24 @@ pub(crate) enum Units<'s> {
     /// All at most U+00FF.
     Latin1(&'s [u8]),
     Utf16(&'s [u16]),
+}
+
+impl Units<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Latin1(units) => units.len(),
+            Self::Utf16(units) => units.len(),
+        }
+    }
+
+    /// Those from `start` to before `end`.
+    #[inline]
+    pub(crate) fn range(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Latin1(units) => Self::Latin1(&units[start..end]),
+            Self::Utf16(units) => Self::Utf16(&units[start..end]),
+        }
+    }
 }
 
 impl Flat {
@@ -97,7 +115,7 @@ impl JsString {
         let length = parts.iter().map(|part| part.len()).sum();
         let mut short = [0; MOST_SHORT];
         let Some(mut rest) = short.get_mut(..length) else {
-            return Self::new(Flat::Latin1(parts.concat().into()));
+            return Self::new(Flat::Latin1(parts.concat()));
         };
         for part in parts {
             let place;
@@ -106,6 +124,11 @@ impl JsString {
         }
         #[expect(clippy::cast_possible_truncation, reason = "it is short")]
         Self::new(Flat::Short(length as u8, short))
+    }
+
+    /// The string of code units that are all at most U+00FF, which are too many for a short one.
+    pub(crate) fn from_long_latin1(units: Vec<u8>) -> Self {
+        Self::new(Flat::Latin1(units))
     }
 
     /// The string-concatenation of parts with this many code units together, if it needs no
@@ -124,6 +147,56 @@ impl JsString {
         }
         #[expect(clippy::cast_possible_truncation, reason = "it is short")]
         Some(Self::new(Flat::Short(length as u8, short)))
+    }
+
+    /// Adds parts with this many code units together to this string in place, if nothing else has
+    /// it. Returns whether it did.
+    pub(crate) fn extend<'u>(
+        &mut self,
+        added: usize,
+        parts: impl Iterator<Item = Units<'u>> + Clone,
+    ) -> bool {
+        let Some(inner) = Rc::get_mut(&mut self.0) else {
+            return false;
+        };
+        let Some(flat) = inner.flat.get_mut() else {
+            return false;
+        };
+        let length = inner.length + added;
+        let is_wide = |part| matches!(part, Units::Utf16(_));
+        if !matches!(flat, Flat::Utf16(_)) && parts.clone().any(is_wide) {
+            return false;
+        }
+        if let Flat::Short(own, units) = flat
+            && length > MOST_SHORT
+        {
+            // Something that grows once will likely do so again.
+            let mut all = Vec::with_capacity(length.max(2 * MOST_SHORT));
+            all.extend_from_slice(&units[..usize::from(*own)]);
+            *flat = Flat::Latin1(all);
+        }
+        for part in parts {
+            match (&mut *flat, part) {
+                (Flat::Short(own, units), Units::Latin1(part)) => {
+                    let start = usize::from(*own);
+                    units[start..start + part.len()].copy_from_slice(part);
+                    #[expect(clippy::cast_possible_truncation, reason = "it is short")]
+                    {
+                        *own += part.len() as u8;
+                    }
+                }
+                (Flat::Latin1(units), Units::Latin1(part)) => units.extend_from_slice(part),
+                (Flat::Utf16(units), Units::Latin1(part)) => {
+                    units.extend(part.iter().map(|&unit| u16::from(unit)));
+                }
+                (Flat::Utf16(units), Units::Utf16(part)) => units.extend_from_slice(part),
+                (_, Units::Utf16(_)) => unreachable!("this looked for them"),
+            }
+        }
+        inner.length = length;
+        inner.hash.set(0);
+        inner.is_ascii.set(None);
+        true
     }
 
     /// The string-concatenation of this and text of only ASCII characters.
@@ -211,9 +284,9 @@ impl JsString {
                 }
             }
             if wide {
-                Flat::Utf16(utf16.into())
+                Flat::Utf16(utf16)
             } else {
-                Flat::Latin1(latin1.into())
+                Flat::Latin1(latin1)
             }
         })
     }
@@ -599,7 +672,7 @@ impl StringBuilder {
         match self.utf16 {
             Some(utf16) => JsString::from_utf16(&utf16),
             None if self.latin1.len() <= MOST_SHORT => JsString::from_latin1(&[&self.latin1]),
-            None => JsString::new(Flat::Latin1(self.latin1.into())),
+            None => JsString::new(Flat::Latin1(self.latin1)),
         }
     }
 }
@@ -649,7 +722,7 @@ mod tests {
     fn equal_strings_hash_alike_in_both_forms() {
         let wide = JsString::from("a\u{100}").concat(&"b".repeat(40).into());
         let narrow = JsString(Rc::clone(&wide.0)).substring(2, 42);
-        let copy = JsString::new(Flat::Utf16(narrow.to_units().into()));
+        let copy = JsString::new(Flat::Utf16(narrow.to_units()));
         assert_eq!(narrow, copy);
         assert_eq!(narrow.content_hash(), copy.content_hash());
     }

@@ -91,6 +91,12 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
             _ if variable.range.is_some() => format!("{name} = {};", value.to_whole()),
+            Storage::Local
+                if variable.ty == Type::String
+                    && let Some(added) = value.added_to(&name) =>
+            {
+                format!("js::append(&mut {name}, &[{added}])?;")
+            }
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }

@@ -90,7 +90,7 @@ fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
     return Ok(
         js::concat(
             &[
-                js::Part::text(js::known_string(&list.sort_as_text()?.join("-")?)),
+                js::Part::text(&list.sort_as_text()?.join("-")?),
                 js::Part::boolean(list.includes(&js::string!("a"))),
             ],
         )?,
@@ -200,20 +200,17 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
             words.at(0.0)
         } else {
             js::OptionalString::from(
-                js::known_string(
-                        &({
-                            words
-                                .filter(|
-                                    argument_0: js::OptionalString,
-                                    _: f64,
-                                | -> js::Completion<bool> {
-                                    let word = argument_0;
-                                    Ok(word.is("ab"))
-                                })?
-                        })
-                            .join(",")?,
-                    )
-                    .clone(),
+                ({
+                    words
+                        .filter(|
+                            argument_0: js::OptionalString,
+                            _: f64,
+                        | -> js::Completion<bool> {
+                            let word = argument_0;
+                            Ok(word.is("ab"))
+                        })?
+                })
+                    .join(",")?,
             )
         },
     );
