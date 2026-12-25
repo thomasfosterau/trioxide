@@ -1064,7 +1064,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `async_hooks`, `buffer`, `child_process`, `cluster`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
   `dns`, `domain`, `events`, `fs` (without
   `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
-  `sea`, `stream`, `string_decoder`, `sys`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
+  `sea`, `stream`, `string_decoder`, `sys`, `test`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,
@@ -1079,6 +1079,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `spawn(process.execPath, ['./child.js'])`) is compiled into the same binary, which is started
   again with the module's name in `TRIOXIDE_MODULE`. The compiler has to find the path in the
   source, as for workers. Such processes send each other lines of JSON over a socket, as Node's do.
+- `node:test` (`lib/internal/test`) runs the tests of the program itself. The test some code belongs
+  to is part of the async context, instead of a hook on every asynchronous operation. It takes its
+  flags (`--test-only`, `--test-reporter`, `--test-name-pattern`, …) from `NODE_OPTIONS`, as the
+  command line is the program's own. It has no `run()`, coverage or mocks of modules, and reports no
+  source positions.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or

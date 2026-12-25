@@ -147,6 +147,23 @@ const MODULES: &[Source] = sources![
     "internal/streams/transfer",
     "internal/streams/transform",
     "internal/streams/writable",
+    "internal/test/assertions",
+    "internal/test/context",
+    "internal/test/failure",
+    "internal/test/harness",
+    "internal/test/mock",
+    "internal/test/options",
+    "internal/test/reporters/dot",
+    "internal/test/reporters/format",
+    "internal/test/reporters/junit",
+    "internal/test/reporters/lcov",
+    "internal/test/reporters/spec",
+    "internal/test/reporters/tap",
+    "internal/test/scope",
+    "internal/test/snapshot",
+    "internal/test/stream",
+    "internal/test/test",
+    "internal/test/timers",
     "internal/tls/certificates",
     "internal/tls/client",
     "internal/tls/options",
@@ -200,6 +217,8 @@ const MODULES: &[Source] = sources![
     "stream/web",
     "string_decoder",
     "sys",
+    "test",
+    "test/reporters",
     "timers",
     "timers/promises",
     "tls",
@@ -214,7 +233,7 @@ const MODULES: &[Source] = sources![
 ];
 
 /// The modules that programs only get with `node:`, as packages may have their names.
-const PREFIXED: &[&str] = &["sea"];
+const PREFIXED: &[&str] = &["sea", "test", "test/reporters"];
 
 /// The module that sets up a worker before its own does.
 pub const WORKER_PRELUDE: &str = "node:worker_threads";
@@ -257,6 +276,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("fs/promises", "internal/fs/streams", STREAMS),
     ("fs/promises", "internal/fs/watch", &["watch"]),
     ("fs/promises", "stream/web", &["readableWebStream"]),
+    ("internal/test/mock", "internal/test/timers", &["timers"]),
     (
         "internal/tls/certificates",
         "internal/crypto/x509",
@@ -301,7 +321,12 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         &["finalization"],
     ),
     ("process", "internal/process/input", &["openStdin", "stdin"]),
-    ("process", "internal/process/output", &["stderr", "stdout"]),
+    // The reports of tests go to them.
+    (
+        "process",
+        "internal/process/output",
+        &["'node:test'", "\"node:test\"", "stderr", "stdout"],
+    ),
     (
         "process",
         "internal/process/usage",
