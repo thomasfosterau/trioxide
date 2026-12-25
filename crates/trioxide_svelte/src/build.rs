@@ -87,6 +87,8 @@ pub fn build(
     let target = "wasm32-unknown-unknown";
     cargo(
         staging,
+        &staging.join("target"),
+        &[],
         &["build", "--release", "-p", "app", "--target", target],
     )?;
 
