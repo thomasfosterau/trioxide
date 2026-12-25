@@ -210,7 +210,8 @@ pub(crate) fn new_promise() -> Object {
     derived_promise(None)
 }
 
-fn derived_promise(parent: Option<&Object>) -> Object {
+/// A pending promise, made because of `parent`.
+pub(crate) fn derived_promise(parent: Option<&Object>) -> Object {
     let promise = Object::with_slots(
         Some(intrinsics().promise_prototype.clone()),
         Slots::Promise(Promise::default()),

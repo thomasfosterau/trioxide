@@ -19,6 +19,12 @@ pub fn hear_promises(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
+/// `begin_with_ticks()`: has the callbacks of `process.nextTick` run before jobs at the start.
+pub fn begin_with_ticks(_: &Call<'_>) -> Completion {
+    js::begin_with_ticks();
+    Ok(Value::Undefined)
+}
+
 /// `end(operation)`: tells the hook of its end later.
 pub fn end(call: &Call<'_>) -> Completion {
     js::end_operation(call.argument(0));
