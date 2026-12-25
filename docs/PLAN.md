@@ -1045,6 +1045,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
   an index of 4 bytes an entry once there are more than 8. It can change while something goes
   through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
+- `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
+  (`trioxide_ecma::json`), if every object of the kind has its properties in one known order and
+  the only other arguments are `null` and a literal for the indentation.
+- `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
+  passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
+  (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
+  TypeScript doesn't check what is in the text. So it is checked here, and what doesn't have the
+  type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
+  with the wrong value. A property that the program tests itself (`typeof`, comparisons with
+  `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
+  themselves, unions, and everything without `strictNullChecks`.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

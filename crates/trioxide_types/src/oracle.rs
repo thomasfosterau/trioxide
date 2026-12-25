@@ -78,6 +78,14 @@ pub trait TypeOracle: Send {
         None
     }
 
+    /// The type of the expression or type annotation at `span`, with parts nested up to `depth`
+    /// deep. Where a type contains itself, that part is unknown. For types whose every part
+    /// matters; [`type_at`](Self::type_at) is cheaper.
+    fn declared_type_at(&mut self, module: ModuleId, span: Span, depth: usize) -> Option<Type> {
+        let _ = (module, span, depth);
+        None
+    }
+
     /// Where the symbol referenced at `span` is declared: the module and the declaration
     /// name's span. Imports resolve through to the exporting module.
     fn declaration_of(&mut self, module: ModuleId, span: Span) -> Option<(ModuleId, Span)> {

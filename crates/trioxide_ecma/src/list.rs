@@ -765,6 +765,17 @@ impl<T: ListElement> Default for Elements<T> {
 }
 
 impl<T: ListElement> Elements<T> {
+    /// How many there are.
+    pub(crate) fn length(&self) -> u32 {
+        self.0.borrow().length()
+    }
+
+    /// The one with this index.
+    #[inline]
+    pub(crate) fn get(&self, index: u32) -> T {
+        self.0.borrow().get(f64::from(index))
+    }
+
     /// The elements of an array literal.
     pub fn new(values: impl IntoIterator<Item = T>) -> Self {
         Self(RefCell::new(Contents {

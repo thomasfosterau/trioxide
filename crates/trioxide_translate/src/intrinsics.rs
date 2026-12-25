@@ -20,6 +20,8 @@ pub struct Changes {
     pub strings: bool,
     /// The same of `Map.prototype` and `Set.prototype`.
     pub collections: bool,
+    /// Whether a module can change `JSON`.
+    pub json: bool,
 }
 
 impl Changes {
@@ -33,6 +35,7 @@ impl Changes {
             string_prototype: false,
             collection: false,
             collection_prototype: false,
+            json: false,
         };
         finder.visit_program(program);
         let strings = finder.string_prototype || finder.string && finder.prototype;
@@ -41,6 +44,7 @@ impl Changes {
             arrays: finder.found,
             strings: finder.found || strings,
             collections: finder.found || collections,
+            json: finder.found || finder.json,
         }
     }
 
@@ -50,6 +54,7 @@ impl Changes {
             arrays: self.arrays || other.arrays,
             strings: self.strings || other.strings,
             collections: self.collections || other.collections,
+            json: self.json || other.json,
         }
     }
 }
@@ -67,6 +72,8 @@ struct Finder<'s> {
     /// The same for `Map` and `Set`.
     collection: bool,
     collection_prototype: bool,
+    /// Whether it does something else with `JSON` than to read its properties.
+    json: bool,
 }
 
 impl Finder<'_> {
@@ -89,6 +96,11 @@ impl Finder<'_> {
     fn is_collection(&self, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::Identifier(id)
             if matches!(id.name.as_str(), "Map" | "Set") && self.is_unresolved(id))
+    }
+
+    fn is_json(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if id.name == "JSON" && self.is_unresolved(id))
     }
 
     fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
@@ -148,7 +160,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.string_prototype |= name == "prototype";
         } else if self.is_collection(&it.object) {
             self.collection_prototype |= name == "prototype";
-        } else {
+        } else if !self.is_json(&it.object) {
             self.prototype |= name == "prototype";
             self.visit_expression(&it.object);
         }
@@ -169,6 +181,8 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.json |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_json(&it.object));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.global(&it.object).is_some());
@@ -188,6 +202,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.found |= is_global(&it.name);
             self.string |= it.name == "String";
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
+            self.json |= it.name == "JSON";
         }
     }
 

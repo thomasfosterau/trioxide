@@ -6,6 +6,7 @@ mod class;
 mod collections;
 mod expression;
 mod function;
+mod json;
 mod statement;
 mod strings;
 mod structs;

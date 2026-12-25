@@ -3287,6 +3287,13 @@ impl Analysis {
                     _ => method.returns(&arguments.collect::<Vec<_>>()),
                 }
             }
+            Expression::CallExpression(it) if let Some(value) = self.stringified(it) => {
+                if value.is_nullable {
+                    Type::OptionalString
+                } else {
+                    Type::String
+                }
+            }
             Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
                 Some(function) => function.returns,
                 None => self
@@ -3335,6 +3342,13 @@ impl Analysis {
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// The type of what a call of `JSON.stringify` writes, if that is an instance.
+    pub fn stringified(&self, it: &CallExpression<'_>) -> Option<InstanceType> {
+        let (value, _) = structs::json_stringify(it)?;
+        let ty = *self.structs.types.get(&value.node_id())?;
+        self.structs.all[ty.of.0].is_written.then_some(ty)
     }
 
     /// What the getter returns that a member expression calls directly.

@@ -54,6 +54,7 @@ pub use self::families::Families;
 use self::families::{Target, super_call};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
+    declared::{Declared, DeclaredShape, json_parse},
     intrinsics::Changes,
     module::Variable,
 };
@@ -88,6 +89,8 @@ pub struct Struct {
     pub is_cyclic: bool,
     /// Whether closures can hold its instances.
     pub is_captured: bool,
+    /// Whether `JSON.stringify` writes its instances, which has the fields in their order.
+    pub is_written: bool,
 }
 
 /// A class whose instances are of a struct.
@@ -251,6 +254,46 @@ pub fn array_from<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e Expression<'
         [iterable] if is_array && is_plain => iterable.as_expression(),
         _ => None,
     }
+}
+
+/// What `JSON.stringify(value)` or `JSON.stringify(value, null, gap)` is given, with the text that
+/// indents each level. If `JSON` is a variable, then this is no such call.
+pub fn json_stringify<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, String)> {
+    let (value, gap) = match &it.arguments[..] {
+        [value] => (value, String::new()),
+        [
+            value,
+            Argument::NullLiteral(_),
+            Argument::NumericLiteral(count),
+        ] => {
+            let count = (1..=10_u8).rev().find(|it| f64::from(*it) <= count.value);
+            (value, " ".repeat(count.unwrap_or_default().into()))
+        }
+        [
+            value,
+            Argument::NullLiteral(_),
+            Argument::StringLiteral(gap),
+        ] => {
+            let gap = gap.value.as_str()?;
+            (
+                value,
+                (gap.is_ascii() && gap.len() <= 10).then(|| gap.to_owned())?,
+            )
+        }
+        _ => return None,
+    };
+    let value = value
+        .as_expression()
+        .filter(|_| is_json_call(it, "stringify"))?;
+    Some((value, gap))
+}
+
+pub fn is_json_call(it: &CallExpression<'_>, name: &str) -> bool {
+    matches!(&it.callee, Expression::StaticMemberExpression(member)
+        if !it.optional
+            && !member.optional
+            && member.property.name == name
+            && matches!(&member.object, Expression::Identifier(id) if id.name == "JSON"))
 }
 
 /// The keys and values that `new Map([[key, value], …])` starts with.
@@ -476,6 +519,18 @@ pub struct Structs {
     pub calls: Vec<(NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     pub callbacks: FxHashSet<NodeId>,
+    /// The calls of `JSON.parse` that make structs.
+    pub parsed: FxHashMap<NodeId, Parsed>,
+}
+
+/// What a call of `JSON.parse` makes.
+#[derive(Debug, Default)]
+pub struct Parsed {
+    /// Its arrays and objects, by their numbers in the type that it is declared to return. Without
+    /// a struct it is any value.
+    pub structs: Vec<Option<StructId>>,
+    /// The properties that the program checks itself, by the number of their object.
+    pub doubted: Vec<(usize, String)>,
 }
 
 /// The functions that a call can run, each with the classes of the instances for which it does.
@@ -1200,6 +1255,7 @@ fn find_in<'a>(
     found: &mut [(Structs, FieldValues<'a>)],
 ) {
     let count = context.candidates.len();
+    let mut doubted = Vec::new();
     let mut literals = Literals {
         are_collections_changed: context.changes.collections,
         ..Literals::default()
@@ -1214,7 +1270,7 @@ fn find_in<'a>(
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
     dropped.resize(count + literals.forms.len(), false);
     while dropped.contains(&false) {
-        let mut walker = Walker::new(context, modules, &literals, &mut dropped);
+        let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
         walker.solve();
         if !walker.has_dropped {
             walker.finish(all, found);
@@ -1237,6 +1293,9 @@ struct Literals<'a> {
     forms: Vec<Form>,
     /// For each object literal the numbers of its properties' names, and `None` for others.
     records: Vec<Option<Vec<usize>>>,
+    /// What each call of `JSON.parse` is declared to return, and the number of the first literal
+    /// that stands for a part of that.
+    declared: FxHashMap<(usize, NodeId), (usize, Declared<'a>)>,
     /// The names of properties.
     names: Vec<&'a str>,
     by_name: FxHashMap<&'a str, usize>,
@@ -1246,6 +1305,10 @@ impl<'a> Literals<'a> {
     fn add(&mut self, node: NodeId, form: Form) {
         let place = (self.module, node);
         self.by_node.insert(place, self.forms.len());
+        self.add_part(form);
+    }
+
+    fn add_part(&mut self, form: Form) {
         self.modules.push(self.module);
         self.forms.push(form);
         self.records.push(None);
@@ -1256,6 +1319,26 @@ impl<'a> Literals<'a> {
         if let Some(last) = self.records.last_mut() {
             *last = Some(record);
         }
+    }
+
+    /// Numbers the arrays and objects that `JSON.parse` makes.
+    fn add_parsed(&mut self, node: NodeId, declared: Declared<'a>) {
+        let first = self.forms.len();
+        for part in declared.parts() {
+            match &part.shape {
+                DeclaredShape::Array(..) => self.add_part(Form::List),
+                DeclaredShape::Object(_, properties) => {
+                    let names = properties.iter().map(|(name, _)| self.number(name));
+                    let record = names.collect();
+                    self.add_part(Form::Object);
+                    if let Some(last) = self.records.last_mut() {
+                        *last = Some(record);
+                    }
+                }
+                DeclaredShape::Any | DeclaredShape::Primitive(_) => {}
+            }
+        }
+        self.declared.insert((self.module, node), (first, declared));
     }
 
     /// The number of a property's name.
@@ -1337,6 +1420,8 @@ impl<'a> Visit<'a> for Literals<'a> {
         } else if first_call(it).is_some() {
             let record = FIRST.map(|name| self.number(name)).to_vec();
             self.add_object(it.node_id.get(), record);
+        } else if let Some((_, declared)) = json_parse(it) {
+            self.add_parsed(it.node_id.get(), declared);
         }
         walk::walk_call_expression(self, it);
     }
@@ -1347,6 +1432,15 @@ impl<'a> Visit<'a> for Literals<'a> {
         }
         walk::walk_object_expression(self, it);
     }
+}
+
+/// What gives an object properties.
+#[derive(Debug, Clone, Copy)]
+enum Given {
+    /// By the number of its name.
+    Property(usize),
+    /// All those of a kind of object.
+    Spread(usize),
 }
 
 /// The properties of what `next` of an iterator returns.
@@ -1376,7 +1470,7 @@ pub fn parts<'e, 'a>(it: &'e ObjectExpression<'a>) -> Option<Vec<Part<'e, 'a>>> 
 }
 
 /// Whether every object has a property with this name.
-fn is_inherited(name: &str) -> bool {
+pub fn is_inherited(name: &str) -> bool {
     name.starts_with("__")
         || matches!(
             name,
@@ -1411,10 +1505,24 @@ struct Walker<'w, 'c, 'a> {
     known: RefCell<FxHashMap<(usize, NodeId), Ty>>,
     /// The kinds of the literals that are evaluated, in order.
     evaluated: Vec<usize>,
+    /// In what order the literals of each kind give their objects properties.
+    orders: Vec<(usize, Vec<Given>)>,
+    /// The properties that something may add to objects without them, or of which the place among
+    /// the others isn't known, by the kind and the number of the name.
+    unordered: Vec<(usize, usize)>,
+    /// The kinds that `JSON.stringify` writes.
+    written: Vec<usize>,
     /// The lists that hold both instances and something else.
     mixed: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
     dropped: &'w mut Vec<bool>,
+    /// The properties of what `JSON.parse` makes that the program checks itself, instead of
+    /// trusting their types, by the object's literal and the number of the name.
+    doubted: &'w mut Vec<(usize, usize)>,
+    /// Those that this finds, of any object.
+    doubts: Vec<(usize, usize)>,
+    /// The kinds of objects that `JSON.parse` makes.
+    parsed: Vec<usize>,
     has_dropped: bool,
     by_symbol: FxHashMap<Variable, usize>,
     slots: FxHashMap<Slot, Ty>,
@@ -1450,6 +1558,8 @@ struct Walker<'w, 'c, 'a> {
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
     /// The calls in each module that can run several methods.
     dispatches: Vec<(usize, NodeId, Dispatch)>,
+    /// The calls of `JSON.parse` in each module.
+    parses: Vec<(usize, NodeId)>,
 }
 
 impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
@@ -1457,7 +1567,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         context: &'w Context<'c, 'a>,
         modules: &'w [usize],
         literals: &'w Literals<'a>,
-        dropped: &'w mut Vec<bool>,
+        (dropped, doubted): (&'w mut Vec<bool>, &'w mut Vec<(usize, usize)>),
     ) -> Self {
         let by_symbol = context.candidates.iter().enumerate();
         let by_symbol = by_symbol
@@ -1474,8 +1584,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             has_merged: Cell::new(false),
             known: RefCell::default(),
             evaluated: Vec::new(),
+            orders: Vec::new(),
+            unordered: Vec::new(),
+            written: Vec::new(),
             mixed: Vec::new(),
             dropped,
+            doubted,
+            doubts: Vec::new(),
+            parsed: Vec::new(),
             has_dropped: false,
             by_symbol,
             slots: FxHashMap::default(),
@@ -1496,6 +1612,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             super_calls: Vec::new(),
             tests: Vec::new(),
             dispatches: Vec::new(),
+            parses: Vec::new(),
         }
     }
 
@@ -1521,6 +1638,278 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.drop_literal(list);
             }
         }
+        for (kind, name) in std::mem::take(&mut self.doubts) {
+            if self.parsed.contains(&kind) && !self.is_doubted(kind, name) {
+                self.doubted.push((kind, name));
+                self.has_dropped = true;
+            }
+        }
+        if !self.has_dropped {
+            self.check_written();
+        }
+    }
+
+    fn is_doubted(&self, kind: usize, name: usize) -> bool {
+        let mut doubted = self.doubted.iter();
+        doubted.any(|(of, other)| *other == name && self.kind(*of) == kind)
+    }
+
+    /// The program looks whether something isn't of the type it has.
+    fn doubt(&mut self, value: &Expression<'a>) {
+        if !self.is_checking {
+            return;
+        }
+        let value = value.get_inner_expression();
+        if let Some(it) = self.property(value) {
+            let field = self.field(it);
+            self.doubts.extend(field);
+        } else if let Some(kind) = self.ty(value).only()
+            && self.is_parsed(kind)
+        {
+            self.drop_class(Some(kind));
+        }
+    }
+
+    /// The same if its type isn't nullish.
+    fn doubt_nullish(&mut self, value: &Expression<'a>) {
+        let ty = self.ty(value);
+        if !ty.undefined && !ty.null {
+            self.doubt(value);
+        }
+    }
+
+    /// Whether `JSON.parse` makes lists or objects of a kind.
+    fn is_parsed(&self, kind: usize) -> bool {
+        let first = self.context.candidates.len();
+        let mut all = self.literals.declared.values();
+        all.any(|(of, declared)| {
+            let numbers = declared.parts().into_iter().filter_map(Declared::number);
+            numbers
+                .map(|it| first + of + it)
+                .any(|it| self.kind(it) == kind)
+        })
+    }
+
+    /// What a call of `JSON.parse` is declared to return, and the first number for that.
+    fn parsed(&self, it: &CallExpression<'a>) -> Option<&'w (usize, Declared<'a>)> {
+        let declared = self
+            .literals
+            .declared
+            .get(&(self.module, it.node_id.get()))?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::Identifier(json) = &member.object else {
+            return None;
+        };
+        let is_known = self.symbol(json).is_none() && !self.context.changes.json;
+        is_known.then_some(declared)
+    }
+
+    /// The kind that a part of what `JSON.parse` returns is of.
+    fn part_kind(&self, first: usize, part: &Declared<'a>) -> Option<usize> {
+        let literal = self.context.candidates.len() + first + part.number()?;
+        (!self.dropped[literal]).then(|| self.kind(literal))
+    }
+
+    fn ty_of_part(&self, first: usize, part: &Declared<'a>) -> Ty {
+        let ty = match part.shape {
+            DeclaredShape::Any => return Ty::OTHER,
+            DeclaredShape::Primitive(Primitive::Number) => Ty::NUMBER,
+            DeclaredShape::Primitive(Primitive::Boolean) => Ty::BOOLEAN,
+            DeclaredShape::Primitive(Primitive::String) => Ty::STRING,
+            _ => self.part_kind(first, part).map_or(Ty::OTHER, Ty::instance),
+        };
+        Ty {
+            undefined: part.is_optional,
+            null: part.is_nullable,
+            ..ty
+        }
+    }
+
+    /// Goes through what `JSON.parse` returns.
+    fn walk_parsed(&mut self, first: usize, declared: &'w Declared<'a>) {
+        for part in declared.parts() {
+            let kind = self.part_kind(first, part);
+            let held = match &part.shape {
+                DeclaredShape::Array(_, element) => vec![(None, &**element)],
+                DeclaredShape::Object(_, properties) => {
+                    let number = |name| self.literals.by_name.get(name).copied();
+                    let all = properties.iter();
+                    all.map(|(name, property)| (number(*name), property))
+                        .collect()
+                }
+                DeclaredShape::Any | DeclaredShape::Primitive(_) => continue,
+            };
+            for (name, held) in &held {
+                let ty = self.ty_of_part(first, held);
+                let Some(kind) = kind else {
+                    // It is any value then, with all that it holds.
+                    if self.is_checking {
+                        self.drop_class(ty.class);
+                    }
+                    continue;
+                };
+                self.walk_part(kind, *name, held, ty);
+            }
+            let Some(kind) = kind.map(|kind| self.kind(kind)) else {
+                continue;
+            };
+            for name in self.names(kind).unwrap_or_default() {
+                if !held.iter().any(|(own, _)| *own == Some(name)) {
+                    self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
+                    self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+                    self.value(kind, name, Assigned::Undefined);
+                }
+            }
+            if self.is_checking {
+                self.parsed.push(kind);
+                if self.form(kind) == Form::List {
+                    self.check_items(kind);
+                } else {
+                    self.evaluated.push(kind);
+                    // It can have others, and in any order.
+                    self.unordered.push((kind, 0));
+                }
+            }
+        }
+    }
+
+    /// Goes through a property or, without a name, the elements of what `JSON.parse` makes.
+    fn walk_part(&mut self, kind: usize, name: Option<usize>, held: &Declared<'a>, ty: Ty) {
+        let kind = self.kind(kind);
+        let Some(name) = name else {
+            self.join(Slot::Element(kind), ty);
+            let kind = self.kind(kind);
+            self.check_fits(ty, Slot::Element(kind), true);
+            return;
+        };
+        let is_doubted = self.is_doubted(kind, name);
+        if is_doubted && self.is_checking {
+            self.drop_class(ty.class);
+        }
+        let ty = if is_doubted { Ty::OTHER } else { ty };
+        self.join(Slot::Field(kind, name), ty);
+        let kind = self.kind(kind);
+        self.check_fits(ty, Slot::Field(kind, name), true);
+        self.value(kind, name, Assigned::Known(ty.item_type()));
+        if is_doubted || held.is_optional || held.shape == DeclaredShape::Any {
+            self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
+            self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+            self.value(kind, name, Assigned::Undefined);
+        }
+    }
+
+    /// Finds everything that `JSON.stringify` writes, and in what order. Drops what it can't.
+    fn check_written(&mut self) {
+        let mut done = Vec::new();
+        for kind in std::mem::take(&mut self.written) {
+            self.write(kind, &mut Vec::new(), &mut done);
+        }
+        self.written = done;
+    }
+
+    /// The same for what a value of one kind leads to. `path` leads to that.
+    fn write(&mut self, kind: usize, path: &mut Vec<usize>, done: &mut Vec<usize>) {
+        if done.contains(&kind) {
+            return;
+        }
+        let names = self.names(kind);
+        let slots = match (self.form(kind), &names) {
+            (Form::List, _) => vec![Slot::Element(kind)],
+            (Form::Object, Some(names)) => {
+                names.iter().map(|name| Slot::Field(kind, *name)).collect()
+            }
+            // The others need more than their fields.
+            _ => return self.drop_class(Some(kind)),
+        };
+        if path.contains(&kind) {
+            // Its objects could contain themselves, which is an error.
+            return self.drop_class(Some(kind));
+        }
+        if let Some(names) = names {
+            let mut texts = names.iter().map(|name| self.literals.names[*name]);
+            let is_plain = texts.all(|name| name != "toJSON" && name.is_ascii());
+            match self.order(kind, &mut Vec::new()).filter(|_| is_plain) {
+                Some(order) => {
+                    let literal = kind - self.context.candidates.len();
+                    self.records.borrow_mut()[literal] = Some(order);
+                }
+                None => return self.drop_class(Some(kind)),
+            }
+        }
+        path.push(kind);
+        for slot in slots {
+            if let Some(held) = self.slot(slot).class {
+                self.write(held, path, done);
+            }
+        }
+        path.pop();
+        done.push(kind);
+    }
+
+    /// The order that the properties of all objects of a kind are in, if there is one.
+    fn order(&self, kind: usize, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        let mut open = self.names(kind)?;
+        if path.contains(&kind) || self.unordered.iter().any(|(of, _)| self.kind(*of) == kind) {
+            return None;
+        }
+        path.push(kind);
+        let mut sequences: Vec<Vec<usize>> = Vec::new();
+        for (_, given) in self.orders.iter().filter(|(of, _)| self.kind(*of) == kind) {
+            let mut sequence: Vec<usize> = Vec::new();
+            for part in given {
+                let names = match part {
+                    Given::Property(name) => vec![*name],
+                    // It has every property that comes before others.
+                    Given::Spread(from) if self.kind(*from) == kind => break,
+                    Given::Spread(from) => self.order(self.kind(*from), path)?,
+                };
+                for name in names {
+                    if !sequence.contains(&name) {
+                        sequence.push(name);
+                    }
+                }
+            }
+            sequences.push(sequence);
+        }
+        path.pop();
+        let mut order = Vec::new();
+        while !open.is_empty() {
+            // The first that no literal has after another one that is left.
+            let next = open.iter().position(|name| {
+                let mut all = sequences.iter();
+                all.all(|it| {
+                    !it.contains(name) || it.iter().find(|it| open.contains(it)) == Some(name)
+                })
+            })?;
+            order.push(open.remove(next));
+        }
+        Some(order)
+    }
+
+    /// The kind of list or object that a call of `JSON.stringify` writes, or `None` inside if that
+    /// isn't known yet.
+    fn stringified<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(Option<usize>, &'e Expression<'a>)> {
+        let (value, _) = json_stringify(it)?;
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::Identifier(json) = &member.object else {
+            return None;
+        };
+        if self.symbol(json).is_some() || self.context.changes.json {
+            return None;
+        }
+        let ty = self.ty(value);
+        let is_known = matches!(
+            ty.only().map(|kind| self.form(kind)),
+            Some(Form::List | Form::Object)
+        );
+        (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
 
     /// Has lists that are always empty be of Numbers, as any type will do.
@@ -1815,6 +2204,29 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, call, function) in &self.calls {
             found[module].0.calls.push((call, function));
         }
+        for place in std::mem::take(&mut self.parses) {
+            let (first, declared) = &self.literals.declared[&place];
+            let mut parsed = Parsed::default();
+            for part in declared.parts() {
+                let kind = self.part_kind(*first, part);
+                if let DeclaredShape::Object(number, properties) = &part.shape
+                    && let Some(kind) = kind
+                {
+                    let names = properties.iter().map(|(name, _)| *name);
+                    let names =
+                        names.filter(|name| self.is_doubted(kind, self.literals.by_name[name]));
+                    let doubted = names.map(|name| (*number, name.to_owned()));
+                    parsed.doubted.extend(doubted);
+                }
+                if part.number().is_some() {
+                    let id = kind.and_then(|kind| ids.get(&kind).copied());
+                    parsed.structs.push(id);
+                }
+            }
+            if parsed.structs.first().is_some_and(Option::is_some) {
+                found[place.0].0.parsed.insert(place.1, parsed);
+            }
+        }
         for &(module, function) in &self.callbacks {
             found[module].0.callbacks.insert(function);
         }
@@ -1871,6 +2283,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             form: Form::Class,
             fields: fields.collect(),
             is_cyclic: false,
+            is_written: false,
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
                 it.frames().any(shares_this)
@@ -1913,6 +2326,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             fields,
             is_cyclic: false,
             is_captured: false,
+            is_written: self.written.contains(&kind),
         }
     }
 
@@ -2677,6 +3091,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if self.first(it).is_some() {
             return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
         }
+        if let Some((first, declared)) = self.parsed(it) {
+            return self.ty_of_part(*first, declared);
+        }
+        match self.stringified(it) {
+            Some((Some(_), value)) => {
+                return Ty {
+                    undefined: self.ty(value).undefined,
+                    ..Ty::STRING
+                };
+            }
+            Some((None, _)) => return Ty::default(),
+            None => {}
+        }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
             None => self
@@ -2692,6 +3119,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if ty.class.is_some() {
                 self.types.insert((self.module, expression.node_id()), ty);
             }
+        }
+        if self.is_checking {
+            self.doubt_parts(expression);
         }
         match expression {
             Expression::ParenthesizedExpression(it) => self.walk(&it.expression),
@@ -2767,6 +3197,35 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Finds what an expression only makes sense for if it isn't of the type it has.
+    fn doubt_parts(&mut self, expression: &Expression<'a>) {
+        let is_nullish = |it: &Expression<'a>| {
+            matches!(it, Expression::NullLiteral(_)) || it.is_void_0() || it.is_undefined()
+        };
+        match expression {
+            Expression::BinaryExpression(it) if it.operator.is_equality() => {
+                if is_nullish(&it.right) {
+                    self.doubt_nullish(&it.left);
+                } else if is_nullish(&it.left) {
+                    self.doubt_nullish(&it.right);
+                }
+            }
+            Expression::LogicalExpression(it) if it.operator == LogicalOperator::Coalesce => {
+                self.doubt_nullish(&it.left);
+            }
+            Expression::ChainExpression(it) => match &it.expression {
+                ChainElement::StaticMemberExpression(it) if it.optional => {
+                    self.doubt_nullish(&it.object);
+                }
+                ChainElement::ComputedMemberExpression(it) if it.optional => {
+                    self.doubt_nullish(&it.object);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     /// Goes through an expression of which only `ToBoolean` matters.
     fn condition(&mut self, expression: &Expression<'a>) {
         match expression {
@@ -2781,7 +3240,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn walk_unary(&mut self, it: &UnaryExpression<'a>) {
         match it.operator {
-            UnaryOperator::LogicalNot => self.condition(&it.argument),
+            UnaryOperator::LogicalNot => {
+                // Which looks whether it is missing, except for a Boolean.
+                if self.ty(&it.argument) != Ty::BOOLEAN {
+                    self.doubt_nullish(&it.argument);
+                }
+                self.condition(&it.argument);
+            }
+            UnaryOperator::Typeof => {
+                self.doubt(&it.argument);
+                walk::walk_unary_expression(self, it);
+            }
             UnaryOperator::Void => self.walk(&it.argument),
             UnaryOperator::Delete => {
                 self.uses_receiver(&it.argument);
@@ -3005,6 +3474,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(self.kind(kind));
+            let names = FIRST.map(|name| Given::Property(self.literals.by_name[name]));
+            self.orders.push((self.kind(kind), names.to_vec()));
         }
     }
 
@@ -3061,16 +3532,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         // The properties it has by then, and whether that is certain.
         let mut given: Vec<(usize, bool)> = Vec::new();
+        let mut order = Vec::new();
         for part in parts {
             match part {
                 Part::Property(name, value) => {
                     let name = self.literals.by_name[name];
                     // What a value contains can make kinds the same.
                     self.flow(value, Slot::Field(self.kind(kind), name));
+                    if given.contains(&(name, false)) {
+                        self.unordered.push((kind, name));
+                    }
                     given.retain(|(other, _)| *other != name);
                     given.push((name, true));
+                    order.push(Given::Property(name));
                 }
-                Part::Spread(from) => self.walk_spread_object(from, kind, &mut given),
+                Part::Spread(from) => {
+                    self.walk_spread_object(from, kind, &mut given);
+                    order.extend(self.ty(from).class.map(Given::Spread));
+                }
             }
         }
         let kind = self.kind(kind);
@@ -3086,6 +3565,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(kind);
+            self.orders.push((kind, order));
         }
     }
 
@@ -3226,6 +3706,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk(&argument.argument);
         } else if let Some((function, _)) = self.function(it) {
             self.pass_arguments(function, &it.arguments);
+        } else if let Some((first, declared)) = self.parsed(it) {
+            if let Some(text) = it.arguments.first().and_then(|it| it.as_expression()) {
+                self.visit_expression(text);
+            }
+            self.walk_parsed(*first, declared);
+            if self.is_checking {
+                let node = it.node_id.get();
+                self.parses.push((self.module, node));
+            }
+        } else if let Some((Some(kind), value)) = self.stringified(it) {
+            self.walk(value);
+            if self.is_checking {
+                self.written.push(kind);
+            }
         } else {
             self.uses_receiver(&it.callee);
             walk::walk_call_expression(self, it);
@@ -3524,6 +4018,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(member) = self.target(&it.left)
             && self.walk_member(member)
         {
+            if let Some((class, field)) = self.field(member)
+                && self.slot(Slot::Lacks(class, field)) != Ty::default()
+            {
+                self.unordered.push((class, field));
+            }
             match self.field(member) {
                 Some((class, field)) if is_plain => {
                     self.flow(&it.right, Slot::Field(class, field));
@@ -3607,6 +4106,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && self.walk_member(member)
         {
             if let Some((class, field)) = self.field(member) {
+                if self.slot(Slot::Lacks(class, field)) != Ty::default() {
+                    self.unordered.push((class, field));
+                }
                 self.join(Slot::Field(class, field), ty);
                 self.value(class, field, Assigned::Update);
             } else {
@@ -3635,6 +4137,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             if let Some((class, field)) = self.field(property) {
                 let mut value = self.slot(Slot::Field(class, field));
+                if it.default.is_some() && self.is_checking && !value.undefined {
+                    self.doubts.push((class, field));
+                }
                 if it.default.is_some() {
                     value.undefined = false;
                 }

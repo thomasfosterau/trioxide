@@ -636,6 +636,12 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_from(it) {
             return list;
         }
+        if let Some(value) = self.parse(it) {
+            return value;
+        }
+        if let Some(text) = self.stringify(it) {
+            return text;
+        }
         if let Some(call) = self.string_call(it) {
             return call;
         }

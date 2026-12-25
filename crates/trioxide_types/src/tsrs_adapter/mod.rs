@@ -577,6 +577,7 @@ impl QueryCx<'_> {
             checker,
             globals: self.globals,
             resolve,
+            path: None,
         }
     }
 
@@ -793,6 +794,19 @@ impl TypeOracle for TsrsOracle {
             let ty = checker.get_type_at_location(node);
             let resolve = |declaration| cx.resolve(declaration);
             Some(cx.converter(checker, &resolve).convert(ty))
+        })
+    }
+
+    fn declared_type_at(&mut self, module: ModuleId, span: Span, depth: usize) -> Option<Type> {
+        self.with_checker(module, span, |checker, node, cx| {
+            // A type without arguments has the span of its name, whose own type is unknown.
+            let node = node
+                .parent()
+                .filter(|parent| ast::is_type_reference_node(*parent) && parent.end() == node.end())
+                .unwrap_or(node);
+            let ty = checker.get_type_at_location(node);
+            let resolve = |declaration| cx.resolve(declaration);
+            Some(cx.converter(checker, &resolve).convert_deep(ty, depth))
         })
     }
 

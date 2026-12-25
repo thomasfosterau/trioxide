@@ -26,6 +26,7 @@
 mod analysis;
 mod error;
 mod islands;
+mod json_types;
 mod options;
 mod output;
 mod pipeline;
