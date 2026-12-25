@@ -415,23 +415,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
-    fn field_of(
-        &mut self,
-        object: &Expression<'a>,
-        is_optional: bool,
-        mut field: FieldAccess,
-    ) -> Ex {
-        if !is_optional
-            && let Expression::ComputedMemberExpression(element) = object.without_parentheses()
-            && let Some((list, element)) = self.element_access(element)
-        {
-            // What is in the list can be a hole.
-            field.object.is_nullable = true;
-            return element.read_with(&list.operand(), field.get("it"));
-        }
+    fn field_of(&mut self, object: &Expression<'a>, is_optional: bool, field: FieldAccess) -> Ex {
         let object = self.object_of(object, is_optional);
-        field.object.is_nullable &= !is_optional;
-        field.get(&object.operand())
+        field.read(&object)
     }
 
     fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {

@@ -53,6 +53,35 @@ struct Ex {
     integer: Option<Integer>,
     /// The code for the `js::Part`s that a String is the concatenation of.
     parts: Option<Vec<String>>,
+    /// How to look at the value where it is stored.
+    stored: Option<Stored>,
+}
+
+/// Code around something that looks at a value where it is stored, which saves a copy and with
+/// it counting another reference. Nothing in it may run code of the program, which could change
+/// what is stored.
+#[derive(Debug, Clone, Default)]
+struct Stored {
+    open: String,
+    /// What the value is called in there: a reference to it, or the value of a variable.
+    place: String,
+    close: String,
+}
+
+impl Stored {
+    /// `code`, which uses the place, with what has to be around it.
+    fn wrap(&self, code: &str) -> String {
+        format!("{}{code}{}", self.open, self.close)
+    }
+
+    /// The same for what `looking`, the start of a call in this place, passes on as `it`.
+    fn within(&self, looking: &str, place: &str) -> Self {
+        Self {
+            open: format!("{}{looking}|it| Ok(", self.open),
+            place: place.to_owned(),
+            close: format!("))?{}", self.close),
+        }
+    }
 }
 
 /// A Rust expression for an integer.
@@ -89,7 +118,16 @@ impl Ex {
             text: None,
             integer: None,
             parts: None,
+            stored: None,
         }
+    }
+
+    /// Where the value is stored, or otherwise the value itself.
+    fn place(&self) -> Stored {
+        self.stored.clone().unwrap_or_else(|| Stored {
+            place: self.operand(),
+            ..Stored::default()
+        })
     }
 
     fn undefined() -> Self {
@@ -806,6 +844,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 text: None,
                 integer: None,
                 parts: None,
+                stored: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,

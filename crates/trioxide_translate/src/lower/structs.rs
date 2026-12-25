@@ -126,6 +126,28 @@ impl FieldAccess {
         }
     }
 
+    /// Reads the field of an instance where that is stored.
+    pub fn read(mut self, object: &Ex) -> Ex {
+        if let Type::Instance(ty) = object.ty {
+            self.object.is_nullable = ty.is_nullable;
+        }
+        let around = object.place();
+        let value = self.get(&around.place);
+        let stored = place_of(self.ty).map(|place| {
+            let object = if self.object.is_nullable {
+                format!("{}.reading({})?", around.place, self.key)
+            } else {
+                around.place.clone()
+            };
+            around.within(&format!("{object}.{}.look(", self.name), place)
+        });
+        Ex {
+            code: around.wrap(&value.code),
+            stored,
+            ..value
+        }
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
@@ -167,6 +189,17 @@ pub(super) fn stored(ty: Type) -> Type {
     }
 }
 
+/// The code for what is stored in a field of type `ty`, given a reference `it` to that, if
+/// looking at it there saves anything.
+fn place_of(ty: Type) -> Option<&'static str> {
+    match ty {
+        Type::Instance(ty) if !ty.is_nullable => Some("it.known_ref()"),
+        Type::Instance(_) | Type::OptionalString => Some("it"),
+        Type::String => Some("it.known_text()"),
+        _ => None,
+    }
+}
+
 /// The type of what a list stores, which can have holes.
 pub(super) fn stored_element(ty: Type) -> Type {
     match ty {
@@ -197,13 +230,14 @@ impl ElementAccess {
         format!("{list}.at({index}){check}")
     }
 
-    /// What `inner` reads of the element, which it calls `it`.
-    pub fn read_with(&self, list: &str, inner: Ex) -> Ex {
-        let index = &self.index;
+    /// Reads the element of a list where that is stored.
+    fn read_from(&self, list: &Ex) -> Ex {
+        let around = list.place();
+        let element = stored_element(self.element);
+        let looking = format!("{}.read_at({}, ", around.place, self.index);
         Ex {
-            code: format!("{list}.read_at({index}, |it| Ok({}))?", inner.code),
-            boxed: None,
-            ..inner
+            stored: place_of(element).map(|place| around.within(&looking, place)),
+            ..returned(element, around.wrap(&self.read(&around.place)))
         }
     }
 
@@ -418,33 +452,17 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `list[index]`.
     pub(super) fn list_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
-        if let Some(value) = self.nested_element(it) {
-            return Some(value);
-        }
         let (object, access) = self.element_access(it)?;
-        Some(access.get(&object.operand()))
+        Some(if self.is_plain(&it.expression) {
+            access.read_from(&object)
+        } else {
+            access.get(&object.operand())
+        })
     }
 
-    /// `rows[row][index]`, if neither index does more than to read variables.
-    fn nested_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
-        let Expression::ComputedMemberExpression(row) = it.object.without_parentheses() else {
-            return None;
-        };
-        if it.optional || !is_plain(&it.expression) {
-            return None;
-        }
-        self.module.analysis.list(&row.object)?;
-        let (mut list, element) = self.module.analysis.list(&it.object)?;
-        // What is in the list can be a hole.
-        list.is_nullable = true;
-        let index = self.list_index(&it.expression);
-        let inner = ElementAccess {
-            list,
-            element,
-            index,
-        };
-        let (rows, row) = self.element_access(row)?;
-        Some(row.read_with(&rows.operand(), inner.get("it")))
+    /// Whether this only reads variables that are Numbers and calculates.
+    fn is_plain(&self, it: &Expression<'a>) -> bool {
+        is_plain(it) && self.type_of(it) == Type::Number
     }
 
     /// The list and how to read the element of `list[index]`.
@@ -550,8 +568,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         self.module.analysis.list(&it.object)?;
         let object = self.object_of(&it.object, it.optional);
-        let list = method_receiver(&object, &it.property.name);
-        Some(Ex::number(format!("{list}.length()")).simple())
+        let around = object.place();
+        let list = Ex {
+            code: around.place.clone(),
+            ..object
+        };
+        let list = method_receiver(&list, &it.property.name);
+        let length = around.wrap(&format!("{list}.length()"));
+        Some(Ex::number(length).simple())
     }
 
     /// A call of a list's method.
