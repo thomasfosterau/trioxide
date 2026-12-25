@@ -413,10 +413,6 @@ pub fn enumerate_object_properties(value: &Value) -> Completion<PropertyEnumerat
 
 /// The keys of enumerable properties of `object`, whose own keys are `own`, and of what it
 /// inherits from. A proxy is only asked about its properties when it is their turn.
-#[expect(
-    clippy::mutable_key_type,
-    reason = "keys are compared by identity, which nothing changes"
-)]
 fn keys_of_chain(object: &Object, own: Vec<PropertyKey>) -> Completion<Vec<PropertyKey>> {
     let mut keys = Vec::new();
     let mut found = FxHashSet::default();
