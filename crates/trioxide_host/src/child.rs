@@ -244,7 +244,7 @@ mod unix {
             is_referenced: true,
         };
         CHILDREN.with_borrow_mut(|children| children.insert(id, own));
-        let exited = js::bind_async_context(call.argument(8));
+        let exited = js::bind_async_operation(call.argument(8), "PROCESSWRAP", true);
         let reactor = reactor();
         reactor.pending.update(|count| count + 1);
         reactor.tasks.spawn_local(async move {

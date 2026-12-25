@@ -7,35 +7,72 @@ use pkcs8::{
     SubjectPublicKeyInfoRef,
     der::{
         Decode, Encode,
-        asn1::{AnyRef, BitStringRef, OctetStringRef},
+        asn1::{AnyRef, BitStringRef, OctetStringRef, UintRef},
     },
 };
 use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use sec1::{EcParameters, EcPrivateKey};
 
-use super::curves::Curve;
+use super::{
+    curve448,
+    curves::Curve,
+    groups::{GroupKey, from_integer, integer, sequence},
+    pss::Limits,
+};
 
 const RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 const ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
 const X25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110");
+const ED448: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.113");
+const X448: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.111");
+const RSA_PSS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
+const DSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10040.4.1");
+const DH: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.3.1");
 
 pub type Raw = [u8; 32];
 
 pub enum Private {
     Rsa(Box<RsaPrivateKey>),
+    /// One that only signs with PSS, and may say how.
+    RsaPss(Box<RsaPrivateKey>, Option<Limits>),
+    Dsa(Box<GroupKey>),
+    Dh(Box<GroupKey>),
     /// A number at its full length.
     Ec(Curve, Vec<u8>),
     Ed25519(Raw),
     X25519(Raw),
+    Ed448(curve448::Signing),
+    X448(curve448::Exchange),
 }
 
 pub enum Public {
     Rsa(Box<RsaPublicKey>),
+    /// One that only signs with PSS, and may say how.
+    RsaPss(Box<RsaPublicKey>, Option<Limits>),
+    Dsa(Box<GroupKey>),
+    Dh(Box<GroupKey>),
     /// An uncompressed point.
     Ec(Curve, Vec<u8>),
     Ed25519(Raw),
     X25519(Raw),
+    Ed448(curve448::Signing),
+    X448(curve448::Exchange),
+}
+
+/// What a key for PSS says about its signatures, if it does.
+fn limits_of(algorithm: &AlgorithmIdentifierRef<'_>) -> Result<Option<Limits>, ()> {
+    match algorithm.parameters {
+        None => Ok(None),
+        Some(parameters) => {
+            let der = parameters.to_der().map_err(|_| ())?;
+            Limits::from_der(&der).map(Some).ok_or(())
+        }
+    }
+}
+
+fn parameters_of(algorithm: &AlgorithmIdentifierRef<'_>) -> Option<Vec<u8>> {
+    algorithm.parameters?.to_der().ok()
 }
 
 fn curve_of(algorithm: &AlgorithmIdentifierRef<'_>) -> Option<Curve> {
@@ -47,20 +84,44 @@ impl Private {
     pub fn from_der(der: &[u8]) -> Option<Self> {
         let info = PrivateKeyInfoRef::from_der(der).ok()?;
         let key = info.private_key.as_bytes();
-        let raw = || {
-            <&OctetStringRef>::from_der(key)
-                .ok()?
-                .as_bytes()
-                .try_into()
-                .ok()
-        };
+        let raw = || Some(<&OctetStringRef>::from_der(key).ok()?.as_bytes());
         Some(match info.algorithm.oid {
             RSA => return Self::from_pkcs1(key),
             EC => return Self::from_sec1(key, curve_of(&info.algorithm)),
-            ED25519 => Self::Ed25519(raw()?),
-            X25519 => Self::X25519(raw()?),
+            ED25519 => Self::Ed25519(raw()?.try_into().ok()?),
+            X25519 => Self::X25519(raw()?.try_into().ok()?),
+            ED448 => Self::Ed448(raw()?.try_into().ok()?),
+            X448 => Self::X448(raw()?.try_into().ok()?),
+            RSA_PSS => {
+                let key = RsaPrivateKey::from_pkcs1_der(key).ok()?;
+                Self::RsaPss(Box::new(key), limits_of(&info.algorithm).ok()?)
+            }
+            DSA | DH => {
+                let parameters = parameters_of(&info.algorithm)?;
+                return Self::in_group(info.algorithm.oid == DSA, parameters, from_integer(key)?);
+            }
             _ => return None,
         })
+    }
+
+    /// A key of DSA or the Diffie-Hellman key exchange, given its parameters in DER.
+    pub fn in_group(is_dsa: bool, parameters: Vec<u8>, key: Vec<u8>) -> Option<Self> {
+        Some(if is_dsa {
+            Self::Dsa(Box::new(GroupKey::dsa(parameters, key)?))
+        } else {
+            Self::Dh(Box::new(GroupKey::dh(parameters, key)?))
+        })
+    }
+
+    /// Reads OpenSSL's own encoding of a key of DSA: a version, the parameters, the public and
+    /// the private number.
+    pub fn from_dsa(der: &[u8]) -> Option<Self> {
+        let numbers = Vec::<UintRef<'_>>::from_der(der).ok()?;
+        let [_, prime, divisor, generator, _, private] = numbers.as_slice() else {
+            return None;
+        };
+        let parameters = sequence(&[prime, divisor, generator].map(UintRef::as_bytes))?;
+        Self::in_group(true, parameters, private.as_bytes().to_vec())
     }
 
     /// Reads encrypted PKCS#8 as such without encryption.
@@ -87,7 +148,7 @@ impl Private {
 
     /// Writes PKCS#8.
     pub fn to_der(&self) -> Option<Vec<u8>> {
-        let raw = |oid, key: &Raw| {
+        let raw = |oid, key: &[u8]| {
             let key = OctetStringRef::new(key).ok()?.to_der().ok()?;
             pkcs8(oid, None, &key)
         };
@@ -96,11 +157,20 @@ impl Private {
             Self::Ec(curve, _) => pkcs8(EC, Some((&curve.oid()).into()), &self.sec1(false)?),
             Self::Ed25519(key) => raw(ED25519, key),
             Self::X25519(key) => raw(X25519, key),
+            Self::Ed448(key) => raw(ED448, key),
+            Self::X448(key) => raw(X448, key),
+            Self::RsaPss(_, limits) => with_limits(limits.as_ref(), |any| {
+                pkcs8(RSA_PSS, any, &self.to_pkcs1()?)
+            }),
+            Self::Dsa(key) => pkcs8(DSA, any(&key.parameters), &integer(&key.number)?),
+            Self::Dh(key) => pkcs8(DH, any(&key.parameters), &integer(&key.number)?),
         }
     }
 
     pub fn to_pkcs1(&self) -> Option<Vec<u8>> {
-        let Self::Rsa(key) = self else { return None };
+        let (Self::Rsa(key) | Self::RsaPss(key, _)) = self else {
+            return None;
+        };
         Some(key.to_pkcs1_der().ok()?.as_bytes().to_vec())
     }
 
@@ -134,7 +204,27 @@ impl Private {
                 let key = x25519_dalek::StaticSecret::from(*key);
                 Public::X25519(x25519_dalek::PublicKey::from(&key).to_bytes())
             }
+            Self::Ed448(key) => Public::Ed448(curve448::signing_public(key)),
+            Self::X448(key) => Public::X448(curve448::exchange_public(key)),
+            Self::RsaPss(key, limits) => Public::RsaPss(Box::new(key.to_public_key()), *limits),
+            Self::Dsa(key) => Public::Dsa(Box::new(key.public()?)),
+            Self::Dh(key) => Public::Dh(Box::new(key.public()?)),
         })
+    }
+}
+
+fn any(der: &[u8]) -> Option<AnyRef<'_>> {
+    AnyRef::from_der(der).ok()
+}
+
+/// Calls something with a key's limits in DER.
+fn with_limits(
+    limits: Option<&Limits>,
+    encode: impl FnOnce(Option<AnyRef<'_>>) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    match limits {
+        None => encode(None),
+        Some(limits) => encode(Some(any(&limits.to_der()?)?)),
     }
 }
 
@@ -157,7 +247,26 @@ impl Public {
             }
             ED25519 => Self::Ed25519(key.try_into().ok()?),
             X25519 => Self::X25519(key.try_into().ok()?),
+            ED448 => Self::Ed448(key.try_into().ok()?),
+            X448 => Self::X448(key.try_into().ok()?),
+            RSA_PSS => {
+                let key = RsaPublicKey::from_pkcs1_der(key).ok()?;
+                Self::RsaPss(Box::new(key), limits_of(&info.algorithm).ok()?)
+            }
+            DSA | DH => {
+                let parameters = parameters_of(&info.algorithm)?;
+                return Self::in_group(info.algorithm.oid == DSA, parameters, from_integer(key)?);
+            }
             _ => return None,
+        })
+    }
+
+    /// A key of DSA or the Diffie-Hellman key exchange, given its parameters in DER.
+    pub fn in_group(is_dsa: bool, parameters: Vec<u8>, key: Vec<u8>) -> Option<Self> {
+        Some(if is_dsa {
+            Self::Dsa(Box::new(GroupKey::dsa(parameters, key)?))
+        } else {
+            Self::Dh(Box::new(GroupKey::dh(parameters, key)?))
         })
     }
 
@@ -172,11 +281,20 @@ impl Public {
             Self::Ec(curve, point) => spki(EC, Some((&curve.oid()).into()), point),
             Self::Ed25519(key) => spki(ED25519, None, key),
             Self::X25519(key) => spki(X25519, None, key),
+            Self::Ed448(key) => spki(ED448, None, key),
+            Self::X448(key) => spki(X448, None, key),
+            Self::RsaPss(_, limits) => {
+                with_limits(limits.as_ref(), |any| spki(RSA_PSS, any, &self.to_pkcs1()?))
+            }
+            Self::Dsa(key) => spki(DSA, any(&key.parameters), &integer(&key.number)?),
+            Self::Dh(key) => spki(DH, any(&key.parameters), &integer(&key.number)?),
         }
     }
 
     pub fn to_pkcs1(&self) -> Option<Vec<u8>> {
-        let Self::Rsa(key) = self else { return None };
+        let (Self::Rsa(key) | Self::RsaPss(key, _)) = self else {
+            return None;
+        };
         Some(key.to_pkcs1_der().ok()?.as_bytes().to_vec())
     }
 }

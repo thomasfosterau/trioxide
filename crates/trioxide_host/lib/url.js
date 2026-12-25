@@ -1,8 +1,8 @@
 // node:url, and the globals URL and URLSearchParams.
 
-import { codedError, invalidArgumentType } from 'internal/errors';
+import { checkString, codedError, invalidArgumentType } from 'internal/errors';
 import { pathOf } from 'internal/file_url';
-import { required } from 'internal/optional';
+import { provided, required } from 'internal/optional';
 import { format } from 'internal/url_format';
 import { define_global } from 'native:global';
 import { inspect as show, set_clone_steps } from 'native:util';
@@ -353,7 +353,13 @@ export function fileURLToPath(value) {
   return pathOf(url);
 }
 
+export function fileURLToPathBuffer(value) {
+  const url = typeof value === 'string' ? new URL(value) : value;
+  return required('url/bytes', '`fileURLToPathBuffer`')(url);
+}
+
 export function pathToFileURL(path) {
+  checkString(path, 'path');
   const absolute = path.startsWith('/') ? path : `${process.cwd()}/${path}`;
   const url = new URL('file:///');
   url.pathname = absolute.replace(/[%\\\n\r\t?#]/g, (it) => encodeURIComponent(it));
@@ -389,14 +395,22 @@ export function urlToHttpOptions(url) {
 export const domainToASCII = (domain) => required('url/domains', '`domainToASCII`').domainToASCII(`${domain}`);
 export const domainToUnicode = (domain) => required('url/domains', '`domainToUnicode`').domainToUnicode(`${domain}`);
 
-export { format };
+// These are only there if the program takes them from this module (`OPTIONAL_EXPORTS`).
+export const { Url, parse: legacyParse, resolve, resolveObject } = provided('url/legacy') ?? {};
+
+export { format, legacyParse as parse };
 export default {
   URL,
   URLSearchParams,
+  Url,
   domainToASCII,
   domainToUnicode,
   fileURLToPath,
+  fileURLToPathBuffer,
   format,
+  parse: legacyParse,
   pathToFileURL,
+  resolve,
+  resolveObject,
   urlToHttpOptions,
 };

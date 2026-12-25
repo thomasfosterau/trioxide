@@ -54,12 +54,16 @@ pub mod messaging;
 pub mod os;
 #[cfg(feature = "performance")]
 pub mod performance;
+#[cfg(feature = "primes")]
+pub mod primes;
 #[cfg(feature = "process")]
 pub mod process;
 #[cfg(feature = "reactor")]
 mod reactor;
 #[cfg(feature = "roots")]
 pub mod roots;
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 #[cfg(feature = "tcp")]
 pub mod tcp;
 #[cfg(feature = "threads")]

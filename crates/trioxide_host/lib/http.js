@@ -597,6 +597,9 @@ export const { Agent, ClientRequest, get, globalAgent, request } = provided('htt
   request: clientPart('request'),
 };
 
+// These are only there if the program takes them from this module (`OPTIONAL_EXPORTS`).
+export const { CloseEvent, MessageEvent, WebSocket } = provided('websocket') ?? {};
+
 /** Parsers aren't kept, as making one is cheap. */
 export function setMaxIdleHTTPParsers(count) {
   checkInteger(count, 'max', 1);
@@ -605,12 +608,15 @@ export function setMaxIdleHTTPParsers(count) {
 export default {
   Agent,
   ClientRequest,
+  CloseEvent,
   IncomingMessage,
   METHODS,
+  MessageEvent,
   OutgoingMessage,
   STATUS_CODES,
   Server,
   ServerResponse,
+  WebSocket,
   createServer,
   get,
   get globalAgent() {

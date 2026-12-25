@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Boolean, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
     StatementCompletion, Symbol, Throw, Value, bind_async_context, call, context,
-    create_array_from_list, error, get_v_at,
+    create_array_from_list, error, get_v_at, hooks,
     inspect::inspect,
     lasting,
     promise::{run_jobs, take_unhandled_rejection},
@@ -142,6 +142,7 @@ thread_local! {
     /// Emits an event of `process`, with whether something listened, once `node:process` is there.
     static PROCESS_EVENTS: RefCell<Value> = const { RefCell::new(Value::Undefined) };
     static IS_EXITING: Cell<bool> = const { Cell::new(false) };
+    static BEGINS_WITH_TICKS: Cell<bool> = const { Cell::new(false) };
     static EXIT: OnceCell<mpsc::Sender<i32>> = const { OnceCell::new() };
 }
 
@@ -306,6 +307,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
     let Throw(value) = throw;
     context::enter_thrower();
     if tell_process("uncaughtException", std::slice::from_ref(value)) {
+        hooks::tell_thrown();
         return;
     }
     if thread::with_owner(|owner| {
@@ -378,17 +380,16 @@ pub(crate) fn flush() {
     });
 }
 
-/// Runs jobs and `process.nextTick` callbacks until there are none, then checks for unhandled
+/// Runs `process.nextTick` callbacks and jobs until there are none, then checks for unhandled
 /// rejections.
 fn run_microtasks() {
     loop {
-        run_jobs();
-        let Some(tick) = LOOP.with(|own| own.ticks.borrow_mut().pop_front()) else {
-            break;
-        };
-        run_task(tick);
         while let Some(tick) = LOOP.with(|own| own.ticks.borrow_mut().pop_front()) {
             run_task(tick);
+        }
+        run_jobs();
+        if LOOP.with(|own| own.ticks.borrow().is_empty()) {
+            break;
         }
     }
     if let Some((promise, throw, context)) = take_unhandled_rejection() {
@@ -444,7 +445,16 @@ fn elapsed() -> u64 {
     START.with(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Has `process.nextTick` callbacks of the program's start run before its jobs. They do in Node if
+/// the program is a `CommonJS` module, while ES modules are themselves run by a job.
+pub fn begin_with_ticks() {
+    BEGINS_WITH_TICKS.set(true);
+}
+
 fn run_event_loop() {
+    if !BEGINS_WITH_TICKS.get() {
+        run_jobs();
+    }
     run_microtasks();
     update_times(|times| times.start = Some(now()));
     thread::note_waiting(false);
@@ -484,6 +494,7 @@ fn take_turns() {
             }
         }
         let closing = LOOP.with(|own| own.closing.take());
+        hooks::tell_ended();
         for task in closing.into_iter().rev() {
             run_task(task);
             run_microtasks();
@@ -690,7 +701,8 @@ fn next_id(event_loop: &EventLoop) -> u64 {
     id
 }
 
-fn function_argument(call: &Call<'_>) -> Completion {
+/// The function that continues an operation of a type, which has `object`.
+fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> Completion {
     let callback = call.argument(0);
     if callback.as_callable().is_none() {
         let error = error::type_error(&format!(
@@ -702,7 +714,12 @@ fn function_argument(call: &Call<'_>) -> Completion {
         }
         return Err(error);
     }
-    Ok(bind_async_context(callback))
+    Ok(hooks::bind_operation(
+        bind_async_context(callback),
+        kind,
+        once,
+        object,
+    ))
 }
 
 fn number(id: u64) -> Value {
@@ -824,7 +841,8 @@ fn clear(timer: &Value) {
 }
 
 fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
-    let callback = function_argument(call)?;
+    let object = timer_object("Timeout", LOOP.with(next_id));
+    let callback = function_argument(call, "Timeout", !repeats, (&object).into())?;
     let delay = to_number(call.borrowed(1))?;
     #[expect(
         clippy::cast_possible_truncation,
@@ -836,7 +854,6 @@ fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
     } else {
         1
     };
-    let object = timer_object("Timeout", LOOP.with(next_id));
     let arguments = call.arguments.get(2..).unwrap_or(&[]).iter().cloned();
     let own_call = create_array_from_list(std::iter::once(callback).chain(arguments));
     FIELDS.with(|fields| {
@@ -854,10 +871,10 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("setTimeout", 2, |call| set_timer(call, false)),
         ("setInterval", 2, |call| set_timer(call, true)),
         ("setImmediate", 1, |call| {
-            let callback = function_argument(call)?;
-            let arguments = call.arguments[1..].to_vec();
             let id = LOOP.with(next_id);
             let object = Value::from(timer_object("Immediate", id));
+            let callback = function_argument(call, "Immediate", true, object.clone())?;
+            let arguments = call.arguments[1..].to_vec();
             let this = object.clone();
             let task: Task = Box::new(move || self::call(&callback, &this, &arguments));
             LOOP.with(|own| own.immediates.borrow_mut().push_back((id, task)));
@@ -972,7 +989,7 @@ fn set_up_process(realm: &Intrinsics) {
             exit(tell_exit(code))
         }),
         ("nextTick", 1, |call| {
-            let callback = function_argument(call)?;
+            let callback = function_argument(call, "TickObject", true, Value::Undefined)?;
             let arguments = call.arguments[1..].to_vec();
             let task: Task = Box::new(move || self::call(&callback, &Value::Undefined, &arguments));
             LOOP.with(|own| own.ticks.borrow_mut().push_back(task));

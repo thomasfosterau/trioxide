@@ -1,6 +1,6 @@
 // node:util: what programs use most of it.
 
-import { checkFunction, checkObject, codedError, invalidArgumentType } from 'internal/errors';
+import { checkBoolean, checkFunction, checkObject, codedError, invalidArgumentType } from 'internal/errors';
 import { provided } from 'internal/optional';
 import { deprecate } from 'internal/util/deprecate';
 import { types } from 'internal/util/types';
@@ -61,6 +61,11 @@ Object.defineProperty(inspect, 'defaultOptions', {
     Object.assign(inspect.defaultOptions, options);
   },
 });
+
+/** Errors of compiled programs don't say where SIGINT came. */
+export function setTraceSigInt(enable) {
+  checkBoolean(enable, 'enable');
+}
 
 export function inherits(constructor, parent) {
   checkFunction(constructor, 'ctor');
@@ -198,6 +203,7 @@ export default {
   isPrimitive,
   log,
   promisify,
+  setTraceSigInt,
   stripVTControlCharacters,
   toUSVString,
   aborted,

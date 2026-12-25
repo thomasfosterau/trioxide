@@ -323,16 +323,47 @@ defineMethods({
     return swap(this, 8);
   },
 });
-Object.defineProperty(Buffer.prototype, customInspect, {
-  value: function () {
-    const shown = to_string(this, 'hex', 0, INSPECT_MAX_BYTES).replace(/(.{2})(?!$)/g, '$1 ');
-    const rest = this.length - INSPECT_MAX_BYTES;
-    const more = rest > 0 ? ` ... ${rest} more byte${rest > 1 ? 's' : ''}` : '';
-    return `<${this.constructor.name} ${shown}${more}>`;
-  },
-  configurable: true,
-  writable: true,
-});
+for (const encoding of ['ascii', 'base64', 'base64url', 'latin1', 'hex', 'ucs2', 'utf8']) {
+  const name = encodingOf(encoding);
+  defineMethods({
+    [`${encoding}Slice`](start, end) {
+      const { length } = this;
+      const [from, to] = [indexIn(start, 0), indexIn(end, length)];
+      const last = Math.max(from, to);
+      if (last > length) throw codedError(RangeError, 'ERR_OUT_OF_RANGE', 'Index out of range');
+      return to_string(this, name, from, last);
+    },
+    [`${encoding}Write`](text, offset, length) {
+      if (typeof text !== 'string') throw codedError(TypeError, 'ERR_INVALID_ARG_TYPE', 'argument must be a string');
+      const from = offset === undefined ? 0 : Math.trunc(offset) || 0;
+      if (from < 0 || from > this.length) {
+        throw codedError(RangeError, 'ERR_BUFFER_OUT_OF_BOUNDS', '"offset" is outside of buffer bounds');
+      }
+      const most = this.length - from;
+      return writeText(this, text, from, Math.min(length === undefined ? most : indexIn(length, 0), most), name);
+    },
+  });
+}
+
+/** What Node's own methods take as an index, which isn't checked any further */
+function indexIn(value, otherwise) {
+  if (value === undefined) return otherwise;
+  const index = Math.trunc(value) || 0;
+  if (index < 0) throw codedError(RangeError, 'ERR_OUT_OF_RANGE', 'Index out of range');
+  return index;
+}
+
+const { toString: toLocaleString } = Buffer.prototype;
+defineMethods({ toLocaleString });
+
+function inspect() {
+  const shown = to_string(this, 'hex', 0, INSPECT_MAX_BYTES).replace(/(.{2})(?!$)/g, '$1 ');
+  const rest = this.length - INSPECT_MAX_BYTES;
+  const more = rest > 0 ? ` ... ${rest} more byte${rest > 1 ? 's' : ''}` : '';
+  return `<${this.constructor.name} ${shown}${more}>`;
+}
+Object.defineProperty(Buffer.prototype, customInspect, { value: inspect, configurable: true, writable: true });
+defineMethods({ inspect });
 for (const name of ['parent', 'offset']) {
   const get = name === 'parent' ? 'buffer' : 'byteOffset';
   Object.defineProperty(Buffer.prototype, name, {

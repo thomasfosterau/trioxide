@@ -909,9 +909,35 @@ impl Object {
                         .map(|value| Property::data(value, Attributes::ALL)));
                 }
             }
+            Slots::Arguments(_) => {
+                if let Some(binding) = self.parameter(key) {
+                    let own = self.0.properties.borrow().get(key);
+                    return Ok(own.map(|own| Property {
+                        value: PropertyValue::Data(binding.value()),
+                        ..own
+                    }));
+                }
+            }
             _ => {}
         }
         Ok(self.0.properties.borrow().get(key))
+    }
+
+    /// The parameter that a property of a sloppy function's `arguments` stands for.
+    fn parameter(&self, key: &PropertyKey) -> Option<Binding> {
+        let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key) else {
+            return None;
+        };
+        mapped.borrow().get(*index as usize)?.clone()
+    }
+
+    /// Unties a property of `arguments` from its parameter.
+    fn unmap(&self, key: &PropertyKey) {
+        if let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key)
+            && let Some(parameter) = mapped.borrow_mut().get_mut(*index as usize)
+        {
+            *parameter = None;
+        }
     }
 
     /// `[[DefineOwnProperty]]`.
@@ -965,8 +991,18 @@ impl Object {
             _ => {}
         }
         let current = self.get_own_property(key)?;
+        let parameter = self.parameter(key).map(|it| (it, descriptor.value.clone()));
         match validate_descriptor(self.0.extensible.get(), descriptor, current.as_ref()) {
             Some(property) => {
+                if let Some((binding, value)) = parameter {
+                    if let Some(value) = value {
+                        binding.initialize(value);
+                    }
+                    let is_data = matches!(property.value, PropertyValue::Data(_));
+                    if !is_data || !property.attributes.writable {
+                        self.unmap(key);
+                    }
+                }
                 self.store(key, property);
                 Ok(true)
             }
@@ -1588,6 +1624,7 @@ impl Object {
         if is_element || !property.attributes.configurable {
             return Ok(false);
         }
+        self.unmap(key);
         self.changed();
         let _old = self.0.properties.borrow_mut().remove(key);
         Ok(true)
@@ -1725,10 +1762,24 @@ pub fn module_namespace_create(
 }
 
 /// `CreateUnmappedArgumentsObject`: `arguments` in strict code.
-pub fn create_arguments_object(arguments: &[Value]) -> Object {
+pub fn create_unmapped_arguments_object(arguments: &[Value]) -> Object {
+    let object = create_arguments_object(arguments, Vec::new());
+    let thrower = Value::from(&crate::realm::intrinsics().throw_type_error);
+    object.store(
+        &key!("callee"),
+        Property {
+            value: PropertyValue::Accessor(thrower.clone(), thrower),
+            attributes: Attributes::NONE,
+        },
+    );
+    object
+}
+
+/// An arguments object without `callee`. `mapped` are the parameters its elements stand for.
+pub(crate) fn create_arguments_object(arguments: &[Value], mapped: Vec<Option<Binding>>) -> Object {
     let object = Object::with_slots(
         Some(crate::realm::intrinsics().object_prototype.clone()),
-        Slots::Arguments,
+        Slots::Arguments(RefCell::new(mapped)),
     );
     object.define("length", arguments.len().into(), Attributes::HIDDEN);
     for (index, value) in arguments.iter().enumerate() {
@@ -1742,14 +1793,6 @@ pub fn create_arguments_object(arguments: &[Value]) -> Object {
         Symbol::iterator(),
         crate::realm::intrinsics().array_values().into(),
         Attributes::HIDDEN,
-    );
-    let thrower = Value::from(&crate::realm::intrinsics().throw_type_error);
-    object.store(
-        &key!("callee"),
-        Property {
-            value: PropertyValue::Accessor(thrower.clone(), thrower),
-            attributes: Attributes::NONE,
-        },
     );
     object
 }

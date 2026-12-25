@@ -2,11 +2,13 @@
 
 import {
   AbortError,
+  checkBoolean,
   checkFunction,
   codedError,
   invalidArgumentType,
   outOfRange,
 } from 'internal/errors';
+import { provided } from 'internal/optional';
 import { inspect } from 'native:util';
 
 const kCapture = Symbol('kCapture');
@@ -15,6 +17,7 @@ export const captureRejectionSymbol = Symbol.for('nodejs.rejection');
 export const errorMonitor = Symbol('events.errorMonitor');
 
 let defaultMaxListeners = 10;
+let capturesRejections = false;
 
 function checkCount(value, name) {
   if (typeof value !== 'number') throw invalidArgumentType(name, 'of type number', value);
@@ -37,7 +40,10 @@ EventEmitter.init = function (options) {
   }
   this._maxListeners = this._maxListeners || undefined;
   this[kShapeMode] = false;
-  this[kCapture] = Boolean(options?.captureRejections);
+  if (options?.captureRejections) {
+    checkBoolean(options.captureRejections, 'options.captureRejections');
+    this[kCapture] = true;
+  } else this[kCapture] = capturesRejections;
 };
 
 function maxListeners(emitter) {
@@ -384,6 +390,14 @@ Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
     defaultMaxListeners = value;
   },
 });
+Object.defineProperty(EventEmitter, 'captureRejections', {
+  enumerable: true,
+  get: () => capturesRejections,
+  set(value) {
+    checkBoolean(value, 'EventEmitter.captureRejections');
+    capturesRejections = value;
+  },
+});
 Object.assign(EventEmitter, {
   EventEmitter,
   addAbortListener,
@@ -398,5 +412,10 @@ Object.assign(EventEmitter, {
   usingDomains: false,
 });
 
-export { defaultMaxListeners };
+/** It's only there if the program names it. */
+export const EventEmitterAsyncResource = provided('events/asyncResource')?.(EventEmitter);
+if (EventEmitterAsyncResource !== undefined) EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
+
+export const { init, usingDomains } = EventEmitter;
+export { capturesRejections as captureRejections, defaultMaxListeners };
 export default EventEmitter;

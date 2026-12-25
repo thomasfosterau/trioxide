@@ -1068,8 +1068,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
   `async_hooks`, `buffer`, `child_process`, `cluster`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
-  `dns`, `domain`, `events`, `fs` (without
-  `openAsBlob`; `watch` is only for Linux), `http`, `http2`, `https`, `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
+  `dns`, `domain`, `events`, `fs` (`watch` is
+  only for Linux), `http`, `http2`, `https`, `inspector` (nothing can debug a compiled program, which this says), `module`, `net`, `os`, `path`, `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `sea`, `stream`, `string_decoder`, `sys`, `test`, `timers`, `tls`, `trace_events`, `tty`, `url`, `util`, `v8`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
@@ -1090,6 +1090,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   flags (`--test-only`, `--test-reporter`, `--test-name-pattern`, …) from `NODE_OPTIONS`, as the
   command line is the program's own. It has no `run()`, coverage or mocks of modules, and reports no
   source positions.
+- `node:sqlite` (`lib/sqlite.js`, `sqlite.rs`) is on Turso, a rewrite of SQLite in Rust, whose
+  files and SQL are SQLite's. SQL calls functions of the program through one function of C
+  (`sqlite/functions.rs`), as that is what Turso takes. Turso always has a write-ahead log, so
+  opening a file changes its journal mode, and only one process can have a file open. It lacks
+  FTS5, R*Tree, stored generated columns, sessions and changesets, extensions that are C, and
+  aggregates of the program in windows or with any number of arguments. A name has one function,
+  whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
@@ -1153,14 +1160,23 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
   Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
-  required runs then, not before. So far the files are strict: what only sloppy mode allows is an error,
-  and `this` is `undefined` in functions that are called without one. `node:module` lacks what loads or
-  changes code: `register`, `registerHooks`, `stripTypeScriptTypes`, `syncBuiltinESMExports`,
-  `findPackageJSON` and `SourceMap`.
-- `node:async_hooks` has `AsyncLocalStorage` and `AsyncResource`, but not `createHook` or the ids of
-  resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
+  required runs then, not before. A file without `'use strict'` is sloppy
+  (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
+  `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
+  fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
+  the whole-program analysis leave such files alone, so strict ones are faster. `with`, `eval` and a function's `caller` and `arguments`
+  are missing. `node:module` lacks what loads or
+  changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
+  `syncBuiltinESMExports`.
+- `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
+  (`internal/async_hooks.js`). The runtime (`trioxide_ecma`'s `hooks.rs`) then tells of timers, promises, jobs
+  and the event loop's operations. The types and classes of Node's own resources are not all the same.
+  Otherwise nothing is told, and only the context goes along. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost
   nothing while there is none.
+- The parts of `node:stream` that make one stream of others (`streams/duplexify.js`) and that go between
+  Node's streams and web streams (`streams/adapters.js`) are optional. `net.connect` tries a host's addresses
+  as Node does (`net/connect.js`).
 - `process` is the runtime's own and only has what most programs read (`OWN_MEMBERS` in
   `library.rs`), unless something uses more of it: then it is the one of `node:process`, an
   emitter with `exit`, `beforeExit`, signals and unhandled errors.
@@ -1173,10 +1189,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   CTR, GCM and key wrapping) and ChaCha20-Poly1305. Encrypting a chunk at a time with
   authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
   ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
-  P-521 and secp256k1, Ed25519 and X25519 are a part of their own (`native:asymmetric`), in which
-  a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Missing are `DiffieHellman`, DSA,
-  keys of type `rsa-pss`, Ed448, X448, encrypted keys in PKCS#1 or SEC 1, and RSA
-  keys below 1024 or above 8192 bits. `crypto.subtle` says that it doesn't know the algorithms
+  P-521 and secp256k1, DSA, Ed25519, X25519, Ed448 and X448 are a part of their own
+  (`native:asymmetric`), in which a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo.
+  Primes and the Diffie-Hellman key exchange (`native:primes`) use the crates that RSA does, and do
+  what OpenSSL does with parameters that aren't good. RSA's crate has the same hash function for the
+  data and the mask of PSS, where keys can ask for two, so `pss.rs` encodes that itself. Missing are
+  RSA keys below 1024 or above 8192 bits, and ciphers for keys other than AES in CBC mode. `crypto.subtle` says that it doesn't know the algorithms
   that are missing. `X509Certificate` has its own reader of DER (`x509.rs`).
 - `node:tls` (`lib/internal/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is
   rustls: it takes what arrived and what the program sends, and returns what to send and what the

@@ -252,6 +252,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "context.rs",
         include_str!("../../trioxide_ecma/src/context.rs"),
     ),
+    ("hooks.rs", include_str!("../../trioxide_ecma/src/hooks.rs")),
     (
         "coroutine.rs",
         include_str!("../../trioxide_ecma/src/coroutine.rs"),
@@ -331,6 +332,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/operations/operators.rs"),
     ),
     (
+        "operations/sloppy.rs",
+        include_str!("../../trioxide_ecma/src/operations/sloppy.rs"),
+    ),
+    (
         "promise.rs",
         include_str!("../../trioxide_ecma/src/promise.rs"),
     ),
@@ -392,12 +397,24 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/asymmetric.rs"),
     ),
     (
+        "asymmetric/curve448.rs",
+        include_str!("../../trioxide_host/src/asymmetric/curve448.rs"),
+    ),
+    (
         "asymmetric/curves.rs",
         include_str!("../../trioxide_host/src/asymmetric/curves.rs"),
     ),
     (
+        "asymmetric/groups.rs",
+        include_str!("../../trioxide_host/src/asymmetric/groups.rs"),
+    ),
+    (
         "asymmetric/keys.rs",
         include_str!("../../trioxide_host/src/asymmetric/keys.rs"),
+    ),
+    (
+        "asymmetric/pss.rs",
+        include_str!("../../trioxide_host/src/asymmetric/pss.rs"),
     ),
     (
         "asymmetric/rsa.rs",
@@ -536,12 +553,24 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/performance.rs"),
     ),
     (
+        "primes.rs",
+        include_str!("../../trioxide_host/src/primes.rs"),
+    ),
+    (
         "process.rs",
         include_str!("../../trioxide_host/src/process.rs"),
     ),
     (
         "reactor.rs",
         include_str!("../../trioxide_host/src/reactor.rs"),
+    ),
+    (
+        "sqlite.rs",
+        include_str!("../../trioxide_host/src/sqlite.rs"),
+    ),
+    (
+        "sqlite/functions.rs",
+        include_str!("../../trioxide_host/src/sqlite/functions.rs"),
     ),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
     (

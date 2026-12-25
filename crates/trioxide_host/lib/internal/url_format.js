@@ -1,12 +1,10 @@
 // `format` of node:url.
 
-import { checkObject, codedError, invalidArgumentType } from 'internal/errors';
+import { checkObject, invalidArgumentType } from 'internal/errors';
+import { required } from 'internal/optional';
 
-const SLASHED = new Set(['http:', 'https:', 'ftp:', 'gopher:', 'file:', 'ws:', 'wss:']);
-
-function unsupported(what) {
-  return codedError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', `url.format() of ${what} isn't supported in compiled programs`);
-}
+/** The schemes whose URLs have `//`. */
+export const SLASHED = new Set(['http:', 'https:', 'ftp:', 'gopher:', 'file:', 'ws:', 'wss:']);
 
 function primitive(value) {
   if (typeof value === 'string') return value;
@@ -24,7 +22,7 @@ function stringify(query) {
   return fields.join('&');
 }
 
-function formatParts(parts) {
+export function formatParts(parts) {
   const auth = parts.auth ? `${encodeURIComponent(parts.auth).replaceAll('%3A', ':')}@` : '';
   let protocol = parts.protocol || '';
   if (protocol && !protocol.endsWith(':')) protocol += ':';
@@ -57,11 +55,13 @@ function formatParts(parts) {
 function formatUrl(url, options = {}) {
   checkObject(options, 'options');
   const { auth, fragment, search, unicode } = options;
-  if (unicode && url.hostname.includes('xn--')) throw unsupported('international hosts');
   const user = (auth ?? true) && (url.username || url.password)
     ? `${url.username}${url.password && `:${url.password}`}@`
     : '';
-  const { href, host } = url;
+  const { href, hostname, port } = url;
+  const isCoded = unicode && hostname.includes('xn--');
+  const name = isCoded ? required('url/domains', 'names for `unicode`').domainToUnicode(hostname) : hostname;
+  const host = port ? `${name}:${port}` : name;
   const start = `${url.protocol}//`;
   // Those without a host have no `//`.
   const before = host || href.startsWith(start) ? `${start}${user}${host}` : url.protocol;
@@ -69,7 +69,7 @@ function formatUrl(url, options = {}) {
 }
 
 export function format(value, options = undefined) {
-  if (typeof value === 'string') throw unsupported('a string');
+  if (typeof value === 'string') return required('url/legacy', '`url.format` of a string').parse(value).format();
   if (typeof value !== 'object' || value === null) {
     throw invalidArgumentType('urlObject', 'one of type object or string', value);
   }

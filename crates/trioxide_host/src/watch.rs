@@ -177,7 +177,7 @@ mod linux {
 
     pub fn start(call: &Call<'_>) -> Value {
         let path = fs::path(call, 0);
-        let changed = js::bind_async_context(call.argument(1));
+        let changed = js::bind_async_operation(call.argument(1), "FSEVENTWRAP", false);
         WATCHED.with(|watched| {
             watched
                 .add(&path, changed)

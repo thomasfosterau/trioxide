@@ -2,6 +2,7 @@
 
 import { AssertionError } from 'internal/assert/error';
 import { checkFunction, codedError, invalidArgumentType, invalidArgumentValue, received } from 'internal/errors';
+import { provided } from 'internal/optional';
 import { isDeepEqual, isDeepStrictEqual, isPartialStrictEqual } from 'internal/util/comparisons';
 import { types } from 'internal/util/types';
 import { inspect } from 'util';
@@ -358,6 +359,9 @@ export function strict(...values) {
 }
 
 Object.assign(assert, { AssertionError, ok: assert }, assertions);
+/** It's only there if the program names it. */
+export const CallTracker = provided('assert/calls');
+if (CallTracker !== undefined) assert.CallTracker = CallTracker;
 assert.strict = Object.assign(strict, assert, strictly, { Assert });
 strict.strict = strict;
 assert.Assert = Assert;

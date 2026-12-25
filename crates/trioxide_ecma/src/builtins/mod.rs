@@ -61,7 +61,8 @@ pub(crate) enum Slots {
     /// An `AbortController`'s signal.
     AbortController(Object),
     Ordinary,
-    Arguments,
+    /// The `arguments` of a function, with the parameters that sloppy code ties to its elements.
+    Arguments(RefCell<Vec<Option<Binding>>>),
     Array(Array),
     ArrayBuffer(Box<typed_array::Buffer>),
     AsyncGenerator(Box<AsyncGenerator>),
@@ -106,6 +107,13 @@ impl Trace for Slots {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::AbortController(signal) => signal.trace(tracer),
+            Self::Arguments(mapped) => {
+                mapped
+                    .borrow()
+                    .iter()
+                    .flatten()
+                    .for_each(|it| it.trace(tracer));
+            }
             Self::Array(array) => array.trace(tracer),
             Self::AsyncGenerator(generator) => generator.trace(tracer),
             Self::BoundFunction(function) => function.trace(tracer),
@@ -129,7 +137,6 @@ impl Trace for Slots {
             | Self::Host(_)
             | Self::WeakRef(_)
             | Self::Ordinary
-            | Self::Arguments
             | Self::ArrayBuffer(_)
             | Self::BigInt(_)
             | Self::Boolean(_)

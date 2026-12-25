@@ -23,6 +23,7 @@ use oxc_ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
+use oxc_span::GetSpan as _;
 use oxc_syntax::{
     node::NodeId,
     operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
@@ -93,8 +94,15 @@ pub struct Frame {
     pub uses_arguments: bool,
     /// Whether it reads `arguments.length`.
     pub uses_argument_count: bool,
+    /// Whether its code isn't strict.
+    pub is_sloppy: bool,
+    /// Whether something else may change its `arguments`, or see changes of its parameters there.
+    shares_arguments: bool,
+    /// The parameters that sloppy code ties to the elements of `arguments`. Empty if that makes
+    /// no difference.
+    pub mapped: Vec<Option<SymbolId>>,
     /// Whether it uses `this`.
-    uses_this: bool,
+    pub uses_this: bool,
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
     /// Whether it uses `super`, for which only structs don't need the caller.
@@ -384,6 +392,8 @@ struct Collector<'s, 'a> {
     private_references: FxHashMap<NodeId, usize>,
     private_uses: Vec<(usize, FrameId)>,
     math_is_intrinsic: bool,
+    /// The variables that the declarations of functions in blocks assign.
+    block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     nodes_open: Vec<(NodeId, FrameId)>,
@@ -458,6 +468,9 @@ impl<'a> Collector<'_, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            is_sloppy: false,
+            shares_arguments: false,
+            mapped: Vec::new(),
             uses_this: false,
             uses_call: false,
             uses_super: false,
@@ -473,18 +486,107 @@ impl<'a> Collector<'_, 'a> {
         self.current = outer;
     }
 
+    fn note_strictness(&mut self, scope: Option<ScopeId>) {
+        let is_strict = scope.is_none_or(|it| self.scoping.scope_flags(it).is_strict_mode());
+        self.frames[self.current.0].is_sloppy = !is_strict;
+    }
+
     /// Notes a use of the `this`, `arguments` and so on of the function this is in.
     fn use_own(&mut self, what: Capture) {
         self.use_for(what, false);
     }
 
-    /// `is_super` is whether this is for a `super`.
-    fn use_for(&mut self, what: Capture, is_super: bool) {
-        self.own_uses.push((what, self.current));
+    /// The function whose `this` and `arguments` the code has.
+    fn owner(&self) -> FrameId {
         let mut frame = self.current;
         while self.frames[frame.0].kind == FrameKind::Arrow {
             frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
         }
+        frame
+    }
+
+    /// Whether this use of `arguments` only reads its elements, so that it doesn't matter
+    /// whether they are tied to parameters that nothing assigns.
+    fn only_reads_arguments(&self, it: &IdentifierReference<'a>) -> bool {
+        let mut parents = self.nodes.ancestor_kinds(it.node_id.get());
+        let is_method = |callee: &Expression<'_>, name: &str| matches!(callee, Expression::StaticMemberExpression(it) if it.property.name == name);
+        let member = match parents.next() {
+            Some(AstKind::SpreadElement(_)) => return true,
+            Some(AstKind::CallExpression(call)) => {
+                let index = call.arguments.iter().position(|own| own.span() == it.span);
+                return match &call.callee {
+                    // `f.apply(this, arguments)` and `Array.prototype.slice.call(arguments)`
+                    callee if is_method(callee, "apply") => index == Some(1),
+                    Expression::StaticMemberExpression(callee)
+                        if callee.property.name == "call" =>
+                    {
+                        index == Some(0) && is_method(&callee.object, "slice")
+                    }
+                    _ => false,
+                };
+            }
+            Some(AstKind::StaticMemberExpression(member)) => member.span,
+            Some(AstKind::ComputedMemberExpression(member)) if member.object.span() == it.span => {
+                member.span
+            }
+            _ => return false,
+        };
+        match parents.next() {
+            Some(AstKind::AssignmentExpression(it)) => it.left.span() != member,
+            Some(AstKind::CallExpression(it)) => it.callee.span() != member,
+            Some(AstKind::ForInStatement(it)) => it.left.span() != member,
+            Some(AstKind::ForOfStatement(it)) => it.left.span() != member,
+            Some(AstKind::UnaryExpression(it)) => it.operator != UnaryOperator::Delete,
+            Some(
+                AstKind::UpdateExpression(_)
+                | AstKind::TaggedTemplateExpression(_)
+                | AstKind::ArrayAssignmentTarget(_)
+                | AstKind::AssignmentTargetWithDefault(_)
+                | AstKind::AssignmentTargetPropertyProperty(_)
+                | AstKind::AssignmentTargetRest(_),
+            )
+            | None => false,
+            Some(_) => true,
+        }
+    }
+
+    /// The parameters of a function whose body was visited that are tied to its `arguments`.
+    fn mapped_parameters(
+        &self,
+        frame: FrameId,
+        params: &FormalParameters<'a>,
+    ) -> Vec<Option<SymbolId>> {
+        let frame = &self.frames[frame.0];
+        let is_simple = params.rest.is_none()
+            && params.items.iter().all(|it| {
+                it.initializer.is_none()
+                    && matches!(it.pattern, BindingPattern::BindingIdentifier(_))
+            });
+        if !frame.is_sloppy || !frame.uses_arguments || !is_simple {
+            return Vec::new();
+        }
+        let ids = params.items.iter();
+        let ids = ids.flat_map(|it| it.pattern.get_binding_identifiers());
+        let mut mapped: Vec<_> = ids.map(|id| id.symbol_id.get()).collect();
+        let is_mutated =
+            |it: &Option<SymbolId>| it.is_some_and(|it| self.scoping.symbol_is_mutated(it));
+        if !frame.shares_arguments && !mapped.iter().any(is_mutated) {
+            return Vec::new();
+        }
+        // The last parameter with a name is the one that the name stands for.
+        for index in 0..mapped.len() {
+            let is_unused = mapped[index].is_some_and(|it| self.scoping.symbol_is_unused(it));
+            if is_unused || mapped[index + 1..].contains(&mapped[index]) {
+                mapped[index] = None;
+            }
+        }
+        mapped
+    }
+
+    /// `is_super` is whether this is for a `super`.
+    fn use_for(&mut self, what: Capture, is_super: bool) {
+        self.own_uses.push((what, self.current));
+        let frame = self.owner();
         if self.frames[frame.0].kind == FrameKind::Program {
             return;
         }
@@ -680,7 +782,13 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         let ordinal = self.tick();
         let Some(symbol) = self.symbol(it) else {
             match &*it.name {
-                "arguments" => self.use_own(Capture::Arguments),
+                "arguments" => {
+                    self.use_own(Capture::Arguments);
+                    if !self.only_reads_arguments(it) {
+                        let owner = self.owner();
+                        self.frames[owner.0].shares_arguments = true;
+                    }
+                }
                 // Reads of `Math.x` skip this, see `visit_static_member_expression`.
                 "Math" | "globalThis" | "global" => self.math_is_intrinsic = false,
                 _ => {}
@@ -920,10 +1028,27 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 .push(Assigned::Anything);
             self.hoisted_in_same_frame.push(symbol);
         }
+        if hoisted.is_none()
+            && let Some(name) = it.id.as_ref().and_then(|id| id.symbol_id.get())
+            && self.scoping.symbol_is_mutated(name)
+        {
+            // Assignments to its own name throw or, in sloppy code, do nothing.
+            self.assigned
+                .entry(name)
+                .or_default()
+                .push(Assigned::Anything);
+        }
         let is_top_level = self.current == PROGRAM && self.scopes.len() == 1;
         self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
+            this.note_strictness(it.scope_id.get());
             walk::walk_function(this, it, flags);
+            this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
+        if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
+            let assigned = self.assigned.entry(*variable).or_default();
+            assigned.push(Assigned::Anything);
+            return;
+        }
         if let Some(symbol) = hoisted
             && is_top_level
             && !self.scoping.symbol_is_mutated(symbol)
@@ -951,6 +1076,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         self.in_frame(it.node_id.get(), FrameKind::Arrow, None, |this| {
+            this.note_strictness(it.scope_id.get());
             walk::walk_arrow_function_expression(this, it);
         });
     }
@@ -1409,6 +1535,9 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            is_sloppy: false,
+            shares_arguments: false,
+            mapped: Vec::new(),
             uses_this: false,
             uses_call: false,
             uses_super: false,
@@ -1434,6 +1563,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_references: FxHashMap::default(),
         private_uses: Vec::new(),
         math_is_intrinsic: true,
+        block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
         nodes_open: Vec::new(),
@@ -1891,6 +2021,13 @@ impl<'s, 'a> Draft<'s, 'a> {
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
                 variable.storage = Storage::Fixed;
+            }
+        }
+        // These are changed without an assignment to them.
+        let mapped = frames.iter().flat_map(|frame| &frame.mapped).flatten();
+        for symbol in mapped {
+            if let Some(variable) = variables.get_mut(symbol) {
+                variable.storage = Storage::Shared;
             }
         }
 

@@ -14,6 +14,7 @@
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
+mod block_functions;
 mod commonjs;
 mod environment;
 mod facts;
@@ -178,6 +179,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             is_library: parsed.is_library,
             imports: parsed.imports,
             helpers: parsed.helpers,
+            block_assignments: parsed.block_assignments,
             exports: parsed.exports,
             stars: parsed.stars,
             has_export_assignment: parsed.has_export_assignment,

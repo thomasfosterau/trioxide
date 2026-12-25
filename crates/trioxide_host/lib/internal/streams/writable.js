@@ -93,6 +93,7 @@ function createRecord() {
     inFlightClose: undefined,
     pendingAbort: undefined,
     backpressure: false,
+    closing: undefined,
   };
 }
 
@@ -194,10 +195,20 @@ function rejectCloseAndClosed(stream) {
     stream.closeRequest.reject(stream.storedError);
     stream.closeRequest = undefined;
   }
+  stream.closing?.reject(stream.storedError);
   if (stream.writer !== undefined) {
     stream.writer.closed.reject(stream.storedError);
     setHandled(stream.writer.closed.promise);
   }
+}
+
+/** A promise that settles once a stream is closed or fails, whoever writes to it. */
+export function whenClosed(object) {
+  const stream = streamOf(object);
+  if (stream.state === 'closed') return Promise.resolve();
+  if (stream.state === 'errored') return Promise.reject(stream.storedError);
+  stream.closing ??= Promise.withResolvers();
+  return stream.closing.promise;
 }
 
 function finishInFlightWrite(stream, error, isFailed) {
@@ -222,6 +233,7 @@ function finishInFlightClose(stream) {
     }
   }
   stream.state = 'closed';
+  stream.closing?.resolve();
   if (stream.writer !== undefined) stream.writer.closed.resolve();
 }
 
