@@ -444,6 +444,10 @@ pub(crate) fn stringify(value: &Value, replacer: &Value, space: &Value) -> Compl
         }
         serializer.allowed = Some(keys);
     }
+    if let (Value::String(text), None) = (value, &serializer.replacer) {
+        quote(text, &mut serializer.text);
+        return Ok(serializer.text.finish().into());
+    }
     let holder = Object::new();
     if serializer.replacer.is_some() {
         holder.define("", value.clone(), Attributes::ALL);

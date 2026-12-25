@@ -79,6 +79,16 @@ impl Entry {
         is_it.then(|| self.position.get())
     }
 
+    /// The object in the prototype chain that has the property, and its position there, if that
+    /// is what this is of.
+    #[inline]
+    fn inherited(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<(*const Data, usize)> {
+        let is_it = self.layout.get() == Some(layout)
+            && self.kind.get() == Kind::Inherited
+            && self.chain.get() == chain();
+        is_it.then(|| (self.holder.get(), self.position.get()))
+    }
+
     /// Whether what this has is so in an object of a layout, with this prototype chain.
     #[inline]
     fn is_of(&self, layout: Layout, chain: &impl Fn() -> Chain) -> bool {
@@ -205,7 +215,18 @@ impl Site {
         self.first.own(layout)
     }
 
-    /// The same, if the property can be assigned.
+    /// Where the access found the property first, if that was an object in the prototype chain of
+    /// an object of this layout, and the chain is as it was.
+    #[inline]
+    pub(crate) fn first_inherited(
+        &self,
+        layout: Layout,
+        chain: impl Fn() -> Chain,
+    ) -> Option<(*const Data, usize)> {
+        self.first.inherited(layout, chain)
+    }
+
+    /// The same as [`first_own`](Self::first_own), if the property can be assigned.
     #[inline]
     pub(crate) fn first_writable(&self, layout: Layout) -> Option<usize> {
         let position = self.first.own(layout)?;
