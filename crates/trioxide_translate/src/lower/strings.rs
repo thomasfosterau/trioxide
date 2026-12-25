@@ -6,7 +6,7 @@ use oxc_ast::ast::{
 };
 use oxc_syntax::operator::BinaryOperator;
 
-use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote};
+use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote, tag_of};
 use crate::analysis::{Type, Variable};
 
 impl Ex {
@@ -69,6 +69,10 @@ impl Ex {
             _ => (false, false),
         };
         let not = if is_negated { "!" } else { "" };
+        if is_equality && let Some(tag) = &self.tag {
+            let symbol = if is_negated { "!=" } else { "==" };
+            return Some(Self::boolean(format!("{tag} {symbol} {}", tag_of(text))));
+        }
         if let Some(unit) = &self.unit
             && let Some(literal) = single_unit(text)
         {

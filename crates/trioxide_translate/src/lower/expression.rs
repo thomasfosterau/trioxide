@@ -118,11 +118,18 @@ impl<'a> Lowerer<'_, 'a> {
                     )]),
                     _ => None,
                 };
+                let tag = match (consequent.as_tag(), alternate.as_tag()) {
+                    (Some(one), Some(other)) => {
+                        Some(format!("(if {test} {{ {one} }} else {{ {other} }})"))
+                    }
+                    _ => None,
+                };
                 let consequent = consequent.represented_as(ty);
                 let alternate = alternate.represented_as(ty);
                 Ex {
                     ty,
                     parts,
+                    tag,
                     ..Ex::value(format!(
                         "if {test} {{ {consequent} }} else {{ {alternate} }}"
                     ))
@@ -1855,7 +1862,15 @@ fn with_literal(operator: BinaryOperator, left: &Ex, right: &Ex) -> Option<Ex> {
             };
             right.compared_with(flipped, text)
         }
-        _ => None,
+        _ => {
+            let (left, right) = (left.tag.as_ref()?, right.tag.as_ref()?);
+            let symbol = match operator {
+                Op::StrictEquality | Op::Equality => "==",
+                Op::StrictInequality | Op::Inequality => "!=",
+                _ => return None,
+            };
+            Some(Ex::boolean(format!("{left} {symbol} {right}")))
+        }
     }
 }
 

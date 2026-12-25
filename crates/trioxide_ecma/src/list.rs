@@ -341,6 +341,10 @@ impl OptionalString {
         self.0.as_ref().ok_or_else(|| no_property(key))
     }
 
+    pub(crate) fn text(&self) -> Option<&JsString> {
+        self.0.as_ref()
+    }
+
     /// Whether it is `undefined`.
     #[inline]
     pub fn is_undefined(&self) -> bool {

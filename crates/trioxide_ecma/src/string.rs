@@ -38,6 +38,16 @@ impl StaticText {
         Self::of(text.as_bytes())
     }
 
+    /// Whether it is this text, which is ASCII or something that it can't be.
+    pub(crate) const fn is(&self, text: &str) -> bool {
+        let text = text.as_bytes();
+        let mut index = 0;
+        while index < text.len() && index < self.units.len() && self.units[index] == text[index] {
+            index += 1;
+        }
+        index == text.len() && index == self.units.len()
+    }
+
     const fn of(units: &'static [u8]) -> Self {
         let mut hash = FIRST_HASH;
         let mut index = 0;

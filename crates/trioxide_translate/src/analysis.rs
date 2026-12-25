@@ -5,6 +5,8 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod tags;
+
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
 
 use oxc_ast::{
@@ -201,6 +203,9 @@ pub enum Type {
     Instance(InstanceType),
     /// Any ECMAScript language value.
     Any,
+    /// How fields that [`structs::Field::is_tag`] is for keep a String or `undefined`. No value has
+    /// this type.
+    Tag,
 }
 
 impl Type {
@@ -222,7 +227,7 @@ impl Type {
             Self::Number | Self::OptionalNumber => Self::OptionalNumber,
             Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
             Self::String | Self::OptionalString => Self::OptionalString,
-            Self::Instance(_) | Self::Any => Self::Any,
+            Self::Instance(_) | Self::Any | Self::Tag => Self::Any,
         }
     }
 
@@ -1754,6 +1759,7 @@ pub fn analyse(
         parts.push(rest);
     }
     infer_types(&mut analyses, structs, &parts);
+    tags::find(&mut analyses, &parts);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }

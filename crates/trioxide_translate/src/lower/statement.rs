@@ -12,7 +12,7 @@ use oxc_span::GetSpan as _;
 
 use super::{
     Destructured, Ex, Exits, Jump, Kind, Lowerer, collections::Iteration, expression::returned,
-    quote,
+    quote, structs::tag_as,
 };
 use crate::{
     analysis::{Capture, Storage, Type},
@@ -770,11 +770,16 @@ impl<'a> Lowerer<'_, 'a> {
         let discriminant = self.expression(&it.discriminant);
         let name = self.unique("discriminant");
         let ty = discriminant.ty;
-        let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
-        let discriminant = Ex {
-            ty,
-            kind: Kind::Variable(None),
-            ..Ex::value(name)
+        let discriminant = if let Some(tag) = &discriminant.tag {
+            let _ = write!(out, "{{ let {name} = {tag};");
+            tag_as(ty, name)
+        } else {
+            let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
+            Ex {
+                ty,
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            }
         };
         for case in &it.cases {
             self.hoist_block(&case.consequent, out, None);

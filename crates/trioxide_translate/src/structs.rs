@@ -504,6 +504,8 @@ pub struct Field {
     pub ty: Type,
     /// Whether it can lead back to the instance it is in.
     pub is_link: bool,
+    /// Whether it only ever holds texts that are literals in the program, or `undefined`.
+    pub is_tag: bool,
 }
 
 impl Field {
@@ -538,6 +540,8 @@ pub enum Assigned<'a> {
 pub struct Structs {
     /// Those of the whole program.
     pub all: Rc<Vec<Struct>>,
+    /// The texts that the fields that are tags hold.
+    pub tags: Rc<Vec<String>>,
     /// The variables of the module's classes that are structs.
     pub classes: FxHashSet<SymbolId>,
     /// For each class that is one the struct, and its number among the struct's classes.
@@ -2589,6 +2593,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 },
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
+                is_tag: false,
             }
         });
         let members = families.members(root);
@@ -2638,6 +2643,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             name: name.to_owned(),
             ty: instance(self.slot(slot)).map_or(other, Type::Instance),
             is_link: false,
+            is_tag: false,
         };
         let form = self.form(kind);
         let fields = if let Some(names) = self.names(kind) {
@@ -5342,7 +5348,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::Boolean
         | Type::OptionalBoolean
         | Type::String
-        | Type::OptionalString => None,
+        | Type::OptionalString
+        | Type::Tag => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

@@ -16,11 +16,11 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn write_json(&self, id: StructId) -> String {
         let mut properties = String::new();
         for (index, name) in self.field_names(id).into_iter().enumerate() {
-            let field = self.field_access(id, index).name;
+            let field = self.field_access(id, index).stored_value();
             let (key, label) = (quote(&name), quote(&format!(",\"{name}\":")));
             let _ = write!(
                 properties,
-                "out.property(start, {key}, {label}, &self.{field}.get())?; "
+                "out.property(start, {key}, {label}, &{field})?; "
             );
         }
         let name = self.type_name(id);
@@ -37,10 +37,10 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn copy_object(&self, id: StructId) -> String {
         let mut properties = String::new();
         for (index, name) in self.field_names(id).into_iter().enumerate() {
-            let field = self.field_access(id, index).name;
+            let field = self.field_access(id, index).stored_value();
             let _ = write!(
                 properties,
-                "object.literal_property(js::key!({}), copies.copy(&self.{field}.get())); ",
+                "object.literal_property(js::key!({}), copies.copy(&{field})); ",
                 quote(&name)
             );
         }
