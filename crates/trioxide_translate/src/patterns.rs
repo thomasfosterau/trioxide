@@ -4,15 +4,17 @@
 //! `({ a }) => …` becomes `(it) => { const { a } = it; … }`, so that only declarations take
 //! objects apart. This is only done where nothing can tell the difference.
 //!
-//! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`.
+//! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`,
+//! and `Array.from({ length: 3 }, (_, i) => i)` becomes `new Array(3).fill(0).map((_, i) => i)`.
 
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     ast::{
-        ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
+        Argument, ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
         ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget,
-        BindingPattern, Class, Expression, ForOfStatement, ForStatementLeft, FormalParameters,
-        Function, FunctionBody, IdentifierReference, MethodDefinition, Program, Statement,
+        BindingIdentifier, BindingPattern, Class, Expression, ForOfStatement, ForStatementLeft,
+        FormalParameter, FormalParameters, Function, FunctionBody, IdentifierName,
+        IdentifierReference, MethodDefinition, ObjectPropertyKind, Program, PropertyKey, Statement,
         VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
@@ -20,7 +22,10 @@ use oxc_ast::{
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::SPAN;
 use oxc_str::Ident;
-use oxc_syntax::{operator::AssignmentOperator, scope::ScopeFlags};
+use oxc_syntax::{
+    operator::{AssignmentOperator, LogicalOperator},
+    scope::ScopeFlags,
+};
 use rustc_hash::FxHashSet;
 
 use crate::declared::untyped_name;
@@ -43,14 +48,22 @@ pub fn name_in_errors(variable: &str) -> &str {
     }
 }
 
+/// Whether this is a variable for an element of an array that is taken apart at once.
+pub fn is_swapped(it: &BindingPattern<'_>) -> bool {
+    matches!(it, BindingPattern::BindingIdentifier(id) if id.name.starts_with(SWAPPED))
+}
+
 /// Moves the patterns of a program into declarations. With `can_swap`, for programs that don't
 /// change how arrays are iterated, it also replaces arrays that are only made to be taken apart,
 /// and returns whether there were any.
 pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, can_swap: bool) -> bool {
+    let mut own = Declares(false);
+    own.visit_program(program);
     let mut lowering = Lowering {
         ast: AstBuilder::from_program(allocator, program),
         is_derived: false,
         can_swap,
+        can_fill: can_swap && !own.0,
         has_swapped: false,
     };
     lowering.visit_program(program);
@@ -62,6 +75,8 @@ struct Lowering<'a> {
     /// Whether the class around has a superclass.
     is_derived: bool,
     can_swap: bool,
+    /// Whether `Array` is the global one too.
+    can_fill: bool,
     has_swapped: bool,
 }
 
@@ -131,6 +146,46 @@ impl<'a> Lowering<'a> {
         statements.append(&mut assignments);
         let statements = ArenaVec::from_iter_in(statements, &self.ast.allocator());
         Statement::new_block_statement(SPAN, statements, &self.ast)
+    }
+
+    /// `new Array(length).fill(0).map(function)`, which can be a typed list.
+    fn mapped(&self, length: Expression<'a>, function: Argument<'a>) -> Expression<'a> {
+        let ast = &self.ast;
+        let number = |value| Expression::new_numeric_literal(SPAN, value, None, ast);
+        // What `ToLength` makes of any length that there is memory for.
+        let is_length = matches!(&length, Expression::NumericLiteral(it)
+            if it.value.fract() == 0.0 && it.value < f64::from(u32::MAX));
+        let length = if is_length {
+            length
+        } else {
+            let math = Expression::new_identifier(SPAN, self.name("Math"), ast);
+            let whole = self.call(math, "trunc", [Argument::from(length)]);
+            let or = LogicalOperator::Or;
+            let whole = Expression::new_logical_expression(SPAN, whole, or, number(0.0), ast);
+            let math = Expression::new_identifier(SPAN, self.name("Math"), ast);
+            self.call(
+                math,
+                "max",
+                [Argument::from(whole), Argument::from(number(0.0))],
+            )
+        };
+        let array = Expression::new_identifier(SPAN, self.name("Array"), ast);
+        let array =
+            Expression::new_new_expression(SPAN, array, None, [Argument::from(length)], ast);
+        let filled = self.call(array, "fill", [Argument::from(number(0.0))]);
+        self.call(filled, "map", [function])
+    }
+
+    fn call<const N: usize>(
+        &self,
+        object: Expression<'a>,
+        method: &str,
+        arguments: [Argument<'a>; N],
+    ) -> Expression<'a> {
+        let property = IdentifierName::new(SPAN, self.name(method), &self.ast);
+        let callee =
+            Expression::new_static_member_expression(SPAN, object, property, false, &self.ast);
+        Expression::new_call_expression(SPAN, callee, None, arguments, false, &self.ast)
     }
 
     /// `kind pattern = value;`
@@ -259,7 +314,82 @@ fn is_hidden_from(it: &FormalParameters<'_>, visit: impl FnOnce(&mut Body<'_>)) 
     !body.found
 }
 
+/// The length and function of `Array.from({ length }, (_, index) => …)`, if the function doesn't
+/// use what is always `undefined`.
+fn filled<'e, 'a>(
+    it: &'e mut Expression<'a>,
+) -> Option<(&'e mut Expression<'a>, &'e mut Argument<'a>)> {
+    let Expression::CallExpression(it) = it else {
+        return None;
+    };
+    let is_from = !it.optional
+        && matches!(&it.callee, Expression::StaticMemberExpression(it)
+            if !it.optional
+                && it.property.name == "from"
+                && matches!(&it.object, Expression::Identifier(id) if id.name == "Array"));
+    let [Argument::ObjectExpression(object), function] = &mut it.arguments[..] else {
+        return None;
+    };
+    let [ObjectPropertyKind::ObjectProperty(property)] = &mut object.properties[..] else {
+        return None;
+    };
+    let is_length = matches!(&property.key, PropertyKey::StaticIdentifier(it) if it.name == "length")
+        && !matches!(property.value, Expression::FunctionExpression(_));
+    let Argument::ArrowFunctionExpression(arrow) = &*function else {
+        return None;
+    };
+    let is_plain =
+        |it: &FormalParameter<'_>| it.pattern.is_binding_identifier() && it.initializer.is_none();
+    let can_replace = arrow.params.rest.is_none()
+        && arrow.params.items.len() <= 2
+        && arrow.params.items.iter().all(is_plain)
+        && arrow.params.items.first().is_none_or(|first| {
+            let names = first.pattern.get_binding_identifiers();
+            let mut uses = Uses {
+                name: names.first().map_or("", |it| it.name.as_str()),
+                found: false,
+            };
+            uses.visit_arrow_function_body(&arrow.body);
+            !uses.found
+        });
+    (is_from && is_length && can_replace).then_some((&mut property.value, function))
+}
+
+/// Finds out whether a function mentions a variable.
+struct Uses<'n> {
+    name: &'n str,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for Uses<'_> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.found |= it.name == self.name;
+    }
+}
+
+/// Finds out whether a program has a variable `Array` or `Math` of its own.
+struct Declares(bool);
+
+impl<'a> Visit<'a> for Declares {
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.0 |= matches!(it.name.as_str(), "Array" | "Math");
+    }
+}
+
 impl<'a> VisitMut<'a> for Lowering<'a> {
+    fn visit_expression(&mut self, it: &mut Expression<'a>) {
+        walk_mut::walk_expression(self, it);
+        if !self.can_fill {
+            return;
+        }
+        let Some((length, function)) = filled(it) else {
+            return;
+        };
+        let (length, function) = (length.take_in(&self.ast), function.take_in(&self.ast));
+        *it = self.mapped(length, function);
+        self.has_swapped = true;
+    }
+
     fn visit_statement(&mut self, it: &mut Statement<'a>) {
         walk_mut::walk_statement(self, it);
         if self.can_swap

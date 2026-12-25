@@ -987,6 +987,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   calls. One use that keeps the objects of one of the classes keeps those of all, and so does a
   constructor that doesn't start with `super(…)`, `super` in an arrow function, or a child that
   makes a field of a method. A class that extends anything else, such as `Error`, has objects.
+- Classes that extend nothing in common but meet in a variable, field, list or result, as those
+  that implement one interface do, are one struct too, as if they all extended a class without
+  properties. The analysis starts again when it finds two that meet. Methods dispatch on the class
+  as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
+  `undefined` for those without the method, and `"name" in object` compares the class.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.
@@ -1076,6 +1081,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
   promise as before, and so do results that can have a method `then`
   (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
+- An array literal in a constant of which the program only reads the length and elements, which is also what
+  `for (const x of [a, b])` becomes, is a Rust array on the stack (`trioxide_translate`'s `stack.rs`), and `[a[i], a[j]] = [a[j], a[i]]` swaps
+  the elements in place. `Array.from({ length: n }, f)` fills a list.
+- Variables that several functions share have the types that others have, in a cell if something
+  assigns them. A closure unpacks what it captured of constants once.
+- A `Part` of a concatenation borrows its text, so `a + b.slice(i, j) + 'c'` makes one string. `text += …` appends in
+  place if nothing else holds the string (`trioxide_ecma::text`). `toFixed` works on integers where the exact
+  result fits (`builtins/number.rs`).
+- A String literal of ASCII characters is a pointer to a static with its text and hash (`js::text!`), told apart from
+  a counted string by the lowest bit, so copying, comparing and dropping one touches no counter.
+  So are the empty string and those of one code unit up to U+00FF.
+- A reference to an instance that can be `null` or `undefined` (`js::Nullable`) is as large as a pointer,
+  with two addresses for those that no instance has.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values

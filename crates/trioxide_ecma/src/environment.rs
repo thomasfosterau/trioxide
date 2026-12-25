@@ -15,6 +15,7 @@ use crate::{
     Completion, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
+    operations::disproved,
     trace::{Reference, Trace, Tracer},
 };
 
@@ -121,27 +122,27 @@ impl Binding {
 
     /// Initialises or assigns a binding for instances of a class that can't lead back to it.
     pub fn hold<T: 'static>(&self, value: Nullable<T>) {
-        let held = match value {
-            Nullable::Object(instance) => Held::Instance(instance.0),
-            other => Held::Value(other.nullish()),
+        let held = if value.is_object() {
+            Held::Instance(value.known().into_rc())
+        } else {
+            Held::Value(value.nullish())
         };
         let _old = self.0.value.replace(Some(held));
     }
 
     /// Initialises or assigns a binding for instances of a class that can.
     pub fn hold_cyclic<T: Cyclic>(&self, value: Nullable<T>) {
-        let held = match value {
-            Nullable::Object(instance) => {
-                if self.0.header.is_older_than_node(instance.header()) {
-                    if self.strong_count() > 1 {
-                        heap::add_candidate(Reference::Binding(self));
-                    } else {
-                        self.0.header.renew();
-                    }
+        let held = if let Some(instance) = value.object() {
+            if self.0.header.is_older_than_node(instance.header()) {
+                if self.strong_count() > 1 {
+                    heap::add_candidate(Reference::Binding(self));
+                } else {
+                    self.0.header.renew();
                 }
-                Held::Cyclic(instance.0)
             }
-            other => Held::Value(other.nullish()),
+            Held::Cyclic(value.known().into_rc())
+        } else {
+            Held::Value(value.nullish())
         };
         let _old = self.0.value.replace(Some(held));
     }
@@ -163,13 +164,13 @@ impl Binding {
     /// The value of a binding for instances, or `undefined` before it has one.
     pub fn instance<T: 'static>(&self) -> Nullable<T> {
         let instance: Rc<dyn Any> = match &*self.0.value.borrow() {
-            None => return Nullable::Undefined,
+            None => return Nullable::UNDEFINED,
             Some(Held::Value(value)) => return Nullable::from_nullish(value),
             Some(Held::Instance(instance)) => instance.clone(),
             Some(Held::Cyclic(instance)) => instance.clone(),
         };
         match instance.downcast() {
-            Ok(instance) => Nullable::Object(Instance(instance)),
+            Ok(instance) => Nullable::of(Instance::from_rc(instance)),
             Err(_) => unreachable!("the compiler knows the binding's class"),
         }
     }
@@ -177,10 +178,8 @@ impl Binding {
     /// As `instance`, for a binding called `name` that always holds an instance once it is
     /// initialised. Throws a `ReferenceError` before that.
     pub fn known_instance<T: 'static>(&self, name: &str) -> Completion<Instance<T>> {
-        match self.instance() {
-            Nullable::Object(instance) => Ok(instance),
-            _ => Err(uninitialized(name)),
-        }
+        let instance = self.instance().into_object();
+        instance.ok_or_else(|| uninitialized(name))
     }
 
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
@@ -208,6 +207,22 @@ impl Binding {
                 .value()
                 .clone(),
         }
+    }
+
+    /// The Number that the compiler knows it holds.
+    #[inline]
+    pub fn number(&self) -> f64 {
+        // SAFETY: copying a Number doesn't change any binding.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Value(Value::Number(number)))) => number.get(),
+            _ => disproved(),
+        }
+    }
+
+    /// Initialises or assigns a binding that only ever holds Numbers.
+    #[inline]
+    pub fn set_number(&self, number: f64) {
+        *self.0.value.borrow_mut() = Some(Held::Value(Value::number(number)));
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
@@ -285,6 +300,10 @@ pub trait ModuleBinding {
     fn get(&'static self, name: &str) -> Completion;
     /// See [`Binding::value`].
     fn value(&'static self) -> Value;
+    /// See [`Binding::number`].
+    fn number(&'static self) -> f64;
+    /// See [`Binding::set_number`].
+    fn set_number(&'static self, number: f64);
     /// See [`Binding::set`].
     fn set(&'static self, name: &str, value: Value) -> Completion<()>;
     /// See [`Binding::private_name`].
@@ -308,6 +327,14 @@ impl ModuleBinding for LocalKey<Binding> {
 
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
         self.with(|binding| binding.set(name, value))
+    }
+
+    fn number(&'static self) -> f64 {
+        self.with(Binding::number)
+    }
+
+    fn set_number(&'static self, number: f64) {
+        self.with(|binding| binding.set_number(number));
     }
 
     fn private_name(&'static self) -> PrivateName {

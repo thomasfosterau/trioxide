@@ -323,7 +323,7 @@ fn call_then(promise: &Object, thenable: &Value, then: &Value) {
 
 /// Whether an object is a promise of `%Promise%` for which `then`, `constructor` and the
 /// constructor's species are the built-in ones.
-fn is_unpatched(object: &Object) -> bool {
+pub(crate) fn is_unpatched(object: &Object) -> bool {
     let intrinsics = intrinsics();
     matches!(object.slots(), Slots::Promise(_))
         && object.inherits_from(&intrinsics.promise_prototype)

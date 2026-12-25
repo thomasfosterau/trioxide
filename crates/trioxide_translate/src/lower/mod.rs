@@ -902,7 +902,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Shared | Storage::Static if variable.is_checked => {
                 Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))
             }
-            Storage::Shared | Storage::Static => Ex::value(format!("{name}.value()")),
+            Storage::Shared | Storage::Static if variable.ty == Type::Number => Ex {
+                ty: Type::Number,
+                ..Ex::value(format!("{name}.number()"))
+            },
+            Storage::Shared | Storage::Static => {
+                let value = Ex::value(format!("{name}.value()"));
+                if variable.ty == Type::Any {
+                    return value;
+                }
+                Ex {
+                    ty: variable.ty,
+                    ..Ex::value(value.represented_as(variable.ty))
+                }
+            }
         }
     }
 
@@ -1004,6 +1017,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         captures
             .map(|capture| {
                 let name = self.captured_name(*capture);
+                if let Capture::Symbol(symbol) = capture
+                    && let Some(variable) = self.variable(*symbol)
+                    && variable.ty != Type::Any
+                {
+                    let value = Ex {
+                        ty: variable.ty,
+                        ..Ex::reference(name)
+                    };
+                    return format!("&{}", value.owned());
+                }
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)

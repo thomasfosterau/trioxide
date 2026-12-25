@@ -38,6 +38,7 @@ mod hooks;
 mod host;
 mod inspect;
 mod instance;
+mod items;
 mod json;
 mod key;
 mod lasting;
@@ -73,6 +74,7 @@ pub use self::{
         events,
         global::{parse_float, parse_int},
         message::{Message, pack},
+        number::to_fixed,
         regexp::{RegExp, regexp_create, regexp_literal},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
@@ -92,7 +94,9 @@ pub use self::{
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
-    coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
+    coroutine::{
+        Coroutine, async_function_run, async_function_start, async_generator_start, generator_start,
+    },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
         legacy_decorate_metadata, legacy_decorate_param,
@@ -116,6 +120,7 @@ pub use self::{
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
+    items::Items,
     json::{
         JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,
@@ -137,9 +142,9 @@ pub use self::{
     operations::*,
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
-    string::{JsString, StringBuilder},
+    string::{JsString, StaticText, StringBuilder},
     table::{Collection, Table},
-    text::{Part, concat, into_string, is_string, known_string, to_text},
+    text::{Part, append, concat, into_string, is_string, known_string, to_text},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },

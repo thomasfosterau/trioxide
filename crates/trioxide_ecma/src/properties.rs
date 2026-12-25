@@ -167,10 +167,6 @@ impl Shape {
     }
 }
 
-#[expect(
-    clippy::mutable_key_type,
-    reason = "keys are compared by identity, which nothing changes"
-)]
 fn index<'a>(keys: impl Iterator<Item = &'a PropertyKey>) -> Index {
     keys.enumerate().map(|(i, key)| (key.clone(), i)).collect()
 }

@@ -69,13 +69,15 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
-    /// The function that starts an async one with a promise, given the types of its parameters.
+    /// The function that starts an async one with a promise, given the types of its parameters
+    /// and whether it has an `await`.
     pub(super) fn starting_function(
         &mut self,
         name: &str,
         public: &str,
         types: &[String],
         returns: Type,
+        suspends: bool,
     ) {
         // The promise can't be for an instance.
         if matches!(returns, Type::Instance(_)) {
@@ -90,6 +92,20 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 let _ = write!(passed, ", argument_{index}");
             }
+        }
+        if !suspends {
+            let passed = passed.replace("&argument_", "argument_");
+            let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
+            let _ = write!(
+                self.items,
+                "\n{public}fn {name}_start({signature}) -> js::Completion {{
+                    let _depth = js::Depth::enter()?;
+                    let coroutine = js::Coroutine::idle();
+                    js::async_function_run(async {{ Ok({}) }})
+                }}\n",
+                result.owned()
+            );
+            return;
         }
         let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
         let _ = write!(

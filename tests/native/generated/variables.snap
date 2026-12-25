@@ -45,7 +45,6 @@ fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<L
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     let mut result = 0.0;
     {
         let mut iterator = values.clone().iterate();
@@ -76,8 +75,8 @@ fn counter_direct() -> js::Completion<js::Instance<Function>> {
                 let _depth = js::Depth::enter()?;
                 let [count] = call.captures();
                 Ok({
-                    let assigned = js::known_number(&count.value()) + STEP;
-                    count.initialize(js::Value::number(assigned));
+                    let assigned = count.number() + STEP;
+                    count.set_number(assigned);
                     assigned
                 })
             },

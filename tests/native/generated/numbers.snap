@@ -116,7 +116,6 @@ fn find_direct(
     numbers: &js::Instance<List_3>,
     wanted: f64,
 ) -> js::Completion<js::OptionalNumber> {
-    let _depth = js::Depth::enter()?;
     {
         let mut iterator = numbers.clone().iterate();
         while let Some(value) = iterator.next() {
@@ -129,7 +128,6 @@ fn find_direct(
     return Ok(js::OptionalNumber::UNDEFINED);
 }
 fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     return Ok({
         let left = rows.read_at(0.0, |it| Ok(it.at(0.0)?))?;
         if left.is_undefined() { -1.0 } else { left.number() }
@@ -174,8 +172,8 @@ pub fn evaluate() -> js::Completion<()> {
                 js::Value::number(
                     self::first_direct(
                         &self::list_new_2([
-                            js::Nullable::Object(primes.clone()),
-                            js::Nullable::Object(self::list_new_3([])),
+                            js::Nullable::of(primes.clone()),
+                            js::Nullable::of(self::list_new_3([])),
                         ]),
                     )?,
                 ),

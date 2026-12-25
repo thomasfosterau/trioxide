@@ -156,10 +156,9 @@ impl TableKey for OptionalString {
 impl<T: 'static> TableKey for Nullable<T> {
     #[inline]
     fn hash(&self) -> u32 {
-        match self {
-            Self::Undefined => 0,
-            Self::Null => 1,
-            Self::Object(instance) => mix(std::ptr::from_ref::<T>(instance).addr() as u64),
+        match self.object() {
+            None => u32::from(self.is_null()),
+            Some(instance) => mix(std::ptr::from_ref::<T>(instance).addr() as u64),
         }
     }
 
@@ -618,13 +617,13 @@ impl<C: Collection> Nullable<C> {
     /// `name`.
     #[inline]
     pub fn iterated(self, name: &str) -> Completion<Instance<C>> {
-        match self {
-            Self::Object(collection) => Ok(collection),
-            nullish => match iterate(&nullish.nullish(), name) {
+        if !self.is_object() {
+            return match iterate(&self.nullish(), name) {
                 Err(error) => Err(error),
                 Ok(_) => unreachable!("null and undefined aren't iterable"),
-            },
+            };
         }
+        Ok(self.known())
     }
 }
 

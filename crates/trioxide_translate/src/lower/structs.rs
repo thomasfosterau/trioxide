@@ -3,10 +3,12 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    Argument, ArrayExpression, ArrayExpressionElement, BinaryExpression, BindingPattern,
-    CallExpression, Class, ClassElement, ComputedMemberExpression, Expression, LogicalExpression,
-    NewExpression, ObjectExpression, PropertyKey, StaticMemberExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, AssignmentTarget, BinaryExpression,
+    BindingPattern, BlockStatement, CallExpression, Class, ClassElement, ComputedMemberExpression,
+    Expression, LogicalExpression, NewExpression, ObjectExpression, PropertyKey, Statement,
+    StaticMemberExpression,
 };
+use oxc_span::GetSpan as _;
 use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator},
@@ -17,9 +19,10 @@ use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
+    patterns,
     structs::{
-        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId,
-        Taken, element_name, parts, taken_apart,
+        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Struct, StructClass,
+        StructId, Taken, element_name, parts, taken_apart,
     },
 };
 
@@ -363,6 +366,68 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(format!("{new}([{elements}])"), ty))
     }
 
+    /// `[list[i], list[j]] = [list[j], list[i]]`, which is four statements by now.
+    pub(super) fn swapped_elements<'e>(&mut self, it: &'e BlockStatement<'a>) -> Option<String> {
+        let [first, second, one, other] = &it.body[..] else {
+            return None;
+        };
+        let value = |it: &Statement<'a>| match it {
+            Statement::VariableDeclaration(it) => match &it.declarations[..] {
+                [it] if patterns::is_swapped(&it.id) => it
+                    .init
+                    .as_ref()?
+                    .as_member_expression()
+                    .map(oxc_span::GetSpan::span),
+                _ => None,
+            },
+            _ => None,
+        };
+        let assigned = |it: &'e Statement<'a>| match it {
+            Statement::ExpressionStatement(it) => match &it.expression {
+                Expression::AssignmentExpression(it) => match &it.left {
+                    AssignmentTarget::ComputedMemberExpression(it) => Some(&**it),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let (one, other) = (assigned(one)?, assigned(other)?);
+        let is_swap = self.text(value(first)?) == self.text(other.span)
+            && self.text(value(second)?) == self.text(one.span)
+            && self.text(one.object.span()) == self.text(other.object.span());
+        let (list, _) = self.module.analysis.list(&one.object)?;
+        if !is_swap
+            || list.is_nullable
+            || !self.is_quiet(&one.object)
+            || !self.is_plain(&one.expression)
+            || !self.is_plain(&other.expression)
+        {
+            return None;
+        }
+        let list = self.expression(&one.object);
+        let (i, j) = (
+            self.list_index(&one.expression),
+            self.list_index(&other.expression),
+        );
+        let around = list.place();
+        let swap = around.wrap(&format!("{}.swap({i}, {j})", around.place));
+        Some(format!("{swap};\n"))
+    }
+
+    /// The code for an array literal that `variable` holds without a list on the heap.
+    pub(super) fn on_stack(&self, variable: SymbolId, ty: Type, literal: &str) -> Option<String> {
+        let Type::Instance(ty) = ty else {
+            return None;
+        };
+        if !self.module.analysis.arrays.contains(&variable) {
+            return None;
+        }
+        let element = self.representation(stored_element(self.structure(ty.of).0.element()?));
+        let elements = literal.strip_prefix(&self.maker(ty.of))?;
+        Some(format!("js::Items::<{element}, _>::new{elements}"))
+    }
+
     /// Values for a list, in the representation that stores them.
     fn list_values(&mut self, values: &[&Expression<'a>], element: Type) -> String {
         let stored = stored_element(element);
@@ -702,7 +767,7 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => None,
                 };
                 let separator = separator.unwrap_or_else(|| "\",\"".to_owned());
-                Ex::value(format!("{list}.join({separator})?"))
+                Ex::string(format!("{list}.join({separator})?"))
             }
             ListMethod::Push => {
                 let push = if arguments.len() == 1 {
@@ -941,30 +1006,33 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let id = StructId(index);
-            let (declaration, initial) = self.declare_struct(id);
+            let (declaration, _) = self.declare_struct(id);
             let (names, public) = (&self.names.structs[index], public(structure));
-            let (mut parameters, mut start) = (String::new(), String::new());
-            for index in 0..structure.fields.len() {
+            let mut parameters = String::new();
+            let mut values = if structure.is_cyclic {
+                "header: js::Header::new(),".to_owned()
+            } else {
+                String::new()
+            };
+            // The object is newer than all it refers to, so the collector needs no note of that.
+            for (index, rust) in names.fields.iter().enumerate() {
                 let access = self.field_access(id, index);
-                let ty = access.stored();
-                let _ = write!(parameters, "argument_{index}: {},", self.representation(ty));
-                let argument = match ty {
-                    Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
-                    Type::Number => Ex::number(format!("argument_{index}")),
-                    Type::Boolean => Ex::boolean(format!("argument_{index}")),
-                    ty => Ex {
-                        ty,
-                        ..Ex::value(format!("argument_{index}"))
-                    },
+                let ty = self.representation(access.stored());
+                let _ = write!(parameters, "argument_{index}: {ty},");
+                let field = match access.ty {
+                    ty if ty.is_copied() => "::std::cell::Cell",
+                    Type::Instance(_) if access.is_link => "js::Link",
+                    _ if access.is_link => "js::ValueLink",
+                    _ => "js::Field",
                 };
-                let _ = writeln!(start, "{}", access.set("this", &argument));
+                let _ = write!(values, "{rust}: {field}::new(argument_{index}),");
             }
             let (name, new) = (&names.name, &names.new);
             let _ = write!(
                 out,
                 "{declaration}
                 {public}fn {new}({parameters}) -> js::Instance<{name}> {{
-                    let this = js::Instance::new({name} {{ {initial} }}); {start} this
+                    js::Instance::new({name} {{ {values} }})
                 }}\n"
             );
             if structure.is_written {
@@ -1341,13 +1409,17 @@ impl<'a> Lowerer<'_, 'a> {
         let mut out = String::new();
         for element in &it.body.body {
             if let ClassElement::PropertyDefinition(property) = element
-                && let Some(key) = match &property.key {
-                    PropertyKey::StaticIdentifier(key) => Some(key.name.to_string()),
-                    PropertyKey::PrivateIdentifier(key) => Some(format!("#{}", key.name)),
+                && let Some((field, key)) = match &property.key {
+                    PropertyKey::StaticIdentifier(key) => {
+                        Some((key.name.to_string(), key.name.to_string()))
+                    }
+                    PropertyKey::PrivateIdentifier(key) => {
+                        Some((analysis.private_field(key), format!("#{}", key.name)))
+                    }
                     _ => None,
                 }
                 && let Some(initializer) = &property.value
-                && let Some(index) = structure.fields.iter().position(|field| field.name == key)
+                && let Some(index) = structure.fields.iter().position(|it| it.name == field)
             {
                 let access = self.field_access(id, index);
                 let frame = analysis.frame_of[&property.node_id.get()];
@@ -1364,7 +1436,7 @@ impl<'a> Lowerer<'_, 'a> {
                     value = Ex {
                         ty,
                         ..Ex::value(format!(
-                            "{{ let this = js::Binding::{binding}(js::Nullable::Object(this.clone())); {} }}",
+                            "{{ let this = js::Binding::{binding}(js::Nullable::of(this.clone())); {} }}",
                             value.represented_as(ty)
                         ))
                     };
@@ -1480,7 +1552,8 @@ impl<'a> Lowerer<'_, 'a> {
         Some(returned(function.returns, format!("{path}({receiver})?")))
     }
 
-    /// Calls the method of an instance's class. `error` is thrown if it has none.
+    /// Calls the method of an instance's class. `error` is thrown if it has none, unless
+    /// something else is known of what it has.
     fn dispatched(
         &mut self,
         call: NodeId,
@@ -1496,12 +1569,13 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         };
         let error = quote(error);
+        let others = analysis.structs.others.get(&call).copied();
         let mut object = self.object_of(object, is_optional);
         self.keep(&mut object, expressions);
         // Temporary values live as long as what is matched.
-        let mut values = receiver(&object, name);
+        let instance = receiver(&object, name);
         let receiver = self.temporary("receiver");
-        let mut names = receiver.clone();
+        let (mut values, mut names) = (receiver.clone(), receiver.clone());
         let mut operands = Vec::new();
         for (index, operand) in self.operands(expressions).iter().enumerate() {
             let argument = self.temporary(&format!("argument_{index}"));
@@ -1522,9 +1596,24 @@ impl<'a> Lowerer<'_, 'a> {
         });
         let ty = match analysis.structs.types.get(&call) {
             Some(ty) => Type::Instance(*ty),
-            None => results.fold(Type::Unknown, Type::join),
+            None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
-        let mut code = format!("match ({values}) {{ ({names}) => match {receiver}.class {{");
+        // An optional call only evaluates arguments if there is a method.
+        let is_lazy = others == Some(Others::Undefined) && !operands.is_empty();
+        let mut code = if is_lazy {
+            let classes = targets
+                .iter()
+                .flat_map(|(classes, _)| classes.iter().copied());
+            let classes: Vec<_> = classes.collect();
+            format!(
+                "match ({instance}) {{ {receiver} => if !matches!({receiver}.class, {}) {{ {} }} else {{ match ({values}) {{ ({names}) => match {receiver}.class {{",
+                numbers(&classes),
+                Ex::undefined().represented_as(ty)
+            )
+        } else {
+            let values = &values[receiver.len()..];
+            format!("match ({instance}{values}) {{ ({names}) => match {receiver}.class {{")
+        };
         for (classes, target) in targets {
             let function = self.graph.0[target.module]
                 .analysis
@@ -1544,22 +1633,35 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(code, "{} => {result},", numbers(classes));
         }
         // Those without the method, and those that nothing makes instances of.
-        let mut others = self.structure(of.of).0.classes.iter().enumerate();
-        let may_lack_method = others.any(|(class, it)| {
+        let mut classes = self.structure(of.of).0.classes.iter().enumerate();
+        let may_lack_method = classes.any(|(class, it)| {
             it.is_constructed && !targets.iter().any(|(classes, _)| classes.contains(&class))
         });
-        if may_lack_method {
-            let _ = write!(code, "_ => return Err(js::type_error({error})),");
-        } else {
-            code.push_str("_ => unreachable!(),");
+        match others {
+            Some(Others::Field(of, field)) => {
+                let field = self
+                    .field_access(of, field)
+                    .read(&Ex::value(receiver.clone()));
+                let _ = write!(code, "_ => {},", field.represented_as(ty));
+            }
+            Some(Others::Undefined) => {
+                let _ = write!(code, "_ => {},", Ex::undefined().represented_as(ty));
+            }
+            None if may_lack_method => {
+                let _ = write!(code, "_ => return Err(js::type_error({error})),");
+            }
+            None => code.push_str("_ => unreachable!(),"),
         }
-        code.push_str("} }");
+        code.push_str(if is_lazy { "} } } }" } else { "} }" });
         Some(returned(ty, code))
     }
 
-    /// `instanceof` a class that is a struct.
+    /// `instanceof` a class that is a struct, or whether an instance of one has a property with a constant name.
     pub(super) fn instance_test(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
         let test = self.module.analysis.structs.tests.get(&it.node_id.get())?;
+        if it.operator == BinaryOperator::In {
+            return self.name_test(it, test);
+        }
         let left = self.expression(&it.left);
         let is_nullable = matches!(left.ty, Type::Instance(ty) if ty.is_nullable);
         let left = left.operand();
@@ -1573,6 +1675,25 @@ impl<'a> Lowerer<'_, 'a> {
             ),
             (InstanceTest::Classes(classes), false) => {
                 format!("matches!({left}.class, {})", numbers(classes))
+            }
+        }))
+    }
+
+    /// `"name" in instance`.
+    fn name_test(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
+        let Expression::StringLiteral(name) = &it.left else {
+            return None;
+        };
+        let object = self.expression(&it.right);
+        let mut instance = object.operand();
+        if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
+            instance = format!("{instance}.searched({})?", quote(name.value.as_str()?));
+        }
+        Some(Ex::boolean(match test {
+            InstanceTest::Never => format!("{{ let _ = {instance}; false }}"),
+            InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
+            InstanceTest::Classes(classes) => {
+                format!("matches!({instance}.class, {})", numbers(classes))
             }
         }))
     }
@@ -1766,12 +1887,12 @@ impl Ex {
             Type::Instance(own) if own.is_nullable == ty.is_nullable => self.owned(),
             Type::Instance(own) if ty.is_nullable => {
                 debug_assert!(!own.is_nullable);
-                format!("js::Nullable::Object({})", self.owned())
+                format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
             _ => match &*self.code {
-                "js::Value::Undefined" => "js::Nullable::Undefined".to_owned(),
-                "js::Value::Null" => "js::Nullable::Null".to_owned(),
+                "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
+                "js::Value::Null" => "js::Nullable::NULL".to_owned(),
                 _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
             },
         }

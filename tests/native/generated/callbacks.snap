@@ -79,7 +79,6 @@ fn point_constructor_direct(
     x: f64,
     y: f64,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     (this).x.set(x);
     (this).y.set(y);
     Ok(js::Value::Undefined)
@@ -103,7 +102,7 @@ pub fn evaluate() -> js::Completion<()> {
             {
                 points
                     .push(
-                        js::Nullable::Object(
+                        js::Nullable::of(
                             self::point_new_2(((5_i64 - index) as f64), (index as f64))?,
                         ),
                     )?;
@@ -226,7 +225,7 @@ pub fn evaluate() -> js::Completion<()> {
                     }),
                     copies
                         .copy(
-                            &js::Nullable::Object({
+                            &js::Nullable::of({
                                 widths
                                     .map::<
                                         List_3,

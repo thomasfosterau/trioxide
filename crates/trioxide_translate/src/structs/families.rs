@@ -3,6 +3,9 @@
 //! A class and all that extend it, directly or not, are one struct: it has the fields of all of
 //! them, and says which class an instance is of. A variable that holds instances of several of
 //! them has the type of the closest class that they all extend.
+//!
+//! Classes that extend nothing in common can still meet in a variable, as those that implement an
+//! interface do. They become a family too, as if they all extended a class without properties.
 
 use oxc_ast::ast::{Argument, Expression, Function, Statement};
 use oxc_syntax::node::NodeId;
@@ -16,7 +19,8 @@ pub struct Families<'a> {
     parents: Vec<Option<usize>>,
     /// For each candidate the one it extends, directly or not, that extends nothing.
     roots: Vec<usize>,
-    /// For each such one itself and all that extend it, each after the one it extends.
+    /// For each such one itself and all that extend it, each after the one it extends. The class
+    /// that stands for what others have in common isn't among them.
     members: Vec<Vec<usize>>,
     /// For each such one the fields of them all.
     fields: Vec<Vec<(Key<'a>, &'a str)>>,
@@ -89,7 +93,7 @@ impl<'a> Families<'a> {
 
     /// Whether a class can extend `parent`: a property is a field in both or a method in both.
     fn fits(&self, all: &[Candidate<'a>], parent: usize, candidate: &Candidate<'a>) -> bool {
-        let inherited = self.line(parent).all(|ancestor| {
+        self.line(parent).all(|ancestor| {
             let ancestor = &all[ancestor];
             let own = candidate.fields.iter();
             let has_own_fields = own.clone().all(|field| {
@@ -103,15 +107,47 @@ impl<'a> Families<'a> {
                     let property = key.property();
                     ancestor.field(property).is_none() && inherits_kind(ancestor, *key)
                 })
-        });
-        // The struct's fields go by their names.
-        let mut own = candidate.fields.iter();
-        let has_own_names = own.all(|field| {
-            let mut others = self.fields[self.roots[parent]].iter();
-            !matches!(field.key, Key::Private(_))
-                || !others.any(|(key, name)| matches!(key, Key::Private(_)) && *name == field.name)
-        });
-        inherited && has_own_names
+        })
+    }
+
+    /// Makes one family of those of two classes. Returns whether that needed a candidate that
+    /// stands for what they have in common.
+    pub(super) fn unite(&mut self, all: &mut Vec<Candidate<'a>>, a: usize, b: usize) -> bool {
+        let (a, b) = (self.root(a), self.root(b));
+        if a == b {
+            return false;
+        }
+        let is_base = |root: usize| all[root].class.is_none();
+        let (base, others) = match (is_base(a), is_base(b)) {
+            (true, _) => (a, vec![b]),
+            (_, true) => (b, vec![a]),
+            _ => (all.len(), vec![a, b]),
+        };
+        let is_new = base == all.len();
+        if is_new {
+            all.push(Candidate::base(&all[a]));
+            self.parents.push(None);
+            self.roots.push(base);
+            self.members.push(Vec::new());
+            self.fields.push(Vec::new());
+        }
+        for root in others {
+            let was_base = all[root].class.is_none();
+            for member in std::mem::take(&mut self.members[root]) {
+                self.roots[member] = base;
+                if self.parents[member].is_none_or(|parent| was_base && parent == root) {
+                    self.parents[member] = Some(base);
+                }
+                self.members[base].push(member);
+            }
+            self.roots[root] = base;
+            for (key, name) in std::mem::take(&mut self.fields[root]) {
+                if self.slot(base, key).is_none() {
+                    self.fields[base].push((key, name));
+                }
+            }
+        }
+        is_new
     }
 
     /// The class that extends nothing, of the family of `class`. Kinds of literals have none.
@@ -156,6 +192,15 @@ impl<'a> Families<'a> {
             .position(|(other, _)| *other == key)
     }
 
+    /// The name of a private field in the struct. Classes can have several of the same name.
+    pub(super) fn private_field(&self, root: usize, slot: usize) -> String {
+        let (before, name) = (&self.fields[root][..slot], self.fields[root][slot].1);
+        let same = before
+            .iter()
+            .filter(|(key, it)| matches!(key, Key::Private(_)) && *it == name);
+        format!("#{name}{}", "#".repeat(same.count()))
+    }
+
     /// Where the field `key` of the instances of `class` is, and whether some of them may lack
     /// it.
     pub(super) fn field(
@@ -167,6 +212,10 @@ impl<'a> Families<'a> {
         let slot = self.slot(self.root(class), key)?;
         let has_field = |class: usize| all[class].field(key).is_some();
         if self.line(class).any(has_field) {
+            return Some((slot, false));
+        }
+        let mut below = self.below(class);
+        if below.all(|it| self.line(it).any(has_field)) {
             return Some((slot, false));
         }
         // Reading a private one that isn't there throws.

@@ -1,7 +1,7 @@
 //! `Number` (ECMA-262 §21.1).
 
 use crate::{
-    Attributes, Completion, Value,
+    Attributes, Completion, JsString, Value,
     builtins::{Slots, create_from_constructor},
     error, is_integral_number, number_to_string,
     realm::{Intrinsics, intrinsics},
@@ -86,17 +86,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("toFixed", 1, |call| {
             let x = this_number(call.this)?;
             let digits = to_integer_or_infinity(call.borrowed(0))?;
-            if !(0.0..=100.0).contains(&digits) {
-                return Err(error::range_error(
-                    "toFixed() digits argument must be between 0 and 100",
-                ));
-            }
-            if !x.is_finite() || x.abs() >= 1e21 {
-                return Ok(number_to_string(x).into());
-            }
-            let text = fixed(x.abs(), crate::number_to_index(digits));
-            // -0 has no sign, but numbers that round to it do.
-            Ok(if x < 0.0 { format!("-{text}") } else { text }.into())
+            Ok(to_fixed(x, digits)?.into())
         }),
         ("toLocaleString", 0, |call| {
             let number = this_number(call.this)?;
@@ -218,6 +208,67 @@ fn increment_digits(text: &str) -> String {
         }
     }
     format!("1{}", String::from_utf8_lossy(&digits))
+}
+
+/// `x.toFixed(digits)`, for a Number whose fraction doesn't count.
+pub fn to_fixed(x: f64, digits: f64) -> Completion<JsString> {
+    let digits = if digits.is_nan() { 0.0 } else { digits.trunc() };
+    if !(0.0..=100.0).contains(&digits) {
+        return Err(error::range_error(
+            "toFixed() digits argument must be between 0 and 100",
+        ));
+    }
+    if !x.is_finite() || x.abs() >= 1e21 {
+        return Ok(number_to_string(x));
+    }
+    let digits = crate::number_to_index(digits);
+    if let Some(text) = fixed_small(x, digits) {
+        return Ok(text);
+    }
+    let text = fixed(x.abs(), digits);
+    // -0 has no sign, but numbers that round to it do.
+    Ok(if x < 0.0 { format!("-{text}") } else { text }.into())
+}
+
+/// The same if the digits together make a small integer.
+fn fixed_small(x: f64, digits: usize) -> Option<JsString> {
+    const MOST_DIGITS: usize = 17;
+    const FRACTION: u32 = f64::MANTISSA_DIGITS - 1;
+    if digits > MOST_DIGITS {
+        return None;
+    }
+    // `x` is `significand / 2^shift`.
+    let bits = x.abs().to_bits();
+    let exponent = bits >> FRACTION;
+    let fraction = bits & ((1 << FRACTION) - 1);
+    let significand = fraction | (u64::from(exponent > 0) << FRACTION);
+    let shift = u32::try_from(1075 - i64::try_from(exponent.max(1)).ok()?).ok()?;
+    let scaled = u128::from(significand) * 10_u128.pow(u32::try_from(digits).ok()?);
+    let rounded = match shift {
+        0 => scaled,
+        1..128 => (scaled + (1 << (shift - 1))) >> shift,
+        _ => 0,
+    };
+    let mut rest = u64::try_from(rounded).ok()?;
+    // At most 20 digits, of which some can come after the point, the point and the sign.
+    let mut text = [b'0'; 24];
+    let mut start = text.len();
+    let mut count = 0;
+    while rest > 0 || count <= digits {
+        if count == digits && digits > 0 {
+            start -= 1;
+            text[start] = b'.';
+        }
+        start -= 1;
+        text[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        count += 1;
+    }
+    if x < 0.0 {
+        start -= 1;
+        text[start] = b'-';
+    }
+    Some(JsString::from_latin1(&[&text[start..]]))
 }
 
 /// `x` with exactly `digits` decimals; ties round up, where Rust rounds them to even.
@@ -365,4 +416,32 @@ pub(super) fn group_digits(digits: &str) -> String {
         out.push(digit);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_and_other_numbers_have_the_same_digits() {
+        let mut seed = 1_u64;
+        let mut count = 0;
+        for index in 0..200_000_u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let digits = usize::try_from(seed >> 60).unwrap_or(0);
+            let x = match index % 4 {
+                0 => f64::from_bits(seed),
+                1 => f64::from(index) / 1000.0,
+                2 => f64::from(index) / 1024.0,
+                _ => f64::from(index) * f64::powi(10.0, -i32::try_from(index % 25).unwrap_or(0)),
+            };
+            if let Some(text) = fixed_small(x.abs(), digits).filter(|_| x.is_finite()) {
+                assert_eq!(text.to_string(), fixed(x.abs(), digits), "{x} {digits}");
+                count += 1;
+            }
+        }
+        assert!(count > 100_000);
+    }
 }

@@ -20,6 +20,7 @@ pub struct Part<'t>(Content<'t>);
 
 enum Content<'t> {
     Text(&'t JsString),
+    Units(Units<'t>),
     Ascii(&'static str),
     Number(NumberText),
 }
@@ -35,6 +36,20 @@ impl<'t> Part<'t> {
     #[inline]
     pub const fn ascii(text: &'static str) -> Self {
         Self(Content::Ascii(text))
+    }
+
+    /// `text.slice(start, end)`.
+    #[inline]
+    pub fn slice(text: &'t JsString, start: Option<f64>, end: Option<f64>) -> Self {
+        let (start, end) = sliced(text, start, end);
+        Self(Content::Units(text.units().range(start, end)))
+    }
+
+    /// `text.substring(start, end)`.
+    #[inline]
+    pub fn between(text: &'t JsString, start: Option<f64>, end: Option<f64>) -> Self {
+        let (start, end) = between(text, start, end);
+        Self(Content::Units(text.units().range(start, end)))
     }
 
     /// `ToString` of a String or `undefined`.
@@ -59,17 +74,21 @@ impl<'t> Part<'t> {
         Self::ascii(if boolean { "true" } else { "false" })
     }
 
+    #[inline]
     fn len(&self) -> usize {
         match &self.0 {
             Content::Text(text) => text.len(),
             Content::Ascii(text) => text.len(),
+            Content::Units(units) => units.len(),
             Content::Number(number) => number.as_bytes().len(),
         }
     }
 
+    #[inline]
     fn units(&self) -> Units<'_> {
         match &self.0 {
             Content::Text(text) => text.units(),
+            Content::Units(units) => *units,
             Content::Ascii(text) => Units::Latin1(text.as_bytes()),
             Content::Number(number) => Units::Latin1(number.as_bytes()),
         }
@@ -89,15 +108,45 @@ pub fn concat(parts: &[Part<'_>]) -> Completion<JsString> {
     Ok(copied(parts, length))
 }
 
+/// `text += parts`, where a program's variable holds `text`.
+pub fn append(text: &mut JsString, parts: &[Part<'_>]) -> Completion<()> {
+    let added = parts.iter().map(Part::len).sum();
+    let length = text.len() + added;
+    check_length(length)?;
+    if text.extend(added, parts.iter().map(Part::units)) {
+        return Ok(());
+    }
+    *text = if text.len() > MOST_COPIED {
+        text.concat(&copied(parts, added))
+    } else {
+        let mut out = StringBuilder::with_capacity(length);
+        out.push(text);
+        for part in parts {
+            out.push_units(part.units());
+        }
+        out.finish()
+    };
+    Ok(())
+}
+
 fn copied(parts: &[Part<'_>], length: usize) -> JsString {
     if let [Part(Content::Text(text))] = parts {
         return JsString::clone(text);
     }
-    let mut out = StringBuilder::with_capacity(length);
-    for part in parts {
-        out.push_units(part.units());
+    let units = parts.iter().map(Part::units);
+    if let Some(text) = JsString::short(length, units.clone()) {
+        return text;
     }
-    out.finish()
+    let mut latin1 = Vec::with_capacity(length);
+    for part in units.clone() {
+        let Units::Latin1(part) = part else {
+            let mut out = StringBuilder::with_capacity(length);
+            units.for_each(|part| out.push_units(part));
+            return out.finish();
+        };
+        latin1.extend_from_slice(part);
+    }
+    JsString::from_long_latin1(latin1)
 }
 
 /// `ToString` of what `+` adds to a String.
@@ -159,6 +208,22 @@ fn relative(position: f64, length: usize) -> usize {
         Some(place) => place.min(length),
         None => length.saturating_sub(place(-position).unwrap_or(0)),
     }
+}
+
+/// Where `slice` starts and ends.
+#[inline]
+fn sliced(text: &JsString, start: Option<f64>, end: Option<f64>) -> (usize, usize) {
+    let start = relative(start.unwrap_or(0.0), text.len());
+    let end = end.map_or(text.len(), |end| relative(end, text.len()));
+    (start, end.max(start))
+}
+
+/// Where `substring` starts and ends.
+#[inline]
+fn between(text: &JsString, start: Option<f64>, end: Option<f64>) -> (usize, usize) {
+    let start = clamped(start.unwrap_or(0.0), text.len());
+    let end = end.map_or(text.len(), |end| clamped(end, text.len()));
+    (start.min(end), start.max(end))
 }
 
 #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
@@ -244,6 +309,12 @@ impl JsString {
         unit.map_or(f64::NAN, f64::from)
     }
 
+    /// `charCodeAt`, for a position that can be an integer.
+    #[inline]
+    pub fn code_at(&self, index: impl ListKey) -> f64 {
+        self.unit(index).map_or(f64::NAN, f64::from)
+    }
+
     /// `codePointAt`.
     #[inline]
     pub fn point_at(&self, position: f64) -> OptionalNumber {
@@ -292,18 +363,16 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn slice(&self, start: Option<f64>, end: Option<f64>) -> Self {
-        let start = relative(start.unwrap_or(0.0), self.len());
-        let end = end.map_or(self.len(), |end| relative(end, self.len()));
-        self.substring(start, end.max(start))
+        let (start, end) = sliced(self, start, end);
+        self.substring(start, end)
     }
 
     /// `substring`.
     #[inline]
     #[must_use]
     pub fn between(&self, start: Option<f64>, end: Option<f64>) -> Self {
-        let start = clamped(start.unwrap_or(0.0), self.len());
-        let end = end.map_or(self.len(), |end| clamped(end, self.len()));
-        self.substring(start.min(end), start.max(end))
+        let (start, end) = between(self, start, end);
+        self.substring(start, end)
     }
 
     /// `trim`.

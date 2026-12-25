@@ -82,6 +82,14 @@ impl Coroutine {
             .unwrap_or(Ok(Value::Undefined))
     }
 
+    /// One for bodies that never suspend.
+    pub fn idle() -> Self {
+        thread_local! {
+            static IDLE: Coroutine = Coroutine::default();
+        }
+        IDLE.with(Self::clone)
+    }
+
     /// `Await`.
     pub async fn await_value(&self, value: Value) -> Completion {
         function_result(self.suspend(Suspension::Await(value)).await)
@@ -355,6 +363,17 @@ where
     let promise = promise::new_promise();
     let body = Rc::new(Suspended::new(body));
     step(&body, &promise, Ok(Value::Undefined));
+    Ok(promise.into())
+}
+
+/// The same for a body that never suspends, which needs no place on the heap.
+pub fn async_function_run(body: impl Future<Output = Completion>) -> Completion {
+    let promise = promise::new_promise();
+    match pin!(body).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(value)) => promise::resolve_promise(&promise, value),
+        Poll::Ready(Err(Throw(reason))) => promise::reject_promise(&promise, reason),
+        Poll::Pending => unreachable!("the body has no `await`"),
+    }
     Ok(promise.into())
 }
 

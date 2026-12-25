@@ -186,21 +186,24 @@ macro_rules! key {
     }};
 }
 
-/// The String value of a literal, made once per use.
+/// The String value of a literal.
 #[macro_export]
 macro_rules! string {
-    ($text:literal) => {{
-        ::std::thread_local!(static STRING: $crate::JsString = $crate::JsString::from($text));
-        $crate::Value::String(STRING.with(::std::clone::Clone::clone))
-    }};
+    ($text:literal) => {{ $crate::Value::String($crate::text!($text)) }};
 }
 
-/// The `JsString` of a literal, made once per use.
+/// The `JsString` of a literal.
 #[macro_export]
 macro_rules! text {
     ($text:literal) => {{
-        ::std::thread_local!(static TEXT: $crate::JsString = $crate::JsString::from($text));
-        TEXT.with(::std::clone::Clone::clone)
+        const IS_ASCII: bool = $text.is_ascii();
+        if IS_ASCII {
+            static TEXT: $crate::StaticText = $crate::StaticText::new($text);
+            $crate::JsString::literal(&TEXT)
+        } else {
+            ::std::thread_local!(static TEXT: $crate::JsString = $crate::JsString::from($text));
+            TEXT.with(::std::clone::Clone::clone)
+        }
     }};
 }
 

@@ -1,11 +1,13 @@
 //! The String type: immutable sequences of UTF-16 code units.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, UnsafeCell},
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
-    mem,
+    marker::PhantomData,
+    mem::{self, ManuallyDrop},
+    ptr::{self, NonNull},
     rc::Rc,
 };
 
@@ -14,17 +16,74 @@ use std::{
 /// Strings without code units above U+00FF take one byte per unit. Concatenating long strings
 /// keeps both halves and joins them when the contents are first needed, so building a string
 /// with `+=` takes linear time.
-#[derive(Clone)]
-pub struct JsString(Rc<Inner>);
+///
+/// It is a pointer from [`Rc::into_raw`], or one to a [`StaticText`] with its lowest bit set.
+/// Copying and dropping the latter does nothing.
+pub struct JsString(NonNull<()>, PhantomData<Rc<Inner>>);
+
+/// A text that is part of the program.
+#[derive(Debug)]
+#[repr(align(8))]
+pub struct StaticText {
+    /// All at most U+00FF.
+    units: &'static [u8],
+    hash: u32,
+    is_ascii: bool,
+}
+
+impl StaticText {
+    /// One for text that is ASCII.
+    #[must_use]
+    pub const fn new(text: &'static str) -> Self {
+        Self::of(text.as_bytes())
+    }
+
+    const fn of(units: &'static [u8]) -> Self {
+        let mut hash = FIRST_HASH;
+        let mut index = 0;
+        while index < units.len() {
+            hash = mix(hash, units[index] as u16);
+            index += 1;
+        }
+        Self {
+            units,
+            hash: known_hash(hash),
+            is_ascii: units.is_ascii(),
+        }
+    }
+}
+
+const FIRST_HASH: u32 = 0x811C_9DC5;
+
+const fn mix(hash: u32, unit: u16) -> u32 {
+    (hash ^ unit as u32).wrapping_mul(0x0100_0193)
+}
+
+/// 0 stands for a hash that nothing asked for yet.
+const fn known_hash(hash: u32) -> u32 {
+    if hash == 0 { 1 } else { hash }
+}
+
+/// What a string points to.
+enum Target<'s> {
+    Literal(&'static StaticText),
+    Counted(&'s Inner),
+}
 
 struct Inner {
     length: usize,
-    flat: OnceCell<Flat>,
-    /// The halves of a string that hasn't been joined yet.
-    rope: RefCell<Option<(JsString, JsString)>>,
+    /// Nothing keeps a reference to halves in it, and what is flat stays as it is while there is
+    /// more than one reference to the string.
+    contents: UnsafeCell<Contents>,
     hash: Cell<u32>,
     /// Whether every code unit is ASCII, once something asked.
     is_ascii: Cell<Option<bool>>,
+}
+
+enum Contents {
+    Flat(Flat),
+    /// The halves of a string that hasn't been joined yet.
+    Halves(JsString, JsString),
 }
 
 /// Where a string keeps its code units. Unlike the string, other threads can have it.
@@ -33,12 +92,12 @@ pub(crate) enum Flat {
     /// So many, all at most U+00FF, that need no allocation of their own.
     Short(u8, [u8; MOST_SHORT]),
     /// All at most U+00FF.
-    Latin1(Box<[u8]>),
-    Utf16(Box<[u16]>),
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>),
 }
 
 /// As many as don't make [`Flat`] larger.
-const MOST_SHORT: usize = 22;
+const MOST_SHORT: usize = 30;
 
 /// A string's code units.
 #[derive(Debug, Clone, Copy)]
@@ -46,6 +105,24 @@ pub(crate) enum Units<'s> {
     /// All at most U+00FF.
     Latin1(&'s [u8]),
     Utf16(&'s [u16]),
+}
+
+impl Units<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Latin1(units) => units.len(),
+            Self::Utf16(units) => units.len(),
+        }
+    }
+
+    /// Those from `start` to before `end`.
+    #[inline]
+    pub(crate) fn range(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Latin1(units) => Self::Latin1(&units[start..end]),
+            Self::Utf16(units) => Self::Utf16(&units[start..end]),
+        }
+    }
 }
 
 impl Flat {
@@ -64,22 +141,88 @@ const MIN_ROPE: usize = 32;
 
 impl JsString {
     fn new(flat: Flat) -> Self {
-        let length = match flat.units() {
-            Units::Latin1(units) => units.len(),
-            Units::Utf16(units) => units.len(),
-        };
-        Self(Rc::new(Inner {
-            length,
-            flat: OnceCell::from(flat),
-            rope: RefCell::new(None),
+        Self::counted(Inner {
+            length: flat.units().len(),
+            contents: UnsafeCell::new(Contents::Flat(flat)),
             hash: Cell::new(0),
             is_ascii: Cell::new(None),
-        }))
+        })
+    }
+
+    #[inline]
+    fn counted(inner: Inner) -> Self {
+        let inner = Rc::into_raw(Rc::new(inner)).cast_mut().cast();
+        // SAFETY: `Rc` never gives a null pointer.
+        Self(unsafe { NonNull::new_unchecked(inner) }, PhantomData)
+    }
+
+    /// The string of a text that is part of the program.
+    #[inline]
+    #[must_use]
+    pub fn literal(literal: &'static StaticText) -> Self {
+        // Both kinds are aligned to more than one byte, so the lowest bit is free.
+        let literal = NonNull::from(literal).cast::<()>();
+        Self(literal.map_addr(|address| address | 1), PhantomData)
+    }
+
+    #[inline]
+    fn is_literal(&self) -> bool {
+        self.0.addr().get() & 1 != 0
+    }
+
+    #[inline]
+    fn target(&self) -> Target<'_> {
+        let pointer = self.0.as_ptr();
+        if self.is_literal() {
+            let literal = pointer.map_addr(|address| address & !1);
+            // SAFETY: only `literal` sets the bit, of a reference to one.
+            Target::Literal(unsafe { &*literal.cast::<StaticText>() })
+        } else {
+            // SAFETY: it is from `Rc::into_raw`, and this holds one of its counts.
+            Target::Counted(unsafe { &*pointer.cast::<Inner>() })
+        }
+    }
+
+    /// What it points to, if nothing else does and it isn't a literal.
+    #[inline]
+    fn only(&mut self) -> Option<&mut Inner> {
+        if self.is_literal() {
+            return None;
+        }
+        // SAFETY: it is from `Rc::into_raw`. The count that it stands for stays with `self`.
+        let mut inner = ManuallyDrop::new(unsafe { Rc::from_raw(self.0.as_ptr().cast::<Inner>()) });
+        let inner = ptr::from_mut(Rc::get_mut(&mut inner)?);
+        // SAFETY: `self` is borrowed for as long, and has the only count.
+        Some(unsafe { &mut *inner })
+    }
+
+    /// What it points to, if nothing else does and it isn't a literal.
+    fn into_only(self) -> Option<Inner> {
+        let this = ManuallyDrop::new(self);
+        if this.is_literal() {
+            return None;
+        }
+        // SAFETY: it is from `Rc::into_raw`, and dropping `self` won't give back its count.
+        Rc::into_inner(unsafe { Rc::from_raw(this.0.as_ptr().cast::<Inner>()) })
+    }
+
+    /// Its code units, if it isn't one that hasn't been joined yet.
+    fn joined(&self) -> Option<Units<'_>> {
+        match self.target() {
+            Target::Literal(literal) => Some(Units::Latin1(literal.units)),
+            Target::Counted(inner) => match inner.contents() {
+                Contents::Flat(flat) => Some(flat.units()),
+                Contents::Halves(..) => None,
+            },
+        }
     }
 
     /// A copy of the code units, for another thread.
     pub(crate) fn to_flat(&self) -> Flat {
-        self.flat().clone()
+        match self.target() {
+            Target::Literal(literal) => Flat::Latin1(literal.units.to_vec()),
+            Target::Counted(inner) => inner.flat().clone(),
+        }
     }
 
     /// The string of code units from another thread.
@@ -89,7 +232,8 @@ impl JsString {
 
     /// The empty string.
     pub fn empty() -> Self {
-        Self::from_latin1(&[&[]])
+        static EMPTY: StaticText = StaticText::new("");
+        Self::literal(&EMPTY)
     }
 
     /// The parts of a string whose code units are all at most U+00FF.
@@ -97,7 +241,7 @@ impl JsString {
         let length = parts.iter().map(|part| part.len()).sum();
         let mut short = [0; MOST_SHORT];
         let Some(mut rest) = short.get_mut(..length) else {
-            return Self::new(Flat::Latin1(parts.concat().into()));
+            return Self::new(Flat::Latin1(parts.concat()));
         };
         for part in parts {
             let place;
@@ -106,6 +250,79 @@ impl JsString {
         }
         #[expect(clippy::cast_possible_truncation, reason = "it is short")]
         Self::new(Flat::Short(length as u8, short))
+    }
+
+    /// The string of code units that are all at most U+00FF, which are too many for a short one.
+    pub(crate) fn from_long_latin1(units: Vec<u8>) -> Self {
+        Self::new(Flat::Latin1(units))
+    }
+
+    /// The string-concatenation of parts with this many code units together, if it needs no
+    /// allocation for those.
+    #[inline]
+    pub(crate) fn short<'u>(length: usize, parts: impl Iterator<Item = Units<'u>>) -> Option<Self> {
+        let mut short = [0; MOST_SHORT];
+        let mut rest = short.get_mut(..length)?;
+        for part in parts {
+            let Units::Latin1(units) = part else {
+                return None;
+            };
+            let place;
+            (place, rest) = rest.split_at_mut_checked(units.len())?;
+            place.copy_from_slice(units);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "it is short")]
+        Some(Self::new(Flat::Short(length as u8, short)))
+    }
+
+    /// Adds parts with this many code units together to this string in place, if nothing else has
+    /// it. Returns whether it did.
+    pub(crate) fn extend<'u>(
+        &mut self,
+        added: usize,
+        parts: impl Iterator<Item = Units<'u>> + Clone,
+    ) -> bool {
+        let Some(inner) = self.only() else {
+            return false;
+        };
+        let Contents::Flat(flat) = inner.contents.get_mut() else {
+            return false;
+        };
+        let length = inner.length + added;
+        let is_wide = |part| matches!(part, Units::Utf16(_));
+        if !matches!(flat, Flat::Utf16(_)) && parts.clone().any(is_wide) {
+            return false;
+        }
+        if let Flat::Short(own, units) = flat
+            && length > MOST_SHORT
+        {
+            // Something that grows once will likely do so again.
+            let mut all = Vec::with_capacity(length.max(2 * MOST_SHORT));
+            all.extend_from_slice(&units[..usize::from(*own)]);
+            *flat = Flat::Latin1(all);
+        }
+        for part in parts {
+            match (&mut *flat, part) {
+                (Flat::Short(own, units), Units::Latin1(part)) => {
+                    let start = usize::from(*own);
+                    units[start..start + part.len()].copy_from_slice(part);
+                    #[expect(clippy::cast_possible_truncation, reason = "it is short")]
+                    {
+                        *own += part.len() as u8;
+                    }
+                }
+                (Flat::Latin1(units), Units::Latin1(part)) => units.extend_from_slice(part),
+                (Flat::Utf16(units), Units::Latin1(part)) => {
+                    units.extend(part.iter().map(|&unit| u16::from(unit)));
+                }
+                (Flat::Utf16(units), Units::Utf16(part)) => units.extend_from_slice(part),
+                (_, Units::Utf16(_)) => unreachable!("this looked for them"),
+            }
+        }
+        inner.length = length;
+        inner.hash.set(0);
+        inner.is_ascii.set(None);
+        true
     }
 
     /// The string-concatenation of this and text of only ASCII characters.
@@ -120,19 +337,20 @@ impl JsString {
 
     #[inline]
     pub(crate) fn units(&self) -> Units<'_> {
-        self.flat().units()
+        match self.target() {
+            Target::Literal(literal) => Units::Latin1(literal.units),
+            Target::Counted(inner) => inner.flat().units(),
+        }
     }
 
-    /// The string of one code unit. Those up to U+00FF are only made once.
+    /// The string of one code unit.
+    #[inline]
+    #[must_use]
     pub fn from_unit(unit: u16) -> Self {
-        thread_local!(static ALL: [OnceCell<JsString>; 256] = const { [const { OnceCell::new() }; 256] });
-        let Ok(byte) = u8::try_from(unit) else {
-            return Self::from_utf16(&[unit]);
-        };
-        ALL.with(|all| {
-            let text = all[usize::from(byte)].get_or_init(|| Self::from_latin1(&[&[byte]]));
-            text.clone()
-        })
+        match UNITS.get(usize::from(unit)) {
+            Some(literal) => Self::literal(literal),
+            None => Self::new(Flat::Utf16(vec![unit])),
+        }
     }
 
     /// A string of the given code units.
@@ -146,58 +364,21 @@ impl JsString {
 
     /// Whether both are the same string in memory.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.0 == other.0
     }
 
     /// The number of code units.
+    #[inline]
     pub fn len(&self) -> usize {
-        self.0.length
+        match self.target() {
+            Target::Literal(literal) => literal.units.len(),
+            Target::Counted(inner) => inner.length,
+        }
     }
 
     /// Whether it is `""`.
     pub fn is_empty(&self) -> bool {
-        self.0.length == 0
-    }
-
-    fn flat(&self) -> &Flat {
-        self.0.flat.get_or_init(|| {
-            let mut latin1 = Vec::new();
-            let mut utf16: Vec<u16> = Vec::new();
-            let mut wide = false;
-            let mut pending: Vec<Self> = Vec::new();
-            if let Some((left, right)) = self.0.rope.borrow_mut().take() {
-                pending.push(right);
-                pending.push(left);
-            }
-            while let Some(part) = pending.pop() {
-                let Some(flat) = part.0.flat.get() else {
-                    let halves = part.0.rope.borrow().clone();
-                    if let Some((left, right)) = halves {
-                        pending.push(right);
-                        pending.push(left);
-                    }
-                    continue;
-                };
-                match flat.units() {
-                    Units::Latin1(units) if wide => {
-                        utf16.extend(units.iter().map(|&u| u16::from(u)));
-                    }
-                    Units::Latin1(units) => latin1.extend_from_slice(units),
-                    Units::Utf16(units) => {
-                        if !wide {
-                            wide = true;
-                            utf16 = latin1.iter().map(|&u| u16::from(u)).collect();
-                        }
-                        utf16.extend_from_slice(units);
-                    }
-                }
-            }
-            if wide {
-                Flat::Utf16(utf16.into())
-            } else {
-                Flat::Latin1(latin1.into())
-            }
-        })
+        self.len() == 0
     }
 
     /// The code unit at `index`.
@@ -262,13 +443,12 @@ impl JsString {
                 _ => Self::from_utf16(&[self.to_units(), other.to_units()].concat()),
             };
         }
-        Self(Rc::new(Inner {
+        Self::counted(Inner {
             length,
-            flat: OnceCell::new(),
-            rope: RefCell::new(Some((self.clone(), other.clone()))),
+            contents: UnsafeCell::new(Contents::Halves(self.clone(), other.clone())),
             hash: Cell::new(0),
             is_ascii: Cell::new(None),
-        }))
+        })
     }
 
     /// `StringIndexOf`: where `search` first occurs at or after `from`.
@@ -325,11 +505,14 @@ impl JsString {
         let Units::Latin1(units) = self.units() else {
             return None;
         };
-        let is_ascii = self.0.is_ascii.get().unwrap_or_else(|| {
-            let is_ascii = units.is_ascii();
-            self.0.is_ascii.set(Some(is_ascii));
-            is_ascii
-        });
+        let is_ascii = match self.target() {
+            Target::Literal(literal) => literal.is_ascii,
+            Target::Counted(inner) => inner.is_ascii.get().unwrap_or_else(|| {
+                let is_ascii = units.is_ascii();
+                inner.is_ascii.set(Some(is_ascii));
+                is_ascii
+            }),
+        };
         // SAFETY: ASCII is UTF-8, and a string never changes.
         is_ascii.then(|| unsafe { std::str::from_utf8_unchecked(units) })
     }
@@ -343,49 +526,156 @@ impl JsString {
     }
 
     pub(crate) fn content_hash(&self) -> u32 {
-        let cached = self.0.hash.get();
+        let inner = match self.target() {
+            Target::Literal(literal) => return literal.hash,
+            Target::Counted(inner) => inner,
+        };
+        let cached = inner.hash.get();
         if cached != 0 {
             return cached;
         }
-        let mix = |hash: u32, unit: u16| (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193);
-        let hash = match self.units() {
+        let hash = known_hash(match self.units() {
             Units::Latin1(units) => units
                 .iter()
-                .fold(0x811C_9DC5, |hash, &unit| mix(hash, u16::from(unit))),
-            Units::Utf16(units) => units
-                .iter()
-                .fold(0x811C_9DC5, |hash, &unit| mix(hash, unit)),
-        }
-        .max(1);
-        self.0.hash.set(hash);
+                .fold(FIRST_HASH, |hash, &unit| mix(hash, u16::from(unit))),
+            Units::Utf16(units) => units.iter().fold(FIRST_HASH, |hash, &unit| mix(hash, unit)),
+        });
+        inner.hash.set(hash);
         hash
     }
 }
+
+impl Clone for JsString {
+    #[inline]
+    fn clone(&self) -> Self {
+        if !self.is_literal() {
+            // SAFETY: it is from `Rc::into_raw`, and `self` holds one of its counts.
+            unsafe { Rc::increment_strong_count(self.0.as_ptr().cast::<Inner>()) }
+        }
+        Self(self.0, PhantomData)
+    }
+}
+
+impl Drop for JsString {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.is_literal() {
+            // SAFETY: it is from `Rc::into_raw`, and this gives back the count of `self`.
+            unsafe { Rc::decrement_strong_count(self.0.as_ptr().cast::<Inner>()) }
+        }
+    }
+}
+
+/// The strings of one code unit up to U+00FF.
+static UNITS: [StaticText; 256] = {
+    static BYTES: [u8; 256] = {
+        let mut bytes = [0; 256];
+        let mut byte = 0;
+        while byte < 256 {
+            #[expect(clippy::cast_possible_truncation, reason = "it is less than 256")]
+            {
+                bytes[byte] = byte as u8;
+            }
+            byte += 1;
+        }
+        bytes
+    };
+    let mut units = [const { StaticText::new("") }; 256];
+    let mut unit = 0;
+    while unit < 256 {
+        units[unit] = StaticText::of(BYTES.split_at(unit).1.split_at(1).0);
+        unit += 1;
+    }
+    units
+};
 
 /// Ropes can be deeper than the stack: drops them without recursing.
 impl Drop for Inner {
     #[inline]
     fn drop(&mut self) {
-        if self.rope.get_mut().is_some() {
+        if matches!(self.contents.get_mut(), Contents::Halves(..)) {
             self.drop_halves();
         }
     }
 }
 
 impl Inner {
+    #[inline]
+    fn contents(&self) -> &Contents {
+        // SAFETY: only `join` and those with the only reference change them. References to
+        // halves end before that, as only `halves` and `drop_halves` look at them.
+        unsafe { &*self.contents.get() }
+    }
+
+    #[inline]
+    fn flat(&self) -> &Flat {
+        match self.contents() {
+            Contents::Flat(flat) => flat,
+            Contents::Halves(..) => self.join(),
+        }
+    }
+
+    /// The halves, the last one first.
+    fn halves(&self) -> Option<[JsString; 2]> {
+        match self.contents() {
+            Contents::Halves(left, right) => Some([right.clone(), left.clone()]),
+            Contents::Flat(_) => None,
+        }
+    }
+
+    #[cold]
+    fn join(&self) -> &Flat {
+        let mut latin1 = Vec::new();
+        let mut utf16: Vec<u16> = Vec::new();
+        let mut wide = false;
+        let mut pending: Vec<JsString> = Vec::from_iter(self.halves().into_iter().flatten());
+        while let Some(part) = pending.pop() {
+            let Some(units) = part.joined() else {
+                if let Target::Counted(inner) = part.target() {
+                    pending.extend(inner.halves().into_iter().flatten());
+                }
+                continue;
+            };
+            match units {
+                Units::Latin1(units) if wide => {
+                    utf16.extend(units.iter().map(|&u| u16::from(u)));
+                }
+                Units::Latin1(units) => latin1.extend_from_slice(units),
+                Units::Utf16(units) => {
+                    if !wide {
+                        wide = true;
+                        utf16 = latin1.iter().map(|&u| u16::from(u)).collect();
+                    }
+                    utf16.extend_from_slice(units);
+                }
+            }
+        }
+        let flat = if wide {
+            Flat::Utf16(utf16)
+        } else {
+            Flat::Latin1(latin1)
+        };
+        // SAFETY: nothing has a reference to the halves that are there, see `contents`.
+        let halves = unsafe { self.contents.get().replace(Contents::Flat(flat)) };
+        // This can drop many other strings, but none of them has this one.
+        drop(halves);
+        self.flat()
+    }
+
     #[cold]
     fn drop_halves(&mut self) {
         let mut pending: Vec<JsString> = Vec::new();
-        if let Some((left, right)) = self.rope.get_mut().take() {
-            pending.push(left);
-            pending.push(right);
-        }
-        while let Some(part) = pending.pop() {
-            if let Some(mut inner) = Rc::into_inner(part.0)
-                && let Some((left, right)) = inner.rope.get_mut().take()
-            {
+        let take = |inner: &mut Self, pending: &mut Vec<JsString>| {
+            let empty = Contents::Flat(Flat::Short(0, [0; MOST_SHORT]));
+            if let Contents::Halves(left, right) = mem::replace(inner.contents.get_mut(), empty) {
                 pending.push(left);
                 pending.push(right);
+            }
+        };
+        take(self, &mut pending);
+        while let Some(part) = pending.pop() {
+            if let Some(mut inner) = part.into_only() {
+                take(&mut inner, &mut pending);
             }
         }
     }
@@ -414,7 +704,7 @@ fn is_widened(narrow: &[u8], wide: &[u16]) -> bool {
 
 impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.0 == other.0
             || self.len() == other.len()
                 && match (self.units(), other.units()) {
                     (Units::Latin1(a), Units::Latin1(b)) => a == b,
@@ -581,7 +871,7 @@ impl StringBuilder {
         match self.utf16 {
             Some(utf16) => JsString::from_utf16(&utf16),
             None if self.latin1.len() <= MOST_SHORT => JsString::from_latin1(&[&self.latin1]),
-            None => JsString::new(Flat::Latin1(self.latin1.into())),
+            None => JsString::new(Flat::Latin1(self.latin1)),
         }
     }
 }
@@ -630,9 +920,50 @@ mod tests {
     #[test]
     fn equal_strings_hash_alike_in_both_forms() {
         let wide = JsString::from("a\u{100}").concat(&"b".repeat(40).into());
-        let narrow = JsString(Rc::clone(&wide.0)).substring(2, 42);
-        let copy = JsString::new(Flat::Utf16(narrow.to_units().into()));
+        let narrow = wide.substring(2, 42);
+        let copy = JsString::new(Flat::Utf16(narrow.to_units()));
         assert_eq!(narrow, copy);
         assert_eq!(narrow.content_hash(), copy.content_hash());
+    }
+
+    #[test]
+    fn literals_are_the_strings_that_programs_make() {
+        static TEXT: StaticText = StaticText::new("some text");
+        let literal = JsString::literal(&TEXT);
+        let made = JsString::from("some text");
+        assert_eq!(literal, made);
+        assert_eq!(literal.content_hash(), made.content_hash());
+        assert_eq!(literal.as_ascii(), Some("some text"));
+        for unit in 0..=0x100 {
+            let made = JsString::from_utf16(&[unit]);
+            let own = JsString::from_unit(unit);
+            assert_eq!((&own, own.len()), (&made, 1));
+            assert_eq!(own.as_ascii(), made.as_ascii());
+            assert_eq!(own.content_hash(), made.content_hash());
+        }
+        let long = "x".repeat(40).into();
+        assert_eq!(
+            literal.concat(&long).to_string(),
+            format!("some text{long}")
+        );
+    }
+
+    #[test]
+    fn only_strings_with_one_owner_change() {
+        let piece = [Units::Latin1(b"!")];
+        let mut text = JsString::from("text");
+        let copy = text.clone();
+        assert!(!text.extend(1, piece.into_iter()));
+        drop(copy);
+        assert!(text.extend(1, piece.into_iter()));
+        assert_eq!(text.to_string(), "text!");
+        assert!(!JsString::empty().extend(1, piece.into_iter()));
+        assert!(text.into_only().is_some());
+    }
+
+    #[test]
+    fn strings_take_a_block_of_64_bytes() {
+        // With the two counts of its `Rc`.
+        assert_eq!(size_of::<Inner>() + 2 * size_of::<usize>(), 64);
     }
 }

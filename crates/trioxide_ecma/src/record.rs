@@ -218,42 +218,42 @@ where
         name: &JsString,
         look: impl FnOnce(&V) -> Completion<T>,
     ) -> Completion<T> {
-        match self {
-            Self::Object(record) => record.look_property(name, look),
-            _ => Err(self.no_property(&name.to_string(), false)),
+        match self.object() {
+            Some(record) => record.look_property(name, look),
+            None => Err(self.no_property(&name.to_string(), false)),
         }
     }
 
     /// `record[name] = value`.
     #[inline]
     pub fn set_property(&self, name: &JsString, value: V) -> Completion<()> {
-        match self {
-            Self::Object(record) => record.set_property(name, value),
-            _ => Err(self.no_property(&name.to_string(), true)),
+        match self.object() {
+            Some(record) => record.set_property(name, value),
+            None => Err(self.no_property(&name.to_string(), true)),
         }
     }
 
     /// `name in record`.
     pub fn has_property(&self, name: &JsString) -> Completion<bool> {
-        match self {
-            Self::Object(record) => Ok(record.has_property(name)),
-            nullish => has_property(&nullish.nullish(), &Value::from(name.clone())),
+        match self.object() {
+            Some(record) => Ok(record.has_property(name)),
+            None => has_property(&self.nullish(), &Value::from(name.clone())),
         }
     }
 
     /// `Object.hasOwn(record, name)`.
     pub fn has_own(&self, name: &JsString) -> Completion<bool> {
-        match self {
-            Self::Object(record) => Ok(record.has_own(name)),
-            nullish => to_object(&nullish.nullish()).map(|_| false),
+        match self.object() {
+            Some(record) => Ok(record.has_own(name)),
+            None => to_object(&self.nullish()).map(|_| false),
         }
     }
 
     /// `delete record[name]`.
     pub fn delete_property(&self, name: &JsString) -> Completion<bool> {
-        match self {
-            Self::Object(record) => Ok(record.delete_property(name)),
-            nullish => to_object(&nullish.nullish()).map(|_| false),
+        match self.object() {
+            Some(record) => Ok(record.delete_property(name)),
+            None => to_object(&self.nullish()).map(|_| false),
         }
     }
 }

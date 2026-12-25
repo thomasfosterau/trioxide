@@ -5,9 +5,8 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PrivateFieldExpression,
-    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
-    YieldExpression,
+    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
+    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
@@ -94,10 +93,19 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
                 let ty = self.type_of(expression);
-                let consequent = self.expression(&it.consequent).represented_as(ty);
-                let alternate = self.expression(&it.alternate).represented_as(ty);
+                let consequent = self.expression(&it.consequent);
+                let alternate = self.expression(&it.alternate);
+                let parts = match (&consequent.text, &alternate.text) {
+                    (Some(one), Some(other)) => Some(vec![format!(
+                        "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
+                    )]),
+                    _ => None,
+                };
+                let consequent = consequent.represented_as(ty);
+                let alternate = alternate.represented_as(ty);
                 Ex {
                     ty,
+                    parts,
                     ..Ex::value(format!(
                         "if {test} {{ {consequent} }} else {{ {alternate} }}"
                     ))
@@ -167,7 +175,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return value;
                 }
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return self.field_of(&it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
@@ -182,7 +192,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
-                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::Undefined"),
+                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
             },
@@ -500,7 +510,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return value;
                 }
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return self.field_of(&it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
@@ -655,6 +667,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(call) = self.string_call(it) {
             return call;
+        }
+        if let Some((number, digits)) = self.module.analysis.to_fixed(&self.module.scoping, it) {
+            let operands = self.operands(&[number, digits]);
+            return Ex::string(format!(
+                "js::to_fixed({}, {})?",
+                operands[0].to_number(),
+                operands[1].to_number()
+            ));
         }
         if let Some(call) = self.global_call(it) {
             return call;
@@ -1839,11 +1859,6 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
         _ => signed("^"),
     };
     if is_pure { result.pure() } else { result }
-}
-
-/// The name of a private member with its `#`, as structs' fields have it.
-pub(super) fn private_key(it: &PrivateFieldExpression<'_>) -> String {
-    format!("#{}", it.field.name)
 }
 
 /// What a Rust function returned.

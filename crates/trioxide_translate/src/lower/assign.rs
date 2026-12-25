@@ -18,9 +18,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer,
-    expression::private_key,
-    quote,
+    Destructured, Ex, Kind, Lowerer, quote,
     structs::{self, ElementAccess, FieldAccess},
 };
 use crate::{
@@ -44,6 +42,26 @@ pub(super) enum Place {
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
     Unsupported,
+}
+
+/// `value` as a value, after making sure that it has the type of its variable.
+fn held_as(ty: Type, value: &Ex) -> String {
+    if ty == Type::Any {
+        return value.owned();
+    }
+    let value = Ex {
+        ty,
+        ..Ex::value(value.represented_as(ty))
+    };
+    value.owned()
+}
+
+/// Has a shared binding hold `value`.
+fn initialize(name: &str, ty: Type, value: &Ex) -> String {
+    if ty == Type::Number {
+        return format!("{name}.set_number({});", value.represented_as(ty));
+    }
+    format!("{name}.initialize({});", held_as(ty, value))
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -71,6 +89,12 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
             _ if variable.range.is_some() => format!("{name} = {};", value.to_whole()),
+            Storage::Local
+                if variable.ty == Type::String
+                    && let Some(added) = value.added_to(&name) =>
+            {
+                format!("js::append(&mut {name}, &[{added}])?;")
+            }
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
@@ -82,7 +106,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
             }
-            _ => format!("{name}.initialize({});", value.owned()),
+            _ => initialize(&name, variable.ty, value),
         }
     }
 
@@ -110,13 +134,19 @@ impl<'a> Lowerer<'_, 'a> {
                     value.represented_as(variable.ty)
                 };
                 // Rust can't tell of what a `null` is.
-                let is_nullish = value.starts_with("js::Nullable::")
-                    && !value.starts_with("js::Nullable::Object");
+                let is_nullish =
+                    value.starts_with("js::Nullable::") && !value.starts_with("js::Nullable::of");
                 let ty = if is_nullish {
                     format!(": {}", self.representation(variable.ty))
                 } else {
                     String::new()
                 };
+                let on_stack = if variable.storage == Storage::Local {
+                    self.on_stack(symbol, variable.ty, &value)
+                } else {
+                    None
+                };
+                let value = on_stack.unwrap_or(value);
                 writeln!(out, "let {mutable}{name}{ty} = {value};")
             }
             Storage::Cell => {
@@ -133,14 +163,18 @@ impl<'a> Lowerer<'_, 'a> {
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
             }
             Storage::Shared if !variable.is_early && !self.is_hoisted(symbol) => {
-                writeln!(out, "let {name} = js::Binding::new({});", value.owned())
+                writeln!(
+                    out,
+                    "let {name} = js::Binding::new({});",
+                    held_as(variable.ty, value)
+                )
             }
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 let write = self.write_instance(&name, variable.storage, ty, value);
                 writeln!(out, "{write}")
             }
             Storage::Shared | Storage::Static => {
-                writeln!(out, "{name}.initialize({});", value.owned())
+                writeln!(out, "{}", initialize(&name, variable.ty, value))
             }
         };
     }
@@ -236,7 +270,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             SimpleAssignmentTarget::PrivateFieldExpression(it) => {
                 let object = self.part("object", &it.object, later, out);
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return Place::Field(format!("({object})"), field);
                 }
                 let name = self.private_name(it.field.node_id.get());
@@ -793,7 +829,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else if has_rest {
             keys.push(key.clone());
         }
-        Ex::value(format!("js::get_v({source}, &{key})?"))
+        taken(source, &key)
     }
 
     /// Assigns to a target that may be a pattern: `DestructuringAssignmentEvaluation`.
@@ -852,7 +888,7 @@ impl<'a> Lowerer<'_, 'a> {
                             if has_rest {
                                 keys.push(key.clone());
                             }
-                            let mut value = Ex::value(format!("js::get_v({source}, &{key})?"));
+                            let mut value = taken(&source, &key);
                             if let Some(default) = &property.init {
                                 value = self.with_default(&value, default, &key);
                             }
@@ -915,6 +951,24 @@ impl<'a> Lowerer<'_, 'a> {
             target => self.assign_target(target.to_assignment_target(), value, out),
         }
     }
+}
+
+/// The value that a pattern takes from `source`. An access to a fixed name remembers where the
+/// property was, but those to elements can't.
+fn taken(source: &str, key: &str) -> Ex {
+    let name = key
+        .strip_prefix("js::key!(")
+        .and_then(|name| name.strip_suffix(')'));
+    Ex::value(match name {
+        Some(name)
+            if !name
+                .trim_start_matches('"')
+                .starts_with(|it: char| it.is_ascii_digit()) =>
+        {
+            format!("js::get_v_at({source}, js::site!({name}))?")
+        }
+        _ => format!("js::get_v({source}, &{key})?"),
+    })
 }
 
 fn rest_value(source: &str, keys: &[String]) -> Ex {
