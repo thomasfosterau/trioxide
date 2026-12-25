@@ -67,6 +67,8 @@ struct Ex {
     unit: Option<Unit>,
     /// The code for the `js::Tag` that a String, or what may be `undefined`, is.
     tag: Option<String>,
+    /// The variable whose instance a reference points into.
+    borrows: Option<SymbolId>,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -145,6 +147,7 @@ impl Ex {
             stored: None,
             unit: None,
             tag: None,
+            borrows: None,
         }
     }
 
@@ -604,6 +607,8 @@ struct Lowerer<'g, 'a> {
     /// The variables that hold a code unit for a String of at most one, and whether they are the
     /// empty String without one, and not `undefined`.
     units: FxHashMap<SymbolId, bool>,
+    /// The variables that hold a reference to a field that nothing changes.
+    borrowed: FxHashSet<SymbolId>,
 }
 
 /// How errors refer to a value a pattern takes apart, which follows V8.
@@ -799,6 +804,7 @@ pub fn program(
             destructured: Destructured::Nested,
             views: Vec::new(),
             units: FxHashMap::default(),
+            borrowed: FxHashSet::default(),
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {
@@ -921,10 +927,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         let name = self.name(Capture::Symbol(symbol));
         let is_reference = self.module.analysis.by_reference.contains(&symbol)
+            || self.borrowed.contains(&symbol)
             || variable.frame != self.frame && !variable.ty.is_copied();
         if variable.is_held() && is_reference {
             return Ex {
                 ty: variable.ty,
+                borrows: Some(symbol),
                 ..Ex::reference(name)
             };
         }
@@ -970,6 +978,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 stored: None,
                 unit: None,
                 tag: None,
+                borrows: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
@@ -1176,7 +1185,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
             return;
         }
-        if let Kind::Variable(Some(symbol)) = operand.kind
+        let symbol = match operand.kind {
+            Kind::Variable(symbol) => symbol,
+            _ => operand.borrows,
+        };
+        if let Some(symbol) = symbol
             && !operand.ty.is_copied()
             && self.module.scoping.symbol_is_mutated(symbol)
             && later

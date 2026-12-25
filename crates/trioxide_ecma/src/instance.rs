@@ -57,6 +57,15 @@ impl<T> Instance<T> {
     }
 }
 
+impl<T> Instance<T> {
+    /// The same reference where it could also be `null` or `undefined`.
+    #[inline]
+    pub fn as_nullable(&self) -> &Nullable<T> {
+        // SAFETY: both types are only the pointer, and `Nullable` has the same count of it.
+        unsafe { &*std::ptr::from_ref(self).cast::<Nullable<T>>() }
+    }
+}
+
 impl<T> Clone for Instance<T> {
     #[inline]
     fn clone(&self) -> Self {
@@ -368,6 +377,61 @@ impl<T> Drop for Link<T> {
     }
 }
 
+/// What a [`Nested`] field can hold.
+pub trait Nests {
+    /// Drops it later, where that could overflow the stack.
+    fn free_later(self);
+}
+
+impl<T: 'static> Nests for Instance<T> {
+    #[cold]
+    fn free_later(self) {
+        heap::free_later(Freed::Instance(self.into_rc() as Rc<dyn Any>));
+    }
+}
+
+impl<T: 'static> Nests for Nullable<T> {
+    #[inline]
+    fn free_later(self) {
+        if let Some(instance) = self.into_object() {
+            instance.free_later();
+        }
+    }
+}
+
+/// A field that never changes, for an instance that can hold others of the same kind.
+#[repr(transparent)]
+pub struct Nested<T: Nests>(ManuallyDrop<T>);
+
+impl<T: Nests> Nested<T> {
+    /// A field with a value.
+    #[inline]
+    pub const fn new(value: T) -> Self {
+        Self(ManuallyDrop::new(value))
+    }
+}
+
+impl<T: Nests> Deref for Nested<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Nests> Drop for Nested<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the field after this.
+        let value = unsafe { ManuallyDrop::take(&mut self.0) };
+        // A long chain would overflow the stack.
+        if heap::is_stack_deep() {
+            value.free_later();
+        }
+    }
+}
+
 /// A top-level variable that holds instances.
 pub struct InstanceVariable<T>(ManuallyDrop<Cell<Nullable<T>>>);
 
@@ -563,7 +627,7 @@ pub(crate) fn trace_contents(instance: &dyn Cyclic, tracer: &mut Tracer<'_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cyclic, Header, Instance, Link, Links, Nullable};
+    use super::{Cyclic, Header, Instance, Link, Links, Nested, Nullable};
     use crate::heap::collect;
 
     struct Node {
@@ -615,6 +679,27 @@ mod tests {
                 for _ in 0..1_000_000 {
                     head = Nullable::of(node(head));
                 }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_long_chain_of_fixed_fields_is_freed_without_overflow() {
+        struct Fixed {
+            next: Nested<Nullable<Fixed>>,
+        }
+        std::thread::Builder::new()
+            .stack_size(1 << 25)
+            .spawn(|| {
+                crate::heap::set_stack_start();
+                let mut head = Nullable::NULL;
+                for _ in 0..1_000_000 {
+                    let next = Nested::new(head);
+                    head = Nullable::of(Instance::new(Fixed { next }));
+                }
+                assert!(head.known().next.is_object());
             })
             .unwrap()
             .join()

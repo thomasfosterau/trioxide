@@ -11,7 +11,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Lowerer, expression::returned, quote};
+use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -659,6 +659,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+                (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
+                    let convert = if to.is_nullable {
+                        "as_nullable"
+                    } else {
+                        "known_ref"
+                    };
+                    format!("{}.{convert}()", argument.operand())
+                }
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }

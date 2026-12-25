@@ -507,6 +507,10 @@ pub struct Field {
     pub is_link: bool,
     /// Whether it only ever holds texts that are literals in the program, or `undefined`.
     pub is_tag: bool,
+    /// Whether nothing assigns it once its object is made, or for a list, nothing adds elements.
+    pub is_fixed: bool,
+    /// Whether it is fixed, but what it holds can hold others of the same kind, and so on.
+    pub is_nested: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
 }
@@ -1642,6 +1646,9 @@ enum Given {
     Spread(usize),
 }
 
+/// Stands for the elements of a list among the names of properties.
+const ELEMENTS: usize = usize::MAX;
+
 /// The properties of what `next` of an iterator returns.
 const FIRST: [&str; 2] = ["value", "done"];
 
@@ -1727,6 +1734,9 @@ struct Walker<'w, 'c, 'a> {
     /// The properties that something may add to objects without them, or of which the place among
     /// the others isn't known, by the kind and the number of the name.
     unordered: Vec<(usize, usize)>,
+    /// The properties that something assigns after a literal made the object, by the kind and the
+    /// number of the name, and the lists that something adds to, with [`ELEMENTS`].
+    changed: FxHashSet<(usize, usize)>,
     /// The kinds that `JSON.stringify` writes.
     written: Vec<usize>,
     /// The kinds that `console` prints.
@@ -1818,6 +1828,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             evaluated: Vec::new(),
             orders: Vec::new(),
             unordered: Vec::new(),
+            changed: FxHashSet::default(),
             written: Vec::new(),
             shown: Vec::new(),
             mixed: Vec::new(),
@@ -2597,6 +2608,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
                 is_tag: false,
+                is_fixed: false,
+                is_nested: false,
                 range: None,
             }
         });
@@ -2643,14 +2656,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The struct for a kind of literal.
     fn literal_struct(&self, kind: usize, instance: impl Fn(Ty) -> Option<InstanceType>) -> Struct {
+        let form = self.form(kind);
         let field = |name: &str, slot: Slot, other: Type| Field {
             name: name.to_owned(),
             ty: instance(self.slot(slot)).map_or(other, Type::Instance),
             is_link: false,
             is_tag: false,
+            is_fixed: match slot {
+                Slot::Field(_, name) => !self.changed.contains(&(kind, name)),
+                Slot::Element(_) if form == Form::List => !self.changed.contains(&(kind, ELEMENTS)),
+                _ => false,
+            },
+            is_nested: false,
             range: None,
         };
-        let form = self.form(kind);
         let fields = if let Some(names) = self.names(kind) {
             let property = |&name: &usize| {
                 let slot = Slot::Field(kind, name);
@@ -4347,6 +4366,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.drop_class(Some(list));
                 }
             }
+            if method == ListMethod::Fill || !method.items(&it.arguments).is_empty() {
+                self.changed.insert((list, ELEMENTS));
+            }
             let first_item = it.arguments.len() - method.items(&it.arguments).len();
             for (index, argument) in it.arguments.iter().enumerate() {
                 match argument {
@@ -4733,10 +4755,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some(member) = self.target(&it.left)
             && self.walk_member(member)
         {
-            if let Some((class, field)) = self.field(member)
-                && self.slot(Slot::Lacks(class, field)) != Ty::default()
-            {
-                self.unordered.push((class, field));
+            if let Some((class, field)) = self.field(member) {
+                self.changed.insert((class, field));
+                if self.slot(Slot::Lacks(class, field)) != Ty::default() {
+                    self.unordered.push((class, field));
+                }
             }
             match self.field(member) {
                 Some((class, field)) if is_plain => {
@@ -4793,6 +4816,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// An assignment gives a list or dictionary an element.
     fn assign_element(&mut self, it: &AssignmentExpression<'a>, list: usize, is_plain: bool) {
         let slot = Slot::Element(list);
+        self.changed.insert((list, ELEMENTS));
         self.may_leave_holes(list);
         if is_plain {
             self.flow(&it.right, slot);
@@ -4837,12 +4861,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && let Some(list) = self.updates(member)
         {
             self.walk_element(member);
+            self.changed.insert((list, ELEMENTS));
             self.may_leave_holes(list);
             self.join(Slot::Element(list), ty);
         } else if let Some(member) = self.updated(&it.argument)
             && self.walk_member(member)
         {
             if let Some((class, field)) = self.field(member) {
+                self.changed.insert((class, field));
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
                 }
@@ -5343,6 +5369,9 @@ impl Structs {
 }
 
 /// Finds the fields that can lead back to their instance, once all have their types.
+///
+/// What a fixed field holds is older than its object. So a cycle needs a field, list or variable
+/// that something changes, and objects without any of those between them are never in one.
 pub fn find_cycles(structs: &mut [Struct]) {
     // Values can lead to closures, and those to what they hold.
     let values = structs.len();
@@ -5383,14 +5412,35 @@ pub fn find_cycles(structs: &mut [Struct]) {
         }
         false
     };
+    // From where to where something leads that can change, if that is part of a cycle of kinds.
+    let mut changing = Vec::new();
+    for (from, targets) in targets.iter().enumerate() {
+        let of = structs.get(from).filter(|it| it.form != Form::Function);
+        let changes = |to: &usize| {
+            of.is_none_or(|it| {
+                let mut fields = it.fields.iter();
+                fields.any(|field| !field.is_fixed && target(field) == Some(*to))
+            })
+        };
+        let to = targets.iter().filter(|to| changes(to));
+        changing.extend(to.filter(|to| reaches(**to, from)).map(|to| (from, *to)));
+    }
+    let is_in_cycle = |index: usize| {
+        let mut changing = changing.iter();
+        changing.any(|(from, to)| reaches(index, *from) && reaches(*to, index))
+    };
+    let are_cyclic: Vec<bool> = (0..structs.len()).map(is_in_cycle).collect();
     for (index, it) in structs.iter_mut().enumerate() {
+        it.is_cyclic = are_cyclic[index];
         if it.form == Form::Function {
-            it.is_cyclic = reaches(values, index);
             continue;
         }
         for field in &mut it.fields {
-            field.is_link = target(field).is_some_and(|target| reaches(target, index));
-            it.is_cyclic |= field.is_link;
+            let is_nested = target(field).is_some_and(|target| reaches(target, index));
+            field.is_link = is_nested && it.is_cyclic;
+            field.is_nested = is_nested && !it.is_cyclic;
+            // The collector has to clear those.
+            field.is_fixed &= !field.is_link;
         }
     }
 }

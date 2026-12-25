@@ -126,6 +126,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.units.insert(symbol, unit.or_empty);
                 writeln!(out, "let {name} = {};", unit.code)
             }
+            Storage::Local if self.can_borrow(symbol, variable, value) => {
+                self.borrowed.insert(symbol);
+                writeln!(out, "let {name} = {};", value.code)
+            }
             Storage::Local | Storage::Fixed => {
                 let mutable = if scoping.symbol_is_mutated(symbol) {
                     "mut "
@@ -186,12 +190,30 @@ impl<'a> Lowerer<'_, 'a> {
             (variable.ty, unit.or_empty),
             (Type::String | Type::OptionalString, true) | (Type::OptionalString, false)
         );
+        (is_text && self.is_private(symbol)).then(|| unit.clone())
+    }
+
+    /// Whether nothing assigns a variable, and no other Rust function uses it.
+    fn is_private(&self, symbol: SymbolId) -> bool {
         let what = Capture::Symbol(symbol);
         let mut frames = self.module.analysis.frames.iter();
-        (is_text
-            && !self.module.scoping.symbol_is_mutated(symbol)
-            && !frames.any(|frame| frame.captures.contains(&what)))
-        .then(|| unit.clone())
+        !self.module.scoping.symbol_is_mutated(symbol)
+            && !frames.any(|frame| frame.captures.contains(&what))
+    }
+
+    /// Whether a variable can hold a reference to `value` instead of a copy.
+    fn can_borrow(&self, symbol: SymbolId, variable: Variable, value: &Ex) -> bool {
+        value.ty == variable.ty && self.is_lasting(value) && self.is_private(symbol)
+    }
+
+    /// Whether this is a reference that is valid as long as what is in scope now. That is one to a
+    /// field that nothing changes, of the instance in a variable that nothing changes either.
+    pub(super) fn is_lasting(&self, value: &Ex) -> bool {
+        value.kind == Kind::Reference
+            && value.boxed.is_none()
+            && value
+                .borrows
+                .is_some_and(|from| !self.module.scoping.symbol_is_mutated(from))
     }
 
     /// Whether a variable is a `var`, which functions declare when they start.

@@ -979,6 +979,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
+  field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
+  vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
+  variable that leads to it stays the same, so `const left = node.left` counts no reference
+  (`Lowerer::borrowed`). Objects can only lead back to themselves through a field that something
+  assigns later, so the collector leaves out kinds without one. A long chain of
+  them is freed by a loop (`js::Nested`), not by Rust's recursion.
 - A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
   has the fields of all of them, and a number that says which class an instance is of, so a
   variable for instances of the parent can hold those of its children as they are. A call of a

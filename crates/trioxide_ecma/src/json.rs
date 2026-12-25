@@ -285,6 +285,21 @@ impl ToJson for OptionalString {
     }
 }
 
+impl ToJson for JsString {
+    #[inline]
+    fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
+        dynamic::quote(self, &mut out.text);
+        Ok(())
+    }
+}
+
+impl<T: ToJsonStruct> ToJson for Instance<T> {
+    #[inline]
+    fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
+        self.write_instance(out)
+    }
+}
+
 impl ToJson for Value {
     fn is_omitted(&self) -> bool {
         self.is_undefined()

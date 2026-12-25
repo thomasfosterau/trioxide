@@ -15,7 +15,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
+use super::{Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     integers::Range,
@@ -107,18 +107,40 @@ pub(super) struct FieldAccess {
     pub ty: Type,
     pub is_link: bool,
     pub is_tag: bool,
+    pub is_fixed: bool,
+    pub is_nested: bool,
     pub range: Option<Range>,
 }
 
 impl FieldAccess {
-    /// Reads the field of `object`, code that can be the receiver of a method.
-    pub fn get(&self, object: &str) -> Ex {
-        let receiver = if self.object.is_nullable {
+    /// The instance that code which can be the receiver of a method evaluates to.
+    fn receiver(&self, object: &str) -> String {
+        if self.object.is_nullable {
             format!("{object}.reading({})?", self.key)
         } else {
             object.to_owned()
-        };
-        let code = format!("{receiver}.{}.get()", self.name);
+        }
+    }
+
+    /// Code for a Rust field that nothing changes.
+    fn fixed(&self, receiver: &str) -> String {
+        let dereference = if self.is_nested { "*" } else { "" };
+        format!("{dereference}{receiver}.{}", self.name)
+    }
+
+    /// Reads the field of `object`, code that can be the receiver of a method.
+    pub fn get(&self, object: &str) -> Ex {
+        let receiver = self.receiver(object);
+        if self.is_fixed && !self.is_copied() {
+            // Which borrows from the object.
+            return Ex {
+                ty: self.ty,
+                is_pure: false,
+                ..Ex::reference(format!("(&{})", self.fixed(&receiver)))
+            };
+        }
+        let get = if self.is_fixed { "" } else { ".get()" };
+        let code = format!("{receiver}.{}{get}", self.name);
         if self.is_tag {
             return tag_as(self.ty, code);
         }
@@ -140,7 +162,11 @@ impl FieldAccess {
 
     /// The value of the field of `self` in one of the types that fields have.
     pub fn stored_value(&self) -> String {
-        let code = format!("self.{}.get()", self.name);
+        let code = if self.is_fixed {
+            format!("({})", self.fixed("self"))
+        } else {
+            format!("self.{}.get()", self.name)
+        };
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
         } else if self.range.is_some() {
@@ -157,6 +183,28 @@ impl FieldAccess {
         }
         let around = object.place();
         let value = self.get(&around.place);
+        if value.kind == Kind::Reference {
+            if !around.open.is_empty() {
+                // Nothing outside can borrow from it.
+                return Ex {
+                    kind: Kind::Owned,
+                    code: around.wrap(&format!("{}.clone()", value.code)),
+                    stored: Some(Stored {
+                        place: value.code.clone(),
+                        ..around
+                    }),
+                    ..value
+                };
+            }
+            return Ex {
+                is_pure: object.is_pure && !self.object.is_nullable,
+                borrows: match object.kind {
+                    Kind::Variable(symbol) => symbol,
+                    _ => object.borrows,
+                },
+                ..value
+            };
+        }
         let place = place_of(self.ty).filter(|_| !self.is_tag);
         let stored = place.map(|place| {
             let object = if self.object.is_nullable {
@@ -209,9 +257,28 @@ impl FieldAccess {
             Type::Tag
         } else if self.range.is_some() {
             Type::Integer
+        } else if self.is_fixed {
+            self.ty
         } else {
             stored(self.ty)
         }
+    }
+
+    /// Whether reading it makes a copy without counting a reference.
+    fn is_copied(&self) -> bool {
+        self.is_tag || self.range.is_some() || self.ty.is_copied()
+    }
+
+    /// The function that makes the Rust field from what [`Self::stored`] says, if there is one.
+    fn maker(&self) -> Option<&'static str> {
+        Some(match self.ty {
+            _ if self.is_nested => "js::Nested::new",
+            _ if self.is_fixed => return None,
+            _ if self.is_copied() => "::std::cell::Cell::new",
+            Type::Instance(_) if self.is_link => "js::Link::new",
+            _ if self.is_link => "js::ValueLink::new",
+            _ => "js::Field::new",
+        })
     }
 }
 
@@ -1000,6 +1067,8 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            is_fixed: field.is_fixed,
+            is_nested: field.is_nested && field.is_fixed,
             range: field.range,
         })
     }
@@ -1019,8 +1088,17 @@ impl<'a> Lowerer<'_, 'a> {
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
         }
-        for (field, rust) in structure.fields.iter().zip(&names.fields) {
+        for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
             let ty = match field.ty {
+                _ if field.is_fixed => {
+                    let access = self.field_access(id, index);
+                    let ty = self.representation(access.stored());
+                    if access.is_nested {
+                        format!("js::Nested<{ty}>")
+                    } else {
+                        ty
+                    }
+                }
                 _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
                 _ if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
                 ty if ty.is_copied() => {
@@ -1074,14 +1152,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let access = self.field_access(id, index);
                 let ty = self.representation(access.stored());
                 let _ = write!(parameters, "argument_{index}: {ty},");
-                let field = match access.ty {
-                    _ if access.is_tag => "::std::cell::Cell",
-                    ty if ty.is_copied() => "::std::cell::Cell",
-                    Type::Instance(_) if access.is_link => "js::Link",
-                    _ if access.is_link => "js::ValueLink",
-                    _ => "js::Field",
+                let _ = match access.maker() {
+                    Some(maker) => write!(values, "{rust}: {maker}(argument_{index}),"),
+                    None => write!(values, "{rust}: argument_{index},"),
                 };
-                let _ = write!(values, "{rust}: {field}::new(argument_{index}),");
             }
             let (name, new) = (&names.name, &names.new);
             let _ = write!(
@@ -1115,6 +1189,8 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            is_fixed: field.is_fixed,
+            is_nested: field.is_nested && field.is_fixed,
             range: field.range,
         }
     }

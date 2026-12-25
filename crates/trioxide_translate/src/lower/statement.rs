@@ -788,6 +788,12 @@ impl<'a> Lowerer<'_, 'a> {
         } else if let Some(unit) = &discriminant.unit {
             let _ = write!(out, "{{ let {name} = {};", unit.code);
             unit_as(ty, name, unit.or_empty)
+        } else if self.is_lasting(&discriminant) {
+            let _ = write!(out, "{{ let {name} = {};", discriminant.code);
+            Ex {
+                code: name,
+                ..discriminant
+            }
         } else {
             let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
             Ex {

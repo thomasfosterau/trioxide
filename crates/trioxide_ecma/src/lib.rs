@@ -120,7 +120,9 @@ pub use self::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
         set_inspect_defaults, set_inspect_function, string_width,
     },
-    instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
+    instance::{
+        Cyclic, Field, Instance, InstanceVariable, Link, Links, Nested, Nests, Nullable, ValueLink,
+    },
     items::Items,
     json::{
         JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
