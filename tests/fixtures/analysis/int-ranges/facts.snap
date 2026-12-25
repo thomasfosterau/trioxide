@@ -29,14 +29,14 @@ nodes:
   5:7 bind `sum`: 0@proven
   6:12 bind `y`: 0@proven
   6:19 binary `y < height`: boolean@proven
-  6:19 ref `y`: number[0, inf] int nonNaN nonNegZero@proven
+  6:19 ref `y`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   6:23 ref `height`: 6@proven
   6:31 unary `y++`: number[0, 5] int nonNaN nonNegZero@proven
   6:31 ref `y`: number[0, 6] int nonNaN nonNegZero@proven
   7:14 bind `dy`: -1@proven
   7:19 unary `-1`: -1@proven
   7:23 binary `dy <= 1`: boolean@proven
-  7:23 ref `dy`: number[-1, inf] int nonNaN nonNegZero@proven
+  7:23 ref `dy`: number[-1, 9007199254740992] int nonNaN nonNegZero@proven
   7:32 unary `dy++`: number[-1, 1] int nonNaN nonNegZero@proven
   7:32 ref `dy`: number[-1, 2] int nonNaN nonNegZero@proven
   8:13 bind `ny`: number[-1, 6] int nonNaN nonNegZero@proven
@@ -66,7 +66,7 @@ nodes:
   17:12 bind `i`: 0@proven
   17:19 binary `i + 3 < xs.length`: boolean@proven
   17:19 binary `i + 3`: number[3, inf] int nonNaN nonNegZero@proven
-  17:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  17:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   17:27 member `xs.length`: number[0, 192] int nonNaN nonNegZero@proven
   17:27 ref `xs`: Uint8Array@proven
   17:38 assign `i += 4`: number[4, 192] int nonNaN nonNegZero@proven
@@ -83,8 +83,8 @@ nodes:
   17:64 ref `i`: number[0, 188] int nonNaN nonNegZero@proven
   18:12 bind `i`: 1@proven
   18:19 binary `i - 1 < xs.length`: boolean@proven
-  18:19 binary `i - 1`: number[0, inf] int nonNaN nonNegZero@proven
-  18:19 ref `i`: number[1, inf] int nonNaN nonNegZero@proven
+  18:19 binary `i - 1`: number[0, 9007199254740991] int nonNaN nonNegZero@proven
+  18:19 ref `i`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
   18:27 member `xs.length`: number[0, 192] int nonNaN nonNegZero@proven
   18:27 ref `xs`: Uint8Array@proven
   18:38 assign `i += 2`: number[3, 194] int nonNaN nonNegZero@proven
@@ -98,7 +98,7 @@ nodes:
   19:12 bind `i`: 0@proven
   19:19 binary `2 + i <= xs.length`: boolean@proven
   19:19 binary `2 + i`: number[2, inf] int nonNaN nonNegZero@proven
-  19:23 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  19:23 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   19:28 member `xs.length`: number[0, 192] int nonNaN nonNegZero@proven
   19:28 ref `xs`: Uint8Array@proven
   19:39 assign `i += 3`: number[3, 193] int nonNaN nonNegZero@proven
@@ -111,7 +111,7 @@ nodes:
   20:19 member `xs.length`: number[0, 192] int nonNaN nonNegZero@proven
   20:19 ref `xs`: Uint8Array@proven
   20:31 binary `i + 2`: number[7, inf] int nonNaN nonNegZero@proven
-  20:31 ref `i`: number[5, inf] int nonNaN nonNegZero@proven
+  20:31 ref `i`: number[5, 9007199254740992] int nonNaN nonNegZero@proven
   20:38 assign `i += 5`: number[10, 194] int nonNaN nonNegZero@proven
   20:38 ref `i`: number[5, 194] int nonNaN nonNegZero@proven
   20:46 assign `sum += i`: number nonNegZero@proven
@@ -127,7 +127,7 @@ nodes:
   26:12 bind `i`: -3@proven
   26:16 unary `-3`: -3@proven
   26:20 binary `i <= 3`: boolean@proven
-  26:20 ref `i`: number[-3, inf] int nonNaN nonNegZero@proven
+  26:20 ref `i`: number[-3, 9007199254740992] int nonNaN nonNegZero@proven
   26:28 unary `i++`: number[-3, 3] int nonNaN nonNegZero@proven
   26:28 ref `i`: number[-3, 4] int nonNaN nonNegZero@proven
   27:5 call `out.push(i * 4, i * -2, (i + 3) * 2, ...`: number[0, 4294967295] int nonNaN nonNegZero@proven
@@ -218,7 +218,7 @@ nodes:
   50:30 binary `4 * 8`: 32@proven
   51:12 bind `i`: 0@proven
   51:19 binary `i < src.length`: boolean@proven
-  51:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  51:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   51:23 member `src.length`: 192@proven
   51:23 ref `src`: Uint8Array@proven
   51:35 unary `i++`: number[0, 191] int nonNaN nonNegZero@proven

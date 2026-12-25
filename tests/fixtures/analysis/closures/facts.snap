@@ -23,9 +23,9 @@ functions:
 nodes:
   3:17 bind `counter`: function@proven
   4:7 bind `count`: 0@proven
-  6:5 unary `count++`: number[0, inf] int nonNaN nonNegZero@proven
-  6:5 ref `count`: number[0, inf] int nonNaN nonNegZero@proven
-  7:12 ref `count`: number[0, inf] int nonNaN nonNegZero@proven
+  6:5 unary `count++`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  6:5 ref `count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  7:12 ref `count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   11:17 bind `sharedWrite`: function@proven
   12:7 bind `value`: 1@proven
   13:9 bind `set`: function@proven
@@ -48,12 +48,12 @@ nodes:
   28:9 bind `next`: function@proven
   28:16 call `counter()`: function@proven
   28:16 ref `counter`: function@proven
-  29:3 call `next()`: number[0, inf] int nonNaN nonNegZero@proven
+  29:3 call `next()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   29:3 ref `next`: function@proven
   30:3 call `console.log(next(), sharedWrite(), re...`: unknown
   30:3 member `console.log`: unknown
   30:3 ref `console`: unknown
-  30:15 call `next()`: number[0, inf] int nonNaN nonNegZero@proven
+  30:15 call `next()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   30:15 ref `next`: function@proven
   30:23 call `sharedWrite()`: 1 | string@proven
   30:23 ref `sharedWrite`: function@proven

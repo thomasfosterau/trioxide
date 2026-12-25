@@ -19,7 +19,7 @@ nodes:
   9:28 array `[]`: 1[][]@proven escape=none stable-shape
   10:12 bind `i`: 0@proven
   10:19 binary `i < 3`: boolean@proven
-  10:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  10:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   10:26 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
   10:26 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
   11:11 bind `values`: 1[]@proven

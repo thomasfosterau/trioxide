@@ -38,7 +38,7 @@ nodes:
   11:7 bind `t`: 0@proven
   12:12 bind `i`: 0@proven
   12:19 binary `i < a.length`: boolean@proven
-  12:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  12:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   12:23 member `a.length`: 3@proven
   12:23 ref `a`: unknown[]@proven
   12:33 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven

@@ -45,16 +45,16 @@ nodes:
   15:9 bind `n`: 0@proven
   16:12 object `{ next(): IteratorResult<number> { n ...`: object@proven escape=unknown
   17:15 ref `IteratorResult`: unknown
-  18:9 assign `n += 1`: number[1, inf] int nonNaN nonNegZero@proven
-  18:9 ref `n`: number[0, inf] int nonNaN nonNegZero@proven
+  18:9 assign `n += 1`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  18:9 ref `n`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   19:9 assign `log += "n"`: string@declared
   19:9 ref `log`: string@declared
   20:16 cond `n > 2 ? { done: true, value: 0 } : { ...`: object@proven
   20:16 binary `n > 2`: boolean@proven
-  20:16 ref `n`: number[0, inf] int nonNaN nonNegZero@proven
+  20:16 ref `n`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   20:24 object `{ done: true, value: 0 }`: object@proven escape=unknown
   20:51 object `{ done: false, value: n }`: object@proven escape=unknown
-  20:73 ref `n`: number[0, inf] int nonNaN nonNegZero@proven
+  20:73 ref `n`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   26:7 bind `Range`: function@proven
   27:24 bind `end`: number@declared
   29:5 member `Symbol.iterator`: symbol@declared
@@ -62,14 +62,14 @@ nodes:
   29:25 ref `Generator`: unknown
   30:14 bind `i`: 0@proven
   30:21 binary `i < this.end`: boolean@proven
-  30:21 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  30:21 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   30:25 member `this.end`: number@declared
   30:25 this `this`: Range@declared
-  30:35 unary `i++`: number[0, inf] int nonNaN nonNegZero@declared
-  30:35 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  30:35 unary `i++`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  30:35 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   31:7 assign `log += "r"`: string@declared
   31:7 ref `log`: string@declared
-  32:13 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  32:13 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   37:7 bind `Even`: function@proven
   38:11 member `Symbol.hasInstance`: symbol@declared
   38:11 ref `Symbol`: unknown

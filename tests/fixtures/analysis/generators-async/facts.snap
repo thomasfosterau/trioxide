@@ -17,7 +17,7 @@ nodes:
   3:33 ref `Generator`: unknown
   4:12 bind `i`: 0@proven
   4:19 binary `i < limit`: boolean@proven
-  4:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  4:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   4:23 ref `limit`: 3@proven
   4:30 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
   4:30 ref `i`: number[0, 3] int nonNaN nonNegZero@proven

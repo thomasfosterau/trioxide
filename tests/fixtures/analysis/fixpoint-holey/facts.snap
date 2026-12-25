@@ -46,7 +46,7 @@ nodes:
   1:22 bind `xs`: unknown[]@proven
   2:12 bind `i`: 0@proven
   2:19 binary `i < xs.length`: boolean@proven
-  2:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  2:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   2:23 member `xs.length`: 3@proven
   2:23 ref `xs`: unknown[]@proven
   2:34 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven

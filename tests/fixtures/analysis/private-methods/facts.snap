@@ -35,7 +35,7 @@ classes:
   Guarded (3:1): fields [#count] added later [#method]
 nodes:
   3:7 bind `Guarded`: function@proven
-  6:12 member `this.#count`: number[0, inf] int nonNaN nonNegZero@proven
+  6:12 member `this.#count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   6:12 this `this`: Guarded@proven
   8:13 bind `value`: 5@proven
   9:5 assign `this.#count = value`: 5@proven
@@ -55,11 +55,11 @@ nodes:
   24:5 assign `this.#only = 5`: 5@proven
   24:5 member `this.#only`: unknown
   24:5 this `this`: Guarded@proven
-  25:5 assign `this.#count += 1`: number[1, inf] int nonNaN nonNegZero@proven
-  25:5 member `this.#count`: number[0, inf] int nonNaN nonNegZero@proven
+  25:5 assign `this.#count += 1`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  25:5 member `this.#count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   25:5 this `this`: Guarded@proven
-  26:12 binary `this.#method() + Guarded.#shared()`: number[1, inf] int nonNaN nonNegZero@proven
-  26:12 call `this.#method()`: number[0, inf] int nonNaN nonNegZero@proven
+  26:12 binary `this.#method() + Guarded.#shared()`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  26:12 call `this.#method()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   26:12 member `this.#method`: 1 | function@proven
   26:12 this `this`: Guarded@proven
   26:29 call `Guarded.#shared()`: 1@proven
@@ -96,6 +96,6 @@ nodes:
   44:19 call `Guarded.replace()`: undefined@proven
   44:19 member `Guarded.replace`: function@proven
   44:19 ref `Guarded`: function@proven
-  45:5 call `guarded.fine()`: number[1, inf] int nonNaN nonNegZero@proven
+  45:5 call `guarded.fine()`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
   45:5 member `guarded.fine`: function@proven
   45:5 ref `guarded`: Guarded@proven

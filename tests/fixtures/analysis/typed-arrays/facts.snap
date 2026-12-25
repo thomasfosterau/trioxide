@@ -16,7 +16,7 @@ nodes:
   3:35 bind `value`: 300@proven
   4:12 bind `i`: 0@proven
   4:19 binary `i < target.length`: boolean@proven
-  4:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  4:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   4:23 member `target.length`: 4@proven
   4:23 ref `target`: Uint8Array@proven
   4:38 unary `i++`: number[0, 3] int nonNaN nonNegZero@proven

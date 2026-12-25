@@ -44,19 +44,19 @@ nodes:
   14:10 bind `counts`: function@proven
   14:17 bind `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
   14:23 ref `Row`: unknown
-  15:9 bind `seen`: (number[0, inf] int nonNaN nonNegZero)[]@proven
-  15:16 call `new Array<number>(8).fill(0)`: (number[0, inf] int nonNaN nonNegZero)[]@proven
+  15:9 bind `seen`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven
+  15:16 call `new Array<number>(8).fill(0)`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven
   15:16 member `new Array<number>(8).fill`: unknown
-  15:16 new `new Array<number>(8)`: (number[0, inf] int nonNaN nonNegZero)[]@proven escape=known stable-shape
+  15:16 new `new Array<number>(8)`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven escape=known stable-shape
   15:20 ref `Array`: unknown
   16:14 bind `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven
   16:21 ref `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
-  16:27 unary `seen[row.key]++`: number[0, inf] int nonNaN nonNegZero@proven
-  16:27 member `seen[row.key]`: number[0, inf] int nonNaN nonNegZero@proven
-  16:27 ref `seen`: (number[0, inf] int nonNaN nonNegZero)[]@proven
+  16:27 unary `seen[row.key]++`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  16:27 member `seen[row.key]`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  16:27 ref `seen`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven
   16:32 member `row.key`: number[0, 7] int nonNaN nonNegZero@proven
   16:32 ref `row`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}@proven
-  17:10 ref `seen`: (number[0, inf] int nonNaN nonNegZero)[]@proven
+  17:10 ref `seen`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven
   20:10 bind `spill`: function@proven
   20:16 bind `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
   20:22 ref `Row`: unknown
@@ -110,7 +110,7 @@ nodes:
   34:31 ref `v`: number[0, inf] nonNaN nonNegZero@proven
   34:53 call `counts(rows).join()`: string@proven
   34:53 member `counts(rows).join`: unknown
-  34:53 call `counts(rows)`: (number[0, inf] int nonNaN nonNegZero)[]@proven
+  34:53 call `counts(rows)`: (number[0, 9007199254740992] int nonNaN nonNegZero)[]@proven
   34:53 ref `counts`: function@proven
   34:60 ref `rows`: {| key: number[0, 7] int nonNaN nonNegZero, amount: number[0, 9.9] nonNaN nonNegZero |}[]@proven
   34:74 call `spill(rows)`: number[0, inf] int nonNaN nonNegZero@proven
@@ -146,7 +146,7 @@ nodes:
   8:7 bind `state`: 7@proven
   9:12 bind `i`: 0@proven
   9:19 binary `i < count`: boolean@proven
-  9:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  9:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   9:23 ref `count`: 200@proven
   9:30 unary `i++`: number[0, 199] int nonNaN nonNegZero@proven
   9:30 ref `i`: number[0, 200] int nonNaN nonNegZero@proven

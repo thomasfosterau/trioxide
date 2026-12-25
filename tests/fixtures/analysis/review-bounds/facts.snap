@@ -47,7 +47,7 @@ nodes:
   2:7 bind `t`: 0@proven
   3:12 bind `i`: 0@proven
   3:19 binary `i < a.length`: boolean@proven
-  3:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  3:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   3:23 member `a.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   3:23 ref `a`: unknown[]@proven
   3:33 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven
@@ -69,7 +69,7 @@ nodes:
   8:7 bind `t`: 0@proven
   9:12 bind `i`: 0@proven
   9:19 binary `i < a.length`: boolean@proven
-  9:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  9:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   9:23 member `a.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   9:23 ref `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   9:33 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven
@@ -89,11 +89,11 @@ nodes:
   13:7 bind `t`: 0@proven
   14:12 bind `i`: 0@proven
   14:19 binary `i < a.length`: boolean@proven
-  14:19 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  14:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   14:23 member `a.length`: number@declared
   14:23 ref `a`: unknown[]@proven
-  14:33 unary `i++`: number[0, inf] int nonNaN nonNegZero@declared
-  14:33 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  14:33 unary `i++`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  14:33 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   14:40 call `a.splice(0, 1)`: unknown
   14:40 member `a.splice`: unknown
   14:40 ref `a`: unknown[]@proven
@@ -102,7 +102,7 @@ nodes:
   14:61 binary `a[i] ?? 0`: number@declared
   14:61 member `a[i]`: number@declared
   14:61 ref `a`: unknown[]@proven
-  14:63 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  14:63 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   15:10 ref `t`: number nonNegZero@declared
   17:10 bind `modI`: function@proven
   17:15 bind `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
@@ -128,7 +128,7 @@ nodes:
   23:7 bind `t`: 0@proven
   24:12 bind `i`: 0@proven
   24:19 binary `i <= a.length`: boolean@proven
-  24:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  24:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   24:24 member `a.length`: 3@proven
   24:24 ref `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   24:34 unary `i++`: number[0, 3] int nonNaN nonNegZero@proven
@@ -163,7 +163,7 @@ nodes:
   34:12 bind `i`: -2@proven
   34:16 unary `-2`: -2@proven
   34:20 binary `i < a.length`: boolean@proven
-  34:20 ref `i`: number[-2, inf] int nonNaN nonNegZero@proven
+  34:20 ref `i`: number[-2, 9007199254740992] int nonNaN nonNegZero@proven
   34:24 member `a.length`: 3@proven
   34:24 ref `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   34:34 unary `i++`: number[-2, 2] int nonNaN nonNegZero@proven
@@ -185,7 +185,7 @@ nodes:
   40:7 bind `t`: 0@proven
   41:12 bind `i`: 0@proven
   41:19 binary `i < shared.length`: boolean@proven
-  41:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  41:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   41:23 member `shared.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   41:23 ref `shared`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   41:38 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven
@@ -204,7 +204,7 @@ nodes:
   45:7 bind `t`: 0@proven
   46:12 bind `i`: 0@proven
   46:19 binary `i < a.length`: boolean@proven
-  46:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  46:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   46:23 member `a.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   46:23 ref `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   46:33 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven
@@ -227,7 +227,7 @@ nodes:
   50:7 bind `t`: 0@proven
   51:12 bind `i`: 0@proven
   51:19 binary `i < s.length`: boolean@proven
-  51:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  51:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   51:23 member `s.length`: number[0, 9007199254740991] int nonNaN nonNegZero@proven
   51:23 ref `s`: string@proven
   51:33 unary `i++`: number[0, 9007199254740990] int nonNaN nonNegZero@proven
@@ -253,13 +253,13 @@ nodes:
   55:7 bind `t`: 0@proven
   56:12 bind `i`: 0@proven
   56:19 binary `i < a.length`: boolean@proven
-  56:19 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  56:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   56:23 member `a.length`: number@declared
   56:23 ref `a`: Float64Array@proven
-  56:33 unary `i++`: number[0, inf] int nonNaN nonNegZero@declared
-  56:33 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  56:33 unary `i++`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  56:33 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   56:44 binary `i === 1`: boolean@proven
-  56:44 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  56:44 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   56:53 call `structuredClone(a.buffer, { transfer:...`: unknown
   56:53 ref `structuredClone`: function@declared
   56:69 member `a.buffer`: unknown
@@ -273,7 +273,7 @@ nodes:
   56:111 binary `a[i] ?? 0`: number@declared
   56:111 member `a[i]`: number@declared
   56:111 ref `a`: Float64Array@proven
-  56:113 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  56:113 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   57:10 ref `t`: number nonNegZero@declared
   59:10 bind `sub`: function@proven
   59:14 bind `a`: Float64Array@proven
@@ -285,7 +285,7 @@ nodes:
   61:13 ref `a`: Float64Array@proven
   62:12 bind `i`: 0@proven
   62:19 binary `i < a.length`: boolean@proven
-  62:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  62:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   62:23 member `a.length`: 4@proven
   62:23 ref `a`: Float64Array@proven
   62:33 unary `i++`: number[0, 3] int nonNaN nonNegZero@proven
@@ -302,7 +302,7 @@ nodes:
   66:7 bind `t`: 0@proven
   66:18 bind `i`: 0@proven
   67:10 binary `i < a.length`: boolean@proven
-  67:10 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  67:10 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   67:14 member `a.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   67:14 ref `a`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   67:26 assign `t += a[i] ?? 0`: number[0, inf] int nonNaN nonNegZero@proven
@@ -345,7 +345,7 @@ nodes:
   76:26 ref `a`: unknown[]@proven
   77:12 bind `i`: 0@proven
   77:19 binary `i < a.length`: boolean@proven
-  77:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  77:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   77:23 member `a.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   77:23 ref `a`: unknown[]@proven
   77:33 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven

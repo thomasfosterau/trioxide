@@ -103,7 +103,7 @@ nodes:
   29:7 bind `total`: 0@proven
   30:12 bind `i`: 0@proven
   30:19 binary `i < values.length`: boolean@proven
-  30:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  30:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   30:23 member `values.length`: 3@proven
   30:23 ref `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   30:38 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
@@ -123,7 +123,7 @@ nodes:
   37:7 bind `total`: 0@proven
   38:12 bind `i`: 0@proven
   38:19 binary `i < values.length`: boolean@proven
-  38:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  38:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   38:23 member `values.length`: number[0, 4294967295] int nonNaN nonNegZero@proven
   38:23 ref `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   38:38 unary `i++`: number[0, 4294967294] int nonNaN nonNegZero@proven
@@ -193,12 +193,12 @@ nodes:
   68:10 ref `total`: number nonNegZero@proven
   71:10 bind `boxed`: function@proven
   71:16 bind `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
-  72:9 bind `box`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven
-  72:15 object `{ v: 1 }`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven escape=none stable-shape
+  72:9 bind `box`: {| v: number[1, 9007199254740992] int nonNaN nonNegZero |}@proven
+  72:15 object `{ v: 1 }`: {| v: number[1, 9007199254740992] int nonNaN nonNegZero |}@proven escape=none stable-shape
   73:7 bind `total`: 0@proven
   74:12 bind `i`: 0@proven
   74:19 binary `i < values.length`: boolean@proven
-  74:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  74:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   74:23 member `values.length`: 3@proven
   74:23 ref `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   74:38 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
@@ -206,22 +206,22 @@ nodes:
   75:5 assign `total += box.v * 2`: number[2, inf] int nonNaN nonNegZero@proven
   75:5 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
   75:14 binary `box.v * 2`: number[2, inf] int nonNaN nonNegZero@proven
-  75:14 member `box.v`: number[1, inf] int nonNaN nonNegZero@proven
-  75:14 ref `box`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven
-  76:5 unary `box.v++`: number[1, inf] int nonNaN nonNegZero@proven
-  76:5 member `box.v`: number[1, inf] int nonNaN nonNegZero@proven
-  76:5 ref `box`: {| v: number[1, inf] int nonNaN nonNegZero |}@proven
+  75:14 member `box.v`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  75:14 ref `box`: {| v: number[1, 9007199254740992] int nonNaN nonNegZero |}@proven
+  76:5 unary `box.v++`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  76:5 member `box.v`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  76:5 ref `box`: {| v: number[1, 9007199254740992] int nonNaN nonNegZero |}@proven
   78:10 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
   81:10 bind `captured`: function@proven
   81:19 bind `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   82:7 bind `c`: 1@proven
   83:9 bind `inc`: function@proven
-  84:5 unary `c++`: number[1, inf] int nonNaN nonNegZero@proven
-  84:5 ref `c`: number[1, inf] int nonNaN nonNegZero@proven
+  84:5 unary `c++`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  84:5 ref `c`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
   86:7 bind `total`: 0@proven
   87:12 bind `i`: 0@proven
   87:19 binary `i < values.length`: boolean@proven
-  87:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  87:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   87:23 member `values.length`: 3@proven
   87:23 ref `values`: (number[1, 3] int nonNaN nonNegZero)[]@proven
   87:38 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
@@ -229,7 +229,7 @@ nodes:
   88:5 assign `total += c * 2`: number[2, inf] int nonNaN nonNegZero@proven
   88:5 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
   88:14 binary `c * 2`: number[2, inf] int nonNaN nonNegZero@proven
-  88:14 ref `c`: number[1, inf] int nonNaN nonNegZero@proven
+  88:14 ref `c`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
   89:5 call `inc()`: undefined@proven
   89:5 ref `inc`: function@proven
   91:10 ref `total`: number[0, inf] int nonNaN nonNegZero@proven
@@ -264,7 +264,7 @@ nodes:
   110:7 bind `total`: 0@proven
   111:12 bind `i`: 0@proven
   111:19 binary `i < values.length`: boolean@proven
-  111:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  111:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   111:23 member `values.length`: 6@proven
   111:23 ref `values`: (number[1, 6] int nonNaN nonNegZero)[]@proven
   111:38 unary `i++`: number[0, 3] int nonNaN nonNegZero@proven
@@ -282,7 +282,7 @@ nodes:
   122:7 bind `t`: 0@proven
   123:12 bind `i`: 0@proven
   123:19 binary `i < 3`: boolean@proven
-  123:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  123:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   123:26 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
   123:26 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
   124:5 assign `t += arr[0] * 2`: number nonNegZero@proven
@@ -303,20 +303,20 @@ nodes:
   131:10 bind `getter`: function@proven
   132:7 bind `k`: 0@proven
   133:9 bind `getK`: function@proven
-  133:30 ref `k`: number[0, inf] int nonNaN nonNegZero@proven
+  133:30 ref `k`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   134:7 bind `t`: 0@proven
   135:12 bind `i`: 0@proven
   135:19 binary `i < 3`: boolean@proven
-  135:19 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  135:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   135:26 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
   135:26 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
   136:5 assign `t += getK() * 1`: number[0, inf] int nonNaN nonNegZero@proven
   136:5 ref `t`: number[0, inf] int nonNaN nonNegZero@proven
-  136:10 binary `getK() * 1`: number[0, inf] int nonNaN nonNegZero@proven
-  136:10 call `getK()`: number[0, inf] int nonNaN nonNegZero@proven
+  136:10 binary `getK() * 1`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  136:10 call `getK()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   136:10 ref `getK`: function@proven
-  137:5 unary `k++`: number[0, inf] int nonNaN nonNegZero@proven
-  137:5 ref `k`: number[0, inf] int nonNaN nonNegZero@proven
+  137:5 unary `k++`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  137:5 ref `k`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   139:10 ref `t`: number[0, inf] int nonNaN nonNegZero@proven
   142:10 bind `triple`: function@proven
   142:17 bind `x`: number[1, 2] int nonNaN nonNegZero@proven
@@ -349,12 +349,12 @@ nodes:
   160:27 array `[11]`: (number[1, 11] int nonNaN nonNegZero)[]@proven escape=known stable-shape
   161:12 bind `i`: 10@proven
   161:20 binary `i > 0`: boolean@proven
-  161:20 ref `i`: number[-inf, 10] int nonNaN nonNegZero@proven
+  161:20 ref `i`: number[-9007199254740992, 10] int nonNaN nonNegZero@proven
   161:27 assign `i -= 2`: number[-1, 8] int nonNaN nonNegZero@proven
   161:27 ref `i`: number[-1, 10] int nonNaN nonNegZero@proven
   162:14 bind `j`: 0@proven
   162:21 binary `j < i`: boolean@proven
-  162:21 ref `j`: number[0, inf] int nonNaN nonNegZero@proven
+  162:21 ref `j`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   162:25 ref `i`: number[1, 10] int nonNaN nonNegZero@proven
   162:28 unary `j++`: number[0, 9] int nonNaN nonNegZero@proven
   162:28 ref `j`: number[0, 10] int nonNaN nonNegZero@proven
@@ -370,9 +370,9 @@ nodes:
   171:19 ref `x`: number[0, inf] nonNaN nonNegZero@proven
   171:26 assign `x += 0.25`: number[0.25, 1.25] nonNaN nonNegZero@proven
   171:26 ref `x`: number[0, 1.25] nonNaN nonNegZero@proven
-  172:5 assign `count += 1`: number[1, inf] int nonNaN nonNegZero@proven
-  172:5 ref `count`: number[0, inf] int nonNaN nonNegZero@proven
-  174:10 ref `count`: number[0, inf] int nonNaN nonNegZero@proven
+  172:5 assign `count += 1`: number[1, 9007199254740992] int nonNaN nonNegZero@proven
+  172:5 ref `count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  174:10 ref `count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   178:16 bind `thenable`: function@proven
   178:28 ref `Promise`: unknown
   179:9 bind `t`: object@proven
@@ -498,7 +498,7 @@ nodes:
   228:64 ref `callbacks`: function@proven
   228:77 call `nested()`: number[0, 4294967295] int nonNaN nonNegZero@proven
   228:77 ref `nested`: function@proven
-  228:87 call `fractional()`: number[0, inf] int nonNaN nonNegZero@proven
+  228:87 call `fractional()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   228:87 ref `fractional`: function@proven
   229:3 call `console.log(captured([1, 2, 3]), meth...`: unknown
   229:3 member `console.log`: unknown

@@ -111,13 +111,13 @@ nodes:
   25:39 ref `Number`: unknown
   26:7 bind `i`: 0@proven
   27:10 binary `i < 10`: boolean@proven
-  27:10 ref `i`: number[0, inf] int nonNaN nonNegZero@proven
+  27:10 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   28:5 assign `i += 3`: number[3, 12] int nonNaN nonNegZero@proven
   28:5 ref `i`: number[0, 12] int nonNaN nonNegZero@proven
   30:3 call `console.log(i /*@proven number int*/)`: unknown
   30:3 member `console.log`: unknown
   30:3 ref `console`: unknown
-  30:15 ref `i`: number[10, inf] int nonNaN nonNegZero@proven
+  30:15 ref `i`: number[10, 9007199254740992] int nonNaN nonNegZero@proven
   31:9 bind `remainder`: number[-6, 6] int nonNaN@proven
   31:21 binary `byte % 7`: number[-6, 6] int nonNaN@proven
   31:21 ref `byte`: number[-2147483648, 2147483647] int nonNaN nonNegZero@proven

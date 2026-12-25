@@ -20,14 +20,14 @@ nodes:
   5:10 binary `value /*@proven number int*/ * factor`: number[6, 20] int nonNaN nonNegZero@proven
   5:10 ref `value`: number[2, 4] int nonNaN nonNegZero@proven
   5:41 ref `factor`: number[3, 5] int nonNaN nonNegZero@proven
-  8:7 bind `shared`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven
-  8:16 object `{ count: 0 }`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven escape=known stable-shape
+  8:7 bind `shared`: {| count: number[0, 9007199254740992] int nonNaN nonNegZero |}@proven
+  8:16 object `{ count: 0 }`: {| count: number[0, 9007199254740992] int nonNaN nonNegZero |}@proven escape=known stable-shape
   10:10 bind `bump`: function@proven
-  11:3 unary `shared.count++`: number[0, inf] int nonNaN nonNegZero@proven
-  11:3 member `shared.count`: number[0, inf] int nonNaN nonNegZero@proven
-  11:3 ref `shared`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven
-  12:10 member `shared.count`: number[0, inf] int nonNaN nonNegZero@proven
-  12:10 ref `shared`: {| count: number[0, inf] int nonNaN nonNegZero |}@proven
+  11:3 unary `shared.count++`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  11:3 member `shared.count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  11:3 ref `shared`: {| count: number[0, 9007199254740992] int nonNaN nonNegZero |}@proven
+  12:10 member `shared.count`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  12:10 ref `shared`: {| count: number[0, 9007199254740992] int nonNaN nonNegZero |}@proven
   15:10 bind `escaping`: function@proven
   15:19 bind `value`: number@declared
   16:10 binary `value /*@declared number*/ + 1`: number nonNegZero@declared
@@ -40,7 +40,7 @@ nodes:
   20:15 ref `scale`: function@proven
   20:28 call `scale(4, 5)`: number[6, 20] int nonNaN nonNegZero@proven
   20:28 ref `scale`: function@proven
-  20:41 call `bump()`: number[0, inf] int nonNaN nonNegZero@proven
+  20:41 call `bump()`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
   20:41 ref `bump`: function@proven
   22:3 call `[1, 2].forEach(escaping)`: undefined@declared
   22:3 member `[1, 2].forEach`: unknown
