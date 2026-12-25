@@ -107,8 +107,8 @@ impl Known {
     /// Forgets what is a String, for programs that change the methods of Strings: the facts take
     /// those to be the language's.
     pub fn forget_strings(&mut self) {
-        self.nodes.retain(|_, ty| *ty != Type::String);
-        self.symbols.retain(|_, ty| *ty != Type::String);
+        self.nodes.retain(|_, ty| ty.defined() != Type::String);
+        self.symbols.retain(|_, ty| ty.defined() != Type::String);
     }
 
     /// The type of what a node evaluates to. For the target of a compound assignment or an
@@ -173,6 +173,17 @@ fn proven(fact: &Fact<&ValueType>) -> Option<Type> {
         ValueType::Number(_) => Some(Type::Number),
         ValueType::Boolean => Some(Type::Boolean),
         ValueType::String => Some(Type::String),
+        ValueType::Union(members) if members.contains(&ValueType::Undefined) => {
+            let mut others = members.iter().filter(|it| **it != ValueType::Undefined);
+            let (Some(other), None) = (others.next(), others.next()) else {
+                return None;
+            };
+            let other = Fact {
+                value: other,
+                trust: fact.trust,
+            };
+            proven(&other).map(Type::or_undefined)
+        }
         _ => None,
     }
 }

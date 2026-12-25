@@ -154,10 +154,10 @@ impl Ex {
         }
     }
 
-    /// A `js::OptionalNumber`.
-    fn optional_number(code: impl Into<String>) -> Self {
+    /// A `js::OptionalNumber`, `js::OptionalBoolean` or `js::OptionalString`, as `ty` says.
+    fn optional(ty: Type, code: impl Into<String>) -> Self {
         Self {
-            ty: Type::OptionalNumber,
+            ty,
             ..Self::value(code)
         }
     }
@@ -183,6 +183,17 @@ impl Ex {
 
     /// The same value, which is proven to always be of type `ty`.
     fn known(self, ty: Type) -> Self {
+        if ty.is_optional() && self.ty == Type::Any {
+            let code = self.represented_as(ty);
+            return Self {
+                is_pure: self.is_pure,
+                ..Self::optional(ty, code)
+            }
+            .boxed(self);
+        }
+        if self.ty.is_optional() && self.ty.defined() == ty {
+            return self.known_defined();
+        }
         if (self.ty, ty) == (Type::Any, Type::String) {
             return Self {
                 ty,
@@ -202,6 +213,21 @@ impl Ex {
             ..Self::value(format!("js::{function}({})", self.by_ref()))
         }
         .boxed(self)
+    }
+
+    /// The value of one that the program found not to be `undefined`.
+    fn known_defined(self) -> Self {
+        let operand = self.operand();
+        match self.ty {
+            Type::OptionalBoolean => Self::boolean(format!("{operand}.is_true()")).simple(),
+            Type::OptionalString => Self {
+                ty: Type::String,
+                is_pure: self.is_pure,
+                ..Self::reference(format!("{operand}.known_text()"))
+            }
+            .boxed(self),
+            _ => self.defined(),
+        }
     }
 
     /// The property of `object` that `site` names, which is proven to be of type `ty`.
@@ -230,7 +256,9 @@ impl Ex {
         match (self.ty, self.kind) {
             (Type::Number, _) => format!("js::Value::number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::boolean({})", self.code),
-            (Type::OptionalNumber, _) => format!("{}.value()", self.operand()),
+            (Type::OptionalNumber | Type::OptionalBoolean, _) => {
+                format!("{}.value()", self.operand())
+            }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
             (Type::OptionalString, _) => format!("{}.value()", self.string_owned()),
             (_, Kind::Owned) => self.code.clone(),
@@ -265,7 +293,7 @@ impl Ex {
             Type::Boolean if is_block(&self.code) => format!("({})", self.code),
             Type::Boolean => self.code.clone(),
             Type::Number => format!("js::number_to_boolean({})", self.code),
-            Type::OptionalNumber => format!("js::number_to_boolean({})", self.to_number()),
+            ty if ty.is_optional() => format!("{}.is_true()", self.operand()),
             Type::String => format!("!{}.is_empty()", self.operand()),
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
@@ -289,14 +317,20 @@ impl Ex {
         match (ty, self.ty) {
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
+            (Type::String, Type::OptionalString) => match self.kind {
+                Kind::Owned => format!("{}.known_string()", self.operand()),
+                _ => format!("{}.known_text().clone()", self.operand()),
+            },
             (Type::Instance(ty), _) => self.as_instance(ty),
             (Type::OptionalNumber, Type::OptionalNumber)
-            | (Type::OptionalString, Type::OptionalString) => self.code.clone(),
+            | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
+            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
+                if self.code == "js::Value::Undefined" =>
+            {
+                undefined(ty).to_owned()
+            }
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
-            }
-            (Type::OptionalNumber, _) if self.code == "js::Value::Undefined" => {
-                "js::OptionalNumber::UNDEFINED".to_owned()
             }
             (Type::OptionalNumber, _) => format!("js::OptionalNumber::known({})", self.by_ref()),
             (Type::OptionalBoolean, Type::Boolean) => {
@@ -306,11 +340,23 @@ impl Ex {
             (Type::OptionalString, Type::String) => {
                 format!("js::OptionalString::from({})", self.string_owned())
             }
-            (Type::String, Type::String) => self.string_owned(),
+            (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
+                self.string_owned()
+            }
             (Type::String, _) => format!("js::into_string({})", self.owned()),
             (Type::OptionalString, _) => format!("js::OptionalString::known({})", self.owned()),
             _ => self.owned(),
         }
+    }
+}
+
+/// `undefined` in the representation of an optional type.
+fn undefined(ty: Type) -> &'static str {
+    match ty {
+        Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
+        Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
+        Type::OptionalString => "js::OptionalString::UNDEFINED",
+        _ => "js::Value::Undefined",
     }
 }
 
@@ -924,14 +970,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if let Some(value) = &mut operand.boxed
             && operand.ty == Type::String
         {
+            let was_owned = value.kind == Kind::Owned;
             self.keep(value, later);
-            if value.kind == Kind::Owned && operand.text.is_none() {
-                *operand = value.as_ref().clone().known(Type::String);
+            if value.kind == Kind::Owned && !was_owned {
+                // Not a reference to it, which could end before the value is used.
+                let code = value.represented_as(Type::String);
+                *operand = Ex::string(code);
             }
             return;
         }
         if let Kind::Variable(Some(symbol)) = operand.kind
-            && matches!(operand.ty, Type::Any | Type::String | Type::Instance(_))
+            && !operand.ty.is_copied()
             && self.module.scoping.symbol_is_mutated(symbol)
             && later
                 .iter()

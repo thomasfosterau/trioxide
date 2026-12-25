@@ -115,7 +115,9 @@ impl FieldAccess {
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
-            Type::OptionalNumber => Ex::optional_number(code),
+            Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
+                Ex::optional(self.ty, code)
+            }
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
@@ -744,7 +746,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
-            Type::Any | Type::Unknown => "js::Value".to_owned(),
+            Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
     }
 
@@ -786,7 +788,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
-                Type::Number | Type::OptionalNumber | Type::Boolean => {
+                ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
                 Type::Instance(ty) if field.is_link => {
@@ -835,7 +837,6 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
                     Type::Number => Ex::number(format!("argument_{index}")),
                     Type::Boolean => Ex::boolean(format!("argument_{index}")),
-                    Type::OptionalNumber => Ex::optional_number(format!("argument_{index}")),
                     ty => Ex {
                         ty,
                         ..Ex::value(format!("argument_{index}"))

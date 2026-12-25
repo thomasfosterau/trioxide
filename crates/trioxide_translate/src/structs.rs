@@ -3281,7 +3281,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let values = structs.len();
     let target = |field: &Field| match field.ty {
         Type::Instance(ty) => Some(ty.of.0),
-        Type::Any | Type::Unknown => Some(values),
+        Type::Any | Type::Unknown | Type::Undefined => Some(values),
         Type::Number
         | Type::OptionalNumber
         | Type::Boolean

@@ -1020,9 +1020,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   once. A text of more than 128 code units at the start is kept apart from what is added to it.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
-  each (`OptionalBoolean`), and only Strings 8 (`OptionalString`), which become any value once
-  read by index. One of a list of other
-  values is a `Value`, of 16 bytes. All array literals
+  each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
+  values is a `Value`, of 16 bytes. Variables, parameters, results and fields that are always a
+  Number, Boolean or String, or `undefined`, have those types too, so `T | undefined` from
+  TypeScript is as cheap as an `Option`. `??`, `?.`, comparisons with `undefined` and conditions
+  are Rust `if`s over them. `T | null` is a `Value`. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - An object literal makes a struct too if all its properties are `name: value`, and the module

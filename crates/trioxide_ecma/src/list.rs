@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 pub use self::changes::ListPart;
 
 use crate::{
-    Completion, Value,
+    Completion, Throw, Value,
     builtins::array::{Present, concat_elements},
     error,
     heap::{self, Freed},
@@ -155,11 +155,10 @@ impl OptionalNumber {
         self.0.to_bits() == UNDEFINED
     }
 
-    /// `IsStrictlyEqual`.
+    /// `ToBoolean`.
     #[inline]
-    #[expect(clippy::float_cmp, reason = "this is `===`")]
-    pub fn is(self, other: Self) -> bool {
-        self.0 == other.0 || self.is_undefined() && other.is_undefined()
+    pub fn is_true(self) -> bool {
+        self.0 != 0.0 && !self.0.is_nan()
     }
 
     /// As any value.
@@ -170,6 +169,22 @@ impl OptionalNumber {
         } else {
             Value::number(self.0)
         }
+    }
+}
+
+/// `IsStrictlyEqual`.
+impl PartialEq for OptionalNumber {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 || self.is_undefined() && other.is_undefined()
+    }
+}
+
+/// `IsStrictlyEqual`: a Number isn't `undefined`, and the NaN that stands for that equals none.
+impl PartialEq<f64> for OptionalNumber {
+    #[inline]
+    fn eq(&self, other: &f64) -> bool {
+        self.0 == *other
     }
 }
 
@@ -190,7 +205,7 @@ impl Default for OptionalNumber {
 
 impl ListElement for OptionalNumber {
     fn is_same(&self, other: &Self) -> bool {
-        self.is(*other)
+        self == other
     }
 
     fn is_nan(&self) -> bool {
@@ -225,6 +240,12 @@ impl OptionalBoolean {
         self == Self::True
     }
 
+    /// Whether it is `undefined`.
+    #[inline]
+    pub fn is_undefined(self) -> bool {
+        self == Self::Undefined
+    }
+
     /// As any value.
     #[inline]
     pub fn value(self) -> Value {
@@ -242,6 +263,14 @@ impl OptionalBoolean {
             Value::Boolean(value) => value.get().into(),
             _ => unreachable!("the compiler proved that this is a Boolean or undefined"),
         }
+    }
+}
+
+/// `IsStrictlyEqual`.
+impl PartialEq<bool> for OptionalBoolean {
+    #[inline]
+    fn eq(&self, other: &bool) -> bool {
+        *self == Self::from(*other)
     }
 }
 
@@ -280,6 +309,38 @@ impl OptionalString {
         self.0.unwrap_or_else(|| crate::operations::disproved())
     }
 
+    /// A reference to that.
+    #[inline]
+    pub fn known_text(&self) -> &JsString {
+        self.0
+            .as_ref()
+            .unwrap_or_else(|| crate::operations::disproved())
+    }
+
+    /// The String, for reading its property `key` or calling that method. Throws as `GetV` does.
+    #[inline]
+    pub fn reading(&self, key: &str) -> Completion<&JsString> {
+        self.0.as_ref().ok_or_else(|| no_property(key))
+    }
+
+    /// Whether it is `undefined`.
+    #[inline]
+    pub fn is_undefined(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// `ToBoolean`.
+    #[inline]
+    pub fn is_true(&self) -> bool {
+        self.0.as_ref().is_some_and(|text| !text.is_empty())
+    }
+
+    /// `this === text`, for a literal of only ASCII characters.
+    #[inline]
+    pub fn is(&self, text: &'static str) -> bool {
+        self.0.as_ref().is_some_and(|own| own.is(text))
+    }
+
     /// As any value.
     #[inline]
     pub fn value(self) -> Value {
@@ -304,6 +365,19 @@ impl OptionalString {
             Some(text) => Ok(text.len() as f64),
             None => get_v(&Value::Undefined, &"length".into()).map(|_| f64::NAN),
         }
+    }
+}
+
+#[cold]
+fn no_property(key: &str) -> Throw {
+    get_v(&Value::Undefined, &key.into()).expect_err("undefined has no properties")
+}
+
+/// `IsStrictlyEqual`.
+impl PartialEq<JsString> for OptionalString {
+    #[inline]
+    fn eq(&self, other: &JsString) -> bool {
+        self.0.as_ref() == Some(other)
     }
 }
 
@@ -1051,7 +1125,7 @@ mod tests {
         list.set_at(f64::NAN, 1.0.into());
         assert!(list.at(undefined).is_undefined());
         list.set_at(undefined, 2.0.into());
-        assert!(list.at(undefined).is(2.0.into()) && list.at(f64::NAN).is(1.0.into()));
+        assert!(list.at(undefined) == 2.0 && list.at(f64::NAN) == 1.0);
     }
 
     struct Item(f64);

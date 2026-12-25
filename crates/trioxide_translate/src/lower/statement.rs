@@ -966,9 +966,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             // A boundary keeps a `js::Value`.
             let result = match self.body.returns {
-                Type::Number | Type::OptionalNumber | Type::Boolean | Type::String
-                    if !self.is_in_boundary() =>
-                {
+                ty if !matches!(ty, Type::Any | Type::Instance(_)) && !self.is_in_boundary() => {
                     result.represented_as(self.body.returns)
                 }
                 _ => result.code,

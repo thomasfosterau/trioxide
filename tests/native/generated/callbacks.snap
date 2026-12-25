@@ -171,19 +171,20 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::number(seen),
-                'chain2: {
-                    js::Value::number(
+                ('chain2: {
+                    js::OptionalNumber::from(
                         ({
                             let base = found.clone();
                             if base.is_nullish() {
-                                break 'chain2 js::Value::Undefined;
+                                break 'chain2 js::OptionalNumber::UNDEFINED;
                             }
                             base.known()
                         })
                             .y
                             .get(),
                     )
-                },
+                })
+                    .value(),
                 js::Value::number({
                     let initial = 0.0;
                     widths
