@@ -132,6 +132,8 @@ pub struct Parsed<'a> {
     pub module: SourceModule<'a>,
     /// Whether it is one of Node's.
     pub is_library: bool,
+    /// Whether arrays that are only made to be taken apart were replaced.
+    pub has_swaps: bool,
     pub program: &'a Program<'a>,
     pub scoping: Scoping,
     pub nodes: AstNodes<'a>,
@@ -154,11 +156,12 @@ pub struct Parsed<'a> {
     pub has_export_assignment: bool,
 }
 
-/// Parses a module and removes its TypeScript.
+/// Parses a module and removes its TypeScript. `can_swap` is as for [`patterns::lower`].
 pub fn parse<'a>(
     allocator: &'a Allocator,
     module: SourceModule<'a>,
     options: &TransformOptions,
+    can_swap: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Parsed<'a>> {
     let parsed = Parser::new(allocator, module.source, module.source_type)
@@ -206,7 +209,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    patterns::lower(allocator, program);
+    let has_swaps = patterns::lower(allocator, program, can_swap);
     let program: &'a Program<'a> = program;
     let built = SemanticBuilder::new()
         .with_build_nodes(true)
@@ -230,6 +233,7 @@ pub fn parse<'a>(
     let mut parsed = Parsed {
         module,
         is_library: false,
+        has_swaps,
         program,
         scoping,
         nodes,

@@ -13,17 +13,17 @@ functions:
     calls 20:29 -> sum
 nodes:
   3:10 bind `square`: function@proven
-  3:17 bind `x`: number[0, inf] int nonNaN nonNegZero@declared
-  4:10 binary `x * x`: number[0, inf] int nonNegZero@declared
-  4:10 ref `x`: number[0, inf] int nonNaN nonNegZero@declared
-  4:14 ref `x`: number[0, inf] int nonNaN nonNegZero@declared
+  3:17 bind `x`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  4:10 binary `x * x`: number[0, inf] int nonNaN nonNegZero@declared
+  4:10 ref `x`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  4:14 ref `x`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   7:17 bind `sum`: function@proven
   7:21 bind `values`: Float64Array@declared
   7:29 ref `Float64Array`: unknown
   8:7 bind `total`: 0@proven
   9:12 bind `i`: 0@proven
   9:19 binary `i < values.length`: boolean@proven
-  9:19 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  9:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   9:23 member `values.length`: number[0, 9007199254740991] int nonNaN nonNegZero@declared
   9:23 ref `values`: Float64Array@declared
   9:38 unary `i++`: number[0, 9007199254740990] int nonNaN nonNegZero@declared
@@ -40,19 +40,19 @@ nodes:
   16:20 ref `Float64Array`: unknown
   17:12 bind `i`: 0@proven
   17:19 binary `i < data.length`: boolean@proven
-  17:19 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  17:19 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   17:23 member `data.length`: number@declared
   17:23 ref `data`: Float64Array@proven
-  17:36 unary `i++`: number[0, inf] int nonNaN nonNegZero@declared
-  17:36 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  17:36 unary `i++`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
+  17:36 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   18:5 assign `data[i] = square(i) | 0`: number[-2147483648, 2147483647] int nonNaN nonNegZero@proven
   18:5 member `data[i]`: unknown
   18:5 ref `data`: Float64Array@proven
-  18:10 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  18:10 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   18:15 binary `square(i) | 0`: number[-2147483648, 2147483647] int nonNaN nonNegZero@proven
-  18:15 call `square(i)`: number[0, inf] int nonNegZero@declared
+  18:15 call `square(i)`: number[0, inf] int nonNaN nonNegZero@declared
   18:15 ref `square`: function@proven
-  18:22 ref `i`: number[0, inf] int nonNaN nonNegZero@declared
+  18:22 ref `i`: number[0, 9007199254740992] int nonNaN nonNegZero@declared
   20:9 bind `label`: string@declared
   20:17 binary `"total: " + sum(data)`: string@declared
   20:29 call `sum(data)`: number nonNegZero@declared

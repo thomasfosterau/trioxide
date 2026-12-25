@@ -918,7 +918,7 @@ pub fn add<'a, 'm>(
             source_type: SourceType::mjs(),
             imports: &[],
         };
-        if let Some(mut module) = parse(allocator, module, options, diagnostics) {
+        if let Some(mut module) = parse(allocator, module, options, false, diagnostics) {
             module.is_library = true;
             library.request_globals(&mut module);
             if name == "buffer" && has_blobs {

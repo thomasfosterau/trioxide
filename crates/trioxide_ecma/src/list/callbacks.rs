@@ -15,7 +15,7 @@ impl<T: ListElement> Contents<T> {
     #[inline]
     fn present_at(&self, index: u32) -> Option<T> {
         if self.sparse.is_none() {
-            return self.dense.get(index as usize).cloned();
+            return self.dense.at(index).cloned();
         }
         let key = f64::from(index);
         self.has(key).then(|| self.get(key))
@@ -24,7 +24,7 @@ impl<T: ListElement> Contents<T> {
     /// `DeletePropertyOrThrow`, and returns the element it had.
     fn delete(&mut self, index: u32) -> T {
         let place = index as usize;
-        if let Some(element) = self.dense.get_mut(place) {
+        if let Some(element) = self.dense.at_mut(index) {
             let old = std::mem::take(element);
             self.sparse_part().add_holes(place..place + 1);
             return old;
@@ -182,7 +182,7 @@ impl<L: List> Instance<L> {
         let mut kept = Contents::default();
         self.visit(|element, index| {
             if test(element.clone(), f64::from(index))? {
-                kept.dense.push_back(element);
+                kept.dense.push(element);
             }
             Ok(ControlFlow::<()>::Continue(()))
         })?;

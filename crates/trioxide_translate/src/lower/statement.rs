@@ -526,6 +526,28 @@ impl<'a> Lowerer<'_, 'a> {
     fn for_in(&mut self, it: &ForInStatement<'a>, labels: Vec<String>, out: &mut String) {
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
+        let name = self.unique("name");
+        if let Some((start, names, exists)) = self.names_loop(it, &name) {
+            let names_name = self.unique("names");
+            let bound = Ex::string(format!("{name}.known_string()")).pure();
+            let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
+                if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
+                    out.push_str(&this.uninitialized_head(&it.left));
+                    this.bind(&declaration.declarations[0].id, &bound, out);
+                }
+                this.nested(&it.body, out);
+            });
+            let label = label(id, is_labelled);
+            let _ = writeln!(
+                out,
+                "{{ {head} {start} let mut {names_name} = {names};
+                {label}while let Some({name}) = {names_name}.next() {{
+                    if !{exists} {{ continue; }}
+                    {body}
+                }} }}"
+            );
+            return;
+        }
         let object = self.expression(&it.right).by_ref();
         let keys = self.unique("keys");
         let _ = write!(
@@ -679,6 +701,20 @@ impl<'a> Lowerer<'_, 'a> {
                         names.push(self.loop_item(element, *item, false, &mut code));
                     }
                     format!("({})", names.join(", "))
+                }
+                (BindingPattern::ArrayPattern(pattern), Some(_)) => {
+                    let entry = self.unique("entry");
+                    let Type::Instance(ty) = items[0] else {
+                        return;
+                    };
+                    let _ = write!(code, "let {entry} = {entry}.known();");
+                    for (index, element) in pattern.elements.iter().enumerate() {
+                        if let Some(variable) = element.as_binding_pattern() {
+                            let value = self.element_of(ty, &entry, index);
+                            self.bind(variable, &value, &mut code);
+                        }
+                    }
+                    entry
                 }
                 (id, item) => {
                     let is_defined = matches!(item, Some(Type::Number | Type::String));

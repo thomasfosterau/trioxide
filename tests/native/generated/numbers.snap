@@ -77,19 +77,19 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
         js::OptionalNumber::from(1.0),
     ]);
     let primes = self::list_new_3([]);
-    while composite.length() <= limit {
+    while f64::from(composite.length()) <= limit {
         composite.push(js::OptionalNumber::from(0.0))?;
     }
     {
-        let mut i = 2.0;
-        while i <= limit {
+        let mut i = 2_i64;
+        while (i as f64) <= limit {
             'next2: {
                 if composite.at(i).is_true() {
                     break 'next2;
                 }
-                primes.push(js::OptionalNumber::from(i))?;
+                primes.push(js::OptionalNumber::from((i as f64)))?;
                 {
-                    let mut j = i * i;
+                    let mut j = (i as f64) * (i as f64);
                     while j <= limit {
                         {
                             {
@@ -103,11 +103,11 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
                                     );
                             };
                         }
-                        j += i;
+                        j += (i as f64);
                     }
                 }
             }
-            i += 1.0;
+            i = js::rounded_integer(i + 1);
         }
     }
     return Ok(primes.clone());
@@ -131,7 +131,7 @@ fn find_direct(
 fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     return Ok({
-        let left = rows.at(0.0).at(0.0)?;
+        let left = rows.read_at(0.0, |it| Ok(it.at(0.0)?))?;
         if left.is_undefined() { -1.0 } else { left.number() }
     });
 }

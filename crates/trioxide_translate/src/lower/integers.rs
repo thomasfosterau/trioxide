@@ -1,0 +1,188 @@
+//! Arithmetic on variables and lengths that are integers.
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{AssignmentExpression, BinaryExpression, CallExpression, UpdateExpression};
+use oxc_syntax::{
+    operator::{BinaryOperator, UpdateOperator},
+    symbol::SymbolId,
+};
+
+use super::{Capture, Ex, Integer, Lowerer};
+use crate::integers::{Range, quotient};
+
+impl Ex {
+    /// The Number as an `i64`, if it is made of an integer.
+    pub(super) fn whole(&self) -> Option<String> {
+        Some(match self.integer.as_ref()? {
+            Integer::Signed(code) | Integer::Unsigned(code) => format!("i64::from({code})"),
+            Integer::Wide(code) => code.clone(),
+            Integer::Literal(value) => format!("{}_i64", Range::literal(*value)?.min),
+        })
+    }
+
+    /// The same for one that is proven to be an integer.
+    pub(super) fn to_whole(&self) -> String {
+        self.whole()
+            .unwrap_or_else(|| format!("js::known_integer({})", self.to_number()))
+    }
+
+    /// A Number as an index: an `i64` or an `f64`.
+    pub(super) fn index(&self) -> String {
+        if self.is_counted() {
+            self.to_whole()
+        } else {
+            self.to_number()
+        }
+    }
+
+    /// Whether it is an integer that isn't known yet.
+    pub(super) fn is_counted(&self) -> bool {
+        !matches!(self.integer, None | Some(Integer::Literal(_)))
+    }
+
+    fn wide(code: String) -> Self {
+        Self::integer(Integer::Wide(code))
+    }
+}
+
+/// Two integers compared, where at least one of them isn't a literal.
+pub(super) fn compared(symbol: &str, left: &Ex, right: &Ex) -> Option<Ex> {
+    if !left.is_counted() && !right.is_counted() {
+        return None;
+    }
+    let (x, y) = (left.whole()?, right.whole()?);
+    let is_pure = left.is_pure && right.is_pure;
+    let result = Ex::boolean(format!("{x} {symbol} {y}"));
+    Some(if is_pure { result.pure() } else { result })
+}
+
+/// `operator` on two integers in these ranges, whose result is in `result`.
+fn calculated(
+    operator: BinaryOperator,
+    (left, left_range): (&Ex, Range),
+    (right, right_range): (&Ex, Range),
+    result: Range,
+) -> Option<Ex> {
+    let symbol = match operator {
+        BinaryOperator::Addition => "+",
+        BinaryOperator::Subtraction => "-",
+        BinaryOperator::Multiplication => "*",
+        BinaryOperator::Remainder => "%",
+        _ => return None,
+    };
+    let range = Range::calculate(operator, left_range, right_range)?;
+    let code = format!("({} {symbol} {})", left.to_whole(), right.to_whole());
+    // Of the operators here, only `*` by one of these never rounds a Number.
+    let is_scaled = operator == BinaryOperator::Multiplication && [left, right].iter().any(|it| {
+        it.whole().is_some()
+            && matches!(it.integer, Some(Integer::Literal(value)) if Range::is_power_of_two(value))
+    });
+    let value = Ex::wide(if range.is_exact() || result.is_exact() || is_scaled {
+        code
+    } else {
+        format!("js::rounded_integer{code}")
+    });
+    let is_pure = left.is_pure && right.is_pure;
+    Some(if is_pure { value.pure() } else { value })
+}
+
+impl<'a> Lowerer<'_, 'a> {
+    /// The range of a variable that is an `i64`.
+    pub(super) fn whole_variable(&self, symbol: SymbolId) -> Option<Range> {
+        self.variable(symbol)?.range
+    }
+
+    /// `left + right` and so on, as integers.
+    pub(super) fn whole_binary(
+        &self,
+        it: &BinaryExpression<'a>,
+        left: &Ex,
+        right: &Ex,
+    ) -> Option<Ex> {
+        let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        if !left.is_counted() && !right.is_counted() {
+            return None;
+        }
+        let result = analysis.binary_range(scoping, it)?;
+        let left_range = analysis.operand_range(scoping, &it.left)?;
+        let right_range = analysis.operand_range(scoping, &it.right)?;
+        calculated(
+            it.operator,
+            (left, left_range),
+            (right, right_range),
+            result,
+        )
+    }
+
+    /// The new value of a variable that is an integer, for `+=` and so on.
+    pub(super) fn whole_compound(
+        &self,
+        it: &AssignmentExpression<'a>,
+        symbol: SymbolId,
+        left: &Ex,
+        right: &Ex,
+    ) -> Option<Ex> {
+        let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        let operator = it.operator.to_binary_operator()?;
+        let right_range = analysis.operand_range(scoping, &it.right)?;
+        let all = self.whole_variable(symbol)?;
+        let (before, result) = analysis.compound_range(it, operator, all, right_range)?;
+        calculated(operator, (left, before), (right, right_range), result)
+    }
+
+    /// `Math.floor(a / b)` of integers that aren't negative.
+    pub(super) fn whole_quotient(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        let division = analysis.whole_division(scoping, it)?;
+        analysis.range(scoping, &division.left)?;
+        quotient(
+            analysis.operand_range(scoping, &division.left)?,
+            analysis.operand_range(scoping, &division.right)?,
+        )?;
+        let operands = self.operands(&[&division.left, &division.right]);
+        let [left, right] = &operands[..] else {
+            return None;
+        };
+        // Without a sign, dividing by a power of two is only a shift.
+        let value = Ex::wide(format!(
+            "(({} as u64 / {} as u64) as i64)",
+            left.to_whole(),
+            right.to_whole()
+        ));
+        let is_pure = left.is_pure && right.is_pure;
+        Some(if is_pure { value.pure() } else { value })
+    }
+
+    /// `++` and `--` of a variable that is an integer.
+    pub(super) fn update_whole(
+        &self,
+        it: &UpdateExpression<'a>,
+        symbol: SymbolId,
+        all: Range,
+        is_used: bool,
+    ) -> Ex {
+        let name = self.name(Capture::Symbol(symbol));
+        let operator = match it.operator {
+            UpdateOperator::Increment => "+",
+            UpdateOperator::Decrement => "-",
+        };
+        let (_, after) = self.module.analysis.update_range(it, all);
+        let step = if after.is_exact() {
+            format!("{name} {operator}= 1")
+        } else {
+            format!("{name} = js::rounded_integer({name} {operator} 1)")
+        };
+        if !is_used {
+            return Ex::number(step);
+        }
+        let mut code = "{ ".to_owned();
+        let old = self.temporary("old");
+        let _ = if it.prefix {
+            write!(code, "{step}; {name} }}")
+        } else {
+            write!(code, "let {old} = {name}; {step}; {old} }}")
+        };
+        Ex::wide(format!("({code})"))
+    }
+}

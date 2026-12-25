@@ -20,6 +20,8 @@ mod declared;
 mod environment;
 mod facts;
 mod features;
+mod globals;
+mod integers;
 mod intrinsics;
 mod library;
 mod lower;
@@ -105,10 +107,20 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let allocator = Allocator::default();
     let mut diagnostics = Vec::new();
     let mut parsed: FxHashMap<ModuleId, Parsed<'_>> = FxHashMap::default();
+    let transform = input.transform;
     for module in input.modules {
-        if let Some(result) = module::parse(&allocator, *module, input.transform, &mut diagnostics)
-        {
-            parsed.insert(module.id, result);
+        let result = module::parse(&allocator, *module, transform, true, &mut diagnostics);
+        parsed.extend(result.map(|result| (module.id, result)));
+    }
+    let changes = parsed
+        .values()
+        .map(|it| Changes::of(it.program, &it.scoping))
+        .fold(Changes::default(), Changes::join);
+    for module in input.modules {
+        if changes.arrays && parsed.get(&module.id).is_some_and(|it| it.has_swaps) {
+            // What it has to say about the module was said the first time.
+            let result = module::parse(&allocator, *module, transform, false, &mut Vec::new());
+            parsed.extend(result.map(|result| (module.id, result)));
         }
     }
     let mut warnings = Vec::new();
@@ -141,11 +153,6 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let order = evaluation_order(roots, &parsed, &library, &mut diagnostics, &mut warnings);
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
-    let changes = parsed
-        .values()
-        .filter(|it| !it.is_library)
-        .map(|it| Changes::of(it.program, &it.scoping))
-        .fold(Changes::default(), Changes::join);
     let mut graph = Graph(Vec::new());
     let mut known = Vec::new();
     let mut features = Features::default();

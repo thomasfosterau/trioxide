@@ -130,19 +130,21 @@ fn cube_direct(size: f64) -> js::Completion<js::Instance<List_3>> {
     let _depth = js::Depth::enter()?;
     let all = js::Instance::<List_3>::with_length(size)?;
     {
-        let mut i = 0.0;
-        while i < size {
+        let mut i = 0_i64;
+        while (i as f64) < size {
             {
                 {
                     let index = i;
                     (&all)
                         .set_at(
                             index,
-                            js::OptionalNumber::from(js::number_exponentiate(i, 3.0)),
+                            js::OptionalNumber::from(
+                                js::number_exponentiate((i as f64), 3.0),
+                            ),
                         );
                 }
             }
-            i += 1.0;
+            i += 1;
         }
     }
     return Ok(all.clone());

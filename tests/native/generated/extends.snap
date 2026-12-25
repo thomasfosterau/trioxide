@@ -25,18 +25,18 @@ fn run_direct(count: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let mut last: js::Nullable<Shape> = js::Nullable::Null;
     {
-        let mut index = 0.0;
-        while index < count {
+        let mut index = 0_i64;
+        while (index as f64) < count {
             {
-                let shape = if js::number_to_boolean(js::number_remainder(index, 2.0)) {
-                    self::square_new_2(index, 2.0)?
+                let shape = if ((index % 2_i64) != 0) {
+                    self::square_new_2((index as f64), 2.0)?
                 } else {
-                    self::tile_new(index, 3.0)?
+                    self::tile_new((index as f64), 3.0)?
                 };
                 (&shape).link(|it| &it.next, last.clone());
                 last = js::Nullable::Object(shape.clone());
             }
-            index += 1.0;
+            index = js::rounded_integer(index + 1);
         }
     }
     let mut total = 0.0;

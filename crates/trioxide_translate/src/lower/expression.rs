@@ -13,7 +13,9 @@ use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 use super::{
-    Chain, Ex, Integer, Kind, Lowerer, js_string, literal_to_uint32, quote,
+    Chain, Ex, Integer, Kind, Lowerer, Unit,
+    integers::compared,
+    js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess},
 };
 use crate::analysis::{
@@ -126,6 +128,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
+                }
+                if let Some(value) = self.named_entry(it) {
+                    return value;
                 }
                 if let Some(length) = self.list_length(it) {
                     return length;
@@ -415,15 +420,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
-    fn field_of(
-        &mut self,
-        object: &Expression<'a>,
-        is_optional: bool,
-        mut field: FieldAccess,
-    ) -> Ex {
+    fn field_of(&mut self, object: &Expression<'a>, is_optional: bool, field: FieldAccess) -> Ex {
         let object = self.object_of(object, is_optional);
-        field.object.is_nullable &= !is_optional;
-        field.get(&object.operand())
+        field.read(&object)
     }
 
     fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {
@@ -467,6 +466,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
+                }
+                if let Some(value) = self.named_entry(it) {
+                    return value;
                 }
                 if let Some(length) = self.list_length(it) {
                     return length;
@@ -639,6 +641,15 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_from(it) {
             return list;
         }
+        if let Some(list) = self.items_list(it) {
+            return list;
+        }
+        if let Some(list) = self.split(it) {
+            return list;
+        }
+        if let Some(test) = self.own_test(it) {
+            return test;
+        }
         if let Some(value) = self.parse(it) {
             return value;
         }
@@ -646,6 +657,12 @@ impl<'a> Lowerer<'_, 'a> {
             return text;
         }
         if let Some(call) = self.string_call(it) {
+            return call;
+        }
+        if let Some(call) = self.global_call(it) {
+            return call;
+        }
+        if let Some(call) = self.pattern_test(it) {
             return call;
         }
         if let Some(call) = self.print(it) {
@@ -858,6 +875,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn math_call(&mut self, function: MathFunction, it: &CallExpression<'a>) -> Ex {
+        if let Some(quotient) = self.whole_quotient(it) {
+            return quotient;
+        }
         let expressions: Vec<&Expression<'a>> = it
             .arguments
             .iter()
@@ -1209,7 +1229,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let value = self.expression(&it.argument).defined();
                 match value.ty {
                     Type::Number => {
-                        let negated = Ex::number(format!("-{}", value.operand()));
+                        let mut negated = Ex::number(format!("-{}", value.operand()));
+                        if let Some(Integer::Literal(value)) = value.integer {
+                            negated.integer = Some(Integer::Literal(-value));
+                        }
                         if value.is_pure {
                             negated.pure()
                         } else {
@@ -1255,6 +1278,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn delete(&mut self, argument: &Expression<'a>) -> Ex {
+        if let Some(deleted) = self.delete_entry(argument) {
+            return deleted;
+        }
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match argument {
             Expression::Identifier(id) => Ex::boolean(match self.symbol(id) {
@@ -1324,6 +1350,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.compare_instances(it) {
             return result;
         }
+        if let Some(result) = self.record_has(it) {
+            return result;
+        }
         if let Some(result) = self.list_has(it) {
             return result;
         }
@@ -1337,7 +1366,8 @@ impl<'a> Lowerer<'_, 'a> {
         let [left, right] = &operands[..] else {
             return Ex::undefined();
         };
-        self.binary_operator(it.operator, left, right)
+        self.whole_binary(it, left, right)
+            .unwrap_or_else(|| self.binary_operator(it.operator, left, right))
     }
 
     /// `typeof x === 'string'` and so on.
@@ -1426,6 +1456,9 @@ impl<'a> Lowerer<'_, 'a> {
         right: &Ex,
     ) -> Ex {
         use BinaryOperator as Op;
+        if let Some(result) = with_literal(operator, left, right) {
+            return result;
+        }
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
         }
@@ -1434,7 +1467,9 @@ impl<'a> Lowerer<'_, 'a> {
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
         let compare = |symbol: &str, name: &str| {
-            if both_numbers {
+            if let Some(result) = compared(symbol, left, right) {
+                result
+            } else if both_numbers {
                 Ex::boolean(native(symbol))
             } else if both_strings {
                 let (left, right) = (left.string_place(), right.string_place());
@@ -1453,17 +1488,12 @@ impl<'a> Lowerer<'_, 'a> {
                 let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
                 let not = if is_negated { "!" } else { "" };
                 if both_strings {
-                    let literal = match (&left.text, &right.text) {
-                        (_, Some(text)) => Some((left, text)),
-                        (Some(text), _) => Some((right, text)),
-                        _ => None,
-                    };
-                    return Ex::boolean(if let Some((value, text)) = literal {
-                        format!("{not}{}.is({text})", value.operand())
-                    } else {
-                        let symbol = if is_negated { "!=" } else { "==" };
-                        format!("{} {symbol} {}", left.string_place(), right.string_place())
-                    });
+                    let symbol = if is_negated { "!=" } else { "==" };
+                    let (left, right) = (left.string_place(), right.string_place());
+                    return Ex::boolean(format!("{left} {symbol} {right}"));
+                }
+                if let Some(result) = compared(if is_negated { "!=" } else { "==" }, left, right) {
+                    return result;
                 }
                 if left.ty == right.ty && left.ty != Type::Any {
                     return Ex::boolean(native(if is_negated { "!=" } else { "==" }));
@@ -1565,15 +1595,6 @@ impl<'a> Lowerer<'_, 'a> {
                 if has_same =>
             {
                 let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
-                let literal = match (&left.text, &right.text) {
-                    (_, Some(text)) => Some((left, text)),
-                    (Some(text), _) => Some((right, text)),
-                    _ => None,
-                };
-                if let Some((value, text)) = literal {
-                    let not = if is_negated { "!" } else { "" };
-                    return Some(Ex::boolean(format!("{not}{}.is({text})", value.operand())));
-                }
                 // Only an optional type can be compared with the other.
                 let (left, right) = if left.ty.is_optional() {
                     (left, right)
@@ -1636,8 +1657,15 @@ impl<'a> Lowerer<'_, 'a> {
             LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
             LogicalOperator::Coalesce => return left,
         };
+        let unit = left.unit.clone().filter(|_| {
+            it.operator == LogicalOperator::Coalesce && right.text.as_deref() == Some("\"\"")
+        });
         Ex {
             ty,
+            unit: unit.map(|unit| Unit {
+                or_empty: true,
+                ..unit
+            }),
             ..Ex::value(format!(
                 "{{ let {name} = {}; if {test} {{ {} }} else {{ {} }} }}",
                 left.represented_as(left.ty),
@@ -1723,6 +1751,26 @@ fn argument_expression<'l, 'a>(argument: &'l oxc_ast::ast::Argument<'a>) -> &'l 
     match argument {
         oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
         argument => argument.to_expression(),
+    }
+}
+
+/// Compares a String, or what may be `undefined` instead, with a literal.
+fn with_literal(operator: BinaryOperator, left: &Ex, right: &Ex) -> Option<Ex> {
+    use BinaryOperator as Op;
+    let is_string = |it: &Ex| it.ty.defined() == Type::String;
+    match (&left.text, &right.text) {
+        (_, Some(text)) if is_string(left) => left.compared_with(operator, text),
+        (Some(text), _) if is_string(right) => {
+            let flipped = match operator {
+                Op::LessThan => Op::GreaterThan,
+                Op::GreaterThan => Op::LessThan,
+                Op::LessEqualThan => Op::GreaterEqualThan,
+                Op::GreaterEqualThan => Op::LessEqualThan,
+                other => other,
+            };
+            right.compared_with(flipped, text)
+        }
+        _ => None,
     }
 }
 

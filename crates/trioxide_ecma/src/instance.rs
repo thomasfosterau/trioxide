@@ -156,6 +156,15 @@ impl<T> Nullable<T> {
         }
     }
 
+    /// A reference to that.
+    #[inline]
+    pub fn known_ref(&self) -> &Instance<T> {
+        match self {
+            Self::Object(instance) => instance,
+            _ => unreachable!("the compiler proved this to be an instance"),
+        }
+    }
+
     /// The value of one that isn't an instance.
     pub fn nullish(&self) -> Value {
         match self {
@@ -186,6 +195,20 @@ impl<T> Nullable<T> {
     }
 }
 
+/// What `look` gets of what a cell holds. It must not run code that could change that.
+#[inline]
+fn look_at<T, R>(cell: &Cell<T>, look: impl FnOnce(&T) -> R) -> R {
+    // SAFETY: the cell belongs to this thread, and `look` doesn't change what it holds, which
+    // its callers promise.
+    look(unsafe { &*cell.as_ptr() })
+}
+
+/// A copy of what a cell holds. Making one of a value never runs code of the program.
+#[inline]
+fn copy_of<T: Clone>(cell: &Cell<T>) -> T {
+    look_at(cell, T::clone)
+}
+
 /// A field that can hold more than a Number or Boolean.
 #[derive(Default)]
 pub struct Field<T: Default>(Cell<T>);
@@ -199,10 +222,14 @@ impl<T: Default + Clone> Field<T> {
     /// Its value.
     #[inline]
     pub fn get(&self) -> T {
-        let value = self.0.take();
-        let copy = value.clone();
-        self.0.set(value);
-        copy
+        copy_of(&self.0)
+    }
+
+    /// What `look` gets of its value, without a copy of that. It must not run code that could
+    /// change the field.
+    #[inline]
+    pub fn look<R>(&self, look: impl FnOnce(&T) -> Completion<R>) -> Completion<R> {
+        look_at(&self.0, look)
     }
 
     /// Changes its value.
@@ -225,10 +252,13 @@ impl<T> Link<T> {
     /// Its value.
     #[inline]
     pub fn get(&self) -> Nullable<T> {
-        let value = self.0.take();
-        let copy = value.clone();
-        self.0.set(value);
-        copy
+        copy_of(&self.0)
+    }
+
+    /// [`Field::look`].
+    #[inline]
+    pub fn look<R>(&self, look: impl FnOnce(&Nullable<T>) -> Completion<R>) -> Completion<R> {
+        look_at(&self.0, look)
     }
 }
 
@@ -240,10 +270,7 @@ impl ValueLink {
     /// Its value.
     #[inline]
     pub fn get(&self) -> Value {
-        let value = self.0.take();
-        let copy = value.clone();
-        self.0.set(value);
-        copy
+        copy_of(&self.0)
     }
 }
 
@@ -272,10 +299,7 @@ impl<T> InstanceVariable<T> {
     /// Its value, or `undefined` before it has one.
     #[inline]
     pub fn get(&self) -> Nullable<T> {
-        let value = self.0.take();
-        let copy = value.clone();
-        self.0.set(value);
-        copy
+        copy_of(&self.0)
     }
 
     /// The value of a variable called `name` that always holds an instance once it is

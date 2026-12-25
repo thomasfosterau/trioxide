@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Storage, Type},
-    structs::InstanceType,
+    structs::{InstanceType, element_name},
 };
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
@@ -70,6 +70,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
+            _ if variable.range.is_some() => format!("{name} = {};", value.to_whole()),
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
@@ -103,7 +104,11 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     ""
                 };
-                let value = value.represented_as(variable.ty);
+                let value = if variable.range.is_some() {
+                    value.to_whole()
+                } else {
+                    value.represented_as(variable.ty)
+                };
                 // Rust can't tell of what a `null` is.
                 let is_nullish = value.starts_with("js::Nullable::")
                     && !value.starts_with("js::Nullable::Object");
@@ -175,6 +180,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return Place::Field(format!("({object})"), field);
                 }
+                if let Some(access) = self.named_access(it) {
+                    return Place::ListElement(format!("({object})"), access);
+                }
                 Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
@@ -188,6 +196,21 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut all = vec![&it.expression];
                 all.extend(later);
                 let object = self.part("object", &it.object, &all, out);
+                if let Some(name) = element_name(it)
+                    && let Some(field) = self.instance_field(&it.object, name)
+                {
+                    return Place::Field(format!("({object})"), field);
+                }
+                if let Some((list, element)) = self.module.analysis.record(&it.object) {
+                    let index = self.record_place(&it.expression, later, out);
+                    let access = ElementAccess {
+                        list,
+                        element,
+                        index,
+                        is_record: true,
+                    };
+                    return Place::ListElement(format!("({object})"), access);
+                }
                 if let Some((list, element)) = self.module.analysis.list(&it.object) {
                     let number = self.list_index(&it.expression);
                     let index = self.temporary("index");
@@ -196,6 +219,7 @@ impl<'a> Lowerer<'_, 'a> {
                         list,
                         element,
                         index,
+                        is_record: false,
                     };
                     return Place::ListElement(format!("({object})"), access);
                 }
@@ -323,6 +347,7 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(variable) = self.variable(symbol)
             && variable.storage == Storage::Local
             && variable.ty == Type::Number
+            && variable.range.is_none()
             && let Some(symbol_text) = compound_operator(it.operator)
             && self.type_of(&it.right) == Type::Number
             && !self.assigns(&it.right, Some(symbol))
@@ -364,6 +389,11 @@ impl<'a> Lowerer<'_, 'a> {
         let mut left = self.get(place, self.before(target));
         self.keep(&mut left, &[&it.right]);
         let right = self.expression(&it.right);
+        if let Place::Variable(symbol) = place
+            && let Some(value) = self.whole_compound(it, *symbol, &left, &right)
+        {
+            return value;
+        }
         self.binary_operator(operator, &left, &right)
     }
 
@@ -526,6 +556,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let mut code = "{ ".to_owned();
         let place = self.place(&it.argument, &[], true, &mut code);
+        if let Place::Variable(symbol) = place
+            && let Some(all) = self.whole_variable(symbol)
+        {
+            return self.update_whole(it, symbol, all, is_used);
+        }
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
             && variable.storage == Storage::Local

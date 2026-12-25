@@ -21,11 +21,11 @@ functions:
     calls 23:74 -> sum
 nodes:
   3:10 bind `fib`: function@proven
-  3:14 bind `n`: number[-inf, 10] int nonNaN nonNegZero@proven
+  3:14 bind `n`: number[-9007199254740992, 10] int nonNaN nonNegZero@proven
   4:10 cond `n < 2 ? n : fib(n - 1) + fib(n - 2)`: number int nonNegZero@proven
   4:10 binary `n < 2`: boolean@proven
-  4:10 ref `n`: number[-inf, 10] int nonNaN nonNegZero@proven
-  4:18 ref `n`: number[-inf, 1] int nonNaN nonNegZero@proven
+  4:10 ref `n`: number[-9007199254740992, 10] int nonNaN nonNegZero@proven
+  4:18 ref `n`: number[-9007199254740992, 1] int nonNaN nonNegZero@proven
   4:22 binary `fib(n - 1) + fib(n - 2)`: number int nonNegZero@proven
   4:22 call `fib(n - 1)`: number int nonNegZero@proven
   4:22 ref `fib`: function@proven
@@ -36,23 +36,23 @@ nodes:
   4:39 binary `n - 2`: number[0, 8] int nonNaN nonNegZero@proven
   4:39 ref `n`: number[2, 10] int nonNaN nonNegZero@proven
   7:10 bind `isEven`: function@proven
-  7:17 bind `n`: number[-inf, 4] int nonNaN nonNegZero@proven
+  7:17 bind `n`: number[-9007199254740992, 4] int nonNaN nonNegZero@proven
   8:10 cond `n === 0 ? true : isOdd(n - 1)`: boolean@proven
   8:10 binary `n === 0`: boolean@proven
-  8:10 ref `n`: number[-inf, 4] int nonNaN nonNegZero@proven
+  8:10 ref `n`: number[-9007199254740992, 4] int nonNaN nonNegZero@proven
   8:27 call `isOdd(n - 1)`: boolean@proven
   8:27 ref `isOdd`: function@proven
-  8:33 binary `n - 1`: number[-inf, 3] int nonNaN nonNegZero@proven
-  8:33 ref `n`: number[-inf, 4] int nonNaN nonNegZero@proven
+  8:33 binary `n - 1`: number[-9007199254740992, 3] int nonNaN nonNegZero@proven
+  8:33 ref `n`: number[-9007199254740992, 4] int nonNaN nonNegZero@proven
   11:10 bind `isOdd`: function@proven
-  11:16 bind `n`: number[-inf, 3] int nonNaN nonNegZero@proven
+  11:16 bind `n`: number[-9007199254740992, 3] int nonNaN nonNegZero@proven
   12:10 cond `n === 0 ? false : isEven(n - 1)`: boolean@proven
   12:10 binary `n === 0`: boolean@proven
-  12:10 ref `n`: number[-inf, 3] int nonNaN nonNegZero@proven
+  12:10 ref `n`: number[-9007199254740992, 3] int nonNaN nonNegZero@proven
   12:28 call `isEven(n - 1)`: boolean@proven
   12:28 ref `isEven`: function@proven
-  12:35 binary `n - 1`: number[-inf, 2] int nonNaN nonNegZero@proven
-  12:35 ref `n`: number[-inf, 3] int nonNaN nonNegZero@proven
+  12:35 binary `n - 1`: number[-9007199254740992, 2] int nonNaN nonNegZero@proven
+  12:35 ref `n`: number[-9007199254740992, 3] int nonNaN nonNegZero@proven
   15:6 bind `List`: unknown
   15:36 ref `List`: unknown
   17:10 bind `sum`: function@proven

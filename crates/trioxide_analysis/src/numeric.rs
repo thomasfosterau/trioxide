@@ -11,6 +11,8 @@ use trioxide_types::{Interval, NumberType, Shape, Type};
 const INT32_MIN: f64 = -2_147_483_648.0;
 const INT32_MAX: f64 = 2_147_483_647.0;
 const UINT32_MAX: f64 = 4_294_967_295.0;
+/// Up to here every integer is a number of its own. Counting up by 1 ends here.
+const EXACT: f64 = 9_007_199_254_740_992.0;
 
 /// The largest valid array length.
 pub const MAX_ARRAY_LENGTH: f64 = UINT32_MAX;
@@ -94,6 +96,18 @@ fn hull(values: &[f64]) -> Interval {
     }
 }
 
+/// The range of a sum or product between these bounds. What is past the integers that numbers
+/// hold exactly has no end, so that growing step by step gives the same range as at once.
+fn grown(min: f64, max: f64) -> Interval {
+    if min.to_bits() == max.to_bits() {
+        return Interval::new(min, max);
+    }
+    Interval::new(
+        if min < -EXACT { f64::NEG_INFINITY } else { min },
+        if max > EXACT { f64::INFINITY } else { max },
+    )
+}
+
 /// `a + b` on numbers.
 pub fn add(a: NumberType, b: NumberType) -> NumberType {
     let min = a.range.min + b.range.min;
@@ -105,7 +119,7 @@ pub fn add(a: NumberType, b: NumberType) -> NumberType {
         range: if min.is_nan() || max.is_nan() {
             Interval::FULL
         } else {
-            Interval::new(min, max)
+            grown(min, max)
         },
         int: a.int && b.int,
         non_nan: a.non_nan && b.non_nan && !inf_cancel,
@@ -143,7 +157,8 @@ pub fn mul(a: NumberType, b: NumberType) -> NumberType {
     ];
     let zero_times_inf =
         (may_be_zero(a) && may_be_infinite(b)) || (may_be_zero(b) && may_be_infinite(a));
-    let mut range = hull(&candidates);
+    let range = hull(&candidates);
+    let mut range = grown(range.min, range.max);
     // A zero operand makes the product zero; intervals through zero already contain it.
     if may_be_zero(a) || may_be_zero(b) {
         range = range.hull(Interval::point(0.0));
@@ -586,18 +601,26 @@ pub fn assume_greater(a: NumberType, b: NumberType, strict: bool) -> NumberType 
     }
 }
 
-/// Widens `next` against `previous`: any bound that moved goes to infinity.
+/// Widens `next` against `previous`: any bound that moved goes to infinity, or for integers
+/// first to the last that numbers hold exactly.
 pub fn widen(previous: NumberType, next: NumberType) -> NumberType {
     let joined = previous.join(next);
+    let beyond = |bound: f64| {
+        if joined.int && bound <= EXACT {
+            EXACT
+        } else {
+            f64::INFINITY
+        }
+    };
     NumberType {
         range: Interval::new(
             if joined.range.min < previous.range.min {
-                f64::NEG_INFINITY
+                -beyond(-joined.range.min)
             } else {
                 joined.range.min
             },
             if joined.range.max > previous.range.max {
-                f64::INFINITY
+                beyond(joined.range.max)
             } else {
                 joined.range.max
             },

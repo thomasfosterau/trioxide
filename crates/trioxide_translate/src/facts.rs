@@ -17,13 +17,15 @@ use trioxide_analysis::{AllocKind, Fact, Facts, Trust};
 use trioxide_common::{NodeRef, SymbolRef};
 use trioxide_types::Type as ValueType;
 
-use crate::{SourceModule, analysis::Type, structs::Primitive};
+use crate::{SourceModule, analysis::Type, integers::Range, structs::Primitive};
 
 /// The values of a module that are proven to always be Numbers, Booleans or Strings.
 #[derive(Debug, Default)]
 pub struct Known {
     nodes: FxHashMap<NodeId, Type>,
     symbols: FxHashMap<SymbolId, Type>,
+    /// The nodes that are integers in a range, and never `-0`.
+    ranges: FxHashMap<NodeId, Range>,
     functions: FxHashMap<NodeId, NodeId>,
     objects: FxHashSet<NodeId>,
     /// The class of the module that each `new` makes an instance of.
@@ -66,6 +68,9 @@ impl Known {
             let fact = facts.ty(node);
             if let Some(ty) = proven(&fact) {
                 known.nodes.insert(id, ty);
+            }
+            if let Some(range) = proven_range(&fact) {
+                known.ranges.insert(id, range);
             }
             if fact.trust == Trust::Proven {
                 match fact.value {
@@ -117,6 +122,12 @@ impl Known {
         self.nodes.get(&node).copied().unwrap_or(Type::Any)
     }
 
+    /// The integers that a node evaluates to. For the target of a compound assignment or an
+    /// update, those are the values it has before.
+    pub fn range(&self, node: NodeId) -> Option<Range> {
+        self.ranges.get(&node).copied()
+    }
+
     /// The type of primitive that a node evaluates to.
     pub fn primitive(&self, node: NodeId) -> Option<Primitive> {
         match self.node(node) {
@@ -162,6 +173,17 @@ fn by_place(nodes: &AstNodes<'_>) -> FxHashMap<(AstType, Span), Option<NodeId>> 
         }
     }
     places
+}
+
+fn proven_range(fact: &Fact<&ValueType>) -> Option<Range> {
+    match fact.value {
+        ValueType::Number(it)
+            if fact.trust == Trust::Proven && it.int && it.non_nan && it.non_neg_zero =>
+        {
+            Range::between(it.range.min, it.range.max)
+        }
+        _ => None,
+    }
 }
 
 /// Declared types can be wrong at run time, so only proven ones count.

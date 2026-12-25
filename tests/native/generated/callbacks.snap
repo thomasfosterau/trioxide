@@ -98,13 +98,17 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     let points = self::list_new([]);
     {
-        let mut index = 0.0;
-        while index < 5.0 {
+        let mut index = 0_i64;
+        while index < 5_i64 {
             {
                 points
-                    .push(js::Nullable::Object(self::point_new_2(5.0 - index, index)?))?;
+                    .push(
+                        js::Nullable::Object(
+                            self::point_new_2(((5_i64 - index) as f64), (index as f64))?,
+                        ),
+                    )?;
             }
-            index += 1.0;
+            index += 1;
         }
     }
     let mut seen = 0.0;

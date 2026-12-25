@@ -88,21 +88,60 @@ impl JsonWriter {
             return Ok(());
         }
         let before = self.text.len();
+        self.label(start, label);
+        self.held(before, &|| key.into(), value)
+    }
+
+    /// The same for a property whose name isn't known beforehand.
+    pub(crate) fn named_property(
+        &mut self,
+        start: usize,
+        key: &JsString,
+        value: &impl ToJson,
+    ) -> Completion<()> {
+        if value.is_omitted() {
+            return Ok(());
+        }
+        let before = self.text.len();
+        if before > start {
+            self.text.push_unit(0x2c);
+        }
+        self.new_line();
+        dynamic::quote(key, &mut self.text);
+        self.text
+            .push_str(if self.gap.is_empty() { ":" } else { ": " });
+        self.held(before, &|| key.clone(), value)
+    }
+
+    /// Writes `,"key":`, without the comma for the first property.
+    #[inline]
+    fn label(&mut self, start: usize, label: &str) {
         let label = label.as_bytes();
         let (comma, rest) = label.split_at(1);
         if self.gap.is_empty() {
-            let label = if before > start { label } else { rest };
+            let is_first = self.text.len() == start;
+            let label = if is_first { rest } else { label };
             self.text.push_units(Units::Latin1(label));
         } else {
-            if before > start {
+            if self.text.len() > start {
                 self.text.push_units(Units::Latin1(comma));
             }
             self.new_line();
             self.text.push_units(Units::Latin1(rest));
             self.text.push_unit(0x20);
         }
+    }
+
+    /// Writes the value of a property that starts at `before`.
+    #[inline]
+    fn held(
+        &mut self,
+        before: usize,
+        key: &dyn Fn() -> JsString,
+        value: &impl ToJson,
+    ) -> Completion<()> {
         let after = self.text.len();
-        value.write(&|| key.into(), self)?;
+        value.write(key, self)?;
         if self.text.len() == after {
             // A function or symbol.
             self.text.truncate(before);

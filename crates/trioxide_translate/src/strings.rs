@@ -47,6 +47,10 @@ impl StringMethod {
             "includes" => method("includes", STRING, NUMBER, Type::Boolean),
             "indexOf" => method("first_index", STRING, NUMBER, Type::Number),
             "lastIndexOf" => method("last_index", STRING, NUMBER, Type::Number),
+            "localeCompare" => Self {
+                throws: true,
+                ..method("locale_compare", STRING, &[], Type::Number)
+            },
             "padEnd" => throwing("pad_end", NUMBER, STRING),
             "padStart" => throwing("pad_start", NUMBER, STRING),
             "repeat" => throwing("repeat", NUMBER, &[]),

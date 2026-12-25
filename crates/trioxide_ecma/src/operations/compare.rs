@@ -191,9 +191,15 @@ pub fn is_array(value: &Value) -> Completion<bool> {
     }
 }
 
-/// Whether a Number is an integer (`IsIntegralNumber`).
+/// `Number.isInteger` of a Number.
+#[inline]
+pub fn is_integer(number: f64) -> bool {
+    number.is_finite() && number.fract() == 0.0
+}
+
+/// Whether a value is a Number that is an integer (`IsIntegralNumber`).
 pub(crate) fn is_integral_number(value: &Value) -> bool {
-    matches!(value, Value::Number(number) if number.get().is_finite() && number.get().fract() == 0.0)
+    matches!(value, Value::Number(number) if is_integer(number.get()))
 }
 
 /// `IsRegExp`.

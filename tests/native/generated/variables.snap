@@ -47,12 +47,12 @@ fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
         }
     }
     {
-        let mut index = 0.0;
-        while index < 3.0 {
+        let mut index = 0_i64;
+        while index < 3_i64 {
             {
-                result -= index;
+                result -= (index as f64);
             }
-            index += 1.0;
+            index += 1;
         }
     }
     return Ok(result);

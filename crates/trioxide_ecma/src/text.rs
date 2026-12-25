@@ -1,13 +1,13 @@
 //! What the language does with strings, for operands that the compiler knows are Strings and
 //! Numbers. A position that a program leaves out is `None`.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cmp::Ordering};
 
 use crate::{
     Completion, JsString, Value,
     builtins::string::{Substitution, change_case, get_substitution},
     error,
-    list::{OptionalNumber, OptionalString},
+    list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
     string::{StringBuilder, Units},
 };
@@ -170,10 +170,10 @@ fn number(index: Option<usize>) -> f64 {
 /// The methods of `String.prototype`, and what else programs do with strings.
 impl JsString {
     /// Its `length`.
-    #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
+    #[expect(clippy::cast_possible_truncation, reason = "strings aren't that long")]
     #[inline]
-    pub fn length(&self) -> f64 {
-        self.len() as f64
+    pub fn length(&self) -> u32 {
+        self.len() as u32
     }
 
     /// `this === text`, for a literal of only ASCII characters.
@@ -182,15 +182,49 @@ impl JsString {
         self.is_ascii_text(text.as_bytes())
     }
 
-    /// `this[index]`.
-    #[expect(clippy::float_cmp, reason = "checks whether it is an index")]
+    /// How it compares with a literal of only ASCII characters.
     #[inline]
-    pub fn element(&self, index: f64) -> OptionalString {
-        let place = place(index).filter(|&place| number(Some(place)) == index);
-        let place = place.filter(|&place| place < self.len());
-        place
-            .map(|place| self.substring(place, place + 1))
-            .map_or(OptionalString::UNDEFINED, OptionalString::from)
+    pub fn order(&self, text: &'static str) -> Option<Ordering> {
+        Some(match self.units() {
+            Units::Latin1(units) => units.cmp(text.as_bytes()),
+            Units::Utf16(units) => units.iter().copied().cmp(text.bytes().map(u16::from)),
+        })
+    }
+
+    /// `this[index]`.
+    #[inline]
+    pub fn element(&self, index: impl ListKey) -> OptionalString {
+        match self.unit(index) {
+            Some(unit) => Self::from_unit(unit).into(),
+            None => OptionalString::UNDEFINED,
+        }
+    }
+
+    /// `this.split(separator)`.
+    pub fn split(&self, separator: &Self) -> Vec<OptionalString> {
+        if separator.is_empty() {
+            let units = (0..self.len()).filter_map(|index| self.code_unit_at(index));
+            return units.map(|unit| Self::from_unit(unit).into()).collect();
+        }
+        let mut parts = Vec::new();
+        let mut start = 0;
+        while let Some(position) = self.index_of(separator, start) {
+            parts.push(self.substring(start, position).into());
+            start = position + separator.len();
+        }
+        parts.push(self.substring(start, self.len()).into());
+        parts
+    }
+
+    /// `this.localeCompare(other)`.
+    pub fn locale_compare(&self, other: &Self) -> Completion<f64> {
+        crate::builtins::string::compare_in_locale(self, other)
+    }
+
+    /// The code unit that `this[index]` is made of.
+    #[inline]
+    pub fn unit(&self, index: impl ListKey) -> Option<u16> {
+        self.code_unit_at(index.index()? as usize)
     }
 
     /// `charAt`.
@@ -198,7 +232,7 @@ impl JsString {
     #[must_use]
     pub fn char_at(&self, position: f64) -> Self {
         match place(position) {
-            Some(place) if place < self.len() => self.substring(place, place + 1),
+            Some(place) if let Some(unit) = self.code_unit_at(place) => Self::from_unit(unit),
             _ => Self::empty(),
         }
     }

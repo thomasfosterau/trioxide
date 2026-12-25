@@ -6,7 +6,10 @@ mod class;
 mod collections;
 mod expression;
 mod function;
+mod globals;
+mod integers;
 mod json;
+mod records;
 mod statement;
 mod strings;
 mod structs;
@@ -49,10 +52,49 @@ struct Ex {
     boxed: Option<Box<Ex>>,
     /// The Rust literal of a String literal of only ASCII characters.
     text: Option<String>,
-    /// The 32-bit integer that a Number is made of, which needs no parentheses.
+    /// The integer that a Number is made of, which needs no parentheses.
     integer: Option<Integer>,
     /// The code for the `js::Part`s that a String is the concatenation of.
     parts: Option<Vec<String>>,
+    /// How to look at the value where it is stored.
+    stored: Option<Stored>,
+    /// How to only get the code unit of a String that has at most one.
+    unit: Option<Unit>,
+}
+
+/// Code for an `Option<u16>`, the code unit of `text[index]`.
+#[derive(Debug, Clone)]
+struct Unit {
+    code: String,
+    /// Whether without one it is the empty String, and not `undefined`.
+    or_empty: bool,
+}
+
+/// Code around something that looks at a value where it is stored, which saves a copy and with
+/// it counting another reference. Nothing in it may run code of the program, which could change
+/// what is stored.
+#[derive(Debug, Clone, Default)]
+struct Stored {
+    open: String,
+    /// What the value is called in there: a reference to it, or the value of a variable.
+    place: String,
+    close: String,
+}
+
+impl Stored {
+    /// `code`, which uses the place, with what has to be around it.
+    fn wrap(&self, code: &str) -> String {
+        format!("{}{code}{}", self.open, self.close)
+    }
+
+    /// The same for what `looking`, the start of a call in this place, passes on as `it`.
+    fn within(&self, looking: &str, place: &str) -> Self {
+        Self {
+            open: format!("{}{looking}|it| Ok(", self.open),
+            place: place.to_owned(),
+            close: format!("))?{}", self.close),
+        }
+    }
 }
 
 /// A Rust expression for an integer.
@@ -62,6 +104,8 @@ enum Integer {
     Signed(String),
     /// A `u32`.
     Unsigned(String),
+    /// An `i64` that is a Number too.
+    Wide(String),
     /// A literal.
     Literal(f64),
 }
@@ -89,7 +133,17 @@ impl Ex {
             text: None,
             integer: None,
             parts: None,
+            stored: None,
+            unit: None,
         }
+    }
+
+    /// Where the value is stored, or otherwise the value itself.
+    fn place(&self) -> Stored {
+        self.stored.clone().unwrap_or_else(|| Stored {
+            place: self.operand(),
+            ..Stored::default()
+        })
     }
 
     fn undefined() -> Self {
@@ -112,10 +166,11 @@ impl Ex {
         }
     }
 
-    /// The Number that a 32-bit integer is.
+    /// The Number that an integer is.
     fn integer(integer: Integer) -> Self {
         let code = match &integer {
             Integer::Signed(code) | Integer::Unsigned(code) => format!("f64::from({code})"),
+            Integer::Wide(code) => format!("({code} as f64)"),
             Integer::Literal(value) => number_literal(*value),
         };
         Self {
@@ -129,6 +184,7 @@ impl Ex {
         match &self.integer {
             Some(Integer::Signed(code)) => format!("({code})"),
             Some(Integer::Unsigned(code)) => format!("({code}).cast_signed()"),
+            Some(Integer::Wide(code)) => format!("({code} as i32)"),
             Some(Integer::Literal(value)) => {
                 format!("({}_i32)", literal_to_uint32(*value).cast_signed())
             }
@@ -141,6 +197,7 @@ impl Ex {
         match &self.integer {
             Some(Integer::Signed(code)) => format!("({code}).cast_unsigned()"),
             Some(Integer::Unsigned(code)) => format!("({code})"),
+            Some(Integer::Wide(code)) => format!("({code} as u32)"),
             Some(Integer::Literal(value)) => {
                 format!("{}_u32", literal_to_uint32(*value))
             }
@@ -295,6 +352,9 @@ impl Ex {
         match self.ty {
             Type::Boolean if is_block(&self.code) => format!("({})", self.code),
             Type::Boolean => self.code.clone(),
+            Type::Number if let Some(Integer::Wide(code)) = &self.integer => {
+                format!("({code} != 0)")
+            }
             Type::Number => format!("js::number_to_boolean({})", self.code),
             ty if ty.is_optional() => format!("{}.is_true()", self.operand()),
             Type::String => format!("!{}.is_empty()", self.operand()),
@@ -793,19 +853,29 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ..Ex::reference(name)
             };
         }
+        // Its value could change before it is used.
+        let is_pure =
+            variable.storage == Storage::Constant || !self.module.scoping.symbol_is_mutated(symbol);
+        if variable.range.is_some() {
+            return Ex {
+                kind: Kind::Variable(Some(symbol)),
+                is_pure,
+                ..Ex::integer(Integer::Wide(name))
+            };
+        }
         match variable.storage {
             Storage::Constant | Storage::Local | Storage::Fixed => Ex {
                 code: name,
                 ty: variable.ty,
                 kind: Kind::Variable(Some(symbol)),
                 is_simple: true,
-                // Its value could change before it is used.
-                is_pure: variable.storage == Storage::Constant
-                    || !self.module.scoping.symbol_is_mutated(symbol),
+                is_pure,
                 boxed: None,
                 text: None,
                 integer: None,
                 parts: None,
+                stored: None,
+                unit: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,

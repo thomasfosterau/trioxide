@@ -20,8 +20,10 @@
 //! methods ([`MapMethod`]), reads `size` and goes through them.
 //!
 //! Objects that literals make are followed like that too. Those that end up in the same place are
-//! one struct, with the properties of all of them. The module can read and assign those.
+//! one struct, with the properties of all of them. The module can read and assign those. If it
+//! names them by Strings that it calculates, they are dictionaries (`dictionaries.rs`).
 
+mod dictionaries;
 mod families;
 
 use std::{
@@ -50,8 +52,17 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-pub use self::families::Families;
-use self::families::{Target, super_call};
+use self::{
+    dictionaries::Turn,
+    families::{Target, super_call},
+};
+pub use self::{
+    dictionaries::{
+        INDEXES, Separator, element_name, name_variable, object_items, own_test, plain_name,
+        split_call,
+    },
+    families::Families,
+};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
     declared::{Declared, DeclaredShape, json_parse},
@@ -83,7 +94,7 @@ pub struct Struct {
     pub classes: Vec<StructClass>,
     pub form: Form,
     /// Those of the classes, or one for all elements of a list, for all keys and for all values of
-    /// a `Map`, or for all elements of a `Set`.
+    /// a `Map` or dictionary, or for all elements of a `Set`.
     pub fields: Vec<Field>,
     /// Whether its instances can be part of a cycle.
     pub is_cyclic: bool,
@@ -130,10 +141,11 @@ impl Struct {
         (self.form == Form::List).then(|| self.fields[0].ty)
     }
 
-    /// The types of the keys and values, for a `Map`, or of the elements, for a `Set`.
+    /// The types of the keys and values, for a `Map` or dictionary, or of the elements, for a
+    /// `Set`.
     pub fn entry(&self) -> Option<(Type, Option<Type>)> {
         match self.form {
-            Form::Map => Some((self.fields[0].ty, Some(self.fields[1].ty))),
+            Form::Map | Form::Record => Some((self.fields[0].ty, Some(self.fields[1].ty))),
             Form::Set => Some((self.fields[0].ty, None)),
             _ => None,
         }
@@ -146,6 +158,10 @@ pub enum Form {
     Class,
     /// Objects that literals make.
     Object,
+    /// Arrays that literals make, with a field for each element.
+    Tuple,
+    /// Objects whose properties are of one type and have any names.
+    Record,
     List,
     Map,
     Set,
@@ -169,10 +185,10 @@ impl MapMethod {
             ("get", Form::Map) => Self::Get,
             ("set", Form::Map) => Self::Set,
             ("add", Form::Set) => Self::Add,
-            ("has", _) => Self::Has,
-            ("delete", _) => Self::Delete,
-            ("clear", _) => Self::Clear,
-            ("forEach", _) => Self::ForEach,
+            ("has", Form::Map | Form::Set) => Self::Has,
+            ("delete", Form::Map | Form::Set) => Self::Delete,
+            ("clear", Form::Map | Form::Set) => Self::Clear,
+            ("forEach", Form::Map | Form::Set) => Self::ForEach,
             _ => return None,
         })
     }
@@ -207,7 +223,7 @@ impl Items {
             Form::List => Some(Self::Elements),
             Form::Map => Some(Self::Entries),
             Form::Set => Some(Self::Keys),
-            Form::Class | Form::Object => None,
+            Form::Class | Form::Object | Form::Tuple | Form::Record => None,
         }
     }
 
@@ -1291,11 +1307,22 @@ fn find_in<'a>(
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
     dropped.resize(count + literals.forms.len(), false);
     while dropped.contains(&false) {
+        let before = (dropped.clone(), doubted.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
         walker.solve();
         if !walker.has_dropped {
             walker.finish(all, found);
             return;
+        }
+        let turned = walker.turned;
+        if turned.is_empty() {
+            literals.turn_back(&mut dropped[count..]);
+            continue;
+        }
+        // What else happened may be because of what they were taken for.
+        (dropped, doubted) = before;
+        for literal in turned {
+            literals.turn(literal);
         }
     }
 }
@@ -1314,6 +1341,12 @@ struct Literals<'a> {
     forms: Vec<Form>,
     /// For each object literal the numbers of its properties' names, and `None` for others.
     records: Vec<Option<Vec<usize>>>,
+    /// What else each literal can be taken for.
+    turns: Vec<Option<Turn>>,
+    /// The array literals that are taken for tuples.
+    turned: Vec<usize>,
+    /// The literals that stand for the arrays with a key and a value in those that hold them.
+    entries: FxHashMap<usize, usize>,
     /// What each call of `JSON.parse` is declared to return, and the number of the first literal
     /// that stands for a part of that.
     declared: FxHashMap<(usize, NodeId), (usize, Declared<'a>)>,
@@ -1333,6 +1366,7 @@ impl<'a> Literals<'a> {
         self.modules.push(self.module);
         self.forms.push(form);
         self.records.push(None);
+        self.turns.push(None);
     }
 
     fn add_object(&mut self, node: NodeId, record: Vec<usize>) {
@@ -1419,6 +1453,14 @@ impl<'a> Visit<'a> for Literals<'a> {
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
         if it.elements.iter().all(|it| !it.is_elision()) {
             self.add(it.node_id.get(), Form::List);
+            let count = it.elements.len();
+            if it.elements.iter().any(ArrayExpressionElement::is_spread) {
+                self.add_entries();
+            } else if (1..=INDEXES.len()).contains(&count)
+                && let Some(turn) = self.turns.last_mut()
+            {
+                *turn = Some(Turn::Tuple(count));
+            }
         }
         walk::walk_array_expression(self, it);
     }
@@ -1436,8 +1478,11 @@ impl<'a> Visit<'a> for Literals<'a> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
-        if is_map || array_from(it).is_some() {
+        if is_map || split_call(it).is_some() {
             self.add(it.node_id.get(), Form::List);
+        } else if array_from(it).is_some() || object_items(it).is_some() {
+            self.add(it.node_id.get(), Form::List);
+            self.add_entries();
         } else if first_call(it).is_some() {
             let record = FIRST.map(|name| self.number(name)).to_vec();
             self.add_object(it.node_id.get(), record);
@@ -1448,8 +1493,14 @@ impl<'a> Visit<'a> for Literals<'a> {
     }
 
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
-        if let Some(record) = self.record(it) {
+        let parts = parts(it).unwrap_or_default();
+        if parts.iter().any(|it| matches!(it, Part::Computed(..))) {
+            self.add(it.node_id.get(), Form::Record);
+        } else if let Some(record) = self.record(it) {
             self.add_object(it.node_id.get(), record);
+            if let Some(turn) = self.turns.last_mut() {
+                *turn = Some(Turn::Record);
+            }
         }
         walk::walk_object_expression(self, it);
     }
@@ -1471,18 +1522,22 @@ const FIRST: [&str; 2] = ["value", "done"];
 #[derive(Debug, Clone, Copy)]
 pub enum Part<'e, 'a> {
     Property(&'a str, &'e Expression<'a>),
+    /// The name and the value.
+    Computed(&'e Expression<'a>, &'e Expression<'a>),
     Spread(&'e Expression<'a>),
 }
 
 /// The parts of an object literal, if they are all `name: value` with names that
-/// `Object.prototype` doesn't have, or `...value`.
+/// `Object.prototype` doesn't have, `[name]: value` or `...value`.
 pub fn parts<'e, 'a>(it: &'e ObjectExpression<'a>) -> Option<Vec<Part<'e, 'a>>> {
     let property = |property: &'e ObjectPropertyKind<'a>| match property {
         ObjectPropertyKind::ObjectProperty(it) => match &it.key {
             PropertyKey::StaticIdentifier(key) if !is_inherited(&key.name) => {
                 Some(Part::Property(key.name.as_str(), &it.value))
             }
-            _ => None,
+            // This one sets the prototype.
+            PropertyKey::StringLiteral(key) if key.value == "__proto__" => None,
+            key => Some(Part::Computed(key.as_expression()?, &it.value)),
         },
         ObjectPropertyKind::SpreadProperty(it) => Some(Part::Spread(&it.argument)),
         ObjectPropertyKind::MethodProperty(_) => None,
@@ -1547,6 +1602,10 @@ struct Walker<'w, 'c, 'a> {
     /// The kinds of objects that `JSON.parse` makes.
     parsed: Vec<usize>,
     has_dropped: bool,
+    /// The literals that are to be taken for something else, by their number among these.
+    turned: Vec<usize>,
+    /// The lists that something puts a tuple in the place of.
+    clashes: RefCell<Vec<usize>>,
     by_symbol: FxHashMap<Variable, usize>,
     slots: FxHashMap<Slot, Ty>,
     /// The candidates that are constructed, those that they extend too, and their methods that
@@ -1617,6 +1676,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             doubts: Vec::new(),
             parsed: Vec::new(),
             has_dropped: false,
+            turned: Vec::new(),
+            clashes: RefCell::default(),
             by_symbol,
             slots: FxHashMap::default(),
             constructed: Vec::new(),
@@ -1654,6 +1715,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             } else if !self.has_changed && !self.fill_empty() {
                 break;
             }
+        }
+        for list in self.clashes.take() {
+            let list = self.kind(list);
+            self.turn(list);
+        }
+        if self.has_dropped {
+            return;
         }
         self.is_checking = true;
         self.pass();
@@ -1846,6 +1914,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let names = self.names(kind);
         let slots = match (self.form(kind), &names) {
             (Form::List, _) => vec![Slot::Element(kind)],
+            // Any value could be a function called `toJSON`.
+            (Form::Record, _)
+                if let element = self.slot(Slot::Element(kind))
+                    && (element.primitive().is_some() || element.only().is_some()) =>
+            {
+                vec![Slot::Element(kind)]
+            }
             (Form::Object, Some(names)) => {
                 names.iter().map(|name| Slot::Field(kind, *name)).collect()
             }
@@ -1884,7 +1959,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         done.push(kind);
         let slots = match (self.form(kind), self.names(kind)) {
-            (Form::List, _) => vec![Slot::Element(kind)],
+            (Form::List | Form::Record, _) => vec![Slot::Element(kind)],
             (Form::Object, Some(names)) => {
                 let mut all = names.iter();
                 // It shows a property that is `undefined`, but not one that isn't there.
@@ -1965,7 +2040,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(value);
         let is_known = matches!(
             ty.only().map(|kind| self.form(kind)),
-            Some(Form::List | Form::Object)
+            Some(Form::List | Form::Object | Form::Record)
         );
         (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
@@ -2051,6 +2126,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.known.borrow_mut().clear();
             return self.canonical(a).join(b);
         }
+        if let (Some(a), Some(b)) = (a.class, b.class) {
+            match (self.form(a), self.form(b)) {
+                (Form::List, Form::Tuple) => self.clashes.borrow_mut().push(a),
+                (Form::Tuple, Form::List) => self.clashes.borrow_mut().push(b),
+                _ => {}
+            }
+        }
         a.join(b)
     }
 
@@ -2062,9 +2144,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// What holds the elements, keys and values of a kind of list or collection.
     fn item_slots(&self, kind: usize) -> Vec<Slot> {
         match self.form(kind) {
-            Form::Class | Form::Object => Vec::new(),
+            Form::Class | Form::Object | Form::Tuple => Vec::new(),
             Form::List => vec![Slot::Element(kind)],
-            Form::Map => vec![Slot::Key(kind), Slot::Element(kind)],
+            Form::Map | Form::Record => vec![Slot::Key(kind), Slot::Element(kind)],
             Form::Set => vec![Slot::Key(kind)],
         }
     }
@@ -2374,8 +2456,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let slots = self.item_slots(kind).into_iter();
             let item = |slot| {
                 let name = match (slot, form) {
-                    (Slot::Key(_), Form::Map) => "keys",
-                    (_, Form::Map) => "values",
+                    (Slot::Key(_), Form::Map | Form::Record) => "keys",
+                    (_, Form::Map | Form::Record) => "values",
                     _ => "elements",
                 };
                 field(name, slot, self.slot(slot).item_type())
@@ -2475,6 +2557,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The list or collection that an expression makes an iterator for, or is itself, with that
     /// expression, and what going through it gives.
     fn iterated<'e>(&self, it: &'e Expression<'a>) -> Option<(usize, &'e Expression<'a>, Items)> {
+        if let Some(items) = self.record_items(it) {
+            return Some(items);
+        }
         if let Some(kind) = self.ty(it).only()
             && let Some(items) = Items::of(self.form(kind))
         {
@@ -2588,8 +2673,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             .then_some(callback)
     }
 
-    /// The list whose element a member expression reads or assigns.
+    /// The list whose element, or the dictionary whose property, a member expression reads or
+    /// assigns.
     fn element(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
+        if let Some(record) = self.record(&it.object) {
+            return self.is_name(&it.expression).then_some(record);
+        }
         let list = self.list(&it.object)?;
         let index = self.ty(&it.expression);
         (index.is_number() || index == Ty::default()).then_some(list)
@@ -2690,6 +2779,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it {
             Expression::StaticMemberExpression(it) => Some(Self::public(it)),
             Expression::PrivateFieldExpression(it) => self.private(it),
+            Expression::ComputedMemberExpression(it) => self.tuple_element(it),
             _ => None,
         }
     }
@@ -2699,6 +2789,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it {
             AssignmentTarget::StaticMemberExpression(it) => Some(Self::public(it)),
             AssignmentTarget::PrivateFieldExpression(it) => self.private(it),
+            AssignmentTarget::ComputedMemberExpression(it) => self.tuple_element(it),
             _ => None,
         }
     }
@@ -2708,6 +2799,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it {
             SimpleAssignmentTarget::StaticMemberExpression(it) => Some(Self::public(it)),
             SimpleAssignmentTarget::PrivateFieldExpression(it) => self.private(it),
+            SimpleAssignmentTarget::ComputedMemberExpression(it) => self.tuple_element(it),
             _ => None,
         }
     }
@@ -3059,6 +3151,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match self.field(property) {
             Some((class, field)) => self.slot(Slot::Field(class, field)),
             None if self.is_count(property) => Ty::NUMBER,
+            None if self.is_entry(property) => {
+                let kind = self.record(property.object);
+                let element = kind.map(|kind| self.slot(Slot::Element(kind)));
+                element.unwrap_or_default().join(Ty::UNDEFINED)
+            }
             None if property.key == Key::Public("length")
                 && self.ty(property.object).primitive() == Some(Primitive::String) =>
             {
@@ -3079,8 +3176,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn ty_of_element(&self, it: &ComputedMemberExpression<'a>) -> Ty {
+        if let Some(element) = self.tuple_element(it) {
+            return self.ty_of_member(Some(element));
+        }
         match self.element(it) {
             Some(list) => self.slot(Slot::Element(list)).join(Ty::UNDEFINED),
+            None if self.ty(&it.object) == Ty::STRING && !it.optional => {
+                match self.ty(&it.expression) {
+                    Ty::NUMBER => Ty::STRING.join(Ty::UNDEFINED),
+                    index if index == Ty::default() => index,
+                    _ => Ty::OTHER,
+                }
+            }
             None => self.ty_of_unknown(&it.object),
         }
     }
@@ -3153,6 +3260,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if let Some((list, _)) = self.list_from(it) {
             return Ty::instance(list);
+        }
+        if let Some(ty) = self.ty_of_items(it) {
+            return ty;
+        }
+        if let Some((list, _)) = self.split_list(it) {
+            return Ty::instance(list);
+        }
+        if self
+            .own_test(it)
+            .is_some_and(|(object, _)| self.record(object).is_some())
+        {
+            return Ty::BOOLEAN;
         }
         if self.first(it).is_some() {
             return self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance);
@@ -3228,6 +3347,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk(&it.left);
                 self.walk(&it.right);
             }
+            Expression::BinaryExpression(it)
+                if it.operator == BinaryOperator::In
+                    && self.record(&it.right).is_some()
+                    && self.is_name(&it.left) =>
+            {
+                self.walk(&it.left);
+                self.walk(&it.right);
+            }
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
                 if self.is_checking {
@@ -3259,6 +3386,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 ChainElement::CallExpression(it) => self.walk_call(it),
                 ChainElement::TSNonNullExpression(_) => walk::walk_expression(self, expression),
             },
+            Expression::BinaryExpression(it) if it.operator == BinaryOperator::In => {
+                self.note_name(&it.right, &it.left);
+                walk::walk_expression(self, expression);
+            }
             _ => walk::walk_expression(self, expression),
         }
     }
@@ -3318,7 +3449,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 walk::walk_unary_expression(self, it);
             }
             UnaryOperator::Void => self.walk(&it.argument),
+            UnaryOperator::Delete
+                if let Expression::ComputedMemberExpression(member) = &it.argument
+                    && self.record(&member.object).is_some()
+                    && self.is_name(&member.expression) =>
+            {
+                self.walk_element(member);
+            }
+            UnaryOperator::Delete
+                if let Some(member) = self.property(&it.argument)
+                    && self.is_entry(member) =>
+            {
+                self.walk(member.object);
+            }
             UnaryOperator::Delete => {
+                if let Expression::ComputedMemberExpression(member) = &it.argument {
+                    self.note_name(&member.object, &member.expression);
+                }
                 self.uses_receiver(&it.argument);
                 self.visit_expression(&it.argument);
             }
@@ -3376,7 +3523,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.walk(it.object);
         self.may_lack(it);
-        if self.is_checking && !self.is_count(it) && self.field(it).is_none() {
+        let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
+        if self.is_checking && !is_known {
             self.drop_class(class);
         }
         true
@@ -3391,7 +3539,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_element(&mut self, it: &ComputedMemberExpression<'a>) {
+        if let Some(element) = self.tuple_element(it) {
+            self.walk_member(element);
+            return;
+        }
         if self.element(it).is_none() {
+            self.note_name(&it.object, &it.expression);
             walk::walk_computed_member_expression(self, it);
             return;
         }
@@ -3404,10 +3557,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             walk::walk_array_expression(self, it);
             return;
         };
+        if self.form(list) == Form::Tuple {
+            for (name, element) in INDEXES.iter().zip(&it.elements) {
+                if let Some(element) = element.as_expression() {
+                    let name = self.literals.by_name[name];
+                    self.flow(element, Slot::Field(self.kind(list), name));
+                }
+            }
+            self.finish_tuple(self.kind(list), it.elements.len());
+            return;
+        }
         for element in &it.elements {
             match element {
-                ArrayExpressionElement::SpreadElement(it) => {
-                    self.walk_items(&it.argument, Slot::Element(self.kind(list)));
+                ArrayExpressionElement::SpreadElement(spread) => {
+                    let to = Slot::Element(self.kind(list));
+                    self.walk_items(it.node_id.get(), &spread.argument, to);
                 }
                 element => {
                     if let Some(element) = element.as_expression() {
@@ -3421,8 +3585,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
-    /// Goes through `from`, of which `to` gets what going through its value gives.
-    fn walk_items(&mut self, from: &Expression<'a>, to: Slot) {
+    /// Goes through `from`, of which `to` gets what going through its value gives. `literal` makes
+    /// what `to` is part of.
+    fn walk_items(&mut self, literal: NodeId, from: &Expression<'a>, to: Slot) {
         let (Slot::Element(target) | Slot::Key(target)) = to else {
             return;
         };
@@ -3434,18 +3599,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk_spread(from, target);
             return;
         }
-        self.walk(object);
-        let Some(from) = item_slot(kind, items) else {
-            // Arrays with a key and a value aren't lists.
-            if self.is_checking {
-                self.drop_class(Some(kind));
-                self.drop_class(Some(target));
-            }
-            return;
-        };
-        let ty = self.slot(from);
-        self.join(to, ty);
-        self.check_fits(ty, to, true);
+        self.walk_entries(literal, object, (kind, items), to);
     }
 
     /// Something this knows nothing of, or that isn't what `to` can get items of.
@@ -3472,7 +3626,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match from {
             None => {}
             Some(from) if form == Form::Set => {
-                self.walk_items(from, Slot::Key(kind));
+                self.walk_items(it.node_id.get(), from, Slot::Key(kind));
                 self.check_iterable(from, kind);
             }
             Some(from) => {
@@ -3481,10 +3635,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                         self.flow(key, Slot::Key(self.kind(kind)));
                         self.flow(value, Slot::Element(self.kind(kind)));
                     }
-                } else if let Some((other, object, Items::Entries)) = self.iterated(from) {
+                } else if let Some((other, object, Items::Entries)) = self.iterated(from)
+                    && self.form(other) == Form::Map
+                {
                     self.walk(object);
                     // They are of the same kind then.
                     self.either(Ty::instance(other), Ty::instance(kind));
+                    self.check_iterable(from, kind);
+                } else if let Some((record, object, Items::Entries)) = self.record_items(from) {
+                    self.walk(object);
+                    let slots = [Slot::Key(record), Slot::Element(record)];
+                    self.join_entries(kind, slots.map(|slot| self.slot(slot)));
+                } else if let Some(list) = self.list(from)
+                    && let Some(entry) = self.entry_of(list)
+                {
+                    self.walk(from);
+                    self.join_entries(kind, entry.map(|(ty, _)| ty));
                     self.check_iterable(from, kind);
                 } else {
                     self.walk_unknown(from, kind);
@@ -3493,6 +3659,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.check_items(self.kind(kind));
+        }
+    }
+
+    /// Things of these types become the keys and values of a kind of `Map`.
+    fn join_entries(&mut self, kind: usize, entry: [Ty; 2]) {
+        for (ty, to) in entry
+            .into_iter()
+            .zip([Slot::Key as fn(usize) -> Slot, Slot::Element])
+        {
+            self.join(to(self.kind(kind)), ty);
+            self.check_fits(ty, to(self.kind(kind)), true);
         }
     }
 
@@ -3560,6 +3737,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.evaluated.push(kind);
         for slot in self.item_slots(kind) {
             let item = self.slot(slot);
+            let is_uniform = item.only().is_some() || item.primitive().is_some();
+            if self.form(kind) == Form::List && !is_uniform && self.turn(kind) {
+                return;
+            }
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if item.only().is_none() && !item.is_value() {
@@ -3596,6 +3777,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             walk::walk_object_expression(self, it);
             return;
         };
+        if self.form(kind) == Form::Record {
+            self.walk_record(it, kind);
+            return;
+        }
         // The properties it has by then, and whether that is certain.
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
@@ -3612,6 +3797,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     given.push((name, true));
                     order.push(Given::Property(name));
                 }
+                // These are dictionaries.
+                Part::Computed(..) => {}
                 Part::Spread(from) => {
                     self.walk_spread_object(from, kind, &mut given);
                     order.extend(self.ty(from).class.map(Given::Spread));
@@ -3713,11 +3900,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         } else if let Some((object, slot)) = self.first(it) {
             self.walk_first(it.node_id.get(), object, slot);
         } else if let Some((list, iterable)) = self.list_from(it) {
-            self.walk_items(iterable, Slot::Element(list));
+            self.walk_items(it.node_id.get(), iterable, Slot::Element(list));
             self.check_iterable(iterable, list);
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
+        } else if self.ty_of_items(it).is_some() {
+            self.walk_object_items(it);
+        } else if let Some((list, has_groups)) = self.split_list(it) {
+            walk::walk_call_expression(self, it);
+            self.join(Slot::Element(list), Ty::STRING);
+            if has_groups {
+                self.join(Slot::Element(list), Ty::UNDEFINED);
+            }
+            if self.is_checking {
+                self.check_items(self.kind(list));
+            }
+        } else if let Some((object, name)) = self.own_test(it)
+            && self.record(object).is_some()
+            && self.is_name(name)
+        {
+            self.walk(object);
+            self.visit_expression(name);
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {
@@ -3794,7 +3998,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 let kind = self.ty(value).only();
                 match kind.map(|kind| (kind, self.form(kind))) {
-                    Some((kind, Form::List | Form::Object)) => {
+                    Some((kind, Form::List | Form::Object | Form::Record)) => {
                         self.walk(value);
                         if self.is_checking {
                             self.shown.push(kind);
@@ -3804,6 +4008,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         } else {
+            if let Some((object, name)) = self.own_test(it) {
+                self.note_name(object, name);
+            }
             self.uses_receiver(&it.callee);
             walk::walk_call_expression(self, it);
         }
@@ -4117,6 +4324,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     let assignment = self.alloc(it);
                     self.value(class, field, Assigned::Compound(assignment));
                 }
+                None if let Some(record) = self.record(member.object)
+                    && self.is_entry(member) =>
+                {
+                    self.assign_element(it, record, is_plain);
+                }
                 None => {
                     self.assigns_other(member);
                     self.visit_expression(&it.right);
@@ -4140,21 +4352,38 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 self.walk_element(member);
                 if let Some(list) = self.element(member) {
-                    // It can leave holes.
-                    self.join(Slot::Element(list), Ty::UNDEFINED);
-                    self.flow(&it.right, Slot::Element(list));
+                    self.assign_element(it, list, true);
                 }
             }
             AssignmentTarget::ComputedMemberExpression(member)
                 if !is_plain && let Some(list) = self.updates(member) =>
             {
                 self.walk_element(member);
-                self.join(Slot::Element(list), Ty::UNDEFINED);
-                let ty = self.ty_of_compound(it);
-                self.join(Slot::Element(list), ty);
-                self.visit_expression(&it.right);
+                self.assign_element(it, list, false);
             }
             _ => walk::walk_assignment_expression(self, it),
+        }
+    }
+
+    /// An assignment gives a list or dictionary an element.
+    fn assign_element(&mut self, it: &AssignmentExpression<'a>, list: usize, is_plain: bool) {
+        let slot = Slot::Element(list);
+        self.may_leave_holes(list);
+        if is_plain {
+            self.flow(&it.right, slot);
+            return;
+        }
+        let ty = self.ty_of_compound(it);
+        self.join(slot, ty);
+        self.visit_expression(&it.right);
+        if self.is_checking && !self.slot(slot).is_value() {
+            self.drop_class(Some(list));
+        }
+    }
+
+    fn may_leave_holes(&mut self, list: usize) {
+        if self.form(list) == Form::List {
+            self.join(Slot::Element(list), Ty::UNDEFINED);
         }
     }
 
@@ -4183,7 +4412,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             && let Some(list) = self.updates(member)
         {
             self.walk_element(member);
-            self.join(Slot::Element(list), Ty::UNDEFINED);
+            self.may_leave_holes(list);
             self.join(Slot::Element(list), ty);
         } else if let Some(member) = self.updated(&it.argument)
             && self.walk_member(member)
@@ -4194,6 +4423,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 self.join(Slot::Field(class, field), ty);
                 self.value(class, field, Assigned::Update);
+            } else if let Some(record) = self.record(member.object)
+                && self.is_entry(member)
+            {
+                self.join(Slot::Element(record), ty);
+                if self.is_checking && !self.slot(Slot::Element(record)).is_value() {
+                    self.drop_class(Some(record));
+                }
             } else {
                 self.assigns_other(member);
             }
@@ -4203,9 +4439,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Goes through a declaration whose pattern gives variables the properties of `object`.
-    fn take_apart(&mut self, taken: &[Taken<'_, 'a>], object: &Expression<'a>) {
+    fn take_apart(&mut self, taken: &[Taken<'_, 'a>], object: &Expression<'a>, is_array: bool) {
         let ty = self.ty(object);
         let class = ty.only();
+        if is_array {
+            self.take_elements(taken, object, ty);
+            return;
+        }
         if class.is_some() {
             self.walk(object);
         } else {
@@ -4238,6 +4478,47 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.drop_class(class);
                 }
             } else if ty.has_others() {
+                self.join(slot, Ty::OTHER);
+            } else if self.is_checking {
+                self.drop_class(self.slot(slot).class);
+            }
+            if let Some(default) = it.default {
+                self.flow(default, slot);
+            }
+        }
+    }
+
+    /// The same for a pattern of an array.
+    fn take_elements(&mut self, taken: &[Taken<'_, 'a>], object: &Expression<'a>, ty: Ty) {
+        let kind = ty.only();
+        let kind = kind.filter(|kind| matches!(self.form(*kind), Form::List | Form::Tuple));
+        if kind.is_some() {
+            self.walk(object);
+        } else {
+            self.visit_expression(object);
+        }
+        for it in taken {
+            let variable = (self.module, it.symbol);
+            let slot = Slot::Variable(variable);
+            let index = INDEXES.iter().position(|name| *name == it.name);
+            let element = kind.zip(index);
+            let element = element.and_then(|(kind, index)| self.element_of(kind, index));
+            if let Some((mut value, from)) = element {
+                if it.default.is_some() {
+                    value.undefined = false;
+                }
+                let is_tracked = self.is_tracked(variable);
+                if is_tracked {
+                    self.join(slot, value);
+                }
+                if self.is_checking && !(is_tracked && self.fits(value, self.slot(slot))) {
+                    self.drop_class(value.class);
+                }
+                debug_assert!(!matches!(from, Slot::Variable(_)));
+            } else if ty != Ty::default() {
+                if self.is_checking {
+                    self.drop_class(kind);
+                }
                 self.join(slot, Ty::OTHER);
             } else if self.is_checking {
                 self.drop_class(self.slot(slot).class);
@@ -4286,6 +4567,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.uses_receiver(&it.tag);
         walk::walk_tagged_template_expression(self, it);
+    }
+
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        self.note_name(&it.object, &it.expression);
+        walk::walk_computed_member_expression(self, it);
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {
@@ -4341,7 +4627,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let (Some(taken), Some(init)) = (taken_apart(&it.id), &it.init) {
-            self.take_apart(&taken, init);
+            let is_array = matches!(it.id, BindingPattern::ArrayPattern(_));
+            self.take_apart(&taken, init, is_array);
             return;
         }
         if let BindingPattern::BindingIdentifier(id) = &it.id
@@ -4425,6 +4712,33 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             self.visit_statement(&it.body);
             return;
         }
+        // Arrays with a key and a value.
+        if let Some(list) = self.list(&it.right)
+            && let Some(variables) = variables
+        {
+            let items = match variables {
+                LoopVariables::Item(_) => {
+                    let element = Slot::Element(list);
+                    Some(vec![(self.slot(element), element)])
+                }
+                LoopVariables::Entry(_) => self.entry_of(list).map(Vec::from),
+            };
+            if let Some(items) = items {
+                self.walk(&it.right);
+                for (variable, (item, _)) in variables.symbols().zip(items) {
+                    let Some(symbol) = variable.map(|symbol| (self.module, symbol)) else {
+                        continue;
+                    };
+                    let slot = Slot::Variable(symbol);
+                    if self.is_tracked(symbol) {
+                        self.join(slot, item);
+                    }
+                    self.check_fits(item, slot, true);
+                }
+                self.visit_statement(&it.body);
+                return;
+            }
+        }
         let symbols = variables.iter().flat_map(LoopVariables::symbols).flatten();
         let module = self.module;
         for symbol in symbols.map(|symbol| (module, symbol)) {
@@ -4443,6 +4757,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        if self.walk_names(it) {
+            return;
+        }
         if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
             for id in declaration
                 .declarations
@@ -4480,20 +4797,11 @@ pub struct Taken<'e, 'a> {
     pub default: Option<&'e Expression<'a>>,
 }
 
-/// What a pattern takes from an object, if that is only properties with fixed names, which it
-/// gives to variables.
+/// What a pattern takes from an object, if that is only properties with fixed names, or elements
+/// of an array, which it gives to variables.
 pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<'e, 'a>>> {
-    let BindingPattern::ObjectPattern(pattern) = pattern else {
-        return None;
-    };
-    if pattern.rest.is_some() || pattern.properties.is_empty() {
-        return None;
-    }
-    let taken = pattern.properties.iter().map(|property| {
-        let PropertyKey::StaticIdentifier(key) = &property.key else {
-            return None;
-        };
-        let (variable, default) = match &property.value {
+    let taken = |name: &'e str, pattern: &'e BindingPattern<'a>| {
+        let (variable, default) = match pattern {
             BindingPattern::AssignmentPattern(it) => (&it.left, Some(&it.right)),
             variable => (variable, None),
         };
@@ -4501,12 +4809,35 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
             return None;
         };
         Some(Taken {
-            name: &key.name,
+            name,
             symbol: id.symbol_id.get()?,
             default,
         })
+    };
+    let pattern = match pattern {
+        BindingPattern::ObjectPattern(pattern) => pattern,
+        BindingPattern::ArrayPattern(pattern) => {
+            if pattern.rest.is_some() || pattern.elements.len() > INDEXES.len() {
+                return None;
+            }
+            let elements = INDEXES.into_iter().zip(&pattern.elements);
+            let elements =
+                elements.filter_map(|(name, it)| Some(taken(name, it.as_binding_pattern()?)));
+            let all: Option<Vec<_>> = elements.collect();
+            return all.filter(|all| !all.is_empty());
+        }
+        _ => return None,
+    };
+    if pattern.rest.is_some() || pattern.properties.is_empty() {
+        return None;
+    }
+    let all = pattern.properties.iter().map(|property| {
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            return None;
+        };
+        taken(&key.name, &property.value)
     });
-    taken.collect()
+    all.collect()
 }
 
 /// The `let`s or `const`s that a loop gives what it goes through, if that is all it does with it.

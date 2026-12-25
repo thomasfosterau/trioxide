@@ -18,7 +18,9 @@ use crate::{
     },
     create_array_from_list, error,
     function::{self, get_prototype_from_constructor},
-    get_v, get_v_at, is_regexp, key, literal,
+    get_v, get_v_at, is_regexp, key,
+    list::OptionalString,
+    literal,
     operations::{set, species_constructor, to_length},
     realm::{Intrinsics, intrinsics},
     same_value, site,
@@ -147,6 +149,20 @@ impl RegExp {
         self.has('u') || self.has('v')
     }
 
+    /// The parts of a text between the matches of one that isn't sticky, and what groups match.
+    pub fn split(&self, text: &JsString, is_remembered: bool) -> Vec<OptionalString> {
+        parts(self, text, is_remembered)
+    }
+
+    /// Whether one that isn't global or sticky matches anywhere.
+    pub fn test(&self, text: &JsString, is_remembered: bool) -> bool {
+        let found = self.find(text, 0);
+        if is_remembered && let Some(found) = &found {
+            remember(text, found);
+        }
+        found.is_some()
+    }
+
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
         let mut first = None;
@@ -259,6 +275,40 @@ macro_rules! regexp {
             Ok(pattern) => Ok($crate::regexp_create(pattern)),
             Err(error) => Err(error.clone()),
         })
+    }};
+}
+
+/// `text.split(/pattern/)`, as a `Vec` of `OptionalString`s, with the same last argument.
+#[macro_export]
+macro_rules! regexp_split {
+    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        let text: &$crate::JsString = $text;
+        PATTERN.with(|pattern| match pattern {
+            Ok(pattern) => Ok(pattern.split(text, $is_remembered)),
+            Err(error) => Err(error.clone()),
+        })
+    }};
+}
+
+/// `/pattern/.test(text)`, whose last argument is whether something could ask for `RegExp.$1`.
+#[macro_export]
+macro_rules! regexp_test {
+    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        // What `$text` borrows from lives as long as the `match`.
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.test(text, $is_remembered)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
     }};
 }
 
@@ -944,15 +994,23 @@ fn split(call: &Call<'_>) -> Completion {
 
 /// [`split`] without a limit, for an [`unpatched`] expression that isn't sticky.
 fn split_unpatched(regexp: &RegExp, text: &JsString) -> Value {
+    let parts = regexp.split(text, true).into_iter();
+    create_array_from_list(parts.map(OptionalString::value)).into()
+}
+
+/// The parts of [`split_unpatched`].
+fn parts(regexp: &RegExp, text: &JsString, is_remembered: bool) -> Vec<OptionalString> {
     if text.is_empty() {
         let found = regexp.find(text, 0);
-        if let Some(found) = &found {
+        if let Some(found) = &found
+            && is_remembered
+        {
             remember(text, found);
         }
         let whole = found.is_none().then(|| text.clone().into());
-        return create_array_from_list(whole).into();
+        return whole.into_iter().collect();
     }
-    let mut parts: Vec<Value> = Vec::new();
+    let mut parts: Vec<OptionalString> = Vec::new();
     let mut start = 0;
     let mut index = 0;
     let mut last = None;
@@ -970,18 +1028,20 @@ fn split_unpatched(regexp: &RegExp, text: &JsString) -> Value {
         for group in found.groups().skip(1) {
             parts.push(match group {
                 Some(range) => text.substring(range.start, range.end).into(),
-                None => Value::Undefined,
+                None => OptionalString::UNDEFINED,
             });
         }
         start = end;
         index = end;
         last = Some(found);
     }
-    if let Some(found) = &last {
+    if let Some(found) = &last
+        && is_remembered
+    {
         remember(text, found);
     }
     parts.push(text.substring(start, text.len()).into());
-    create_array_from_list(parts).into()
+    parts
 }
 
 /// Where an unmodified expression matches at or after `index`; the text's length if nowhere.

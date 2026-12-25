@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    Completion, Value, heap,
+    Completion, JsString, Value, heap,
     instance::{Instance, Links, Nullable},
     list::{ListElement, OptionalBoolean, OptionalNumber, OptionalString},
     operations::iterate,
@@ -208,10 +208,16 @@ impl<K: TableKey, V> Entries<K, V> {
     /// The place of a key's entry.
     #[inline]
     fn find(&self, hash: u32, key: &K) -> Option<usize> {
+        self.find_by(hash, |it| it.is_same_key(key))
+    }
+
+    /// The place of the entry with this hash whose key `is_same`.
+    #[inline]
+    fn find_by(&self, hash: u32, is_same: impl Fn(&K) -> bool) -> Option<usize> {
         let is_found = |entry: &Option<Entry<K, V>>| {
             entry
                 .as_ref()
-                .is_some_and(|it| it.hash == hash && it.key.is_same_key(key))
+                .is_some_and(|it| it.hash == hash && is_same(&it.key))
         };
         if self.index.is_empty() {
             return self.list.iter().position(is_found);
@@ -285,6 +291,28 @@ impl<K: TableKey, V> Entries<K, V> {
         self.list.retain(Option::is_some);
         self.first = 0;
         self.build_index();
+    }
+}
+
+impl<V> Entries<OptionalString, V> {
+    /// The value for a name.
+    #[inline]
+    pub(crate) fn named(&self, name: &JsString) -> Option<&V> {
+        let place = self.find_by(name.content_hash(), |it| it == name)?;
+        self.list[place].as_ref().map(|it| &it.value)
+    }
+
+    #[inline]
+    pub(crate) fn named_mut(&mut self, name: &JsString) -> Option<&mut V> {
+        let place = self.find_by(name.content_hash(), |it| it == name)?;
+        self.list[place].as_mut().map(|it| &mut it.value)
+    }
+}
+
+impl<K, V> Entries<K, V> {
+    /// The entries, in insertion order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.list.iter().flatten().map(|it| (&it.key, &it.value))
     }
 }
 

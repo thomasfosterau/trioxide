@@ -32,6 +32,12 @@ pub struct Changes {
     pub json: bool,
     /// The same of `console`.
     pub console: bool,
+    /// Whether a module can change a global function or its properties.
+    pub globals: bool,
+    /// The same of `RegExp.prototype` as of the prototypes above.
+    pub patterns: bool,
+    /// Whether a module can read `RegExp.$1` and the like.
+    pub last_match: bool,
 }
 
 impl Changes {
@@ -47,6 +53,9 @@ impl Changes {
             collection_prototype: false,
             json: false,
             console: false,
+            globals: false,
+            pattern: false,
+            pattern_property: false,
             holders: FxHashSet::default(),
             escaped: FxHashSet::default(),
             keys: FxHashSet::default(),
@@ -61,6 +70,9 @@ impl Changes {
             collections: finder.found || collections,
             json: finder.found || finder.json,
             console: finder.found || finder.console,
+            globals: finder.found || finder.globals,
+            patterns: finder.found || finder.pattern,
+            last_match: finder.found || finder.pattern || finder.pattern_property,
         }
     }
 
@@ -72,6 +84,9 @@ impl Changes {
             collections: self.collections || other.collections,
             json: self.json || other.json,
             console: self.console || other.console,
+            globals: self.globals || other.globals,
+            patterns: self.patterns || other.patterns,
+            last_match: self.last_match || other.last_match,
         }
     }
 }
@@ -93,6 +108,13 @@ struct Finder<'s> {
     json: bool,
     /// Whether it does something else with `console` than to read its properties.
     console: bool,
+    /// Whether it assigns a global, or does more with `Number` than to call it or its functions.
+    globals: bool,
+    /// Whether it does more with `RegExp` than to make one, to test for one, or to read its
+    /// properties.
+    pattern: bool,
+    /// Whether it reads its properties.
+    pattern_property: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
     /// Variables that are used for more than [`Finder::visit_read`] allows.
@@ -236,6 +258,11 @@ impl Finder<'_> {
             if id.name == "console" && self.is_unresolved(id))
     }
 
+    fn is_named(&self, expression: &Expression<'_>, name: &str) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if id.name == name && self.is_unresolved(id))
+    }
+
     fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
         let reference = id.reference_id.get();
         reference.is_none_or(|it| self.scoping.get_reference(it).symbol_id().is_none())
@@ -326,7 +353,12 @@ impl<'a> Visit<'a> for Finder<'_> {
         self.found |= is_way(name);
         // `globalThis.console`.
         self.console |= name == "console";
-        if self.global(&it.object).is_some() {
+        if self.is_named(&it.object, "RegExp") {
+            self.pattern |= name == "prototype";
+            self.pattern_property = true;
+        } else if self.is_named(&it.object, "Number") {
+            self.globals |= name == "prototype";
+        } else if self.global(&it.object).is_some() {
             self.found |= name == "prototype";
         } else if self.is_string(&it.object) {
             self.string_prototype |= name == "prototype";
@@ -344,14 +376,21 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.visit_read_arguments(it);
             return;
         }
-        if self.global(&it.callee).is_none() && !self.is_string(&it.callee) {
+        if self.global(&it.callee).is_none()
+            && !self.is_string(&it.callee)
+            && !self.is_named(&it.callee, "Number")
+            && !self.is_named(&it.callee, "RegExp")
+        {
             self.visit_expression(&it.callee);
         }
         self.visit_arguments(&it.arguments);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        if self.global(&it.callee).is_none() && !self.is_collection(&it.callee) {
+        if self.global(&it.callee).is_none()
+            && !self.is_collection(&it.callee)
+            && !self.is_named(&it.callee, "RegExp")
+        {
             self.visit_read(&it.callee);
         }
         self.visit_arguments(&it.arguments);
@@ -362,6 +401,13 @@ impl<'a> Visit<'a> for Finder<'_> {
             if self.is_json(&it.object));
         self.console |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_console(&it.object));
+        self.globals |= match it {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => self.is_unresolved(id),
+            SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                self.is_named(&it.object, "Number")
+            }
+            _ => false,
+        };
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.global(&it.object).is_some());
@@ -376,7 +422,11 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
         self.visit_expression(&it.left);
         let is_test = it.operator == BinaryOperator::Instanceof;
-        if !is_test || self.global(&it.right).is_none() && !self.is_collection(&it.right) {
+        if !is_test
+            || self.global(&it.right).is_none()
+                && !self.is_collection(&it.right)
+                && !self.is_named(&it.right, "RegExp")
+        {
             self.visit_expression(&it.right);
         }
     }
@@ -388,6 +438,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";
             self.console |= it.name == "console";
+            self.globals |= it.name == "Number";
+            self.pattern |= it.name == "RegExp";
         }
         self.escaped.extend(self.symbol(it));
     }

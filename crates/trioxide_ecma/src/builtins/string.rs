@@ -451,11 +451,24 @@ pub(crate) fn change_case(text: &JsString, change: impl Fn(&str) -> String) -> J
     }
 }
 
+/// `a.localeCompare(b)`.
+pub(crate) fn compare_in_locale(a: &JsString, b: &JsString) -> Completion<f64> {
+    #[cfg(feature = "intl")]
+    return to_number(&super::intl::locale_compare(
+        a,
+        b,
+        &Value::Undefined,
+        &Value::Undefined,
+    )?);
+    #[cfg(not(feature = "intl"))]
+    Ok(locale_compare(a, b).into())
+}
+
 /// Compares roughly as the root locale's collation does: letters by base letter, then by
 /// accents, then lower case first; punctuation before digits before letters. Only for programs
 /// without the `intl` feature.
 #[cfg(not(feature = "intl"))]
-pub(super) fn locale_compare(a: &JsString, b: &JsString) -> i32 {
+fn locale_compare(a: &JsString, b: &JsString) -> i32 {
     fn base(c: char) -> (u8, char) {
         let rank = if c.is_whitespace() {
             0

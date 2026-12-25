@@ -49,6 +49,7 @@ mod promise;
 mod properties;
 mod proxy;
 mod realm;
+mod record;
 mod site;
 mod string;
 mod table;
@@ -69,6 +70,7 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     builtins::{
         events,
+        global::{parse_float, parse_int},
         message::{Message, pack},
         regexp::{RegExp, regexp_create, regexp_literal},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},

@@ -991,7 +991,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a
-  deque of them (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
+  vector of them that can also shrink and grow at the front (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
@@ -1000,6 +1000,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
   `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
+- What is in a field or a list is looked at where it is stored if only a part of it is needed, as
+  in `rows[i][j]`, `node.left.key` or `names[i].length` (`Stored` in `trioxide_translate`'s
+  `lower/mod.rs`). That saves a copy and counting a reference. Nothing that runs in between may
+  be code of the program, which could change what is stored.
+- `[a[i], a[j]] = [a[j], a[i]]` assigns through constants and makes no array
+  (`trioxide_translate`'s `patterns.rs`), if the program can't change how arrays are iterated.
+- A variable that only ever holds integers is an `i64`, such as a counter, an index or a sum of
+  lengths (`trioxide_translate`'s `integers.rs`). The analysis gives the range of a value up to
+  2^53. Beyond that the translation follows sums itself, and code whose result can get that
+  large rounds it as a Number would be. `-0` is no integer, so a variable that could be `-0`
+  stays an `f64`.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
@@ -1018,6 +1029,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and nothing can change `String.prototype` (`trioxide_translate`'s `strings.rs`). A chain of `+`
   and a template are one `js::concat` of their parts, which measures them first and copies each
   once. A text of more than 128 code units at the start is kept apart from what is added to it.
+- `text[i]`, `text.charAt(i)` and `text.charCodeAt(i)` compared with a literal compare code units,
+  without making a String. `parseInt`, `parseFloat`, `Number(text)`, `Number.isInteger` and the
+  like are direct calls, and so is `test` of a regular expression without the `g` and `y` flags
+  that is a literal or a constant (`trioxide_translate`'s `globals.rs`), if the program can't
+  replace them. It only remembers the match if the program could read `RegExp.$1`.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
@@ -1038,6 +1054,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
+- An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
+  dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
+  order), if the program only reads, assigns, tests and deletes entries, and goes through it with
+  `for`-`in` or `Object.keys`, `values` and `entries`. Reading `counts["valueOf"]`
+  or another name that every object inherits throws a `TypeError`, as what JavaScript finds there
+  isn't of the declared type. An array literal that is used with
+  different types in fixed places, such as an entry, is a tuple, a struct with a field for each.
+  Both start as an ordinary struct or list in the analysis. The use that needs the other form
+  turns them, and the analysis starts again (`trioxide_translate`'s `structs/dictionaries.rs`).
+- `text.split(separator)` with a String or a regular expression literal without the `y` flag makes a list of Strings.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values

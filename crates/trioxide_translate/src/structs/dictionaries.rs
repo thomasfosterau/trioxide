@@ -1,0 +1,458 @@
+//! Objects that are dictionaries (`Record<string, T>`), and arrays that are tuples.
+//!
+//! Every object literal starts as one that is a struct with a field for each property, and every
+//! array literal as a list. Once the program names a property of an object by a String that it
+//! calculates, all literals of that kind are taken for dictionaries instead. Once a list would
+//! have elements of different types, its literals are taken for tuples, with a field for each
+//! element. Then the analysis starts over.
+
+use oxc_ast::ast::{
+    Argument, BindingPattern, CallExpression, ComputedMemberExpression, Expression, ForInStatement,
+    ForStatementLeft, ObjectExpression, StaticMemberExpression,
+};
+use oxc_ast_visit::{Visit as _, walk};
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
+
+use super::{
+    Form, Given, Items, Key, Literals, Part, Property, Slot, Ty, Walker, is_inherited, parts,
+};
+use crate::globals::Pattern;
+
+/// The names of the elements of a tuple, which has no more than these.
+pub const INDEXES: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+
+/// What else a literal can be taken for than the kind it starts as.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Turn {
+    Record,
+    /// With as many elements.
+    Tuple(usize),
+}
+
+/// What `Object.keys(object)`, `Object.values(object)` and `Object.entries(object)` go through.
+/// If `Object` is a variable, then this is no such call.
+pub fn object_items<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expression<'a>, Items)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_object = matches!(&member.object, Expression::Identifier(id) if id.name == "Object");
+    if !is_object || it.optional || member.optional {
+        return None;
+    }
+    let items = match member.property.name.as_str() {
+        "keys" => Items::Keys,
+        "values" => Items::Values,
+        "entries" => Items::Entries,
+        _ => return None,
+    };
+    match &it.arguments[..] {
+        [object] => Some((object.as_expression()?, items)),
+        _ => None,
+    }
+}
+
+/// The object and name in `Object.hasOwn(object, name)` and `object.hasOwnProperty(name)`.
+pub fn own_test<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    if it.optional || member.optional {
+        return None;
+    }
+    let is_object = matches!(&member.object, Expression::Identifier(id) if id.name == "Object");
+    match (member.property.name.as_str(), &it.arguments[..]) {
+        ("hasOwn", [object, name]) if is_object => {
+            Some((object.as_expression()?, name.as_expression()?))
+        }
+        ("hasOwnProperty", [name]) => Some((&member.object, name.as_expression()?)),
+        _ => None,
+    }
+}
+
+/// What a String is split at.
+#[derive(Debug, Clone)]
+pub enum Separator<'e, 'a> {
+    Text(&'e Expression<'a>),
+    Pattern(Pattern),
+}
+
+/// The receiver and separator of `text.split(separator)`.
+pub fn split_call<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e Expression<'a>, Separator<'e, 'a>)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    if it.optional || member.optional || member.property.name != "split" {
+        return None;
+    }
+    let [separator] = &it.arguments[..] else {
+        return None;
+    };
+    let separator = match separator {
+        Argument::RegExpLiteral(it) => Separator::Pattern(Pattern::splitting(it)?),
+        it => Separator::Text(it.as_expression()?),
+    };
+    Some((&member.object, separator))
+}
+
+/// The variable that a `for`-`in` loop gives names, if it declares it.
+pub fn name_variable(it: &ForInStatement<'_>) -> Option<SymbolId> {
+    let ForStatementLeft::VariableDeclaration(declaration) = &it.left else {
+        return None;
+    };
+    match &declaration.declarations[..] {
+        [declarator] if !declaration.kind.is_var() && declarator.init.is_none() => {
+            match &declarator.id {
+                BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The name of the element that `tuple[0]` and so on read.
+pub fn element_name(it: &ComputedMemberExpression<'_>) -> Option<&'static str> {
+    let Expression::NumericLiteral(index) = &it.expression else {
+        return None;
+    };
+    let mut indexes = (0_u8..).zip(INDEXES);
+    indexes
+        .find(|(number, _)| f64::from(*number).to_bits() == index.value.to_bits())
+        .map(|(_, name)| name)
+}
+
+/// The name in `record.name`, unless every object has such a property.
+pub fn plain_name<'e>(it: &'e StaticMemberExpression<'_>) -> Option<&'e str> {
+    let name = it.property.name.as_str();
+    (!is_inherited(name)).then_some(name)
+}
+
+impl Literals<'_> {
+    /// Adds the arrays with a key and a value that end up in the last literal.
+    pub(super) fn add_entries(&mut self) {
+        let list = self.forms.len() - 1;
+        let tuple = self.forms.len();
+        self.add_part(Form::Tuple);
+        self.records[tuple] = Some(self.element_numbers(2));
+        self.entries.insert(list, tuple);
+    }
+
+    /// The numbers of the names of a tuple's elements.
+    fn element_numbers(&mut self, count: usize) -> Vec<usize> {
+        let names = INDEXES.iter().take(count);
+        names.map(|name| self.number(name)).collect()
+    }
+
+    /// Has a literal be of the other kind that it can be.
+    pub(super) fn turn(&mut self, literal: usize) {
+        match self.turns[literal].take() {
+            Some(Turn::Record) => {
+                self.forms[literal] = Form::Record;
+                self.records[literal] = None;
+            }
+            Some(Turn::Tuple(count)) => {
+                self.forms[literal] = Form::Tuple;
+                self.records[literal] = Some(self.element_numbers(count));
+                self.turned.push(literal);
+            }
+            None => {}
+        }
+    }
+
+    /// Has the array literals that turned out not to be tuples be lists again.
+    pub(super) fn turn_back(&mut self, dropped: &mut [bool]) {
+        let turned = std::mem::take(&mut self.turned);
+        for literal in turned {
+            if std::mem::take(&mut dropped[literal]) {
+                self.forms[literal] = Form::List;
+                self.records[literal] = None;
+            } else {
+                self.turned.push(literal);
+            }
+        }
+    }
+}
+
+impl<'a> Walker<'_, '_, 'a> {
+    /// Has the literals of a kind be of the other one that they can be, and returns whether they
+    /// can.
+    pub(super) fn turn(&mut self, kind: usize) -> bool {
+        let first = self.context.candidates.len();
+        let own: Vec<usize> = (first..self.dropped.len())
+            .filter(|literal| !self.dropped[*literal] && self.kind(*literal) == kind)
+            .map(|literal| literal - first)
+            .collect();
+        let mut turns = own.iter().map(|literal| self.literals.turns[*literal]);
+        if own.is_empty() || !turns.all(|turn| turn.is_some()) {
+            return false;
+        }
+        self.has_dropped = true;
+        self.turned.extend(own);
+        true
+    }
+
+    /// The kind of dictionary that is all that an expression can evaluate to besides `null` and
+    /// `undefined`.
+    pub(super) fn record(&self, expression: &Expression<'a>) -> Option<usize> {
+        let kind = self.ty(expression).only()?;
+        (self.form(kind) == Form::Record).then_some(kind)
+    }
+
+    /// Whether an expression names a property as a dictionary has them, as far as is known: with
+    /// a String or a Number, or `undefined`.
+    pub(super) fn is_name(&self, it: &Expression<'a>) -> bool {
+        let ty = Ty {
+            undefined: false,
+            ..self.ty(it)
+        };
+        ty == Ty::STRING || ty == Ty::NUMBER || ty == Ty::default()
+    }
+
+    /// Whether this is `record.name`.
+    pub(super) fn is_entry(&self, it: Property<'_, 'a>) -> bool {
+        matches!(it.key, Key::Public(name) if !is_inherited(name))
+            && self.record(it.object).is_some()
+    }
+
+    /// Something names a property of an object that isn't a dictionary yet.
+    pub(super) fn note_name(&mut self, object: &Expression<'a>, name: &Expression<'a>) {
+        if self.is_checking
+            && let Some(kind) = self.ty(object).only()
+            && self.form(kind) == Form::Object
+            && self.is_name(name)
+        {
+            self.turn(kind);
+        }
+    }
+
+    /// The property that `tuple[0]` and so on read.
+    pub(super) fn tuple_element<'e>(
+        &self,
+        it: &'e ComputedMemberExpression<'a>,
+    ) -> Option<Property<'e, 'a>> {
+        let name = element_name(it)?;
+        let kind = self.ty(&it.object).only()?;
+        (self.form(kind) == Form::Tuple).then_some(Property {
+            object: &it.object,
+            key: Key::Public(name),
+        })
+    }
+
+    /// The type of the element at `index` of a tuple or list, and what holds it.
+    pub(super) fn element_of(&self, kind: usize, index: usize) -> Option<(Ty, Slot)> {
+        match self.form(kind) {
+            Form::Tuple => {
+                let name = *self.literals.by_name.get(INDEXES.get(index)?)?;
+                let slot = Slot::Field(kind, name);
+                let has_it = self.names(kind)?.contains(&name);
+                has_it.then(|| (self.slot(slot), slot))
+            }
+            Form::List => {
+                let slot = Slot::Element(kind);
+                Some((self.slot(slot).join(Ty::UNDEFINED), slot))
+            }
+            _ => None,
+        }
+    }
+
+    /// The same for the arrays with a key and a value that a list holds.
+    pub(super) fn entry_of(&self, list: usize) -> Option<[(Ty, Slot); 2]> {
+        let element = self.slot(Slot::Element(list));
+        let entry = element
+            .only()
+            .filter(|_| !element.undefined && !element.null)?;
+        Some([self.element_of(entry, 0)?, self.element_of(entry, 1)?])
+    }
+
+    /// The object that an expression goes through, if that is a dictionary, and what that gives.
+    pub(super) fn record_items<'e>(
+        &self,
+        it: &'e Expression<'a>,
+    ) -> Option<(usize, &'e Expression<'a>, Items)> {
+        let Expression::CallExpression(call) = it.get_inner_expression() else {
+            return None;
+        };
+        let (object, items) = object_items(call)?;
+        let ty = self.ty(object);
+        let kind = self.record(object).filter(|_| !ty.undefined && !ty.null)?;
+        self.is_global_call(call).then_some((kind, object, items))
+    }
+
+    /// Whether what a method belongs to is a global.
+    pub(super) fn is_global_call(&self, it: &CallExpression<'a>) -> bool {
+        matches!(&it.callee, Expression::StaticMemberExpression(member)
+            if matches!(&member.object, Expression::Identifier(id) if self.symbol(id).is_none()))
+    }
+
+    /// The type of what `Object.entries(record)` and the like return, if this is one.
+    pub(super) fn ty_of_items(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        let (object, _) = object_items(it)?;
+        let list = self.made(it.node_id.get())?;
+        let ty = self.ty(object);
+        if ty == Ty::default() {
+            return Some(ty);
+        }
+        let is_record = self.record(object).is_some() && !ty.undefined && !ty.null;
+        (is_record && self.is_global_call(it)).then(|| Ty::instance(list))
+    }
+
+    /// Goes through such a call.
+    pub(super) fn walk_object_items(&mut self, it: &CallExpression<'a>) {
+        let Some((object, items)) = object_items(it) else {
+            return;
+        };
+        let kinds = self.record(object).zip(self.made(it.node_id.get()));
+        let Some((kind, list)) = kinds else {
+            self.walk(object);
+            return;
+        };
+        self.walk_entries(it.node_id.get(), object, (kind, items), Slot::Element(list));
+        if self.is_checking {
+            self.check_items(self.kind(list));
+        }
+    }
+
+    /// Goes through `object`, of which `to` gets what `items` are. `literal` makes what `to` is
+    /// part of.
+    pub(super) fn walk_entries(
+        &mut self,
+        literal: NodeId,
+        object: &Expression<'a>,
+        (kind, items): (usize, Items),
+        to: Slot,
+    ) {
+        self.walk(object);
+        if let Some(from) = super::item_slot(kind, items) {
+            let ty = self.slot(from);
+            self.join(to, ty);
+            self.check_fits(ty, to, true);
+            return;
+        }
+        let list = self.literals.by_node.get(&(self.module, literal));
+        let tuple = list.and_then(|list| self.literals.entries.get(list));
+        let tuple = tuple.map(|tuple| self.context.candidates.len() + tuple);
+        let Some(tuple) = tuple.filter(|tuple| !self.dropped[*tuple]) else {
+            if self.is_checking {
+                self.drop_class(Some(kind));
+                if let Slot::Element(target) | Slot::Key(target) = to {
+                    self.drop_class(Some(target));
+                }
+            }
+            return;
+        };
+        self.join(to, Ty::instance(self.kind(tuple)));
+        let slots = [Slot::Key(kind), Slot::Element(kind)];
+        for (index, from) in slots.into_iter().enumerate() {
+            let ty = self.slot(from);
+            self.join_element(self.kind(tuple), index, ty);
+        }
+        self.finish_tuple(self.kind(tuple), 2);
+        let ty = Ty::instance(self.kind(tuple));
+        self.check_fits(ty, to, true);
+    }
+
+    /// Something of type `ty` becomes the element at `index` of a tuple.
+    fn join_element(&mut self, tuple: usize, index: usize, ty: Ty) {
+        let slot = Slot::Field(tuple, self.literals.by_name[INDEXES[index]]);
+        self.join(slot, ty);
+        self.check_fits(ty, slot, true);
+        if let Slot::Field(tuple, name) = slot {
+            self.value(tuple, name, super::Assigned::Known(ty.item_type()));
+        }
+    }
+
+    /// Notes that a tuple with `count` elements is made. Others of its kind can have more.
+    pub(super) fn finish_tuple(&mut self, tuple: usize, count: usize) {
+        for name in self.names(tuple).unwrap_or_default() {
+            let has_it = INDEXES[..count]
+                .iter()
+                .any(|it| self.literals.by_name[it] == name);
+            if !has_it {
+                self.join(Slot::Field(tuple, name), Ty::UNDEFINED);
+                self.value(tuple, name, super::Assigned::Undefined);
+            }
+        }
+        if self.is_checking {
+            self.evaluated.push(tuple);
+            self.orders.push((tuple, Vec::<Given>::new()));
+        }
+    }
+
+    /// Goes through an object literal that makes a dictionary.
+    pub(super) fn walk_record(&mut self, it: &ObjectExpression<'a>, kind: usize) {
+        self.join(Slot::Key(kind), Ty::STRING);
+        for part in parts(it).unwrap_or_default() {
+            let kind = self.kind(kind);
+            match part {
+                Part::Property(_, value) => self.flow(value, Slot::Element(kind)),
+                Part::Computed(name, value) => {
+                    if self.is_checking && !self.is_name(name) {
+                        self.drop_class(Some(kind));
+                    }
+                    self.visit_expression(name);
+                    self.flow(value, Slot::Element(self.kind(kind)));
+                }
+                Part::Spread(from) => {
+                    if let Some(from) = self.record(from) {
+                        self.either(Ty::instance(from), Ty::instance(kind));
+                    } else if self.is_checking {
+                        let other = self.ty(from).only();
+                        let is_object = other.filter(|it| self.form(*it) == Form::Object);
+                        if !is_object.is_some_and(|other| self.turn(other)) {
+                            self.drop_class(self.ty(from).class);
+                            self.drop_class(Some(kind));
+                        }
+                    }
+                    self.walk(from);
+                }
+            }
+        }
+        if self.is_checking {
+            self.check_items(self.kind(kind));
+        }
+    }
+
+    /// Goes through `for (const name in object)`, and returns whether it is that.
+    pub(super) fn walk_names(&mut self, it: &ForInStatement<'a>) -> bool {
+        let Some(symbol) = name_variable(it) else {
+            return false;
+        };
+        if self.is_tracked((self.module, symbol)) {
+            self.join(Slot::Variable((self.module, symbol)), Ty::STRING);
+        }
+        if self.record(&it.right).is_none() {
+            self.guarded(|this| walk::walk_for_in_statement(this, it));
+            return true;
+        }
+        self.walk(&it.right);
+        self.visit_statement(&it.body);
+        true
+    }
+
+    /// The object and name that [`own_test`] finds, if `Object` is the global.
+    pub(super) fn own_test<'e>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
+        own_test(it).filter(|_| it.arguments.len() == 1 || self.is_global_call(it))
+    }
+
+    /// The kind of list that splitting a String makes, and whether some of it can be `undefined`.
+    pub(super) fn split_list(&self, it: &CallExpression<'a>) -> Option<(usize, bool)> {
+        let (text, separator) = split_call(it)?;
+        let list = self.made(it.node_id.get())?;
+        let changes = self.context.changes;
+        let is_text = |it: &Expression<'a>| self.ty(it) == Ty::STRING;
+        let is_known = match &separator {
+            Separator::Text(it) => is_text(it),
+            Separator::Pattern(_) => !changes.patterns,
+        };
+        let has_groups =
+            matches!(&separator, Separator::Pattern(pattern) if pattern.source.contains('('));
+        (is_known && !changes.strings && is_text(text)).then_some((list, has_groups))
+    }
+}
