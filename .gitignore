@@ -51,3 +51,6 @@ examples/sveltekit-node/build/
 
 # Native differential suite output
 tests/native/.out/
+
+# written by the native tests of trace events
+node_trace.*.log
