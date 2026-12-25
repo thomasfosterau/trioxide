@@ -8,10 +8,13 @@ use std::{
 use crate::{
     Attributes, Call, Completion, Object, Throw, Value, call, create_array_from_list, error,
     function::closure,
-    get_iterator, get_v_at, invoke, key, literal, object_literal,
+    get_iterator, get_v_at, hooks, invoke, key, literal, object_literal,
+    operations::plain_elements,
     promise::{self, Capability, new_promise_capability, promise_resolve},
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
-    site, species_constructor,
+    site,
+    site::symbol_site,
+    species_constructor,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -23,6 +26,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
     constructor.getter(promise::species_key(), |call| Ok(call.this.clone()));
     constructor.methods(&[
         ("all", 1, |call| {
+            if let Some(promise) = all_unpatched(call) {
+                return Ok(promise);
+            }
             combine(call, |results, capability| Combination {
                 fulfilled: Some(results.element(|value| value, resolve_with_list(&capability))),
                 rejected: None,
@@ -216,6 +222,52 @@ fn reject_with_errors(capability: &Capability) -> Finish {
         capability.reject(error.into())?;
         Ok(Value::Undefined)
     })
+}
+
+/// `Promise.all` of an array of promises of `%Promise%` and primitive values, if the program
+/// changed nothing that it uses. It does the same without the functions that only `then` gets
+/// to see.
+fn all_unpatched(call: &Call<'_>) -> Option<Value> {
+    let constructor = intrinsics().promise();
+    let is_own = matches!(call.this, Value::Object(this) if *this == constructor);
+    if !is_own || hooks::hears_promises() || !constructor.is_as_set_up() {
+        return None;
+    }
+    let list = call.argument(0);
+    let iterator = get_v_at(&list, symbol_site!(iterator)).ok()?;
+    let values = plain_elements(&list, &iterator)?;
+    let is_known = |value: &Value| match value {
+        Value::Object(object) => promise::is_unpatched(object),
+        _ => true,
+    };
+    if !values.iter().all(is_known) {
+        return None;
+    }
+    let capability = promise::own_capability(None);
+    let promise = capability.promise.clone();
+    let results = Results::default();
+    results.remaining.set(1);
+    let finish = resolve_with_list(&capability);
+    let is_rejected = Rc::new(Cell::new(false));
+    for value in values {
+        let Ok(Value::Object(element)) = promise_resolve(&constructor, &value) else {
+            unreachable!("primitive values and unpatched promises resolve to promises");
+        };
+        let (index, results, finish) = (results.next(), results.clone(), Rc::clone(&finish));
+        let (capability, is_rejected) = (capability.clone(), Rc::clone(&is_rejected));
+        promise::then_native(&element, move |outcome| {
+            let _ = match outcome {
+                Ok(value) => {
+                    results.values.borrow_mut()[index] = value;
+                    results.finish_one(&finish).map(drop)
+                }
+                Err(Throw(reason)) if !is_rejected.replace(true) => capability.reject(reason),
+                Err(_) => Ok(()),
+            };
+        });
+    }
+    let _ = results.finish_one(&finish);
+    Some(promise)
 }
 
 /// `Promise.all`, `allSettled`, `any` and `race`, which differ in what they do with each

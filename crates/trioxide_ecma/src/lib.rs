@@ -93,7 +93,9 @@ pub use self::{
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
-    coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
+    coroutine::{
+        Coroutine, async_function_run, async_function_start, async_generator_start, generator_start,
+    },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
         legacy_decorate_metadata, legacy_decorate_param,

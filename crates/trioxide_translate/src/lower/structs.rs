@@ -373,9 +373,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let value = |it: &Statement<'a>| match it {
             Statement::VariableDeclaration(it) => match &it.declarations[..] {
-                [it] if patterns::is_swapped(&it.id) => {
-                    it.init.as_ref()?.as_member_expression().map(|it| it.span())
-                }
+                [it] if patterns::is_swapped(&it.id) => it
+                    .init
+                    .as_ref()?
+                    .as_member_expression()
+                    .map(oxc_span::GetSpan::span),
                 _ => None,
             },
             _ => None,
