@@ -929,6 +929,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `bool`, and closures hold a copy of a variable that never changes. Only one that changes and
   that closures share is a counted `Binding`. The check for use before initialisation is emitted
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
+- `--train <command>` builds twice (`trioxide_native::training`): first with LLVM's counters, then,
+  after the command has used that binary, with the profile. The counters are mapped into the
+  profile's file, so a killed server leaves them too. The default build needs no training, and
+  nothing in the translation depends on the profile.
 - An object that doesn't escape is never allocated. The JS passes run over the program before it
   is translated, up to three times, with `inline-fn` and `scalar` on: inlining shows that an
   object stays in one function, and scalar replacement turns its properties into variables, which

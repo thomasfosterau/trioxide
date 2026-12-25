@@ -13,7 +13,7 @@ use std::{
 use trioxide_wasm::BuildError;
 
 use crate::{
-    NativeProgram, Runtime,
+    NativeProgram, Runtime, training,
     workspace::{self, io, package_table, runtime_manifest, write},
 };
 
@@ -595,6 +595,9 @@ pub struct BuildOptions {
     pub staging_dir: PathBuf,
     /// The `trioxide_rt` crate, which the numeric functions depend on.
     pub island_runtime: PathBuf,
+    /// A shell command that runs the program, whose path is in `TRIOXIDE_PROGRAM`, the way it
+    /// will be used. The program is then built twice, the second time for what ran.
+    pub training: Option<String>,
 }
 
 /// Writes `program` as a cargo workspace into `options.staging_dir`, builds it and copies the
@@ -607,10 +610,18 @@ pub fn build(
     let staging = &options.staging_dir;
     let _lock = workspace::lock(staging)?;
     stage(program, options)?;
-    workspace::cargo(staging, &["build", "--release", "-p", "app"])?;
-    let binary = staging
-        .join("target/release")
-        .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let flags = match &options.training {
+        Some(command) => training::train(staging, command)?,
+        None => Vec::new(),
+    };
+    let target = staging.join("target");
+    workspace::cargo(
+        staging,
+        &target,
+        &flags,
+        &["build", "--release", "-p", "app"],
+    )?;
+    let binary = binary(&target);
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
     }
@@ -618,6 +629,13 @@ pub fn build(
     let _ = std::fs::remove_file(out);
     std::fs::copy(&binary, out).map_err(|e| io(out, &e))?;
     Ok(())
+}
+
+/// The binary that cargo wrote to a target directory.
+pub(crate) fn binary(target: &Path) -> PathBuf {
+    target
+        .join("release")
+        .join(format!("app{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildError> {
