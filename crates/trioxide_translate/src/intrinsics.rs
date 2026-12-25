@@ -1,13 +1,21 @@
 //! Whether a program can change what arrays and other objects inherit.
+//!
+//! It can if it gets hold of a prototype and does more with it than to compare it or to ask for
+//! its properties. A constant that holds one counts as the prototype itself.
 
-use oxc_ast::ast::BinaryExpression;
 use oxc_ast::ast::{
-    CallExpression, Expression, IdentifierReference, NewExpression, Program, PropertyKey,
-    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, UnaryExpression,
+    BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression, Declaration,
+    ExportDeclaration, Expression, IdentifierReference, NewExpression, Program, PropertyKey,
+    SimpleAssignmentTarget, StaticMemberExpression, StringLiteral, SwitchCase, UnaryExpression,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
-use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
+use oxc_syntax::{
+    operator::{BinaryOperator, UnaryOperator},
+    symbol::SymbolId,
+};
+use rustc_hash::FxHashSet;
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -36,8 +44,12 @@ impl Changes {
             collection: false,
             collection_prototype: false,
             json: false,
+            holders: FxHashSet::default(),
+            escaped: FxHashSet::default(),
+            keys: FxHashSet::default(),
         };
         finder.visit_program(program);
+        finder.found |= !finder.holders.is_disjoint(&finder.escaped);
         let strings = finder.string_prototype || finder.string && finder.prototype;
         let collections = finder.collection_prototype || finder.collection && finder.prototype;
         Self {
@@ -74,6 +86,115 @@ struct Finder<'s> {
     collection_prototype: bool,
     /// Whether it does something else with `JSON` than to read its properties.
     json: bool,
+    /// Constants that hold a prototype or a property of `globalThis`.
+    holders: FxHashSet<SymbolId>,
+    /// Variables that are used for more than [`Finder::visit_read`] allows.
+    escaped: FxHashSet<SymbolId>,
+    /// Constants that hold a Symbol, which is no name of a global.
+    keys: FxHashSet<SymbolId>,
+}
+
+impl<'a> Finder<'_> {
+    /// Goes through an expression whose value is only compared, or asked for its properties.
+    fn visit_read(&mut self, it: &Expression<'a>) {
+        match it.without_parentheses() {
+            Expression::Identifier(_) | Expression::StringLiteral(_) => {}
+            Expression::StaticMemberExpression(member)
+                if member.property.name == "prototype" && self.global(&member.object).is_some() => {
+            }
+            Expression::StaticMemberExpression(member) if member.property.name == "constructor" => {
+                self.visit_expression(&member.object);
+            }
+            it if self.holds(it) => self.visit_parts(it),
+            it => self.visit_expression(it),
+        }
+    }
+
+    /// Whether this is what a constant can hold: the prototype of an object, or a property of
+    /// `globalThis`.
+    fn holds(&self, it: &Expression<'a>) -> bool {
+        match it {
+            Expression::CallExpression(call) => self
+                .reader(call)
+                .is_some_and(|name| name == "getPrototypeOf"),
+            Expression::ComputedMemberExpression(member) => {
+                self.is_global_object(&member.object) && !member.expression.is_string_literal()
+            }
+            _ => false,
+        }
+    }
+
+    /// Goes through what is in an expression that [`Self::holds`].
+    fn visit_parts(&mut self, it: &Expression<'a>) {
+        match it {
+            Expression::CallExpression(call) => self.visit_read_arguments(call),
+            Expression::ComputedMemberExpression(member) => {
+                self.visit_expression(&member.expression);
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_read_arguments(&mut self, it: &CallExpression<'a>) {
+        for argument in &it.arguments {
+            match argument.as_expression() {
+                Some(argument) => self.visit_read(argument),
+                None => self.visit_argument(argument),
+            }
+        }
+    }
+
+    /// The name of the function that this calls, if it only looks at its arguments.
+    fn reader<'e>(&self, it: &'e CallExpression<'a>) -> Option<&'e str> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let name = member.property.name.as_str();
+        let object = self.global(&member.object)?;
+        let is_reader = matches!(object, "Object" | "Reflect")
+            && matches!(
+                name,
+                "getPrototypeOf"
+                    | "getOwnPropertyNames"
+                    | "getOwnPropertySymbols"
+                    | "ownKeys"
+                    | "keys"
+                    | "has"
+                    | "hasOwn"
+                    | "is"
+            );
+        is_reader.then_some(name)
+    }
+
+    fn is_global_object(&self, it: &Expression<'a>) -> bool {
+        matches!(self.global(it), Some("globalThis" | "global"))
+    }
+
+    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
+        self.scoping
+            .get_reference(id.reference_id.get()?)
+            .symbol_id()
+    }
+
+    /// Whether this calls `Symbol` or `Symbol.for`.
+    fn is_symbol(&self, it: &Expression<'a>) -> bool {
+        let Expression::CallExpression(call) = it else {
+            return false;
+        };
+        let callee = match &call.callee {
+            Expression::StaticMemberExpression(it) if it.property.name == "for" => &it.object,
+            callee => callee,
+        };
+        matches!(callee, Expression::Identifier(id)
+            if id.name == "Symbol" && self.is_unresolved(id))
+    }
+
+    /// Whether this is `globalThis[key]` with a constant that holds a Symbol.
+    fn is_keyed(&self, it: &ComputedMemberExpression<'a>) -> bool {
+        self.is_global_object(&it.object)
+            && matches!(&it.expression, Expression::Identifier(id)
+                if self.symbol(id).is_some_and(|symbol| self.keys.contains(&symbol)))
+    }
 }
 
 impl Finder<'_> {
@@ -151,6 +272,43 @@ impl<'a> Visit<'a> for Finder<'_> {
         }
     }
 
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        if !self.is_keyed(it) {
+            walk::walk_computed_member_expression(self, it);
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&it.id, &it.init)
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            if self.is_symbol(init) && !self.scoping.symbol_is_mutated(symbol) {
+                self.keys.insert(symbol);
+            } else if self.holds(init) {
+                self.holders.insert(symbol);
+                self.visit_parts(init);
+                return;
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(declaration) = &it.declaration {
+            let ids = declaration.declarations.iter();
+            let ids = ids.flat_map(|it| it.id.get_binding_identifiers());
+            self.escaped.extend(ids.filter_map(|id| id.symbol_id.get()));
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
+    fn visit_switch_case(&mut self, it: &SwitchCase<'a>) {
+        if let Some(test) = &it.test {
+            self.visit_read(test);
+        }
+        self.visit_statements(&it.consequent);
+    }
+
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
         self.found |= is_way(name);
@@ -167,6 +325,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if let Some(name) = self.reader(it) {
+            self.found |= name == "getPrototypeOf";
+            self.visit_read_arguments(it);
+            return;
+        }
         if self.global(&it.callee).is_none() && !self.is_string(&it.callee) {
             self.visit_expression(&it.callee);
         }
@@ -175,7 +338,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         if self.global(&it.callee).is_none() && !self.is_collection(&it.callee) {
-            self.visit_expression(&it.callee);
+            self.visit_read(&it.callee);
         }
         self.visit_arguments(&it.arguments);
     }
@@ -190,6 +353,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        if it.operator.is_equality() {
+            self.visit_read(&it.left);
+            self.visit_read(&it.right);
+            return;
+        }
         self.visit_expression(&it.left);
         let is_test = it.operator == BinaryOperator::Instanceof;
         if !is_test || self.global(&it.right).is_none() && !self.is_collection(&it.right) {
@@ -204,6 +372,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";
         }
+        self.escaped.extend(self.symbol(it));
     }
 
     fn visit_property_key(&mut self, it: &PropertyKey<'a>) {

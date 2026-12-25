@@ -1026,7 +1026,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   TypeScript is as cheap as an `Option`. `??`, `?.`, comparisons with `undefined` and conditions
   are Rust `if`s over them. `T | null` is a `Value`. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
-  `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
+  `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`). Comparing
+  a prototype, asking for the names of its properties, and comparing a key with `'__proto__'` are
+  no ways to change it, nor is keeping one in a constant that is only used like that.
 - An object literal makes a struct too if all its properties are `name: value`, and the module
   only reads and assigns those of the object. All literals that can end up in one place are one
   struct, with the properties of all of them. A declaration can take an instance or such an
