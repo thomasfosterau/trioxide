@@ -30,6 +30,8 @@ pub struct Changes {
     pub collections: bool,
     /// Whether a module can change `JSON`.
     pub json: bool,
+    /// The same of `console`.
+    pub console: bool,
 }
 
 impl Changes {
@@ -44,6 +46,7 @@ impl Changes {
             collection: false,
             collection_prototype: false,
             json: false,
+            console: false,
             holders: FxHashSet::default(),
             escaped: FxHashSet::default(),
             keys: FxHashSet::default(),
@@ -57,6 +60,7 @@ impl Changes {
             strings: finder.found || strings,
             collections: finder.found || collections,
             json: finder.found || finder.json,
+            console: finder.found || finder.console,
         }
     }
 
@@ -67,6 +71,7 @@ impl Changes {
             strings: self.strings || other.strings,
             collections: self.collections || other.collections,
             json: self.json || other.json,
+            console: self.console || other.console,
         }
     }
 }
@@ -86,6 +91,8 @@ struct Finder<'s> {
     collection_prototype: bool,
     /// Whether it does something else with `JSON` than to read its properties.
     json: bool,
+    /// Whether it does something else with `console` than to read its properties.
+    console: bool,
     /// Constants that hold a prototype or a property of `globalThis`.
     holders: FxHashSet<SymbolId>,
     /// Variables that are used for more than [`Finder::visit_read`] allows.
@@ -224,6 +231,11 @@ impl Finder<'_> {
             if id.name == "JSON" && self.is_unresolved(id))
     }
 
+    fn is_console(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Identifier(id)
+            if id.name == "console" && self.is_unresolved(id))
+    }
+
     fn is_unresolved(&self, id: &IdentifierReference<'_>) -> bool {
         let reference = id.reference_id.get();
         reference.is_none_or(|it| self.scoping.get_reference(it).symbol_id().is_none())
@@ -312,13 +324,15 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
         self.found |= is_way(name);
+        // `globalThis.console`.
+        self.console |= name == "console";
         if self.global(&it.object).is_some() {
             self.found |= name == "prototype";
         } else if self.is_string(&it.object) {
             self.string_prototype |= name == "prototype";
         } else if self.is_collection(&it.object) {
             self.collection_prototype |= name == "prototype";
-        } else if !self.is_json(&it.object) {
+        } else if !self.is_json(&it.object) && !self.is_console(&it.object) {
             self.prototype |= name == "prototype";
             self.visit_expression(&it.object);
         }
@@ -346,6 +360,8 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
         self.json |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.is_json(&it.object));
+        self.console |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_console(&it.object));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.global(&it.object).is_some());
@@ -371,6 +387,7 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.string |= it.name == "String";
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";
+            self.console |= it.name == "console";
         }
         self.escaped.extend(self.symbol(it));
     }
@@ -384,5 +401,7 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         let text = it.value.as_str();
         self.found |= text.is_some_and(|text| is_way(text) || text == "prototype");
+        // The module has the same object.
+        self.console |= matches!(text, Some("console" | "node:console"));
     }
 }

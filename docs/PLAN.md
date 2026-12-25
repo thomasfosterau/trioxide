@@ -1035,7 +1035,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   object apart, if its pattern gives properties to variables, also with default values. A literal
   can spread such an object, which copies the fields. If some objects of the kind lack a property,
   which isn't the same as `undefined` there, and the literal had one of that name before, it stays
-  an object. Printing an object, other patterns, computed keys, and passing it to a function that
+  an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
@@ -1047,6 +1047,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
   an index of 4 bytes an entry once there are more than 8. It can change while something goes
   through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
+- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if every
+  object of the kind has all of its properties, in one known order. The copies are made once all
+  arguments are evaluated, breadth first and no further in than Node prints.
 - `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
   (`trioxide_ecma::json`), if every object of the kind has its properties in one known order and
   the only other arguments are `null` and a literal for the indentation.

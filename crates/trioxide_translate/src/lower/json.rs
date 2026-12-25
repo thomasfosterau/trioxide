@@ -33,6 +33,25 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
+    /// Has instances of a struct that object literals make be copied to objects.
+    pub(super) fn copy_object(&self, id: StructId) -> String {
+        let mut properties = String::new();
+        for (index, name) in self.field_names(id).into_iter().enumerate() {
+            let field = self.field_access(id, index).name;
+            let _ = write!(
+                properties,
+                "object.literal_property(js::key!({}), copies.copy(&self.{field}.get())); ",
+                quote(&name)
+            );
+        }
+        let name = self.type_name(id);
+        format!(
+            "\nimpl js::CopyStruct for {name} {{
+                fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{ {properties} }}
+            }}\n"
+        )
+    }
+
     /// `JSON.stringify(value)`, if `value` is an instance.
     pub(super) fn stringify(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let ty = self.module.analysis.stringified(it)?;

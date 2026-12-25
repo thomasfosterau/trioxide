@@ -91,6 +91,8 @@ pub struct Struct {
     pub is_captured: bool,
     /// Whether `JSON.stringify` writes its instances, which has the fields in their order.
     pub is_written: bool,
+    /// Whether `console` prints its instances, which has the fields in their order too.
+    pub is_shown: bool,
 }
 
 /// A class whose instances are of a struct.
@@ -286,6 +288,25 @@ pub fn json_stringify<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Express
         .as_expression()
         .filter(|_| is_json_call(it, "stringify"))?;
     Some((value, gap))
+}
+
+/// The `console` of a call that prints its arguments. If that is a variable, then this is no such
+/// call.
+pub fn print_console<'e, 'a>(it: &'e CallExpression<'a>) -> Option<&'e IdentifierReference<'a>> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let Expression::Identifier(console) = &member.object else {
+        return None;
+    };
+    let is_print = !it.optional
+        && !member.optional
+        && console.name == "console"
+        && matches!(
+            member.property.name.as_str(),
+            "log" | "error" | "warn" | "info" | "debug"
+        );
+    is_print.then_some(console)
 }
 
 pub fn is_json_call(it: &CallExpression<'_>, name: &str) -> bool {
@@ -1512,6 +1533,8 @@ struct Walker<'w, 'c, 'a> {
     unordered: Vec<(usize, usize)>,
     /// The kinds that `JSON.stringify` writes.
     written: Vec<usize>,
+    /// The kinds that `console` prints.
+    shown: Vec<usize>,
     /// The lists that hold both instances and something else.
     mixed: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
@@ -1587,6 +1610,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             orders: Vec::new(),
             unordered: Vec::new(),
             written: Vec::new(),
+            shown: Vec::new(),
             mixed: Vec::new(),
             dropped,
             doubted,
@@ -1807,6 +1831,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.write(kind, &mut Vec::new(), &mut done);
         }
         self.written = done;
+        let mut done = Vec::new();
+        for kind in std::mem::take(&mut self.shown) {
+            self.show(kind, &mut done);
+        }
+        self.shown = done;
     }
 
     /// The same for what a value of one kind leads to. `path` leads to that.
@@ -1846,6 +1875,35 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         path.pop();
         done.push(kind);
+    }
+
+    /// Finds everything that `console` prints of a kind, and in what order. Drops what it can't.
+    fn show(&mut self, kind: usize, done: &mut Vec<usize>) {
+        if done.contains(&kind) {
+            return;
+        }
+        done.push(kind);
+        let slots = match (self.form(kind), self.names(kind)) {
+            (Form::List, _) => vec![Slot::Element(kind)],
+            (Form::Object, Some(names)) => {
+                let mut all = names.iter();
+                // It shows a property that is `undefined`, but not one that isn't there.
+                let has_all = all.all(|name| self.slot(Slot::Lacks(kind, *name)) == Ty::default());
+                let order = self.order(kind, &mut Vec::new());
+                let Some(order) = order.filter(|_| has_all) else {
+                    return self.drop_class(Some(kind));
+                };
+                let literal = kind - self.context.candidates.len();
+                self.records.borrow_mut()[literal] = Some(order);
+                names.iter().map(|name| Slot::Field(kind, *name)).collect()
+            }
+            _ => return self.drop_class(Some(kind)),
+        };
+        for slot in slots {
+            if let Some(held) = self.slot(slot).class {
+                self.show(held, done);
+            }
+        }
     }
 
     /// The order that the properties of all objects of a kind are in, if there is one.
@@ -1910,6 +1968,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some(Form::List | Form::Object)
         );
         (is_known || ty == Ty::default()).then_some((ty.class, value))
+    }
+
+    /// Whether a call prints its arguments, and only that.
+    fn is_print(&self, it: &CallExpression<'a>) -> bool {
+        print_console(it)
+            .is_some_and(|console| self.symbol(console).is_none() && !self.context.changes.console)
     }
 
     /// Has lists that are always empty be of Numbers, as any type will do.
@@ -2284,6 +2348,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             fields: fields.collect(),
             is_cyclic: false,
             is_written: false,
+            is_shown: false,
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
                 it.frames().any(shares_this)
@@ -2327,6 +2392,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_cyclic: false,
             is_captured: false,
             is_written: self.written.contains(&kind),
+            is_shown: self.shown.contains(&kind),
         }
     }
 
@@ -3719,6 +3785,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk(value);
             if self.is_checking {
                 self.written.push(kind);
+            }
+        } else if self.is_print(it) {
+            for argument in &it.arguments {
+                let Some(value) = argument.as_expression() else {
+                    self.visit_argument(argument);
+                    continue;
+                };
+                let kind = self.ty(value).only();
+                match kind.map(|kind| (kind, self.form(kind))) {
+                    Some((kind, Form::List | Form::Object)) => {
+                        self.walk(value);
+                        if self.is_checking {
+                            self.shown.push(kind);
+                        }
+                    }
+                    _ => self.visit_expression(value),
+                }
             }
         } else {
             self.uses_receiver(&it.callee);

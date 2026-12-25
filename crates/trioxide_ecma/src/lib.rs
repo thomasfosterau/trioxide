@@ -25,6 +25,7 @@ mod class;
 mod completion;
 mod console;
 mod context;
+mod copy;
 mod coroutine;
 mod decorators;
 mod disposable;
@@ -86,6 +87,7 @@ pub use self::{
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
+    copy::{Copied, Copies, CopyStruct},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
