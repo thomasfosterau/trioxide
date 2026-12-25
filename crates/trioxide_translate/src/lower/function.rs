@@ -259,6 +259,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if frame.is_derived_constructor && self.body.receiver.is_none() {
             out.push_str("let this = js::Binding::uninitialized();\n");
         }
+        if frame.uses_argument_count {
+            out.push_str("let argument_count = call.argument_count();\n");
+        }
         if frame.uses_arguments && !frame.shared.contains(&Capture::Arguments) {
             out.push_str(
                 "let arguments = js::Value::Object(js::create_arguments_object(call.arguments));\n",

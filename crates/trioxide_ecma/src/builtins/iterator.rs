@@ -7,8 +7,11 @@ use crate::{
     builtins::{Slots, callback},
     call, create_array_from_list, create_iter_result_object, error,
     function::get_prototype_from_constructor,
-    get_iterator_direct, get_method, key,
+    get_iterator_direct, key,
+    operations::get_method_at,
     realm::{Intrinsics, intrinsics},
+    site,
+    site::symbol_site,
     to_boolean, to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
 };
@@ -225,7 +228,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("return", 0, |call| {
             let iterator = &this_iterator(call.this, Brand::WrapForValid)?.underlying[0];
-            let method = get_method(iterator, &key!("return"))?;
+            let method = get_method_at(iterator, site!("return"))?;
             if method.is_undefined() {
                 return Ok(create_iter_result_object(Value::Undefined, true));
             }
@@ -256,7 +259,7 @@ fn set_up_iterator(realm: &Intrinsics) {
                 if !matches!(item, Value::Object(_)) {
                     return Err(not_an_object(item));
                 }
-                let method = get_method(item, &Symbol::iterator().into())?;
+                let method = get_method_at(item, symbol_site!(iterator))?;
                 if method.is_undefined() {
                     return Err(error::type_error(&format!(
                         "{} is not iterable",
@@ -301,7 +304,7 @@ fn set_up_iterator(realm: &Intrinsics) {
     ]);
     prototype.symbol_method(Symbol::iterator(), 0, |call| Ok(call.this.clone()));
     prototype.symbol_method(Symbol::dispose(), 0, |call| {
-        let method = get_method(call.this, &key!("return"))?;
+        let method = get_method_at(call.this, site!("return"))?;
         if !method.is_undefined() {
             self::call(&method, call.this, &[])?;
         }
@@ -310,7 +313,7 @@ fn set_up_iterator(realm: &Intrinsics) {
     // Assigning to these on an iterator defines the property there (SetterThatIgnoresPrototypeProperties).
     prototype.accessor(
         key!("constructor"),
-        |_| crate::get_v(&(&intrinsics().global).into(), &key!("Iterator")),
+        |_| crate::get_v_at(&(&intrinsics().global).into(), site!("Iterator")),
         Some(|call| set_own(call, &key!("constructor"))),
     );
     prototype.accessor(
@@ -495,7 +498,7 @@ fn this_and_callback(call: &Call<'_>) -> Completion<(Iterator, Value)> {
 
 /// Closes an iterator whose `next` hasn't been read.
 fn close_value(iterator: &Value, throw: Throw) -> Throw {
-    if let Ok(method) = get_method(iterator, &key!("return"))
+    if let Ok(method) = get_method_at(iterator, site!("return"))
         && !method.is_undefined()
     {
         let _ = call(&method, iterator, &[]);
@@ -563,7 +566,7 @@ fn get_iterator_flattenable(value: &Value, strings: bool) -> Completion<Iterator
     if !(matches!(value, Value::Object(_)) || strings && matches!(value, Value::String(_))) {
         return Err(not_an_object(value));
     }
-    let method = get_method(value, &Symbol::iterator().into())?;
+    let method = get_method_at(value, symbol_site!(iterator))?;
     let iterator = if method.is_undefined() {
         value.clone()
     } else {

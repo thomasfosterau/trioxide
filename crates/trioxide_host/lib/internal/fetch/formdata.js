@@ -32,14 +32,14 @@ export class FormData {
 
   delete(name) {
     const entries = entriesOf(this);
-    requireArguments(arguments, 1, 'FormData.delete');
+    requireArguments(arguments.length, 1, 'FormData.delete');
     const own = toUSVString(name);
     this.#entries = entries.filter(([key]) => key !== own);
   }
 
   get(name) {
     const entries = entriesOf(this);
-    requireArguments(arguments, 1, 'FormData.get');
+    requireArguments(arguments.length, 1, 'FormData.get');
     const own = toUSVString(name);
     const entry = entries.find(([key]) => key === own);
     return entry === undefined ? null : entry[1];
@@ -47,14 +47,14 @@ export class FormData {
 
   getAll(name) {
     const entries = entriesOf(this);
-    requireArguments(arguments, 1, 'FormData.getAll');
+    requireArguments(arguments.length, 1, 'FormData.getAll');
     const own = toUSVString(name);
     return entries.filter(([key]) => key === own).map(([, value]) => value);
   }
 
   has(name) {
     const entries = entriesOf(this);
-    requireArguments(arguments, 1, 'FormData.has');
+    requireArguments(arguments.length, 1, 'FormData.has');
     const own = toUSVString(name);
     return entries.some(([key]) => key === own);
   }
@@ -90,7 +90,7 @@ export function isFormData(value) {
 }
 
 function toEntry(args, method) {
-  requireArguments(args, 2, `FormData.${method}`);
+  requireArguments(args.length, 2, `FormData.${method}`);
   const [name, value, filename] = args;
   const isBlob = blobOf(value) !== undefined;
   if (args.length === 3 && !isBlob) {

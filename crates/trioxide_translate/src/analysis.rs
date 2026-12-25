@@ -16,8 +16,9 @@ use oxc_ast::{
         ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement, ForOfStatement,
         FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
         PrivateIdentifier, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement,
-        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement, ThisExpression,
-        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement,
+        TaggedTemplateExpression, ThisExpression, UnaryExpression, UpdateExpression,
+        VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -87,8 +88,10 @@ pub struct Frame {
     pub captures: Vec<Capture>,
     /// Which of its own `this`, `arguments` and so on inner arrow functions use.
     pub shared: Vec<Capture>,
-    /// Whether it uses `arguments` at all.
+    /// Whether it uses `arguments` at all, other than to read its length.
     pub uses_arguments: bool,
+    /// Whether it reads `arguments.length`.
+    pub uses_argument_count: bool,
     /// Whether it uses `this`.
     uses_this: bool,
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
@@ -294,6 +297,8 @@ pub struct Analysis {
     pub items: Names,
     /// Whether `Math.x` can't have been changed by the program.
     pub math_is_intrinsic: bool,
+    /// The `arguments.length` that need no object.
+    pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
@@ -366,6 +371,7 @@ struct Collector<'s, 'a> {
     private_references: FxHashMap<NodeId, usize>,
     private_uses: Vec<(usize, FrameId)>,
     math_is_intrinsic: bool,
+    argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
@@ -438,6 +444,7 @@ impl<'a> Collector<'_, 'a> {
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
+            uses_argument_count: false,
             uses_this: false,
             uses_call: false,
             uses_super: false,
@@ -478,6 +485,36 @@ impl<'a> Collector<'_, 'a> {
         if what == Capture::Arguments {
             self.frames[frame.0].uses_arguments = true;
         }
+    }
+
+    /// Whether this reads how many arguments the function it is in got.
+    fn is_argument_count(&self, it: &StaticMemberExpression<'a>) -> bool {
+        let kind = self.frames[self.current.0].kind;
+        !it.optional
+            && it.property.name == "length"
+            && matches!(&it.object, Expression::Identifier(id)
+                if id.name == "arguments" && self.symbol(id).is_none())
+            && !matches!(kind, FrameKind::Arrow | FrameKind::Program)
+    }
+
+    /// Notes that what uses this member needs its object too.
+    fn needs_object(&mut self, member: &Expression<'a>) {
+        if let Expression::StaticMemberExpression(it) = member
+            && self.argument_counts.remove(&it.node_id.get()).is_some()
+        {
+            self.use_own(Capture::Arguments);
+        }
+    }
+
+    /// The `arguments.length` in functions that do nothing else with `arguments`, so that
+    /// nothing changes it.
+    fn lasting_argument_counts(&mut self) -> FxHashSet<NodeId> {
+        for frame in &mut self.frames {
+            frame.uses_argument_count &= !frame.uses_arguments;
+        }
+        let counts = self.argument_counts.iter();
+        let lasting = counts.filter(|(_, frame)| self.frames[frame.0].uses_argument_count);
+        lasting.map(|(node, _)| *node).collect()
     }
 
     /// The arrow functions that use the `this`, `arguments` and so on of the function around
@@ -678,7 +715,26 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         {
             return;
         }
+        if self.is_argument_count(it) {
+            self.argument_counts.insert(it.node_id.get(), self.current);
+            let frame = &mut self.frames[self.current.0];
+            frame.uses_argument_count = true;
+            frame.uses_call = true;
+            return;
+        }
         walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        walk::walk_unary_expression(self, it);
+        if it.operator == UnaryOperator::Delete {
+            self.needs_object(&it.argument);
+        }
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        walk::walk_tagged_template_expression(self, it);
+        self.needs_object(&it.tag);
     }
 
     fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
@@ -1060,6 +1116,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             });
         }
         walk::walk_call_expression(self, it);
+        self.needs_object(&it.callee);
         if let Some(callback) = Callback::of(it) {
             self.may_be_callback(it.node_id.get(), callback);
         }
@@ -1338,6 +1395,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
+            uses_argument_count: false,
             uses_this: false,
             uses_call: false,
             uses_super: false,
@@ -1363,6 +1421,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_references: FxHashMap::default(),
         private_uses: Vec::new(),
         math_is_intrinsic: true,
+        argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
@@ -1850,6 +1909,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             statics: FxHashMap::default(),
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
+            argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             known: self.known,
         };
@@ -2869,6 +2929,11 @@ impl Analysis {
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
         let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
         match expression {
+            Expression::StaticMemberExpression(it)
+                if self.argument_counts.contains(&it.node_id.get()) =>
+            {
+                Type::Number
+            }
             Expression::NumericLiteral(_) => Type::Number,
             Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => Type::Boolean,
             Expression::Identifier(id) => self.type_of_reference(scoping, id),

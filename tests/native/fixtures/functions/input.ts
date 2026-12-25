@@ -50,6 +50,14 @@ function loops() {
   return fs.map((f) => f());
 }
 
+// How many arguments there are, with and without the object.
+function countOnly(..._: unknown[]) { return arguments.length + 0.5; }
+function countInArrow(..._: unknown[]) { return () => arguments.length; }
+function countChanged(..._: unknown[]) { (arguments as { length: unknown }).length = "changed"; return arguments.length; }
+function countDeleted(..._: unknown[]) { return [arguments.length, delete (arguments as { length?: number }).length, arguments.length]; }
+function* countLater(..._: unknown[]) { yield 0; yield arguments.length; }
+function countCalled() { return (arguments as any).length(); }
+
 export function main() {
   console.log(defaults(1));
   console.log(defaults(1, undefined, { c: 5, d: [7] }, "x", "y"));
@@ -69,6 +77,8 @@ export function main() {
   const bound = Math.max.bind(null, 5);
   console.log(bound(1, 9), bound.name, bound.length, defaults.bind(null, 1).name);
   console.log((function () { return arguments; })(...([1, 2] as unknown as [])), typeof function () {});
+  console.log(countOnly(1, undefined), countInArrow(1, 2)(), countChanged(1), countDeleted(1), [...countLater(1, 2, 3)]);
+  try { countCalled(); } catch (e) { console.log(String(e)); }
   const object = {
     method() { return this.x; }, x: 9, arrow: () => typeof this, async am() {}, *gm() {}, get g() { return this.x + 1; },
     set s(v: number) { this.x = v; }, ["dyn" + "amic"]() { return 1; }, [Symbol.toStringTag]: "Tagged",

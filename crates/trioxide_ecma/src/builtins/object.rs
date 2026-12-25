@@ -1,16 +1,16 @@
 //! `Object` (ECMA-262 §20.1).
 
 use crate::{
-    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue, Symbol,
-    Value,
+    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue, Value,
     builtins::Slots,
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
     function::get_prototype_from_constructor,
     get_iterator, get_v, is_array, key,
     proxy::{from_property_descriptor, to_property_descriptor},
     realm::{Intrinsics, intrinsics},
-    same_value, set, set_integrity_level, test_integrity_level, to_object, to_property_key,
-    to_string,
+    same_value, set, set_integrity_level,
+    site::symbol_site,
+    test_integrity_level, to_object, to_property_key, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -460,7 +460,7 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
             _ => "Object",
         }
     };
-    let tag = object.get(&Symbol::to_string_tag().into(), this)?;
+    let tag = object.read(symbol_site!(to_string_tag))?;
     Ok(match tag {
         Value::String(tag) => format!("[object {tag}]"),
         _ => format!("[object {builtin}]"),

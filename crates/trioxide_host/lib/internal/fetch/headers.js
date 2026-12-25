@@ -112,9 +112,9 @@ export class Headers {
     };
   }
 
-  constructor(init = undefined) {
+  constructor(init = undefined, own = undefined) {
     if (init === INTERNAL) {
-      this.#own = arguments[1];
+      this.#own = own;
       return;
     }
     this.#own = { list: new HeaderList(), guard: 'none' };
@@ -123,30 +123,30 @@ export class Headers {
 
   append(name, value) {
     const headers = headersOf(this);
-    requireArguments(arguments, 2, 'Headers.append');
+    requireArguments(arguments.length, 2, 'Headers.append');
     append(headers, toByteString(name, 'Headers.append', 'name'), toByteString(value, 'Headers.append', 'value'));
   }
 
   delete(name) {
     const headers = headersOf(this);
-    const own = checkedName(arguments, 'Headers.delete');
+    const own = checkedName(arguments.length, name, 'Headers.delete');
     checkGuard(headers);
     headers.list.delete(own);
   }
 
   get(name) {
     const { list } = headersOf(this);
-    return list.get(checkedName(arguments, 'Headers.get'));
+    return list.get(checkedName(arguments.length, name, 'Headers.get'));
   }
 
   has(name) {
     const { list } = headersOf(this);
-    return list.has(checkedName(arguments, 'Headers.has'));
+    return list.has(checkedName(arguments.length, name, 'Headers.has'));
   }
 
   set(name, value) {
     const headers = headersOf(this);
-    requireArguments(arguments, 2, 'Headers.set');
+    requireArguments(arguments.length, 2, 'Headers.set');
     const ownName = toByteString(name, 'Headers.set', 'name');
     const ownValue = normalized(toByteString(value, 'Headers.set', 'value'));
     checkHeader(ownName, ownValue, 'Headers.set');
@@ -173,9 +173,9 @@ export function createHeaders(list, guard) {
   return new Headers(INTERNAL, { list, guard });
 }
 
-function checkedName(args, prefix) {
-  requireArguments(args, 1, prefix);
-  const name = toByteString(args[0], prefix, 'name');
+function checkedName(length, value, prefix) {
+  requireArguments(length, 1, prefix);
+  const name = toByteString(value, prefix, 'name');
   if (!isToken(name)) throw failure(prefix, `"${name}" is an invalid header name.`);
   return name;
 }

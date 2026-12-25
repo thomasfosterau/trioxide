@@ -35,7 +35,7 @@ fn has_context() -> bool {
 }
 
 /// Runs code in a context.
-fn run_in<T>(context: Value, run: impl FnOnce() -> T) -> T {
+pub(crate) fn run_in<T>(context: Value, run: impl FnOnce() -> T) -> T {
     let before = set_async_context(context);
     let result = run();
     drop(set_async_context(before));

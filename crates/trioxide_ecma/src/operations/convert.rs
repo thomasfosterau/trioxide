@@ -4,8 +4,8 @@ use num_bigint::Sign;
 use num_traits::{Num as _, ToPrimitive as _, Zero as _};
 
 use crate::{
-    BigInt, Completion, JsString, Object, PropertyKey, Symbol, Value, builtins::Slots, error, key,
-    realm::intrinsics,
+    BigInt, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
+    operations::get_method_at, realm::intrinsics, site::symbol_site,
 };
 
 /// The type `ToPrimitive` should prefer.
@@ -24,7 +24,7 @@ pub fn to_primitive(value: &Value, hint: Hint) -> Completion {
     let Value::Object(object) = value else {
         return Ok(value.clone());
     };
-    let exotic = get_method(value, &Symbol::to_primitive().into())?;
+    let exotic = get_method_at(value, symbol_site!(to_primitive))?;
     if !exotic.is_undefined() {
         let hint = match hint {
             Hint::Default => "default",
@@ -63,8 +63,6 @@ pub(crate) fn ordinary_to_primitive(object: &Object, hint: Hint) -> Completion {
         "Cannot convert object to primitive value",
     ))
 }
-
-use super::get_method;
 
 /// `ToBoolean`.
 #[inline]

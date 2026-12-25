@@ -485,8 +485,16 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::boolean(code))
     }
 
-    /// `list.length`, or that of an element of a list of Strings.
+    /// `list.length`, or that of an element of a list of Strings or of `arguments`.
     pub(super) fn list_length(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        if self
+            .module
+            .analysis
+            .argument_counts
+            .contains(&it.node_id.get())
+        {
+            return Some(Ex::number("argument_count".to_owned()).simple());
+        }
         if let Some(element) = self.module.analysis.string_length(it) {
             let (object, access) = self.element_access(element)?;
             let element = access.read(&object.operand());

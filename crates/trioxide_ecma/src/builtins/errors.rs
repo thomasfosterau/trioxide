@@ -5,9 +5,9 @@ use crate::{
     builtins::Slots,
     create_array_from_list, error,
     function::{Code, get_prototype_from_constructor},
-    get_v, iterable_to_list, key,
+    get_v, get_v_at, iterable_to_list, key,
     realm::{Intrinsics, intrinsics},
-    to_string,
+    site, to_string,
 };
 
 /// Creates an error for a constructor call: `message` and `options` are arguments.
@@ -30,7 +30,7 @@ fn create(call: &Call<'_>, default: &Object, message: usize, options: usize) -> 
     if let Value::Object(options) = call.argument(options)
         && options.has_property(&key!("cause"))?
     {
-        let cause = get_v(&options.into(), &key!("cause"))?;
+        let cause = get_v_at(&options.into(), site!("cause"))?;
         error.define(key!("cause"), cause, Attributes::HIDDEN);
     }
     Ok(error)
@@ -50,7 +50,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     base.methods(&[
         ("captureStackTrace", 2, |call| {
             if let Value::Object(object) = call.argument(0) {
-                let message = to_string(&get_v(&(&object).into(), &key!("message"))?)?;
+                let message = to_string(&get_v_at(&(&object).into(), site!("message"))?)?;
                 error::install_stack(&object, &error::header_of(&object, &message.to_string()));
             }
             Ok(Value::Undefined)

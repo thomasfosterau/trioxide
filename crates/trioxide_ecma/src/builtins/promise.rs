@@ -8,10 +8,10 @@ use std::{
 use crate::{
     Attributes, Call, Completion, Object, Throw, Value, call, create_array_from_list, error,
     function::closure,
-    get_iterator, get_v, invoke, key,
+    get_iterator, get_v_at, invoke, key, literal, object_literal,
     promise::{self, Capability, new_promise_capability, promise_resolve},
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
-    species_constructor,
+    site, species_constructor,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -68,7 +68,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("reject", 1, |call| {
             let capability = new_promise_capability(call.this)?;
-            self::call(&capability.reject, &Value::Undefined, &[call.argument(0)])?;
+            capability.reject(call.argument(0))?;
             Ok(capability.promise)
         }),
         ("resolve", 1, |call| match call.this {
@@ -79,18 +79,16 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let capability = new_promise_capability(call.this)?;
             let arguments = call.arguments.get(1..).unwrap_or(&[]);
             match self::call(call.borrowed(0), &Value::Undefined, arguments) {
-                Ok(value) => self::call(&capability.resolve, &Value::Undefined, &[value])?,
-                Err(Throw(reason)) => self::call(&capability.reject, &Value::Undefined, &[reason])?,
-            };
+                Ok(value) => capability.resolve(value)?,
+                Err(Throw(reason)) => capability.reject(reason)?,
+            }
             Ok(capability.promise)
         }),
         ("withResolvers", 0, |call| {
-            let capability = new_promise_capability(call.this)?;
-            let object = Object::new();
-            object.define("promise", capability.promise, Attributes::ALL);
-            object.define("resolve", capability.resolve, Attributes::ALL);
-            object.define("reject", capability.reject, Attributes::ALL);
-            Ok(object.into())
+            let mut capability = new_promise_capability(call.this)?;
+            let (resolve, reject) = capability.functions();
+            let keys = literal!["promise".into(), "resolve".into(), "reject".into()];
+            Ok(object_literal(keys, [capability.promise, resolve, reject]).into())
         }),
     ]);
     prototype.methods(&[
@@ -201,21 +199,22 @@ struct Combination {
 }
 
 fn resolve_with_list(capability: &Capability) -> Finish {
-    let resolve = capability.resolve.clone();
+    let capability = capability.clone();
     Rc::new(move |values| {
-        let list = create_array_from_list(values).into();
-        call(&resolve, &Value::Undefined, &[list])
+        capability.resolve(create_array_from_list(values).into())?;
+        Ok(Value::Undefined)
     })
 }
 
 fn reject_with_errors(capability: &Capability) -> Finish {
-    let reject = capability.reject.clone();
+    let capability = capability.clone();
     Rc::new(move |errors| {
         let prototype = &intrinsics().aggregate_error_prototype;
         let error = error::create(prototype, "All promises were rejected");
         let errors = create_array_from_list(errors).into();
         error.define("errors", errors, Attributes::HIDDEN);
-        call(&reject, &Value::Undefined, &[error.into()])
+        capability.reject(error.into())?;
+        Ok(Value::Undefined)
     })
 }
 
@@ -225,12 +224,13 @@ fn combine(
     call: &Call<'_>,
     combination: impl Fn(&Results, Capability) -> Combination,
 ) -> Completion {
-    let capability = new_promise_capability(call.this)?;
+    let mut capability = new_promise_capability(call.this)?;
+    let (resolve_all, reject_all) = capability.functions();
     let results = Results::default();
     // One more than the elements, until all are known.
     results.remaining.set(1);
     let run = || -> Completion<()> {
-        let resolve = get_v(call.this, &key!("resolve"))?;
+        let resolve = get_v_at(call.this, site!("resolve"))?;
         if resolve.as_callable().is_none() {
             return Err(error::type_error(
                 "Promise resolve or reject function is not callable",
@@ -242,12 +242,8 @@ fn combine(
                 let promise = self::call(&resolve, call.this, &[value])?;
                 let functions = combination(&results, capability.clone());
                 let arguments = [
-                    functions
-                        .fulfilled
-                        .unwrap_or_else(|| capability.resolve.clone()),
-                    functions
-                        .rejected
-                        .unwrap_or_else(|| capability.reject.clone()),
+                    functions.fulfilled.unwrap_or_else(|| resolve_all.clone()),
+                    functions.rejected.unwrap_or_else(|| reject_all.clone()),
                 ];
                 invoke(&promise, &key!("then"), &arguments)?;
                 Ok(())
@@ -262,7 +258,7 @@ fn combine(
         results.finish_one(&at_end)
     });
     if let Err(Throw(reason)) = finished {
-        self::call(&capability.reject, &Value::Undefined, &[reason])?;
+        capability.reject(reason)?;
     }
     Ok(capability.promise)
 }

@@ -22,11 +22,14 @@ use crate::{
 /// An object with more properties has a map.
 const MAX_SHAPED: usize = 64;
 
-/// How many shapes one can lead to. More means that the keys are data.
+/// How many shapes one can lead to by keys that may be data. More means that they are.
 const MAX_NEXT: usize = 256;
 
-/// How many shapes there can be. They live as long as the thread.
+/// How many shapes there can be that such keys lead to. They live as long as the thread.
 const MAX_SHAPES: usize = 1 << 14;
+
+/// How many there can be with those that keys in the program's code lead to.
+const MAX_ALL_SHAPES: usize = 1 << 16;
 
 /// With more keys than this, finding one takes a hash table.
 const MAX_SEARCH: usize = 8;
@@ -42,6 +45,8 @@ pub(crate) struct Shape {
     next: RefCell<FxHashMap<(PropertyKey, Attributes), &'static Self>>,
     /// The one of `next` that was used last, which is often the one needed.
     latest: Cell<Option<&'static Self>>,
+    /// How many of `next` came of keys that may be data.
+    from_data: Cell<usize>,
 }
 
 thread_local! {
@@ -68,8 +73,47 @@ impl Shape {
         self.keys.len()
     }
 
+    /// The keys and their attributes, in the order of creation. None is an array index.
+    pub(crate) fn entries(&self) -> &[(PropertyKey, Attributes)] {
+        &self.keys
+    }
+
     /// The shape with one more property, unless it isn't worth sharing.
     pub(crate) fn with(&self, key: &PropertyKey, attributes: Attributes) -> Option<&'static Self> {
+        self.next(key, attributes, false)
+    }
+
+    /// [`with`](Self::with) a key that is in the program's code, so there are only so many.
+    pub(crate) fn with_fixed(
+        &self,
+        key: &PropertyKey,
+        attributes: Attributes,
+    ) -> Option<&'static Self> {
+        self.next(key, attributes, true)
+    }
+
+    /// The shape with these keys, which are in the program's code, all with plain values. `None`
+    /// if one is an array index or there twice, or if objects don't share their keys yet.
+    pub(crate) fn of(keys: &[PropertyKey]) -> Option<&'static Self> {
+        if !heap::is_started() {
+            return None;
+        }
+        let mut shape = EMPTY.with(|shape| *shape);
+        for key in keys {
+            if shape.position(key).is_some() {
+                return None;
+            }
+            shape = shape.with_fixed(key, Attributes::ALL)?;
+        }
+        Some(shape)
+    }
+
+    fn next(
+        &self,
+        key: &PropertyKey,
+        attributes: Attributes,
+        is_fixed: bool,
+    ) -> Option<&'static Self> {
         if matches!(key, PropertyKey::Index(_)) {
             return None;
         }
@@ -84,8 +128,16 @@ impl Shape {
             self.latest.set(Some(shape));
             return Some(shape);
         }
-        if self.keys.len() >= MAX_SHAPED || next.len() >= MAX_NEXT || SHAPES.get() >= MAX_SHAPES {
+        let has_room = if is_fixed {
+            SHAPES.get() < MAX_ALL_SHAPES
+        } else {
+            self.from_data.get() < MAX_NEXT && SHAPES.get() < MAX_SHAPES
+        };
+        if self.keys.len() >= MAX_SHAPED || !has_room {
             return None;
+        }
+        if !is_fixed {
+            self.from_data.set(self.from_data.get() + 1);
         }
         SHAPES.set(SHAPES.get() + 1);
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
@@ -98,6 +150,13 @@ impl Shape {
         next.insert(entry, shape);
         self.latest.set(Some(shape));
         Some(shape)
+    }
+
+    /// The values of an object of this shape, with space for those it is likely to get.
+    pub(crate) fn list_of(&self, values: impl Iterator<Item = Value>) -> Vec<Value> {
+        let mut list = Vec::with_capacity(self.len() + self.likely_more());
+        list.extend(values);
+        list
     }
 
     /// How many more properties objects of this shape are likely to get.
@@ -161,6 +220,8 @@ pub(crate) struct Properties {
     keys: Keys,
     /// As many as there are keys, in the same order.
     slots: Vec<Slot>,
+    /// Whether any changed since [`settle`](Self::settle).
+    is_changed: bool,
 }
 
 /// Which keys an object has, where, and with which attributes. While this stays the same, so do
@@ -240,6 +301,7 @@ impl Default for Properties {
         Self {
             keys: Keys::Shared(EMPTY.with(|shape| *shape)),
             slots: Vec::new(),
+            is_changed: false,
         }
     }
 }
@@ -259,17 +321,17 @@ impl Properties {
         Self {
             keys: Keys::Own(Box::default()),
             slots: Vec::new(),
+            is_changed: false,
         }
     }
 
     /// The properties of `shape` with these values, as many as it has keys. More are likely.
-    pub(crate) fn with_values(shape: &'static Shape, values: &[Value]) -> Self {
+    pub(crate) fn with_values(shape: &'static Shape, values: Vec<Value>) -> Self {
         debug_assert_eq!(shape.len(), values.len());
-        let mut slots = Vec::with_capacity(values.len() + shape.likely_more());
-        slots.extend(values.iter().cloned().map(Slot::Data));
         Self {
             keys: Keys::Shared(shape),
-            slots,
+            slots: values.into_iter().map(Slot::Data).collect(),
+            is_changed: false,
         }
     }
 
@@ -280,7 +342,24 @@ impl Properties {
         Self {
             keys: Keys::Shared(shape),
             slots: values.into_iter().map(Slot::Data).collect(),
+            is_changed: false,
         }
+    }
+
+    /// Whether there is one property only, one that can be assigned and holds a Number.
+    pub(crate) fn is_one_writable_number(&self) -> bool {
+        matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
+    }
+
+    /// Makes these the properties that [`is_changed`](Self::is_changed) compares with.
+    pub(crate) fn settle(&mut self) {
+        self.is_changed = false;
+    }
+
+    /// Whether a property was added, assigned, redefined or removed.
+    #[inline]
+    pub(crate) fn is_changed(&self) -> bool {
+        self.is_changed
     }
 
     #[inline]
@@ -318,6 +397,24 @@ impl Properties {
         self.slots.get(position)
     }
 
+    /// The shape and the values in the order of its keys, if the object shares them, all are
+    /// data and no key is a Symbol.
+    pub(crate) fn copied(&self) -> Option<(&'static Shape, Vec<Value>)> {
+        let shape = self.shape()?;
+        let slots = shape.keys.iter().zip(&self.slots);
+        let is_plain = |(entry, slot): (&(PropertyKey, Attributes), &Slot)| {
+            matches!((&entry.0, slot), (PropertyKey::String(_), Slot::Data(_)))
+        };
+        if !slots.clone().all(is_plain) {
+            return None;
+        }
+        let values = slots.filter_map(|(_, slot)| match slot {
+            Slot::Data(value) => Some(value.clone()),
+            Slot::Accessor(_) => None,
+        });
+        Some((shape, shape.list_of(values)))
+    }
+
     /// Whether the property at a position can be assigned.
     pub(crate) fn is_writable(&self, position: usize) -> bool {
         self.entries()[position].1.writable
@@ -327,6 +424,7 @@ impl Properties {
     /// that it is writable.
     #[inline]
     pub(crate) fn value_at_mut(&mut self, position: usize) -> Option<&mut Value> {
+        self.is_changed = true;
         match self.slots.get_mut(position)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -345,6 +443,7 @@ impl Properties {
         if !self.entries()[position].1.writable {
             return None;
         }
+        self.is_changed = true;
         match &mut self.slots[position] {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -377,6 +476,7 @@ impl Properties {
     /// Adds or replaces a property. Returns what it held.
     pub(crate) fn insert(&mut self, key: &PropertyKey, property: Property) -> Option<Slot> {
         let Property { value, attributes } = property;
+        self.is_changed = true;
         if let Some(position) = self.position(key) {
             if self.entries()[position].1 != attributes {
                 self.own_keys().keys[position].1 = attributes;
@@ -398,6 +498,7 @@ impl Properties {
     /// Adds the property that `shape` has in addition to the present one.
     #[inline]
     pub(crate) fn add(&mut self, shape: &'static Shape, value: Value) {
+        self.is_changed = true;
         self.keys = Keys::Shared(shape);
         self.push(Slot::Data(value));
     }
@@ -419,6 +520,7 @@ impl Properties {
     /// Removes a property. Returns what it held.
     pub(crate) fn remove(&mut self, key: &PropertyKey) -> Option<Slot> {
         let position = self.position(key)?;
+        self.is_changed = true;
         self.own_keys().remove(position);
         Some(self.slots.remove(position))
     }

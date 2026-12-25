@@ -175,6 +175,9 @@ fn initialize() -> &'static Intrinsics {
     let intrinsics: &'static Intrinsics = Box::leak(Box::new(Intrinsics::create()));
     REALM.set(Some(intrinsics));
     builtins::set_up(intrinsics);
+    for object in intrinsics.objects() {
+        object.settle();
+    }
     crate::heap::start();
     intrinsics
 }
