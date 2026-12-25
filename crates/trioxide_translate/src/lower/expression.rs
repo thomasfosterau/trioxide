@@ -191,7 +191,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
-                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::Undefined"),
+                ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::UNDEFINED"),
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
             },

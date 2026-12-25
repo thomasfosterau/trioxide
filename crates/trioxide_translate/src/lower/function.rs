@@ -217,7 +217,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     && ty.is_nullable
                 {
                     if !is_left {
-                        run.push_str("Ok(js::Nullable::Undefined)");
+                        run.push_str("Ok(js::Nullable::UNDEFINED)");
                     }
                 } else if self.body.returns.is_optional() {
                     if !is_left {
@@ -351,7 +351,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 && let Some(ty) = self.receiver_of(self.frame)
             {
                 let holding = self.holding(ty, "holding");
-                let value = format!("js::Nullable::Object({value})");
+                let value = format!("js::Nullable::of({value})");
                 let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
                 continue;
             }

@@ -137,7 +137,7 @@ impl<'a> Lowerer<'_, 'a> {
                     is_nullable: true,
                     ..ty
                 };
-                ("js::Nullable::Null", Type::Instance(ty))
+                ("js::Nullable::NULL", Type::Instance(ty))
             }
             _ => ("js::Value::Null", Type::Any),
         };

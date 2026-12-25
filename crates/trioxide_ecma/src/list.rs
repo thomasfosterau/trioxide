@@ -92,8 +92,8 @@ pub trait ListElement: Clone + Default + 'static {
 
 impl<T: 'static> ListElement for Nullable<T> {
     fn free_later(self) {
-        if let Self::Object(instance) = self {
-            heap::free_later(Freed::Instance(instance.0 as Rc<dyn Any>));
+        if let Some(instance) = self.into_object() {
+            heap::free_later(Freed::Instance(instance.into_rc() as Rc<dyn Any>));
         }
     }
 
@@ -900,7 +900,7 @@ impl<T: ListElement> Drop for Elements<T> {
 /// [`List::is_newer`] for a list that can be part of a cycle.
 #[inline]
 pub fn is_newer<L: Cyclic, T: Cyclic>(list: &L, value: &Nullable<T>) -> bool {
-    matches!(value, Nullable::Object(value)
+    matches!(value.object(), Some(value)
         if list.header().is_older_than_node(value.header()))
 }
 
@@ -908,7 +908,7 @@ pub fn is_newer<L: Cyclic, T: Cyclic>(list: &L, value: &Nullable<T>) -> bool {
 #[inline]
 pub fn added<L: Cyclic>(list: &Instance<L>, is_newer: bool) {
     if is_newer {
-        heap::add_candidate(Reference::Instance(&list.0));
+        heap::add_candidate(Reference::Instance(list));
     }
 }
 
@@ -1152,18 +1152,18 @@ impl<L: List> Instance<L> {
 impl<L: List> Nullable<L> {
     /// `key in list`.
     pub fn has(&self, key: impl ListKey) -> Completion<bool> {
-        match self {
-            Self::Object(list) => Ok(list.has(key)),
-            nullish => has_property(&nullish.nullish(), &key.value()),
+        match self.object() {
+            Some(list) => Ok(list.has(key)),
+            None => has_property(&self.nullish(), &key.value()),
         }
     }
 
     /// `list[key]`.
     #[inline]
     pub fn at(&self, key: impl ListKey) -> Completion<L::Element> {
-        match self {
-            Self::Object(list) => Ok(list.at(key)),
-            _ => Err(self.no_property(&key_of(key), false)),
+        match self.object() {
+            Some(list) => Ok(list.at(key)),
+            None => Err(self.no_property(&key_of(key), false)),
         }
     }
 
@@ -1174,34 +1174,34 @@ impl<L: List> Nullable<L> {
         key: impl ListKey,
         read: impl FnOnce(&L::Element) -> Completion<T>,
     ) -> Completion<T> {
-        match self {
-            Self::Object(list) => list.read_at(key, read),
-            _ => Err(self.no_property(&key_of(key), false)),
+        match self.object() {
+            Some(list) => list.read_at(key, read),
+            None => Err(self.no_property(&key_of(key), false)),
         }
     }
 
     /// `list[key] = value`.
     #[inline]
     pub fn set_at(&self, key: impl ListKey, value: L::Element) -> Completion<()> {
-        match self {
-            Self::Object(list) => {
+        match self.object() {
+            Some(list) => {
                 list.set_at(key, value);
                 Ok(())
             }
-            _ => Err(self.no_property(&key_of(key), true)),
+            None => Err(self.no_property(&key_of(key), true)),
         }
     }
 
     /// Goes through the elements for a `for`-`of` loop over the expression `name`.
     #[inline]
     pub fn iterate(self, name: &str) -> Completion<ListIteration<L>> {
-        match self {
-            Self::Object(list) => Ok(list.iterate()),
-            nullish => match iterate(&nullish.nullish(), name) {
+        if !self.is_object() {
+            return match iterate(&self.nullish(), name) {
                 Err(error) => Err(error),
                 Ok(_) => unreachable!("null and undefined aren't iterable"),
-            },
+            };
         }
+        Ok(self.known().iterate())
     }
 }
 
@@ -1286,11 +1286,11 @@ mod tests {
     }
 
     fn item(value: f64) -> Nullable<Item> {
-        Nullable::Object(Instance::new(Item(value)))
+        Nullable::of(Instance::new(Item(value)))
     }
 
     fn shown(list: &Instance<Items>) -> Vec<Option<f64>> {
-        let value = |it: Nullable<Item>| it.is_object().then(|| it.known().0.0);
+        let value = |it: Nullable<Item>| it.is_object().then(|| it.known().0);
         list.clone().iterate().map(value).collect()
     }
 

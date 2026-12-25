@@ -23,7 +23,7 @@ js::module_environment! {
 }
 fn run_direct(count: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let mut last: js::Nullable<Shape> = js::Nullable::Null;
+    let mut last: js::Nullable<Shape> = js::Nullable::NULL;
     {
         let mut index = 0_i64;
         while (index as f64) < count {
@@ -34,7 +34,7 @@ fn run_direct(count: f64) -> js::Completion<f64> {
                     self::tile_new((index as f64), 3.0)?
                 };
                 (&shape).link(|it| &it.next, last.clone());
-                last = js::Nullable::Object(shape.clone());
+                last = js::Nullable::of(shape.clone());
             }
             index = js::rounded_integer(index + 1);
         }
@@ -87,7 +87,7 @@ fn shape_move_direct(this: &js::Instance<Shape>, by: f64) -> js::Completion<f64>
     return Ok(this.x.get());
 }
 fn shape_init(this: &js::Instance<Shape>, argument_0: f64) -> js::Completion<()> {
-    this.link(|it| &it.next, js::Nullable::Null);
+    this.link(|it| &it.next, js::Nullable::NULL);
     self::shape_constructor_direct(this, argument_0)?;
     Ok(())
 }

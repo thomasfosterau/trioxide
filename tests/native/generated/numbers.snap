@@ -172,8 +172,8 @@ pub fn evaluate() -> js::Completion<()> {
                 js::Value::number(
                     self::first_direct(
                         &self::list_new_2([
-                            js::Nullable::Object(primes.clone()),
-                            js::Nullable::Object(self::list_new_3([])),
+                            js::Nullable::of(primes.clone()),
+                            js::Nullable::of(self::list_new_3([])),
                         ]),
                     )?,
                 ),

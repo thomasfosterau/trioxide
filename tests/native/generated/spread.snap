@@ -94,10 +94,7 @@ fn spread_direct(count: &js::Value) -> js::Completion<f64> {
     let rows = js::Items::<
         js::Nullable<List>,
         _,
-    >::new([
-        js::Nullable::Object(numbers.clone()),
-        js::Nullable::Object(removed.clone()),
-    ]);
+    >::new([js::Nullable::of(numbers.clone()), js::Nullable::of(removed.clone())]);
     return Ok(
         (f64::from(
             copy

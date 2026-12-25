@@ -1432,7 +1432,7 @@ impl<'a> Lowerer<'_, 'a> {
                     value = Ex {
                         ty,
                         ..Ex::value(format!(
-                            "{{ let this = js::Binding::{binding}(js::Nullable::Object(this.clone())); {} }}",
+                            "{{ let this = js::Binding::{binding}(js::Nullable::of(this.clone())); {} }}",
                             value.represented_as(ty)
                         ))
                     };
@@ -1834,12 +1834,12 @@ impl Ex {
             Type::Instance(own) if own.is_nullable == ty.is_nullable => self.owned(),
             Type::Instance(own) if ty.is_nullable => {
                 debug_assert!(!own.is_nullable);
-                format!("js::Nullable::Object({})", self.owned())
+                format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
             _ => match &*self.code {
-                "js::Value::Undefined" => "js::Nullable::Undefined".to_owned(),
-                "js::Value::Null" => "js::Nullable::Null".to_owned(),
+                "js::Value::Undefined" => "js::Nullable::UNDEFINED".to_owned(),
+                "js::Value::Null" => "js::Nullable::NULL".to_owned(),
                 _ => format!("js::Nullable::from_nullish({})", self.by_ref()),
             },
         }

@@ -62,23 +62,21 @@ impl<L: List> ListPart<L> {
 
 impl<L: List> From<Nullable<L>> for ListPart<L> {
     fn from(list: Nullable<L>) -> Self {
-        match list {
-            Nullable::Object(list) => Self::List(list),
-            _ => Self::Element(L::Element::default()),
-        }
+        list.into_object()
+            .map_or_else(|| Self::Element(L::Element::default()), Self::List)
     }
 }
 
 impl<L: List> Nullable<L> {
     /// The list that `name` evaluates to, whose elements are the arguments of a call.
     pub fn spread(self, name: &str) -> Completion<Instance<L>> {
-        match self {
-            Self::Object(list) => Ok(list),
-            nullish => match spread_arguments(&nullish.nullish(), name) {
+        if !self.is_object() {
+            return match spread_arguments(&self.nullish(), name) {
                 Err(error) => Err(error),
                 Ok(_) => unreachable!("null and undefined aren't iterable"),
-            },
+            };
         }
+        Ok(self.known())
     }
 }
 

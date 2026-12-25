@@ -93,9 +93,9 @@ impl Copies {
 
 impl<T: CopyStruct> Copied for Nullable<T> {
     fn copied(&self, copies: &mut Copies) -> Value {
-        match self {
-            Self::Object(instance) => copies.instance(instance),
-            _ => self.nullish(),
+        match self.object() {
+            Some(instance) => copies.instance(instance),
+            None => self.nullish(),
         }
     }
 }

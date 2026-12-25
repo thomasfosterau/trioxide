@@ -313,7 +313,7 @@ impl<T: ToJsonStruct> ToJson for Nullable<T> {
 
     #[inline]
     fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
-        if let Self::Object(instance) = self {
+        if let Some(instance) = self.object() {
             return instance.write_instance(out);
         }
         out.text.push_str("null");

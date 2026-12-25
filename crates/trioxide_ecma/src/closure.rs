@@ -63,9 +63,6 @@ impl<T> Nullable<T> {
     /// The function, for a call of it, which is `source` in the program. Throws if it is none.
     #[inline]
     pub fn callable(&self, source: &str) -> Completion<&Instance<T>> {
-        match self {
-            Self::Object(function) => Ok(function),
-            _ => Err(not_a_function(source)),
-        }
+        self.object().ok_or_else(|| not_a_function(source))
     }
 }
