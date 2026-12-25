@@ -44,6 +44,6 @@ pub fn evaluate() -> js::Completion<()> {
         }
     }
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(&[js::Value::Number(sum)], "console.log")?;
+        .call(&[js::Value::number(sum)], "console.log")?;
     Ok(())
 }

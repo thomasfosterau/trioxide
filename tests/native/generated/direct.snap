@@ -48,7 +48,7 @@ pub fn evaluate() -> js::Completion<()> {
             1,
             [],
             |call| Ok(
-                js::Value::Number(
+                js::Value::number(
                     js::Depth::replace(|| self::half_direct(
                         js::to_number(&call.argument(0))?,
                     ))?,
@@ -59,13 +59,13 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Boolean(self::is_short_direct(&js::string!("four"))?),
-                js::Value::Number(self::half_direct(3.0)?),
+                js::Value::boolean(self::is_short_direct(&js::string!("four"))?),
+                js::Value::number(self::half_direct(3.0)?),
                 js::Method::member(
                         &js::Value::Object(
                             js::create_array_from_list([
-                                js::Value::Number(1.0),
-                                js::Value::Number(2.0),
+                                js::Value::number(1.0),
+                                js::Value::number(2.0),
                             ]),
                         ),
                         js::site!("map"),

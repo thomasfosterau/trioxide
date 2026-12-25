@@ -170,9 +170,9 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Number(seen),
+                js::Value::number(seen),
                 'chain2: {
-                    js::Value::Number(
+                    js::Value::number(
                         ({
                             let base = found.clone();
                             if base.is_nullish() {
@@ -184,7 +184,7 @@ pub fn evaluate() -> js::Completion<()> {
                             .get(),
                     )
                 },
-                js::Value::Number({
+                js::Value::number({
                     let initial = 0.0;
                     widths
                         .reduce(

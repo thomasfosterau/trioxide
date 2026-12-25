@@ -498,16 +498,16 @@ pub(crate) fn from_property_descriptor(descriptor: &PropertyDescriptor) -> Objec
     let object = Object::new();
     let fields = [
         (key!("value"), descriptor.value.clone()),
-        (key!("writable"), descriptor.writable.map(Value::Boolean)),
+        (key!("writable"), descriptor.writable.map(Value::boolean)),
         (key!("get"), descriptor.get.clone()),
         (key!("set"), descriptor.set.clone()),
         (
             key!("enumerable"),
-            descriptor.enumerable.map(Value::Boolean),
+            descriptor.enumerable.map(Value::boolean),
         ),
         (
             key!("configurable"),
-            descriptor.configurable.map(Value::Boolean),
+            descriptor.configurable.map(Value::boolean),
         ),
     ];
     for (key, value) in fields {

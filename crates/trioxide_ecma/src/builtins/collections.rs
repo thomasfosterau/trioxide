@@ -36,10 +36,10 @@ impl Hash for Key {
         match &self.0 {
             Value::Undefined => state.write_u8(0),
             Value::Null => state.write_u8(1),
-            Value::Boolean(value) => state.write_u8(2 + u8::from(*value)),
-            Value::Number(value) if value.is_nan() => state.write_u8(4),
+            Value::Boolean(value) => state.write_u8(2 + u8::from(value.get())),
+            Value::Number(value) if value.get().is_nan() => state.write_u8(4),
             // -0 and +0 are the same key.
-            Value::Number(value) => state.write_u64((value + 0.0).to_bits()),
+            Value::Number(value) => state.write_u64((value.get() + 0.0).to_bits()),
             Value::String(value) => value.hash(state),
             Value::Symbol(value) => value.hash(state),
             Value::BigInt(value) => value.hash(state),
@@ -98,7 +98,7 @@ impl Table {
 
     pub(crate) fn set(&self, key: Value, value: Value) {
         let key = match key {
-            Value::Number(number) => Value::Number(number + 0.0),
+            Value::Number(number) => Value::number(number.get() + 0.0),
             key => key,
         };
         let mut entries = self.0.borrow_mut();

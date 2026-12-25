@@ -1008,6 +1008,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that are async, take the array itself, or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
+- A `Value` is two registers: its variant, and 8 bytes that are an integer or a pointer in
+  every variant (`js::Number` keeps an `f64` as its bits). With an `f64` or a `bool` in a
+  variant, rustc copies values through memory in overlapping pieces, and the processor waits
+  for each to be written: small loops then take 2 to 6 times as long.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`), which become any value once

@@ -366,7 +366,7 @@ impl Properties {
     /// The Number that the first property holds, which isn't an accessor's.
     pub(crate) fn first_number(&self) -> Option<f64> {
         match self.slots.first() {
-            Some(Slot::Data(Value::Number(number))) => Some(*number),
+            Some(Slot::Data(Value::Number(number))) => Some(number.get()),
             _ => None,
         }
     }

@@ -4,7 +4,7 @@ use num_bigint::Sign;
 use num_traits::{Num as _, ToPrimitive as _, Zero as _};
 
 use crate::{
-    BigInt, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
+    BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
     operations::get_method_at, realm::intrinsics, site::symbol_site,
 };
 
@@ -69,8 +69,8 @@ pub(crate) fn ordinary_to_primitive(object: &Object, hint: Hint) -> Completion {
 pub fn to_boolean(value: &Value) -> bool {
     match value {
         Value::Undefined | Value::Null => false,
-        Value::Boolean(value) => *value,
-        Value::Number(value) => number_to_boolean(*value),
+        Value::Boolean(value) => value.get(),
+        Value::Number(value) => number_to_boolean(value.get()),
         Value::String(value) => !value.is_empty(),
         Value::BigInt(value) => !value.is_zero(),
         Value::Symbol(_) | Value::Object(_) => true,
@@ -87,7 +87,7 @@ pub fn to_numeric(value: &Value) -> Completion {
     match value {
         Value::Number(_) | Value::BigInt(_) => Ok(value.clone()),
         Value::Object(_) => to_numeric(&to_primitive(value, Hint::Number)?),
-        _ => to_number(value).map(Value::Number),
+        _ => to_number(value).map(Value::number),
     }
 }
 
@@ -95,7 +95,7 @@ pub fn to_numeric(value: &Value) -> Completion {
 #[inline]
 pub fn to_number(value: &Value) -> Completion<f64> {
     match value {
-        Value::Number(value) => Ok(*value),
+        Value::Number(value) => Ok(value.get()),
         value => other_to_number(value),
     }
 }
@@ -104,8 +104,8 @@ fn other_to_number(value: &Value) -> Completion<f64> {
     match value {
         Value::Undefined => Ok(f64::NAN),
         Value::Null => Ok(0.0),
-        Value::Boolean(value) => Ok(f64::from(u8::from(*value))),
-        Value::Number(value) => Ok(*value),
+        Value::Boolean(value) => Ok(f64::from(u8::from(value.get()))),
+        Value::Number(value) => Ok(value.get()),
         Value::String(text) => Ok(string_to_number(text)),
         Value::Symbol(_) => Err(error::type_error(
             "Cannot convert a Symbol value to a number",
@@ -360,9 +360,9 @@ pub fn to_string(value: &Value) -> Completion<JsString> {
     Ok(match value {
         Value::Undefined => "undefined".into(),
         Value::Null => "null".into(),
-        Value::Boolean(true) => "true".into(),
-        Value::Boolean(false) => "false".into(),
-        Value::Number(value) => number_to_string(*value),
+        Value::Boolean(Boolean::True) => "true".into(),
+        Value::Boolean(Boolean::False) => "false".into(),
+        Value::Number(value) => number_to_string(value.get()),
         Value::String(text) => text.clone(),
         Value::Symbol(_) => {
             return Err(error::type_error(
@@ -386,9 +386,10 @@ pub fn to_property_key(value: &Value) -> Completion<PropertyKey> {
             reason = "checks whether it is an array index"
         )]
         Value::Number(number)
-            if f64::from(*number as u32) == *number && *number < f64::from(u32::MAX) =>
+            if f64::from(number.get() as u32) == number.get()
+                && number.get() < f64::from(u32::MAX) =>
         {
-            Ok(PropertyKey::Index(*number as u32))
+            Ok(PropertyKey::Index(number.get() as u32))
         }
         Value::Object(_) => to_property_key(&to_primitive(value, Hint::String)?),
         _ => Ok((&to_string(value)?).into()),
@@ -405,8 +406,8 @@ pub fn to_object(value: &Value) -> Completion<Object> {
             ));
         }
         Value::Object(object) => return Ok(object.clone()),
-        Value::Boolean(value) => (&intrinsics.boolean_prototype, Slots::Boolean(*value)),
-        Value::Number(value) => (&intrinsics.number_prototype, Slots::Number(*value)),
+        Value::Boolean(value) => (&intrinsics.boolean_prototype, Slots::Boolean(value.get())),
+        Value::Number(value) => (&intrinsics.number_prototype, Slots::Number(value.get())),
         Value::String(value) => (&intrinsics.string_prototype, Slots::String(value.clone())),
         Value::Symbol(value) => (&intrinsics.symbol_prototype, Slots::Symbol(value.clone())),
         Value::BigInt(value) => (&intrinsics.bigint_prototype, Slots::BigInt(value.clone())),
@@ -443,7 +444,7 @@ pub fn to_bigint(value: &Value) -> Completion<BigInt> {
     let primitive = to_primitive(value, Hint::Number)?;
     match &primitive {
         Value::BigInt(value) => Ok((**value).clone()),
-        Value::Boolean(value) => Ok(BigInt::from(u8::from(*value))),
+        Value::Boolean(value) => Ok(BigInt::from(u8::from(value.get()))),
         Value::String(text) => string_to_bigint(text)
             .ok_or_else(|| error::syntax_error(&format!("Cannot convert {text} to a BigInt"))),
         _ => Err(error::type_error(&format!(

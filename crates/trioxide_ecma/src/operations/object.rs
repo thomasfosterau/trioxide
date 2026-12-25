@@ -60,7 +60,7 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 pub fn get_element(value: &Value, property: &Value) -> Completion {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
         && let Some(array) = object.as_array()
-        && let Some(index) = exact_index(*index)
+        && let Some(index) = exact_index(index.get())
         && let Some(element) = array.get(index)
     {
         return Ok(element);
@@ -122,7 +122,7 @@ pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()>
 pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
     if let (Value::Object(object), Value::Number(index)) = (value, property)
         && let Some(array) = object.as_array()
-        && let Some(index) = exact_index(*index)
+        && let Some(index) = exact_index(index.get())
         && array.replace(index, &new)
     {
         return Ok(());

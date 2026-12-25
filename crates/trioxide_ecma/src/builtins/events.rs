@@ -391,7 +391,7 @@ fn remove_listener(target: &Object, own: &EventTarget, which: impl Fn(&Listener)
 /// The `capture` of the options of `addEventListener` and `removeEventListener`.
 fn is_capture(options: &Value) -> Completion<bool> {
     match options {
-        Value::Boolean(capture) => Ok(*capture),
+        Value::Boolean(capture) => Ok(capture.get()),
         Value::Object(_) => Ok(to_boolean(&get_v_at(options, site!("capture"))?)),
         _ => Ok(false),
     }
@@ -657,7 +657,7 @@ fn show(call: &Call<'_>, properties: &[(&str, Value)]) -> Completion {
         .and_then(constructor_name)
         .unwrap_or_default();
     let options = Options::from_object(call.borrowed(1))?;
-    if matches!(call.argument(0), Value::Number(depth) if depth < 0.0) {
+    if matches!(call.argument(0), Value::Number(depth) if depth.get() < 0.0) {
         return Ok(name.into());
     }
     let shown = Object::new();
@@ -951,15 +951,15 @@ fn timeout(call: &Call<'_>) -> Completion {
             &argument,
         ));
     };
-    if delay.fract() != 0.0 || !delay.is_finite() {
+    if delay.get().fract() != 0.0 || !delay.get().is_finite() {
         return Err(out_of_range("delay", "an integer", &argument));
     }
-    if !(0.0..=4_294_967_295.0).contains(&delay) {
+    if !(0.0..=4_294_967_295.0).contains(&delay.get()) {
         return Err(out_of_range("delay", ">= 0 && <= 4294967295", &argument));
     }
     let signal = new_signal();
     let own = signal.clone();
-    host::set_background_timer(delay, move || {
+    host::set_background_timer(delay.get(), move || {
         let message = "The operation was aborted due to timeout";
         abort(&own, &dom_exception::create("TimeoutError", message));
     });

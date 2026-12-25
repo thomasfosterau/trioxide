@@ -463,7 +463,7 @@ fn gap(space: &Value) -> Completion<JsString> {
     };
     Ok(match space {
         Value::Number(count) => " "
-            .repeat(crate::number_to_index(count.clamp(0.0, 10.0)))
+            .repeat(crate::number_to_index(count.get().clamp(0.0, 10.0)))
             .into(),
         Value::String(text) => text.substring(0, text.len().min(10)),
         _ => JsString::empty(),
@@ -501,10 +501,12 @@ impl Serializer {
             }
         }
         match &value {
-            Value::Boolean(value) => self.text.push_str(if *value { "true" } else { "false" }),
+            Value::Boolean(value) => self
+                .text
+                .push_str(if value.get() { "true" } else { "false" }),
             Value::String(value) => quote(value, &mut self.text),
-            Value::Number(value) if value.is_finite() => {
-                self.text.push(&crate::number_to_string(*value));
+            Value::Number(value) if value.get().is_finite() => {
+                self.text.push(&crate::number_to_string(value.get()));
             }
             Value::Null | Value::Number(_) => self.text.push_str("null"),
             Value::BigInt(_) => {
