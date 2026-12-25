@@ -565,10 +565,19 @@ impl Project {
 
     /// Builds a [`native_program`](Self::native_program) with cargo, in
     /// [`Options::cache_dir`](crate::Options::cache_dir), and writes the binary to `out`.
-    pub fn build_native(&self, program: &NativeProgram, out: &Path) -> Result<()> {
+    ///
+    /// `training` is a shell command that runs the program, whose path is in `TRIOXIDE_PROGRAM`,
+    /// the way it will be used. The program is then built twice, the second time for what ran.
+    pub fn build_native(
+        &self,
+        program: &NativeProgram,
+        training: Option<&str>,
+        out: &Path,
+    ) -> Result<()> {
         let options = trioxide_native::BuildOptions {
             staging_dir: islands::cache_dir(&self.root, &self.options).join("native"),
             island_runtime: self.island_runtime_dir()?,
+            training: training.map(str::to_owned),
         };
         trioxide_native::build(program, &options, out).map_err(|error| Error::Io {
             path: out.to_path_buf(),

@@ -78,6 +78,11 @@ the repository root (or pass `--config`); the schema is
 [`schema/trioxide.schema.json`](schema/trioxide.schema.json). Diagnostics are coloured on a
 terminal; `--color=never` or `NO_COLOR` turns that off.
 
+`trioxide native src/main.ts -o main --train ./load.sh` optimises a program for how it is used. It
+builds the program with counters first, runs `./load.sh`, which finds that binary in
+`$TRIOXIDE_PROGRAM` and may end it however it likes, and builds it again for what ran. This needs
+`rustup component add llvm-tools`.
+
 For native programs, `environment` says which globals and Node modules there are, so a program
 meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`,
 `"ecmascript"`, or one of these with changes:
