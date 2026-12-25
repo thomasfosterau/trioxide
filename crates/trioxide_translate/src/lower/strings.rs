@@ -216,7 +216,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether evaluating this runs no other code of the program, and changes only Numbers.
-    fn is_quiet(&self, whole: &Expression<'a>) -> bool {
+    pub(super) fn is_quiet(&self, whole: &Expression<'a>) -> bool {
         let analysis = &self.module.analysis;
         match whole.without_parentheses() {
             Expression::Identifier(it) => self.symbol(it).is_some(),

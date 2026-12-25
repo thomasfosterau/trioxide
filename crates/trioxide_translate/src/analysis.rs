@@ -41,8 +41,8 @@ use crate::{
     names::Names,
     strings::StringMethod,
     structs::{
-        self, Callback, Candidate, FieldValues, InstanceType, Items, ListMethod, LoopVariables,
-        MapMethod, Primitive, Results, Struct, Structs,
+        self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
+        LoopVariables, MapMethod, Primitive, Results, Struct, Structs,
     },
 };
 
@@ -378,6 +378,8 @@ pub(crate) enum Assigned {
     Entry(NodeId, bool),
     /// A property of what this declarator takes apart.
     Property(NodeId),
+    /// The `let` or `const` of a `for`-`in` loop.
+    Name,
     Anything,
 }
 
@@ -468,6 +470,13 @@ impl<'a> Collector<'_, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether this is the `let` or `const` of a `for`-`in` loop, whose values are Strings.
+    fn is_name(&self, declarator: NodeId) -> bool {
+        let mut parents = self.nodes.ancestor_kinds(declarator);
+        matches!(parents.next(), Some(AstKind::VariableDeclaration(it)) if !it.kind.is_var())
+            && matches!(parents.next(), Some(AstKind::ForInStatement(_)))
     }
 
     fn tick(&mut self) -> u32 {
@@ -913,6 +922,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 Assigned::Undefined
             } else if let Some(of) = self.element_loop(it.node_id.get()) {
                 Assigned::Element(of)
+            } else if self.is_name(it.node_id.get()) {
+                Assigned::Name
             } else {
                 Assigned::Anything
             };
@@ -2985,9 +2996,13 @@ impl Analysis {
                             {
                                 self.type_of_entry(&of.right, *is_key)
                             }
+                            AstKind::ForOfStatement(of) => {
+                                self.type_of_pair(&of.right, *is_key).unwrap_or(Type::Any)
+                            }
                             _ => Type::Any,
                         },
                         Assigned::Undefined => Type::Undefined,
+                        Assigned::Name => Type::String,
                         Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
@@ -3156,6 +3171,9 @@ impl Analysis {
         let left = match &it.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => self.type_of_reference(scoping, id),
             AssignmentTarget::ComputedMemberExpression(it) => self.type_of_element(it),
+            AssignmentTarget::StaticMemberExpression(it) => {
+                self.type_of_named(it).unwrap_or(Type::Any)
+            }
             _ => Type::Any,
         };
         let left = match left {
@@ -3241,6 +3259,11 @@ impl Analysis {
                 {
                     Type::Number
                 }
+                SimpleAssignmentTarget::StaticMemberExpression(it)
+                    if self.type_of_named(it) == Some(Type::OptionalNumber) =>
+                {
+                    Type::Number
+                }
                 target => self.known.node(target.node_id()),
             },
             Expression::CallExpression(it)
@@ -3249,7 +3272,9 @@ impl Analysis {
             {
                 Type::Number
             }
-            Expression::CallExpression(it) if self.pattern_test(scoping, it).is_some() => {
+            Expression::CallExpression(it)
+                if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() =>
+            {
                 Type::Boolean
             }
             Expression::CallExpression(it)
@@ -3359,6 +3384,7 @@ impl Analysis {
                     _ => Type::Number,
                 }
             }
+            Expression::StaticMemberExpression(it) if let Some(ty) = self.type_of_named(it) => ty,
             Expression::StaticMemberExpression(it) => self
                 .struct_field(&it.object, &it.property.name)
                 .map_or(Type::Any, |(_, field)| field.ty),
@@ -3421,7 +3447,12 @@ impl Analysis {
 
     /// The type of `list[index]` for a list of primitive values. Others have one of their own.
     fn type_of_element(&self, it: &ComputedMemberExpression<'_>) -> Type {
-        match self.list(&it.object) {
+        if let Some(name) = structs::element_name(it)
+            && let Some((_, field)) = self.struct_field(&it.object, name)
+        {
+            return field.ty;
+        }
+        match self.list(&it.object).or_else(|| self.record(&it.object)) {
             Some((_, element)) => element.or_undefined(),
             None => Type::Any,
         }
@@ -3440,8 +3471,24 @@ impl Analysis {
         expression: &Expression<'_>,
     ) -> Option<(InstanceType, Type, Option<Type>)> {
         let ty = *self.structs.types.get(&expression.node_id())?;
-        let (key, value) = self.structs.all[ty.of.0].entry()?;
-        Some((ty, key, value))
+        let structure = &self.structs.all[ty.of.0];
+        let (key, value) = structure.entry()?;
+        (structure.form != Form::Record).then_some((ty, key, value))
+    }
+
+    /// The type of an expression that evaluates to a dictionary, and that of its properties.
+    pub fn record(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
+        let ty = *self.structs.types.get(&expression.node_id())?;
+        let structure = &self.structs.all[ty.of.0];
+        let (_, value) = structure.entry()?;
+        (structure.form == Form::Record).then_some((ty, value?))
+    }
+
+    /// The type of `record.name`, where it isn't an instance.
+    fn type_of_named(&self, it: &StaticMemberExpression<'_>) -> Option<Type> {
+        structs::plain_name(it)?;
+        let (_, ty) = self.record(&it.object)?;
+        Some(ty.or_undefined())
     }
 
     /// The types of the keys and values of the `Map` or `Set` whose method a call calls, and that
@@ -3465,6 +3512,12 @@ impl Analysis {
         let form = |ty: InstanceType| self.structs.all[ty.of.0].form;
         if let Some(ty) = self.structs.types.get(&it.node_id()) {
             return Some((*ty, it, Items::of(form(*ty))?));
+        }
+        if let Expression::CallExpression(call) = it.get_inner_expression()
+            && let Some((object, items)) = structs::object_items(call)
+            && let Some((ty, _)) = self.record(object)
+        {
+            return Some((ty, object, items));
         }
         let (object, name) = structs::iterator_call(it)?;
         let (ty, ..) = self.collection(object)?;
@@ -3494,6 +3547,21 @@ impl Analysis {
         }
     }
 
+    /// The types of the first two elements of the arrays that a list holds.
+    fn type_of_pair(&self, it: &Expression<'_>, is_first: bool) -> Option<Type> {
+        let (_, element) = self.list(it)?;
+        let Type::Instance(entry) = element else {
+            return None;
+        };
+        let entry = &self.structs.all[entry.of.0];
+        let index = usize::from(!is_first);
+        match entry.form {
+            Form::Tuple => Some(entry.fields.get(index)?.ty),
+            Form::List => Some(entry.fields[0].ty.or_undefined()),
+            _ => None,
+        }
+    }
+
     /// The list whose method a call calls, and that method.
     pub fn list_call(&self, it: &CallExpression<'_>) -> Option<(InstanceType, ListMethod)> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -3501,6 +3569,14 @@ impl Analysis {
         };
         let (list, _) = self.list(&member.object)?;
         Some((list, ListMethod::named(&member.property.name)?))
+    }
+
+    /// The dictionary and name in `Object.hasOwn(record, name)` and the like.
+    pub fn own_test<'e, 'a>(
+        &self,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
+        structs::own_test(it).filter(|(object, _)| self.record(object).is_some())
     }
 
     /// The field called `name`, with its `#` if it is private, of a struct that `object`
@@ -3528,9 +3604,12 @@ impl Analysis {
         let (Some(taken), Some(init)) = (taken, &it.init) else {
             return Type::Any;
         };
-        let ty = match self.struct_field(init, taken.name) {
-            Some((_, field)) => field.ty,
-            None => return Type::Any,
+        let ty = match (self.struct_field(init, taken.name), self.list(init)) {
+            (Some((_, field)), _) => field.ty,
+            (_, Some((_, element))) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
+                element.or_undefined()
+            }
+            _ => return Type::Any,
         };
         match taken.default {
             Some(default) => ty.join(self.type_of(scoping, default)),

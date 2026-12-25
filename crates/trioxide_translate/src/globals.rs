@@ -43,10 +43,20 @@ pub struct Pattern {
 impl Pattern {
     fn of(it: &RegExpLiteral<'_>) -> Option<Self> {
         let is_stateless = !it.regex.flags.intersects(RegExpFlags::G | RegExpFlags::Y);
-        is_stateless.then(|| Self {
+        is_stateless.then(|| Self::new(it))
+    }
+
+    /// One that `split` uses, which doesn't change with `g` either.
+    pub fn splitting(it: &RegExpLiteral<'_>) -> Option<Self> {
+        let is_sticky = it.regex.flags.contains(RegExpFlags::Y);
+        (!is_sticky).then(|| Self::new(it))
+    }
+
+    fn new(it: &RegExpLiteral<'_>) -> Self {
+        Self {
             source: it.regex.pattern.text.to_string(),
             flags: it.regex.flags.to_string(),
-        })
+        }
     }
 }
 

@@ -5,15 +5,16 @@
 //! and in that every object inherits some.
 
 use crate::{
-    Completion, Object, PropertyKey,
+    Completion, Object, PropertyKey, Value,
     copy::{Copied, Copies},
-    error,
+    error, has_property,
     instance::{Instance, Nullable},
     json::{JsonWriter, ToJson},
     key::array_index,
     list::{ListElement, OptionalString},
     string::JsString,
     table::{Collection, Table},
+    to_object,
 };
 
 /// Whether this is the name of a property of `Object.prototype`.
@@ -51,6 +52,17 @@ fn missing(name: &JsString) -> Completion<()> {
         )));
     }
     Ok(())
+}
+
+impl OptionalString {
+    /// The name of the property that this is the key of.
+    #[inline]
+    pub fn name(&self) -> JsString {
+        if self.is_undefined() {
+            return "undefined".into();
+        }
+        self.known_text().clone()
+    }
 }
 
 impl<V: ListElement> Table<OptionalString, V> {
@@ -218,6 +230,30 @@ where
         match self {
             Self::Object(record) => record.set_property(name, value),
             _ => Err(self.no_property(&name.to_string(), true)),
+        }
+    }
+
+    /// `name in record`.
+    pub fn has_property(&self, name: &JsString) -> Completion<bool> {
+        match self {
+            Self::Object(record) => Ok(record.has_property(name)),
+            nullish => has_property(&nullish.nullish(), &Value::from(name.clone())),
+        }
+    }
+
+    /// `Object.hasOwn(record, name)`.
+    pub fn has_own(&self, name: &JsString) -> Completion<bool> {
+        match self {
+            Self::Object(record) => Ok(record.has_own(name)),
+            nullish => to_object(&nullish.nullish()).map(|_| false),
+        }
+    }
+
+    /// `delete record[name]`.
+    pub fn delete_property(&self, name: &JsString) -> Completion<bool> {
+        match self {
+            Self::Object(record) => Ok(record.delete_property(name)),
+            nullish => to_object(&nullish.nullish()).map(|_| false),
         }
     }
 }

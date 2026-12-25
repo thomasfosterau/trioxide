@@ -14,8 +14,8 @@ use super::{
 use crate::{
     analysis::Type,
     structs::{
-        Callback, InstanceType, Items, MapMethod, Struct, array_from, first_call, iterator_call,
-        map_entries,
+        Callback, Form, InstanceType, Items, MapMethod, Struct, array_from, first_call,
+        iterator_call, map_entries,
     },
 };
 
@@ -102,6 +102,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// a collection.
     pub(super) fn iteration(&mut self, it: &Expression<'a>) -> Option<Iteration> {
         let (ty, object, items) = self.module.analysis.iterated(it)?;
+        if self.module.analysis.record(object).is_some() {
+            return Some(self.iterated_record(object, ty, items));
+        }
         let fields = &self.structure(ty.of).0.fields;
         let types: Vec<_> = fields.iter().map(|it| stored_element(it.ty)).collect();
         if items == Items::Elements {
@@ -138,12 +141,58 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// An iterator over what `it` evaluates to, with items of type `ty`.
     pub(super) fn iteration_of(&mut self, it: &Expression<'a>, ty: Type) -> Option<String> {
-        let Iteration { mut code, items } = self.iteration(it)?;
-        if self.representation(items[0]) != self.representation(ty) {
+        let iteration = self.iteration(it)?;
+        Some(self.converted(iteration, ty))
+    }
+
+    /// The same for an iterator that there is already.
+    pub(super) fn converted(&self, iteration: Iteration, ty: Type) -> String {
+        let Iteration { mut code, items } = iteration;
+        if let Some(entry) = self.entry_tuple(&items, ty) {
+            let _ = write!(code, ".map(|(key, value)| {entry})");
+        } else if self.representation(items[0]) != self.representation(ty) {
             let item = returned(items[0], "item".to_owned()).represented_as(ty);
             let _ = write!(code, ".map(|item| {item})");
         }
+        code
+    }
+
+    /// Goes through the first two elements of the arrays that a list holds, for a `Map` with keys
+    /// and values of these types.
+    fn pairs(&mut self, it: &Expression<'a>, key: Type, value: Type) -> Option<String> {
+        let Iteration { mut code, items } = self.iteration(it)?;
+        if let [own_key, own_value] = items[..] {
+            if self.representation(own_key) != self.representation(key)
+                || self.representation(own_value) != self.representation(value)
+            {
+                let key = returned(own_key, "key".to_owned()).represented_as(key);
+                let value = returned(own_value, "value".to_owned()).represented_as(value);
+                let _ = write!(code, ".map(|(key, value)| ({key}, {value}))");
+            }
+            return Some(code);
+        }
+        let Type::Instance(entry) = items[0] else {
+            return None;
+        };
+        let parts = [(0, key), (1, value)].map(|(index, ty)| {
+            let part = self.element_of(entry, "entry", index);
+            part.represented_as(ty)
+        });
+        let _ = write!(
+            code,
+            ".map(|entry| {{ let entry = entry.known(); ({}, {}) }})",
+            parts[0], parts[1]
+        );
         Some(code)
+    }
+
+    /// The element of a tuple or list that isn't nullish, which `object` is.
+    pub(super) fn element_of(&self, of: InstanceType, object: &str, index: usize) -> Ex {
+        if self.structure(of.of).0.form == Form::Tuple {
+            return self.field_access(of.of, index).get(object);
+        }
+        let element = stored_element(self.element_type(of).unwrap_or(Type::Any));
+        returned(element, format!("{object}.at({index}_f64)"))
     }
 
     /// `new Map` or `new Set`, if that makes a struct.
@@ -166,7 +215,7 @@ impl<'a> Lowerer<'_, 'a> {
                     });
                     format!("[{}]", pairs.collect::<Vec<_>>().join(", "))
                 }
-                None => self.iteration(from)?.code,
+                None => self.pairs(from, key, value)?,
             },
         };
         let name = self.type_name(ty.of);

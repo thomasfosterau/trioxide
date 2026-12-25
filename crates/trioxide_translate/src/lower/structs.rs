@@ -18,8 +18,8 @@ use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
     structs::{
-        Form, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId, parts,
-        taken_apart,
+        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId,
+        Taken, element_name, parts, taken_apart,
     },
 };
 
@@ -209,12 +209,13 @@ pub(super) fn stored_element(ty: Type) -> Type {
     }
 }
 
-/// How a member expression names an element of a list.
+/// How a member expression names an element of a list, or a property of a dictionary.
 pub(super) struct ElementAccess {
     pub list: InstanceType,
     pub element: Type,
-    /// The index, as an `f64` or `js::OptionalNumber`.
+    /// The index, as an `f64` or `js::OptionalNumber`, or the name, as a `&js::JsString`.
     pub index: String,
+    pub is_record: bool,
 }
 
 impl ElementAccess {
@@ -226,15 +227,23 @@ impl ElementAccess {
     /// The code for that, in the representation that the list stores.
     fn read(&self, list: &str) -> String {
         let index = &self.index;
+        if self.is_record {
+            return format!("{list}.property({index})?");
+        }
         let check = if self.list.is_nullable { "?" } else { "" };
         format!("{list}.at({index}){check}")
     }
 
     /// Reads the element of a list where that is stored.
-    fn read_from(&self, list: &Ex) -> Ex {
+    pub(super) fn read_from(&self, list: &Ex) -> Ex {
         let around = list.place();
         let element = stored_element(self.element);
-        let looking = format!("{}.read_at({}, ", around.place, self.index);
+        let look = if self.is_record {
+            "look_property"
+        } else {
+            "read_at"
+        };
+        let looking = format!("{}.{look}({}, ", around.place, self.index);
         Ex {
             stored: place_of(element).map(|place| around.within(&looking, place)),
             ..returned(element, around.wrap(&self.read(&around.place)))
@@ -246,6 +255,9 @@ impl ElementAccess {
         let index = &self.index;
         let check = if self.list.is_nullable { "?" } else { "" };
         let value = value.represented_as(stored_element(self.element));
+        if self.is_record {
+            return format!("{list}.set_property({index}, {value})?;");
+        }
         format!("{list}.set_at({index}, {value}){check};")
     }
 }
@@ -255,9 +267,12 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
         let all = self.module.analysis.structs.all.iter();
-        for (list, names) in all.zip(&self.names.structs) {
+        for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.entry().is_some() {
                 out.push_str(&self.collection_struct(list, public(list), &names.name));
+                if list.form == Form::Record {
+                    out.push_str(&self.record_uses(StructId(index)));
+                }
             }
             let Some(element) = list.element().filter(|_| list.module == self.place) else {
                 continue;
@@ -318,6 +333,17 @@ impl<'a> Lowerer<'_, 'a> {
     /// An array literal that is a list.
     pub(super) fn list_literal(&mut self, it: &ArrayExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        if self.structure(ty.of).0.form == Form::Tuple {
+            let fields = self.structure(ty.of).0.fields.len();
+            let elements = it.elements.iter().filter_map(|it| it.as_expression());
+            let values = self.operands(&elements.collect::<Vec<_>>());
+            let values = (0..fields).map(|index| match values.get(index) {
+                Some(value) => value.represented_as(self.field_access(ty.of, index).stored()),
+                None => "::std::default::Default::default()".to_owned(),
+            });
+            let values = values.collect::<Vec<_>>().join(", ");
+            return Some(Ex::instance(format!("{}({values})", self.maker(ty.of)), ty));
+        }
         let element = self.structure(ty.of).0.element()?;
         if it.elements.iter().any(ArrayExpressionElement::is_spread) {
             let name = self.type_name(ty.of);
@@ -452,8 +478,19 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `list[index]`.
     pub(super) fn list_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        if let Some(name) = element_name(it)
+            && let Some(field) = self.instance_field(&it.object, name)
+        {
+            let object = self.object_of(&it.object, it.optional);
+            return Some(field.read(&object));
+        }
         let (object, access) = self.element_access(it)?;
-        Some(if self.is_plain(&it.expression) {
+        let is_plain = if access.is_record {
+            self.is_quiet(&it.expression)
+        } else {
+            self.is_plain(&it.expression)
+        };
+        Some(if is_plain {
             access.read_from(&object)
         } else {
             access.get(&object.operand())
@@ -470,15 +507,23 @@ impl<'a> Lowerer<'_, 'a> {
         &mut self,
         it: &ComputedMemberExpression<'a>,
     ) -> Option<(Ex, ElementAccess)> {
-        let (mut list, element) = self.module.analysis.list(&it.object)?;
+        let analysis = &self.module.analysis;
+        let record = analysis.record(&it.object);
+        let is_record = record.is_some();
+        let (mut list, element) = record.or_else(|| analysis.list(&it.object))?;
         list.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
-        let index = self.list_index(&it.expression);
+        let index = if is_record {
+            self.record_key(&it.expression)
+        } else {
+            self.list_index(&it.expression)
+        };
         let access = ElementAccess {
             list,
             element,
             index,
+            is_record,
         };
         Some((object, access))
     }
@@ -890,7 +935,8 @@ impl<'a> Lowerer<'_, 'a> {
     fn object_structs(&self) -> String {
         let mut out = String::new();
         for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
-            if structure.module != self.place || structure.form != Form::Object {
+            let is_object = matches!(structure.form, Form::Object | Form::Tuple);
+            if structure.module != self.place || !is_object {
                 continue;
             }
             let id = StructId(index);
@@ -966,6 +1012,25 @@ impl<'a> Lowerer<'_, 'a> {
             "let {source} = {};",
             value.represented_as(Type::Instance(ty))
         );
+        if matches!(pattern, BindingPattern::ArrayPattern(_)) {
+            if ty.is_nullable {
+                // V8 names what isn't iterable only if that is simple.
+                let name = self.describe(object);
+                let name = if name.contains(['.', '(', '[']) {
+                    ""
+                } else {
+                    &*name
+                };
+                let _ = writeln!(
+                    out,
+                    "if {source}.is_nullish() {{ js::iterate(&{source}.nullish(), {})?; }}
+                    let {source} = {source}.known();",
+                    quote(name)
+                );
+            }
+            self.take_elements(&taken, ty, &source, out);
+            return true;
+        }
         if ty.is_nullable {
             let _ = writeln!(
                 out,
@@ -999,6 +1064,30 @@ impl<'a> Lowerer<'_, 'a> {
         true
     }
 
+    /// Declares the variables that an array pattern gives elements of a tuple or list.
+    fn take_elements(
+        &mut self,
+        taken: &[Taken<'_, 'a>],
+        ty: InstanceType,
+        source: &str,
+        out: &mut String,
+    ) {
+        for it in taken {
+            let index = INDEXES.iter().position(|name| *name == it.name);
+            let mut value = self.element_of(ty, source, index.unwrap_or_default());
+            if let Some(default) = it.default {
+                let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
+                value = match value.ty {
+                    Type::Number | Type::Boolean | Type::String => value,
+                    Type::Instance(field) if !field.is_nullable => value,
+                    Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
+                    _ => self.with_default(&value, default, &key),
+                };
+            }
+            self.declare(it.symbol, &value, out);
+        }
+    }
+
     /// An instance, or `default` if it is `undefined`, for a variable.
     fn instance_or(
         &mut self,
@@ -1026,6 +1115,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// An object literal whose object is a struct.
     pub(super) fn object_literal(&mut self, it: &ObjectExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        if self.structure(ty.of).0.form == Form::Record {
+            return Some(self.record_literal(it, ty));
+        }
         let parts = parts(it)?;
         let fields = self.field_names(ty.of);
         let new = self.maker(ty.of);
@@ -1033,7 +1125,7 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .map(|part| match part {
                 Part::Property(name, _) => fields.iter().position(|field| field == name),
-                Part::Spread(_) => None,
+                Part::Computed(..) | Part::Spread(_) => None,
             })
             .collect();
         if places.is_some_and(|places| places.into_iter().eq(0..fields.len())) {
@@ -1064,6 +1156,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let _ = write!(code, "let {name} = {value}; ");
                     given[field] = Some(name);
                 }
+                // These are dictionaries.
+                Part::Computed(..) => {}
                 Part::Spread(object) => {
                     let Type::Instance(from) = self.type_of(object) else {
                         continue;

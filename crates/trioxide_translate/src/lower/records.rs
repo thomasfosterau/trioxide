@@ -1,0 +1,333 @@
+//! Objects that are dictionaries, tuples, and what makes lists of Strings.
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{
+    BinaryExpression, CallExpression, Expression, ForInStatement, ObjectExpression,
+    StaticMemberExpression,
+};
+use oxc_syntax::operator::BinaryOperator;
+
+use super::{
+    Ex, Kind, Lowerer,
+    collections::Iteration,
+    expression::returned,
+    quote,
+    structs::{ElementAccess, method_receiver, stored_element},
+};
+use crate::{
+    analysis::Type,
+    structs::{
+        InstanceType, Part, Separator, StructId, name_variable, object_items, parts, plain_name,
+        split_call,
+    },
+};
+
+impl<'a> Lowerer<'_, 'a> {
+    /// A name of a property, as a `&js::JsString`.
+    pub(super) fn record_key(&mut self, name: &Expression<'a>) -> String {
+        let name = self.expression(name);
+        match name.ty {
+            Type::String => name.string_ref(),
+            Type::Number => format!("&js::number_to_string({})", name.code),
+            Type::OptionalString => format!("&{}.name()", name.operand()),
+            _ => format!("&js::to_string({})?", name.by_ref()),
+        }
+    }
+
+    /// The same as code that can be used more than once, before `later` is evaluated.
+    pub(super) fn record_place(
+        &mut self,
+        name: &Expression<'a>,
+        later: &[&Expression<'a>],
+        out: &mut String,
+    ) -> String {
+        if self.type_of(name) == Type::String {
+            let mut value = self.expression(name);
+            self.keep(&mut value, later);
+            if matches!(value.kind, Kind::Variable(_) | Kind::Reference) {
+                return value.string_ref();
+            }
+        }
+        let code = self.record_key(name);
+        let key = self.temporary("key");
+        let _ = write!(out, "let {key} = {}.clone();", code.trim_start_matches('&'));
+        format!("&{key}")
+    }
+
+    /// `record.name`.
+    pub(super) fn named_entry(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        let access = self.named_access(it)?;
+        let object = self.object_of(&it.object, it.optional);
+        Some(access.read_from(&object))
+    }
+
+    /// How that names a property.
+    pub(super) fn named_access(&self, it: &StaticMemberExpression<'a>) -> Option<ElementAccess> {
+        let name = plain_name(it)?;
+        let (mut list, element) = self.module.analysis.record(&it.object)?;
+        list.is_nullable &= !it.optional;
+        Some(ElementAccess {
+            list,
+            element,
+            index: format!("&js::text!({})", quote(name)),
+            is_record: true,
+        })
+    }
+
+    /// `name in record`.
+    pub(super) fn record_has(&mut self, it: &BinaryExpression<'a>) -> Option<Ex> {
+        if it.operator != BinaryOperator::In {
+            return None;
+        }
+        let (record, _) = self.module.analysis.record(&it.right)?;
+        let mut code = "{ ".to_owned();
+        let name = self.record_place(&it.left, &[&it.right], &mut code);
+        let right = self.expression(&it.right).operand();
+        let check = if record.is_nullable { "?" } else { "" };
+        let _ = write!(code, "{right}.has_property({name}){check} }}");
+        Some(Ex::boolean(code))
+    }
+
+    /// `Object.hasOwn(record, name)` or `record.hasOwnProperty(name)`.
+    pub(super) fn own_test(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (object, name) = self.module.analysis.own_test(it)?;
+        let mut record = self.expression(object);
+        self.keep(&mut record, &[name]);
+        let is_method = it.arguments.len() == 1;
+        let is_nullable = matches!(record.ty, Type::Instance(ty) if ty.is_nullable);
+        let record = if is_method {
+            method_receiver(&record, "hasOwnProperty")
+        } else {
+            record.operand()
+        };
+        let check = if is_nullable && !is_method { "?" } else { "" };
+        let name = self.record_key(name);
+        Some(Ex::boolean(format!("{record}.has_own({name}){check}")).simple())
+    }
+
+    /// `delete record[name]` or `delete record.name`.
+    pub(super) fn delete_entry(&mut self, argument: &Expression<'a>) -> Option<Ex> {
+        let (object, is_optional) = match argument {
+            Expression::StaticMemberExpression(it) => {
+                plain_name(it)?;
+                (&it.object, it.optional)
+            }
+            Expression::ComputedMemberExpression(it) => (&it.object, it.optional),
+            _ => return None,
+        };
+        let (mut ty, _) = self.module.analysis.record(object)?;
+        ty.is_nullable &= !is_optional;
+        let mut record = self.object_of(object, is_optional);
+        let name = match argument {
+            Expression::ComputedMemberExpression(it) => {
+                self.keep(&mut record, &[&it.expression]);
+                self.record_key(&it.expression)
+            }
+            Expression::StaticMemberExpression(it) => {
+                format!("&js::text!({})", quote(&it.property.name))
+            }
+            _ => return None,
+        };
+        let check = if ty.is_nullable { "?" } else { "" };
+        let record = record.operand();
+        Some(Ex::boolean(format!("{record}.delete_property({name}){check}")).simple())
+    }
+
+    /// An object literal that makes a dictionary.
+    pub(super) fn record_literal(&mut self, it: &ObjectExpression<'a>, ty: InstanceType) -> Ex {
+        let name = self.type_name(ty.of);
+        let element = self.structure(ty.of).0.entry().and_then(|(_, value)| value);
+        let stored = stored_element(element.unwrap_or(Type::Any));
+        let record = self.temporary("record");
+        let mut code = format!("{{ let {record} = js::Instance::<{name}>::with_properties([])?; ");
+        for part in parts(it).unwrap_or_default() {
+            let (key, value) = match part {
+                Part::Property(name, value) => (format!("&js::text!({})", quote(name)), value),
+                Part::Computed(name, value) => {
+                    (self.record_place(name, &[value], &mut code), value)
+                }
+                Part::Spread(from) => {
+                    let from = self.expression(from);
+                    let properties = record_properties(
+                        "|key, value| (key.known_text().clone(), value.clone())",
+                        &from,
+                    );
+                    let _ = write!(
+                        code,
+                        "for (key, value) in {properties} {{ {record}.set_property(&key, value)?; }} "
+                    );
+                    continue;
+                }
+            };
+            let value = self.expression(value).represented_as(stored);
+            let _ = write!(code, "{record}.set_property({key}, {value})?; ");
+        }
+        let _ = write!(code, "{record} }}");
+        if it.properties.is_empty() {
+            code = format!("js::Instance::<{name}>::with_properties([])?");
+        }
+        Ex::instance(code, ty)
+    }
+
+    /// What JSON and `console.log` need of a dictionary.
+    pub(super) fn record_uses(&self, id: StructId) -> String {
+        let structure = self.structure(id).0;
+        let name = self.type_name(id);
+        let mut out = String::new();
+        if structure.is_written {
+            let _ = write!(
+                out,
+                "\nimpl js::ToJsonStruct for {name} {{
+                    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                        self.table.write_to(out)
+                    }}
+                }}\n"
+            );
+        }
+        if structure.is_shown {
+            let _ = write!(
+                out,
+                "\nimpl js::CopyStruct for {name} {{
+                    fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{
+                        self.table.copy_to(object, copies);
+                    }}
+                }}\n"
+            );
+        }
+        out
+    }
+
+    /// Code that makes a tuple of a key and a value, which `items` are, for a list of those.
+    pub(super) fn entry_tuple(&self, items: &[Type], ty: Type) -> Option<String> {
+        let (Type::Instance(tuple), [key, value]) = (ty, items) else {
+            return None;
+        };
+        let fields = 0..self.structure(tuple.of).0.fields.len();
+        let values = fields.map(|index| {
+            let stored = self.field_access(tuple.of, index).stored();
+            match index {
+                0 => returned(*key, "key".to_owned()).represented_as(stored),
+                1 => returned(*value, "value".to_owned()).represented_as(stored),
+                _ => "::std::default::Default::default()".to_owned(),
+            }
+        });
+        let values = values.collect::<Vec<_>>().join(", ");
+        let tuple = InstanceType {
+            is_nullable: false,
+            ..tuple
+        };
+        let new = self.maker(tuple.of);
+        Some(Ex::instance(format!("{new}({values})"), tuple).represented_as(ty))
+    }
+
+    /// `Object.entries(record)` and the like as a list.
+    pub(super) fn items_list(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (object, items) = object_items(it)?;
+        let (record, _) = self.module.analysis.record(object)?;
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        let element = stored_element(self.element_type(ty)?);
+        let record = self.iterated_record(object, record, items);
+        let items = self.converted(record, element);
+        let name = self.type_name(ty.of);
+        let code = format!("js::Instance::<{name}>::collected({items}.collect())");
+        Some(Ex::instance(code, ty))
+    }
+
+    /// `text.split(separator)`, if that makes a list of Strings.
+    pub(super) fn split(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (text, separator) = split_call(it)?;
+        let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
+        self.element_type(ty)?;
+        let parts = match separator {
+            Separator::Text(separator) => {
+                let operands = self.operands(&[text, separator]);
+                let text = operands[0].represented_as(Type::String);
+                let text = if operands[0].ty == Type::String {
+                    operands[0].operand()
+                } else {
+                    format!("({text})")
+                };
+                let separator = match operands[1].ty {
+                    Type::String => operands[1].string_ref(),
+                    _ => format!("&{}", operands[1].represented_as(Type::String)),
+                };
+                format!("{text}.split({separator})")
+            }
+            Separator::Pattern(pattern) => {
+                let is_remembered = self.module.analysis.changes.last_match;
+                let text = self.expression(text);
+                let text = match text.ty {
+                    Type::String => text.string_ref(),
+                    _ => format!("&{}", text.represented_as(Type::String)),
+                };
+                let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
+                format!("js::regexp_split!({source}, {flags}, {text}, {is_remembered})?")
+            }
+        };
+        let name = self.type_name(ty.of);
+        let code = format!("js::Instance::<{name}>::collected({parts})");
+        Some(Ex::instance(code, ty))
+    }
+
+    /// The start of a loop over the names of a dictionary's properties: code before it, the
+    /// iterator, and a condition for whether the property called `name` still exists.
+    pub(super) fn names_loop(
+        &mut self,
+        it: &ForInStatement<'a>,
+        name: &str,
+    ) -> Option<(String, String, String)> {
+        name_variable(it)?;
+        let (ty, _) = self.module.analysis.record(&it.right)?;
+        let object = self.expression(&it.right).owned();
+        let record = self.unique("record");
+        let start = format!("let {record} = {object};");
+        let read = "|key, _| key.clone()";
+        let (names, check) = if ty.is_nullable {
+            let names =
+                format!("{record}.object().map(|it| it.properties({read})).unwrap_or_default()");
+            (names, "?")
+        } else {
+            (format!("{record}.properties({read})"), "")
+        };
+        let test = format!("{record}.has_own({name}.known_text()){check}");
+        Some((start, names, test))
+    }
+
+    /// Goes through the names, values or both of a dictionary.
+    pub(super) fn iterated_record(
+        &mut self,
+        object: &Expression<'a>,
+        record: InstanceType,
+        items: crate::structs::Items,
+    ) -> Iteration {
+        use crate::structs::Items;
+        let entry = self.structure(record.of).0.entry();
+        let (key, value) = entry.unwrap_or((Type::Any, None));
+        let types = vec![
+            stored_element(key),
+            stored_element(value.unwrap_or(Type::Any)),
+        ];
+        let (read, items) = match items {
+            Items::Entries => ("|key, value| (key.clone(), value.clone())", types),
+            Items::Values => ("|_, value| value.clone()", vec![types[1]]),
+            _ => ("|key, _| key.clone()", vec![types[0]]),
+        };
+        let object = self.expression(object);
+        Iteration {
+            code: record_properties(read, &object),
+            items,
+        }
+    }
+}
+
+/// The properties of a dictionary, as `read` gives them. Spreading one that is `null` or
+/// `undefined` gives none.
+fn record_properties(read: &str, record: &Ex) -> String {
+    let object = record.operand();
+    if matches!(record.ty, Type::Instance(ty) if ty.is_nullable) {
+        format!("{object}.object().map(|it| it.properties({read})).unwrap_or_default()")
+    } else {
+        format!("{object}.properties({read})")
+    }
+}

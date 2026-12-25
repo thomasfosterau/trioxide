@@ -129,6 +129,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
                 }
+                if let Some(value) = self.named_entry(it) {
+                    return value;
+                }
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
@@ -464,6 +467,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
                 }
+                if let Some(value) = self.named_entry(it) {
+                    return value;
+                }
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
@@ -634,6 +640,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(list) = self.list_from(it) {
             return list;
+        }
+        if let Some(list) = self.items_list(it) {
+            return list;
+        }
+        if let Some(list) = self.split(it) {
+            return list;
+        }
+        if let Some(test) = self.own_test(it) {
+            return test;
         }
         if let Some(value) = self.parse(it) {
             return value;
@@ -1263,6 +1278,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn delete(&mut self, argument: &Expression<'a>) -> Ex {
+        if let Some(deleted) = self.delete_entry(argument) {
+            return deleted;
+        }
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match argument {
             Expression::Identifier(id) => Ex::boolean(match self.symbol(id) {
@@ -1330,6 +1348,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.compare_instances(it) {
+            return result;
+        }
+        if let Some(result) = self.record_has(it) {
             return result;
         }
         if let Some(result) = self.list_has(it) {

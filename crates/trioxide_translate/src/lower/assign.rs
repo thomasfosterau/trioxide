@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Storage, Type},
-    structs::InstanceType,
+    structs::{InstanceType, element_name},
 };
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
@@ -180,6 +180,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return Place::Field(format!("({object})"), field);
                 }
+                if let Some(access) = self.named_access(it) {
+                    return Place::ListElement(format!("({object})"), access);
+                }
                 Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
@@ -193,6 +196,21 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut all = vec![&it.expression];
                 all.extend(later);
                 let object = self.part("object", &it.object, &all, out);
+                if let Some(name) = element_name(it)
+                    && let Some(field) = self.instance_field(&it.object, name)
+                {
+                    return Place::Field(format!("({object})"), field);
+                }
+                if let Some((list, element)) = self.module.analysis.record(&it.object) {
+                    let index = self.record_place(&it.expression, later, out);
+                    let access = ElementAccess {
+                        list,
+                        element,
+                        index,
+                        is_record: true,
+                    };
+                    return Place::ListElement(format!("({object})"), access);
+                }
                 if let Some((list, element)) = self.module.analysis.list(&it.object) {
                     let number = self.list_index(&it.expression);
                     let index = self.temporary("index");
@@ -201,6 +219,7 @@ impl<'a> Lowerer<'_, 'a> {
                         list,
                         element,
                         index,
+                        is_record: false,
                     };
                     return Place::ListElement(format!("({object})"), access);
                 }

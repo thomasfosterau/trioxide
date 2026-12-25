@@ -9,6 +9,7 @@ mod function;
 mod globals;
 mod integers;
 mod json;
+mod records;
 mod statement;
 mod strings;
 mod structs;

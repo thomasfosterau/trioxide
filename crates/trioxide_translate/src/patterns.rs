@@ -152,7 +152,7 @@ impl<'a> Lowering<'a> {
     fn parameters(&self, it: &mut FormalParameters<'a>) -> Vec<Statement<'a>> {
         let mut declarations = Vec::new();
         for (index, item) in it.items.iter_mut().enumerate() {
-            if !matches!(item.pattern, BindingPattern::ObjectPattern(_)) {
+            if !is_pattern(&item.pattern) {
                 continue;
             }
             let name = self.name(&format!("{PARAMETER}{index}"));
@@ -171,11 +171,16 @@ impl<'a> Lowering<'a> {
     }
 }
 
+fn is_pattern(it: &BindingPattern<'_>) -> bool {
+    matches!(
+        it,
+        BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_)
+    )
+}
+
 /// Whether the patterns among the parameters can be moved. All others have to be plain, and
 /// what a pattern evaluates can only see parameters that are initialised by then.
 fn can_move(it: &FormalParameters<'_>) -> bool {
-    let is_pattern =
-        |pattern: &BindingPattern<'_>| matches!(pattern, BindingPattern::ObjectPattern(_));
     let last = it.items.len().saturating_sub(1);
     let mut items = it.items.iter().enumerate();
     it.items.iter().any(|item| is_pattern(&item.pattern))
