@@ -7,8 +7,8 @@ use std::cell::RefCell;
 
 use crate::{
     Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
-    builtins::Slots, function::FunctionKind, get_v, key, number_to_string, promise::State,
-    realm::intrinsics,
+    builtins::Slots, function::FunctionKind, get_v, get_v_at, key, number_to_string,
+    promise::State, realm::intrinsics, site,
 };
 
 /// The options of `util.inspect`.
@@ -726,7 +726,7 @@ impl Inspector {
             value: PropertyValue::Data(constructor),
             ..
         })) = object.get_own_property(&key!("constructor"))
-            && let Ok(Value::Object(prototype)) = get_v(&constructor, &key!("prototype"))
+            && let Ok(Value::Object(prototype)) = get_v_at(&constructor, site!("prototype"))
             && prototype == *object
         {
             return None;
@@ -1071,7 +1071,7 @@ impl Inspector {
 
     /// `getFunctionBase` and `getClassBase`.
     fn function(object: &Object, constructor: Option<&str>, tag: &str) -> String {
-        let name = match get_v(&object.into(), &key!("name")) {
+        let name = match get_v_at(&object.into(), site!("name")) {
             Ok(Value::String(name)) => name.to_string(),
             _ => String::new(),
         };
@@ -1096,7 +1096,8 @@ impl Inspector {
                         base += &format!(" [{tag}]");
                     }
                     if let Ok(Some(parent)) = object.get_prototype_of()
-                        && let Ok(Value::String(parent)) = get_v(&(&parent).into(), &key!("name"))
+                        && let Ok(Value::String(parent)) =
+                            get_v_at(&(&parent).into(), site!("name"))
                         && !parent.is_empty()
                     {
                         base += &format!(" extends {parent}");
@@ -1172,7 +1173,7 @@ impl Inspector {
         };
         let message = text(key!("message"));
         let name = text(key!("name"));
-        let mut stack = match get_v(&this, &key!("stack")) {
+        let mut stack = match get_v_at(&this, site!("stack")) {
             Ok(Value::String(stack)) if !stack.is_empty() => stack.to_string(),
             _ => {
                 let name = name.clone().unwrap_or_else(|| "Error".into());
@@ -1792,7 +1793,7 @@ fn format_string(value: &Value, options: &Options) -> Completion<String> {
 }
 
 fn has_builtin_to_string(object: &Object) -> bool {
-    let method = get_v(&object.into(), &key!("toString")).unwrap_or_default();
+    let method = get_v_at(&object.into(), site!("toString")).unwrap_or_default();
     match method.as_callable().map(Object::slots) {
         Some(Slots::Function(function)) => {
             function.kind().is_none() && !matches!(object.slots(), Slots::Error)

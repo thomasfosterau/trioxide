@@ -2,8 +2,8 @@
 
 use crate::{
     Attributes, Completion, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue, Site,
-    Symbol, Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics,
-    to_length, to_object, to_property_key,
+    Value, array::Elements, builtins::Slots, error, get_v_at, key, realm::intrinsics, site,
+    site::symbol_site, to_length, to_object, to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -253,7 +253,16 @@ pub fn define_property_or_throw(
 
 /// `GetMethod`.
 pub(crate) fn get_method(value: &Value, key: &PropertyKey) -> Completion {
-    let method = get_v(value, key)?;
+    check_method(get_v(value, key)?)
+}
+
+/// [`get_method`] of a property with a fixed name.
+pub(crate) fn get_method_at(value: &Value, site: &'static Site) -> Completion {
+    check_method(get_v_at(value, site)?)
+}
+
+/// What `GetMethod` makes of a property's value.
+fn check_method(method: Value) -> Completion {
     if method.is_nullish() {
         return Ok(Value::Undefined);
     }
@@ -405,7 +414,7 @@ pub(crate) fn length_of_array_like(object: &Object) -> Completion<usize> {
     if let Some(array) = object.as_array() {
         return Ok(array.length() as usize);
     }
-    to_length(&object.get(&key!("length"), &object.into())?)
+    to_length(&object.read(site!("length"))?)
 }
 
 /// `CreateListFromArrayLike`.
@@ -425,7 +434,7 @@ pub fn create_list_from_array_like(value: &Value) -> Completion<Vec<Value>> {
 
 /// `SpeciesConstructor`. `default` is a constructor.
 pub(crate) fn species_constructor(object: &Object, default: &Object) -> Completion<Object> {
-    let constructor = object.get(&key!("constructor"), &object.into())?;
+    let constructor = object.read(site!("constructor"))?;
     if constructor.is_undefined() {
         return Ok(default.clone());
     }
@@ -434,7 +443,7 @@ pub(crate) fn species_constructor(object: &Object, default: &Object) -> Completi
             "The .constructor property is not an object",
         ));
     }
-    let species = get_v(&constructor, &Symbol::species().into())?;
+    let species = get_v_at(&constructor, symbol_site!(species))?;
     if species.is_nullish() {
         return Ok(default.clone());
     }
@@ -492,6 +501,9 @@ pub fn copy_data_properties(
         return Ok(());
     }
     let from = to_object(source)?;
+    if target.copy_plain(&from, excluded) {
+        return Ok(());
+    }
     for key in from.own_property_keys()? {
         if excluded.contains(&key) {
             continue;

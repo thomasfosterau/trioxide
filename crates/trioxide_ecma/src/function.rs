@@ -13,6 +13,7 @@ use crate::{
     class::ClassFields,
     error, key,
     realm::intrinsics,
+    site,
     trace::{Trace, Tracer},
 };
 
@@ -30,6 +31,12 @@ pub struct Call<'a> {
 }
 
 impl Call<'_> {
+    /// How many arguments there are: `arguments.length`.
+    #[inline]
+    pub fn argument_count(&self) -> f64 {
+        crate::value::length_to_number(self.arguments.len())
+    }
+
     /// The argument at `index`, or `undefined`.
     pub fn argument(&self, index: usize) -> Value {
         self.arguments.get(index).cloned().unwrap_or_default()
@@ -488,12 +495,10 @@ pub(crate) fn get_prototype_from_constructor(
         // A class's `prototype` can't be changed.
         return Ok(prototype.clone());
     }
-    Ok(
-        match constructor.get(&key!("prototype"), &constructor.into())? {
-            Value::Object(prototype) => prototype,
-            _ => default.clone(),
-        },
-    )
+    Ok(match constructor.read(site!("prototype"))? {
+        Value::Object(prototype) => prototype,
+        _ => default.clone(),
+    })
 }
 
 /// The function's own `name`, for messages.

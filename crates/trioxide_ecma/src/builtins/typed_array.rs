@@ -14,10 +14,13 @@ use crate::{
     },
     call, error,
     function::{get_prototype_from_constructor, named_closure},
-    get_iterator_from_method, get_method, get_v, key, length_of_array_like, number_to_uint32,
+    get_iterator_from_method, get_v, get_v_at, key, length_of_array_like, number_to_uint32,
+    operations::get_method_at,
     realm::{Intrinsics, intrinsics},
-    relative_index, species_constructor, string_to_number, to_bigint, to_boolean, to_index,
-    to_integer_or_infinity, to_number, to_object,
+    relative_index, site,
+    site::symbol_site,
+    species_constructor, string_to_number, to_bigint, to_boolean, to_index, to_integer_or_infinity,
+    to_number, to_object,
     trace::{Trace, Tracer},
     value::length_to_number,
 };
@@ -705,7 +708,7 @@ fn max_length_option(options: &Value, length: usize) -> Completion<Option<usize>
     let Value::Object(_) = options else {
         return Ok(None);
     };
-    let max_length = match get_v(options, &key!("maxByteLength"))? {
+    let max_length = match get_v_at(options, site!("maxByteLength"))? {
         Value::Undefined => return Ok(None),
         max => to_index(&max)?,
     };
@@ -976,7 +979,7 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
 
 /// The values of an iterable or array-like object.
 fn list_of(source: &Value) -> Completion<Vec<Value>> {
-    let method = get_method(source, &Symbol::iterator().into())?;
+    let method = get_method_at(source, symbol_site!(iterator))?;
     if !method.is_undefined() {
         let mut iterator = get_iterator_from_method(source, &method)?;
         let mut values = Vec::new();

@@ -5,11 +5,11 @@ use crate::{
     builtins::Slots,
     error,
     function::get_prototype_from_constructor,
-    get_v,
+    get_v_at,
     inspect::{Options, inspect_with},
     key,
     realm::{Intrinsics, intrinsics},
-    to_string,
+    site, to_string,
 };
 
 /// The names with a legacy code, which counts from 1. Gaps are codes nothing uses any more.
@@ -130,11 +130,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
         let options = call.argument(1);
         let (name, cause) = if let Value::Object(object) = &options {
             let cause = if object.has_property(&key!("cause"))? {
-                Some(get_v(&options, &key!("cause"))?)
+                Some(get_v_at(&options, site!("cause"))?)
             } else {
                 None
             };
-            (get_v(&options, &key!("name"))?, cause)
+            (get_v_at(&options, site!("name"))?, cause)
         } else {
             (options, None)
         };

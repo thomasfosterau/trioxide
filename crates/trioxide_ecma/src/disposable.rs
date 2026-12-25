@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 
 use crate::{
-    Abrupt, Attributes, Completion, Coroutine, StatementCompletion, Symbol, Throw, Value, call,
-    error, get_method,
+    Abrupt, Attributes, Completion, Coroutine, StatementCompletion, Throw, Value, call, error,
+    operations::get_method_at,
     realm::intrinsics,
+    site::symbol_site,
     trace::{Trace, Tracer},
 };
 
@@ -50,7 +51,7 @@ impl Disposables {
             return Ok(());
         }
         check_object(value)?;
-        let method = get_method(value, &Symbol::dispose().into())?;
+        let method = get_method_at(value, symbol_site!(dispose))?;
         if method.is_undefined() {
             return Err(error::type_error(
                 "Property [Symbol.dispose] is not a function.",
@@ -67,12 +68,12 @@ impl Disposables {
             return Ok(());
         }
         check_object(value)?;
-        let method = get_method(value, &Symbol::async_dispose().into())?;
+        let method = get_method_at(value, symbol_site!(async_dispose))?;
         if !method.is_undefined() {
             self.push(value.clone(), method, true, false);
             return Ok(());
         }
-        let method = get_method(value, &Symbol::dispose().into())?;
+        let method = get_method_at(value, symbol_site!(dispose))?;
         if method.is_undefined() {
             return Err(error::type_error(
                 "Property [Symbol.asyncDispose] is not a function.",
