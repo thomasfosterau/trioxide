@@ -54,6 +54,8 @@ pub mod messaging;
 pub mod os;
 #[cfg(feature = "performance")]
 pub mod performance;
+#[cfg(feature = "primes")]
+pub mod primes;
 #[cfg(feature = "process")]
 pub mod process;
 #[cfg(feature = "reactor")]

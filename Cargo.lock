@@ -3387,6 +3387,8 @@ dependencies = [
  "brotli-decompressor",
  "cbc",
  "chacha20",
+ "crypto-bigint",
+ "crypto-primes",
  "ctr",
  "dns-lookup",
  "ecb",

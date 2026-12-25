@@ -44,6 +44,8 @@ const READ_SIZE: usize = 1 << 16;
 #[derive(Default)]
 struct Sockets {
     handles: RefCell<HashMap<u32, Handle>>,
+    /// Connections that aren't there yet
+    attempts: RefCell<HashMap<u32, AbortHandle>>,
     last_id: Cell<u32>,
 }
 
@@ -106,9 +108,14 @@ fn has_handles() -> bool {
 }
 
 impl Sockets {
-    fn insert(&self, kind: Kind) -> u32 {
+    fn next_id(&self) -> u32 {
         let id = self.last_id.get().wrapping_add(1).max(1);
         self.last_id.set(id);
+        id
+    }
+
+    fn insert(&self, kind: Kind) -> u32 {
+        let id = self.next_id();
         let handle = Handle {
             kind,
             is_referenced: true,
@@ -266,24 +273,52 @@ async fn accept(listener: Rc<Listener>, connected: Value) {
     }
 }
 
-/// `connect(ip, port, connected)`: calls `connected` with an error or `undefined`, and the
-/// stream.
+/// `connect(ip, port, connected, localIp, localPort)`: calls `connected` with an error or `undefined`,
+/// and the stream. Returns the number of the attempt for [`cancel`], or an error if the socket can't
+/// have the address `localIp`.
 pub fn connect(call: &Call<'_>) -> Completion {
     let at = socket_address(call)?;
-    begin(call.argument(2), async move {
+    let mut bound = None;
+    if !matches!(call.argument(3), Value::Undefined) {
+        let from = crate::text(call, 3)?.to_string().parse::<IpAddr>();
+        let port = u16::try_from(crate::size(call, 4, 0)?).unwrap_or_default();
+        let _guard = reactor().runtime.enter();
+        let own = from
+            .map_err(|_| ErrorKind::InvalidInput.into())
+            .and_then(|from| bind(SocketAddr::new(from, port), false, false));
+        match own {
+            Ok(own) => bound = Some(own),
+            Err(error) => return Ok(failure(&error)),
+        }
+    }
+    Ok(begin(call.argument(2), async move {
         let at = at.ok_or(ErrorKind::InvalidInput)?;
-        TcpStream::connect(at).await.map(Connection::Tcp)
-    });
-    Ok(Value::Undefined)
+        let connected = match bound {
+            Some(own) => own.connect(at).await,
+            None => TcpStream::connect(at).await,
+        };
+        connected.map(Connection::Tcp)
+    }))
 }
 
 /// `connect_to(path, connected)`, like [`connect`] but to a Unix socket.
 pub fn connect_to(call: &Call<'_>) -> Completion {
     let path = PathBuf::from(crate::text(call, 0)?.to_string());
-    begin(
-        call.argument(1),
-        async move { Connection::open(&path).await },
-    );
+    Ok(begin(call.argument(1), async move {
+        Connection::open(&path).await
+    }))
+}
+
+/// `cancel(attempt)`: gives up on a connection. Nothing happens if it's there already.
+pub fn cancel(call: &Call<'_>) -> Completion {
+    let attempt = sockets()
+        .attempts
+        .borrow_mut()
+        .remove(&number(&call.argument(0)));
+    if let Some(attempt) = attempt {
+        attempt.abort();
+        reactor().pending.update(|count| count - 1);
+    }
     Ok(Value::Undefined)
 }
 
@@ -304,20 +339,34 @@ pub fn descriptor(call: &Call<'_>) -> Completion {
     Ok(own.into())
 }
 
-fn begin(connected: Value, connecting: impl Future<Output = io::Result<Connection>> + 'static) {
+fn begin(
+    connected: Value,
+    connecting: impl Future<Output = io::Result<Connection>> + 'static,
+) -> Value {
     let connected = js::bind_async_context(connected);
     let reactor = reactor();
+    let sockets = sockets();
+    let id = sockets.next_id();
     reactor.pending.update(|count| count + 1);
-    reactor.tasks.spawn_local(async move {
+    let task = reactor.tasks.spawn_local(async move {
         let result = connecting.await;
+        let sockets = self::sockets();
+        if sockets.attempts.borrow_mut().remove(&id).is_none() {
+            return;
+        }
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
-        let result = result.map(|socket| sockets().insert_stream(socket));
+        let result = result.map(|socket| sockets.insert_stream(socket));
         reactor.emit(&connected, move || match result {
             Ok(id) => vec![Value::Undefined, id.into()],
             Err(error) => vec![failure(&error)],
         });
     });
+    sockets
+        .attempts
+        .borrow_mut()
+        .insert(id, task.abort_handle());
+    id.into()
 }
 
 /// `lookup(host, found)`: calls `found` with the host's addresses, or `undefined` if it has

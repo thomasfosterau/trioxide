@@ -169,10 +169,9 @@ const constants = {
   POINT_CONVERSION_HYBRID: 6,
 };
 
-/** What asymmetric keys can do, or functions that say why they can't. */
-const asymmetric =
-  provided('asymmetric') ??
-  new Proxy({}, { get: (_, name) => () => required('asymmetric', `${name} of node:crypto`) });
+/** What an optional part can do, or functions that say why they can't. */
+const part = (name) =>
+  provided(name) ?? new Proxy({}, { get: (_, api) => () => required(name, `${api} of node:crypto`) });
 const {
   ECDH,
   Sign,
@@ -191,7 +190,9 @@ const {
   publicEncrypt,
   sign,
   verify,
-} = asymmetric;
+} = part('asymmetric');
+const { checkPrime, checkPrimeSync, generatePrime, generatePrimeSync } = part('primes');
+const { DiffieHellman, DiffieHellmanGroup, createDiffieHellman, createDiffieHellmanGroup } = part('diffieHellman');
 
 /** The class of certificates, or one that says why there is none. */
 const X509Certificate =
@@ -207,6 +208,8 @@ const getFips = () => 0;
 export {
   Cipheriv,
   Decipheriv,
+  DiffieHellman,
+  DiffieHellmanGroup,
   ECDH,
   Hash,
   Hmac,
@@ -214,9 +217,13 @@ export {
   Sign,
   Verify,
   X509Certificate,
+  checkPrime,
+  checkPrimeSync,
   constants,
   createCipheriv,
   createDecipheriv,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
   createECDH,
   createHash,
   createHmac,
@@ -230,9 +237,12 @@ export {
   generateKeyPair,
   generateKeyPairSync,
   generateKeySync,
+  generatePrime,
+  generatePrimeSync,
   getCipherInfo,
   getCiphers,
   getCurves,
+  createDiffieHellmanGroup as getDiffieHellman,
   getFips,
   getHashes,
   getRandomValues,
@@ -262,6 +272,8 @@ export {
 export default {
   Cipheriv,
   Decipheriv,
+  DiffieHellman,
+  DiffieHellmanGroup,
   ECDH,
   Hash,
   Hmac,
@@ -269,9 +281,13 @@ export default {
   Sign,
   Verify,
   X509Certificate,
+  checkPrime,
+  checkPrimeSync,
   constants,
   createCipheriv,
   createDecipheriv,
+  createDiffieHellman,
+  createDiffieHellmanGroup,
   createECDH,
   createHash,
   createHmac,
@@ -285,9 +301,12 @@ export default {
   generateKeyPair,
   generateKeyPairSync,
   generateKeySync,
+  generatePrime,
+  generatePrimeSync,
   getCipherInfo,
   getCiphers,
   getCurves,
+  getDiffieHellman: createDiffieHellmanGroup,
   getFips,
   getHashes,
   getRandomValues,

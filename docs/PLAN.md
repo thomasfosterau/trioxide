@@ -1151,6 +1151,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   resources. The context is one immutable value (`trioxide_ecma`'s `context.rs`), as in V8: promise
   jobs, timers and callbacks from the event loop are bound to it when they are registered, and cost
   nothing while there is none.
+- The parts of `node:stream` that make one stream of others (`streams/duplexify.js`) and that go between
+  Node's streams and web streams (`streams/adapters.js`) are optional. `net.connect` tries a host's addresses
+  as Node does (`net/connect.js`).
 - `process` is the runtime's own and only has what most programs read (`OWN_MEMBERS` in
   `library.rs`), unless something uses more of it: then it is the one of `node:process`, an
   emitter with `exit`, `beforeExit`, signals and unhandled errors.
@@ -1164,8 +1167,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   authentication isn't something the crates offer, so `ciphers.rs` puts GCM and
   ChaCha20-Poly1305 together from their ciphers and hashes. RSA, ECDSA and ECDH with P-256, P-384,
   P-521 and secp256k1, Ed25519 and X25519 are a part of their own (`native:asymmetric`), in which
-  a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Missing are `DiffieHellman`, DSA,
-  keys of type `rsa-pss`, Ed448, X448, encrypted keys in PKCS#1 or SEC 1, and RSA
+  a key is always its bytes in PKCS#8 or SubjectPublicKeyInfo. Primes and `DiffieHellman`
+  (`native:primes`) use the crates that RSA does, and do what OpenSSL does with parameters that aren't
+  good. Missing are DSA, keys of type `rsa-pss` and `dh`, Ed448, X448, encrypted keys in PKCS#1 or SEC 1, and RSA
   keys below 1024 or above 8192 bits. `crypto.subtle` says that it doesn't know the algorithms
   that are missing. `X509Certificate` has its own reader of DER (`x509.rs`).
 - `node:tls` (`lib/internal/tls`) is a `net.Socket` whose data goes through a filter in Rust, which is

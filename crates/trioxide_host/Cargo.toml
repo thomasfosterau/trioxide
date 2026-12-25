@@ -22,6 +22,8 @@ brotli = { version = "=9.1.6", optional = true }
 brotli-decompressor = { version = "=6.4.2", optional = true }
 cbc = { version = "=0.2.1", optional = true }
 chacha20 = { version = "=0.10.2", features = ["cipher"], optional = true }
+crypto-bigint = { version = "=0.7.12", default-features = false, features = ["alloc", "rand_core"], optional = true }
+crypto-primes = { version = "=0.7.2", optional = true }
 ctr = { version = "=0.10.1", optional = true }
 ecb = { version = "=0.2.1", optional = true }
 dns-lookup = { version = "=4.0.2", optional = true }
@@ -65,7 +67,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "primes", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
@@ -98,6 +100,7 @@ mailbox = []
 messaging = []
 os = ["dep:nix", "dep:rustix", "rustix/process"]
 performance = []
+primes = ["crypto", "dep:crypto-bigint", "dep:crypto-primes"]
 process = ["dep:rustix", "reactor", "rustix/process", "tokio/signal"]
 reactor = ["dep:tokio"]
 roots = ["dep:webpki-root-certs", "tls"]

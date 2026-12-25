@@ -7,6 +7,7 @@ import {
   invalidArgumentType,
   outOfRange,
 } from 'internal/errors';
+import { provided } from 'internal/optional';
 import { inspect } from 'native:util';
 
 const kCapture = Symbol('kCapture');
@@ -397,6 +398,10 @@ Object.assign(EventEmitter, {
   setMaxListeners,
   usingDomains: false,
 });
+
+/** It's only there if the program names it. */
+export const EventEmitterAsyncResource = provided('events/asyncResource')?.(EventEmitter);
+if (EventEmitterAsyncResource !== undefined) EventEmitter.EventEmitterAsyncResource = EventEmitterAsyncResource;
 
 export { defaultMaxListeners };
 export default EventEmitter;

@@ -535,6 +535,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/performance.rs"),
     ),
     (
+        "primes.rs",
+        include_str!("../../trioxide_host/src/primes.rs"),
+    ),
+    (
         "process.rs",
         include_str!("../../trioxide_host/src/process.rs"),
     ),

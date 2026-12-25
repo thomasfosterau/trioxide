@@ -50,6 +50,7 @@ const MODULES: &[Source] = sources![
     "https",
     "internal/assert/error",
     "internal/blob",
+    "internal/blocklist",
     "internal/broadcast",
     "internal/child_process",
     "internal/cluster/child",
@@ -61,9 +62,11 @@ const MODULES: &[Source] = sources![
     "internal/crypto/cipher",
     "internal/crypto/common",
     "internal/crypto/derive",
+    "internal/crypto/diffie_hellman",
     "internal/crypto/hash",
     "internal/crypto/key",
     "internal/crypto/keys",
+    "internal/crypto/primes",
     "internal/crypto/random",
     "internal/crypto/signatures",
     "internal/crypto/streams",
@@ -77,6 +80,7 @@ const MODULES: &[Source] = sources![
     "internal/dns/lookup",
     "internal/dns/resolver",
     "internal/errors",
+    "internal/events/async_resource",
     "internal/fetch",
     "internal/fetch/body",
     "internal/fetch/client",
@@ -119,6 +123,7 @@ const MODULES: &[Source] = sources![
     "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
+    "internal/net/connect",
     "internal/object_urls",
     "internal/optional",
     "internal/path_globs",
@@ -140,9 +145,11 @@ const MODULES: &[Source] = sources![
     "internal/readline/interface",
     "internal/readline/keys",
     "internal/remote",
+    "internal/streams/adapters",
     "internal/streams/bytes",
     "internal/streams/common",
     "internal/streams/compression",
+    "internal/streams/duplexify",
     "internal/streams/readable",
     "internal/streams/transfer",
     "internal/streams/transform",
@@ -172,8 +179,10 @@ const MODULES: &[Source] = sources![
     "internal/tls/roots",
     "internal/tls/server",
     "internal/tls/socket",
+    "internal/url_bytes",
     "internal/url_domains",
     "internal/url_format",
+    "internal/url_legacy",
     "internal/util/color_depth",
     "internal/util/colors",
     "internal/util/comparisons",
@@ -256,11 +265,27 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
     ("crypto", "internal/crypto/streams", TRANSFORMS),
     ("crypto", "internal/crypto/signatures", ASYMMETRIC),
     ("crypto", "internal/crypto/x509", &["X509Certificate"]),
+    ("crypto", "internal/crypto/diffie_hellman", DIFFIE_HELLMAN),
+    (
+        "crypto",
+        "internal/crypto/primes",
+        &[
+            "checkPrime",
+            "checkPrimeSync",
+            "generatePrime",
+            "generatePrimeSync",
+        ],
+    ),
     ("internal/crypto/web", "internal/crypto/subtle", &["subtle"]),
     (
         "internal/crypto/subtle",
         "internal/crypto/web_keys",
         ASYMMETRIC_NAMES,
+    ),
+    (
+        "events",
+        "internal/events/async_resource",
+        &["EventEmitterAsyncResource"],
     ),
     ("fs", "fs/promises", &["promises"]),
     ("fs", "internal/fs/cp", &["cp", "cpSync"]),
@@ -306,6 +331,7 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         &["cluster", "dgram", "http", "http2", "https", "net", "tls"],
     ),
     ("internal/ipc/handles", "dgram", &["dgram"]),
+    ("net", "internal/blocklist", &["BlockList", "SocketAddress"]),
     ("path", "internal/path_globs", &["matchesGlob"]),
     // What another program sends this one, or hears from it.
     (
@@ -349,6 +375,12 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/streams/transfer",
         TRANSFERS,
     ),
+    ("stream", "internal/streams/adapters", WEB_PIPES),
+    (
+        "stream",
+        "internal/streams/duplexify",
+        &["Duplex", "compose"],
+    ),
     // Its colours are those of `util.inspect` too.
     (
         "util",
@@ -361,6 +393,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/object_urls",
         &["createObjectURL", "resolveObjectURL"],
     ),
+    ("url", "internal/url_bytes", &["fileURLToPathBuffer"]),
+    ("url", "internal/url_domains", &["unicode"]),
     ("worker_threads", "global:internal/blob", BLOB_NAMES),
     ("worker_threads", "internal/crypto/asymmetric", ASYMMETRIC),
     ("worker_threads", "internal/crypto/key", &["subtle"]),
@@ -404,6 +438,11 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "internal/http/client",
         &["Agent", "ClientRequest", "get", "globalAgent", "request"],
     ),
+    (
+        "http",
+        "internal/websocket",
+        &["CloseEvent", "MessageEvent", "WebSocket"],
+    ),
     ("http2", "internal/http2/client", &["connect"]),
     ("http2", "internal/http2/secure", &["createSecureServer"]),
     (
@@ -425,6 +464,11 @@ const OPTIONAL_EXPORTS: &[(&str, &str, &[&str])] = &[
         "url",
         "internal/url_domains",
         &["domainToASCII", "domainToUnicode"],
+    ),
+    (
+        "url",
+        "internal/url_legacy",
+        &["Url", "format", "parse", "resolve", "resolveObject"],
     ),
     ("util", "internal/util/comparisons", &["isDeepStrictEqual"]),
     ("util", "internal/util/debuglog", &["debug", "debuglog"]),
@@ -520,10 +564,30 @@ const ASYMMETRIC: &[&str] = &[
     "sign",
     "verify",
 ];
+/// What `node:crypto` has for the Diffie-Hellman key exchange modulo a prime.
+const DIFFIE_HELLMAN: &[&str] = &[
+    "DiffieHellman",
+    "DiffieHellmanGroup",
+    "createDiffieHellman",
+    "createDiffieHellmanGroup",
+    "getDiffieHellman",
+];
 /// A word in the name of each asymmetric algorithm of Web Crypto.
 const ASYMMETRIC_NAMES: &[&str] = &["ECDH", "ECDSA", "Ed25519", "RSA", "RSASSA", "X25519"];
 /// What transfers something.
 const TRANSFERS: &[&str] = &["postMessage", "transfer", "transferList"];
+/// What programs name that have both Node's streams and web streams.
+const WEB_PIPES: &[&str] = &[
+    "CompressionStream",
+    "DecompressionStream",
+    "ReadableStream",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "TransformStream",
+    "WritableStream",
+    "fromWeb",
+    "toWeb",
+];
 const WEB_STREAMS: &[&str] = &["ReadableStream", "TransformStream", "WritableStream"];
 /// What uses a hash or a cipher as a stream.
 const TRANSFORMS: &[&str] = &["end", "pipe", "pipeThrough", "pipeline", "stream"];
