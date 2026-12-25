@@ -39,6 +39,20 @@ for (const url of urls) await show(get(url, { ca: SELF, agent: false, servername
 await show(get(EXPIRED, { ca: EXPIRED_CA }));
 await show(get(EXPIRED, { ca: EXPIRED_CA, rejectUnauthorized: false }));
 
+// The answer and the end of the connection arrive together, but the program sees the answer first.
+const late = get(right, { ca: CA, agent: false });
+let hasEnded = false;
+late.once('socket', (socket) => {
+  socket.once('end', () => (hasEnded = true));
+  socket.once('secureConnect', () => setImmediate(() => {
+    const until = Date.now() + 300;
+    while (Date.now() < until);
+  }));
+});
+await once(late, 'response');
+console.log('ended', hasEnded);
+late.destroy();
+
 const options: RequestOptions = { ca: CA, agent: new Agent({ keepAlive: true, maxSockets: 1 }) };
 for (let i = 0; i < 3; i++) {
   const own = request(`${right}big`, { ...options, method: 'POST' });
