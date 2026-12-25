@@ -112,6 +112,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
                     return export;
                 }
+                let node = it.node_id.get();
+                if let Some(value) =
+                    self.getter_call(node, &it.object, it.optional, &it.property.name)
+                {
+                    return value;
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
@@ -145,6 +151,11 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             Expression::PrivateFieldExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) = self.getter_call(node, &it.object, it.optional, &it.field.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
                     return self.field_of(&it.object, it.optional, field);
                 }
@@ -442,6 +453,12 @@ impl<'a> Lowerer<'_, 'a> {
         use oxc_ast::ast::MemberExpression;
         match member {
             MemberExpression::StaticMemberExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) =
+                    self.getter_call(node, &it.object, it.optional, &it.property.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
                 }
@@ -470,6 +487,11 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             MemberExpression::PrivateFieldExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) = self.getter_call(node, &it.object, it.optional, &it.field.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
                     return self.field_of(&it.object, it.optional, field);
                 }

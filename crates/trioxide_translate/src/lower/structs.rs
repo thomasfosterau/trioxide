@@ -8,6 +8,7 @@ use oxc_ast::ast::{
     NewExpression, ObjectExpression, PropertyKey, StaticMemberExpression,
 };
 use oxc_syntax::{
+    node::NodeId,
     operator::{BinaryOperator, LogicalOperator},
     symbol::SymbolId,
 };
@@ -1202,33 +1203,86 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// A call of a method that classes sharing a struct have several of, or only some have.
     pub(super) fn dispatched_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let analysis = &self.module.analysis;
-        let targets = analysis.dispatches.get(&it.node_id.get())?;
-        let (object, is_optional, name) = match &it.callee {
-            Expression::StaticMemberExpression(member) => (
-                &member.object,
-                member.optional,
-                member.property.name.as_str(),
-            ),
-            Expression::PrivateFieldExpression(member) => {
-                (&member.object, member.optional, member.field.name.as_str())
+        let call = it.node_id.get();
+        self.module.analysis.dispatches.get(&call)?;
+        let expressions = it.arguments.iter();
+        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let error = format!("{} is not a function", self.describe(&it.callee));
+        match &it.callee {
+            Expression::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    name,
+                    &expressions,
+                    &error,
+                )
             }
-            _ => return None,
+            Expression::PrivateFieldExpression(member) => {
+                let name = member.field.name.as_str();
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    name,
+                    &expressions,
+                    &error,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Calls the getter that reading `object.name` runs, if the object is an instance with one.
+    /// `node` is the member expression.
+    pub(super) fn getter_call(
+        &mut self,
+        node: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        name: &str,
+    ) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        if analysis.dispatches.contains_key(&node) {
+            return self.dispatched(node, object, is_optional, name, &[], "");
+        }
+        let (place, function) = self.called(node)?;
+        let instance = if matches!(object, Expression::Super(_)) {
+            self.this()
+        } else {
+            self.object_of(object, is_optional)
         };
+        let receiver = receiver(&instance, name);
+        let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
+        Some(returned(function.returns, format!("{path}({receiver})?")))
+    }
+
+    /// Calls the method of an instance's class. `error` is thrown if it has none.
+    fn dispatched(
+        &mut self,
+        call: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        name: &str,
+        expressions: &[&Expression<'a>],
+        error: &str,
+    ) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let targets = analysis.dispatches.get(&call)?;
         let Type::Instance(of) = self.type_of(object) else {
             return None;
         };
-        let error = quote(&format!("{} is not a function", self.describe(&it.callee)));
-        let expressions = it.arguments.iter();
-        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let error = quote(error);
         let mut object = self.object_of(object, is_optional);
-        self.keep(&mut object, &expressions);
+        self.keep(&mut object, expressions);
         // Temporary values live as long as what is matched.
         let mut values = receiver(&object, name);
         let receiver = self.temporary("receiver");
         let mut names = receiver.clone();
         let mut operands = Vec::new();
-        for (index, operand) in self.operands(&expressions).iter().enumerate() {
+        for (index, operand) in self.operands(expressions).iter().enumerate() {
             let argument = self.temporary(&format!("argument_{index}"));
             let _ = write!(values, ", {}", operand.represented_as(operand.ty));
             let _ = write!(names, ", {argument}");
@@ -1238,7 +1292,7 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         let results = targets.iter().map(|(_, target)| target.returns);
-        let ty = match analysis.structs.types.get(&it.node_id.get()) {
+        let ty = match analysis.structs.types.get(&call) {
             Some(ty) => Type::Instance(*ty),
             None => results.fold(Type::Unknown, Type::join),
         };

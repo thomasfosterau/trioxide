@@ -1191,7 +1191,10 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     }
                     _ => None,
                 };
-                if method.kind.is_method()
+                if method.kind.is_get() {
+                    self.only_for_structs.push(method.value.node_id.get());
+                }
+                if (method.kind.is_method() || method.kind.is_get())
                     && let Some(name) = name
                 {
                     let name = format!("{class} {name}");
@@ -3210,8 +3213,11 @@ impl Analysis {
                 }
             }
             Expression::ComputedMemberExpression(it) => self.type_of_element(it),
-            Expression::CallExpression(it)
-                if let Some(targets) = self.dispatches.get(&it.node_id.get()) =>
+            // The members are getters.
+            Expression::CallExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+                if let Some(targets) = self.dispatches.get(&expression.node_id()) =>
             {
                 let results = targets.iter().map(|(_, it)| it.returns);
                 results.fold(Type::Unknown, Type::join)
@@ -3233,6 +3239,11 @@ impl Analysis {
                     .direct_call(it)
                     .map_or(Type::Any, |(_, function)| function.returns),
             },
+            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
+                if let Some(returns) = self.getter_result(expression.node_id()) =>
+            {
+                returns
+            }
             Expression::StaticMemberExpression(it)
                 if self.is_math(scoping, &it.object)
                     && math_constant(&it.property.name).is_some() =>
@@ -3265,6 +3276,15 @@ impl Analysis {
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// What the getter returns that a member expression calls directly.
+    fn getter_result(&self, member: NodeId) -> Option<Type> {
+        if let Some(function) = self.imported_calls.get(&member) {
+            return Some(function.returns);
+        }
+        let function = self.direct_calls.get(&member)?;
+        Some(self.direct.get(function)?.returns)
     }
 
     /// The receiver and the method of a call that calls one of `String.prototype` if the

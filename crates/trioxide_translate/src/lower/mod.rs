@@ -25,6 +25,7 @@ use crate::{
     CODE, Program,
     analysis::{Capture, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable},
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
+    patterns,
 };
 
 const HEADER: &str = "//! Compiled from TypeScript by trioxide. Do not edit.\n";
@@ -1246,7 +1247,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
         match expression {
-            Expression::Identifier(id) => id.name.to_string(),
+            Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),
             Expression::NumericLiteral(_) => self.text(expression.span()).to_owned(),

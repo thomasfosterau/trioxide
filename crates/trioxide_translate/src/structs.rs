@@ -399,6 +399,41 @@ pub struct Candidate<'a> {
 enum Key<'k> {
     Public(&'k str),
     Private(usize),
+    /// The function that reading a public property calls.
+    Getter(&'k str),
+    PrivateGetter(usize),
+    /// The function that assigning a public property calls.
+    Setter(&'k str),
+    PrivateSetter(usize),
+}
+
+impl Key<'_> {
+    /// That of the getter of the property.
+    fn getter(self) -> Option<Self> {
+        match self {
+            Self::Public(name) => Some(Self::Getter(name)),
+            Self::Private(id) => Some(Self::PrivateGetter(id)),
+            _ => None,
+        }
+    }
+
+    /// That of the setter of the property.
+    fn setter(self) -> Option<Self> {
+        match self {
+            Self::Public(name) => Some(Self::Setter(name)),
+            Self::Private(id) => Some(Self::PrivateSetter(id)),
+            _ => None,
+        }
+    }
+
+    /// That of the property itself.
+    fn property(self) -> Self {
+        match self {
+            Self::Getter(name) | Self::Setter(name) => Self::Public(name),
+            Self::PrivateGetter(id) | Self::PrivateSetter(id) => Self::Private(id),
+            key => key,
+        }
+    }
 }
 
 /// A property that an expression names: `object.key` or `object.#key`.
@@ -406,6 +441,14 @@ enum Key<'k> {
 struct Property<'e, 'a> {
     object: &'e Expression<'a>,
     key: Key<'e>,
+}
+
+impl Property<'_, '_> {
+    /// The same with the key of its getter.
+    fn getter(self) -> Option<Self> {
+        let key = self.key.getter()?;
+        Some(Self { key, ..self })
+    }
 }
 
 /// Finds the numbers of private names, by the node of the identifier.
@@ -713,6 +756,15 @@ impl<'a> Candidate<'a> {
                     let (key, _) = static_key(&it.key, private_id)?;
                     candidate.methods.push((key, &it.value));
                 }
+                ClassElement::MethodDefinition(it) if !it.r#static => {
+                    let (key, _) = static_key(&it.key, private_id)?;
+                    let key = if it.kind.is_get() {
+                        key.getter()
+                    } else {
+                        key.setter()
+                    };
+                    candidate.methods.push((key?, &it.value));
+                }
                 ClassElement::PropertyDefinition(it) if !it.r#static => {
                     let (key, name) = static_key(&it.key, private_id)?;
                     candidate.fields.push(FieldSource {
@@ -734,9 +786,12 @@ impl<'a> Candidate<'a> {
     fn has_plain_keys(&self) -> bool {
         let mut keys = FxHashSet::default();
         let methods = self.methods.iter().map(|(key, _)| *key);
-        let all = methods.chain(self.fields.iter().map(|field| field.key));
-        all.into_iter()
-            .all(|key| !matches!(key, Key::Public("constructor" | "__proto__")) && keys.insert(key))
+        let mut all = methods.chain(self.fields.iter().map(|field| field.key));
+        let is_plain =
+            |key: Key<'_>| !matches!(key.property(), Key::Public("constructor" | "__proto__"));
+        all.all(|key| is_plain(key) && keys.insert(key))
+            // Only a getter and a setter can share a name.
+            && keys.iter().all(|key| *key == key.property() || !keys.contains(&key.property()))
     }
 
     /// Finds the fields that are assigned before anything else can see the instance, and those
@@ -808,6 +863,18 @@ impl<'a> Candidate<'a> {
 
     fn field(&self, key: Key<'_>) -> Option<usize> {
         self.fields.iter().position(|field| field.key == key)
+    }
+
+    /// Whether it has both a getter and a setter of a property.
+    fn has_accessors(&self, key: Key<'_>) -> bool {
+        let has = |key: Option<Key<'_>>| key.is_some_and(|key| self.method(key).is_some());
+        has(key.getter()) && has(key.setter())
+    }
+
+    /// Whether it has a method, getter or setter called `key`.
+    fn has_code(&self, key: Key<'_>) -> bool {
+        let mut methods = self.methods.iter();
+        methods.any(|(method, _)| method.property() == key.property())
     }
 
     fn method(&self, key: Key<'_>) -> Option<&'a Function<'a>> {
@@ -1528,7 +1595,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Field {
                 name: match key {
                     Key::Public(name) => (*name).to_owned(),
-                    Key::Private(_) => format!("#{name}"),
+                    _ => format!("#{name}"),
                 },
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
@@ -1895,7 +1962,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if it.optional {
             return None;
         }
-        let property = self.property(&it.callee)?;
+        self.targets(self.property(&it.callee)?, &it.arguments)
+    }
+
+    /// The getters of candidates that reading a property can run.
+    fn getters(&self, it: Property<'_, 'a>) -> Option<Vec<Target<'a>>> {
+        self.targets(it.getter()?, &[])
+    }
+
+    fn targets(
+        &self,
+        property: Property<'_, 'a>,
+        arguments: &[Argument<'a>],
+    ) -> Option<Vec<Target<'a>>> {
         let (candidates, families) = (&self.context.candidates, &self.context.families);
         if matches!(property.object, Expression::Super(_)) {
             let parent = families.parent(self.this?)?;
@@ -1906,20 +1985,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 function,
             };
             return self
-                .can_pass(owner, function, &it.arguments)
+                .can_pass(owner, function, arguments)
                 .then(|| vec![target]);
         }
         let class = self.ty(property.object).only()?;
         candidates.get(class)?;
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
-        let count = it.arguments.len();
-        let has_spread = it.arguments.iter().any(|it| it.as_expression().is_none());
+        let count = arguments.len();
+        let has_spread = arguments.iter().any(|it| it.as_expression().is_none());
         for member in families.below(class) {
             let Some((owner, function)) = families.method(candidates, member, property.key) else {
                 // A field could be called too, and lacking a private method is another error.
                 let is_field = candidates[member].field(property.key).is_some();
-                if is_field || matches!(property.key, Key::Private(_)) {
+                if is_field || matches!(property.key.property(), Key::Private(_)) {
                     return None;
                 }
                 continue;
@@ -1935,7 +2014,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(it) if !is_alone => it.count().min(count),
                 _ => count,
             };
-            if !self.can_pass(owner, function, &it.arguments[..passed]) || has_spread {
+            if !self.can_pass(owner, function, &arguments[..passed]) || has_spread {
                 return None;
             }
             match targets.iter_mut().find(|target| target.owner == owner) {
@@ -2193,8 +2272,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 Ty::NUMBER
             }
-            None => self.ty_of_unknown(property.object),
+            None => match self.getters(property) {
+                Some(getters) => self.ty_of_results(&getters),
+                None => self.ty_of_unknown(property.object),
+            },
         }
+    }
+
+    /// The type of what one of several functions returns.
+    fn ty_of_results(&self, targets: &[Target<'a>]) -> Ty {
+        let results = targets.iter();
+        let results = results.map(|it| self.slot(Slot::Result(self.place(it.owner, it.function))));
+        results.fold(Ty::default(), |all, ty| self.either(all, ty))
     }
 
     fn ty_of_element(&self, it: &ComputedMemberExpression<'a>) -> Ty {
@@ -2226,10 +2315,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
         if let Some(targets) = self.methods(it) {
-            let results = targets.iter();
-            let results =
-                results.map(|it| self.slot(Slot::Result(self.place(it.owner, it.function))));
-            return results.fold(Ty::default(), |all, ty| self.either(all, ty));
+            return self.ty_of_results(&targets);
         }
         match self.list_call(it) {
             Some((
@@ -2329,7 +2415,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
             Expression::UpdateExpression(it) => self.walk_update(it),
             Expression::StaticMemberExpression(it) => {
-                if !self.walk_member(Self::public(it)) {
+                if !self.walk_read(it.node_id.get(), Self::public(it)) {
                     walk::walk_static_member_expression(self, it);
                 }
             }
@@ -2341,7 +2427,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
-                    if !self.walk_member(Self::public(it)) {
+                    if !self.walk_read(it.node_id.get(), Self::public(it)) {
                         walk::walk_static_member_expression(self, it);
                     }
                 }
@@ -2402,6 +2488,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         (left.class.is_none() || left.only().is_some()).then_some((left.class, right))
     }
 
+    /// Goes through a property of a candidate, list or object that is read, and returns whether
+    /// it is one. `node` is the member expression.
+    fn walk_read(&mut self, node: NodeId, it: Property<'_, 'a>) -> bool {
+        let Some(getters) = self.getters(it) else {
+            return self.walk_member(it);
+        };
+        let getter = it.getter().unwrap_or(it);
+        if self.is_checking {
+            // Reading it gives `undefined` for those without.
+            let class = self.ty(it.object).only();
+            if class.is_some_and(|class| self.may_lack_method(class, getter.key)) {
+                self.drop_class(class);
+            }
+        }
+        self.walk_method_call(node, getter, &[], &getters);
+        true
+    }
+
     /// Goes through a property of a candidate, list or object, and returns whether it is one.
     fn walk_member(&mut self, it: Property<'_, 'a>) -> bool {
         let class = self.ty(it.object).only();
@@ -2418,7 +2522,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn walk_private(&mut self, it: &PrivateFieldExpression<'a>) {
-        let is_known = self.private(it).is_some_and(|it| self.walk_member(it));
+        let node = it.node_id.get();
+        let is_known = self.private(it).is_some_and(|it| self.walk_read(node, it));
         if !is_known {
             walk::walk_private_field_expression(self, it);
         }
@@ -2530,7 +2635,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if matches!(it.callee, Expression::Super(_)) {
             self.walk_super(it);
         } else if let Some(targets) = self.methods(it) {
-            self.walk_method_call(it, &targets);
+            if let Some(property) = self.property(&it.callee) {
+                self.walk_method_call(it.node_id.get(), property, &it.arguments, &targets);
+            }
         } else if let Some((list, method)) = self.list_call(it) {
             if let Expression::StaticMemberExpression(member) = &it.callee {
                 match member.object.get_inner_expression() {
@@ -2712,13 +2819,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Goes through a call that runs one of several methods of candidates.
-    fn walk_method_call(&mut self, it: &CallExpression<'a>, targets: &[Target<'a>]) {
-        let ty = self.ty_of_call(it);
+    fn walk_method_call(
+        &mut self,
+        call: NodeId,
+        property: Property<'_, 'a>,
+        arguments: &[Argument<'a>],
+        targets: &[Target<'a>],
+    ) {
+        let ty = self.canonical(self.ty_of_results(targets));
         // Calling them directly isn't enough then.
         let mut is_dispatched = targets.len() > 1;
-        if let Some(property) = self.property(&it.callee)
-            && !matches!(property.object, Expression::Super(_))
-        {
+        if !matches!(property.object, Expression::Super(_)) {
             self.walk(property.object);
             if self.is_checking {
                 let class = self.ty(property.object).only();
@@ -2728,7 +2839,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        let call = it.node_id.get();
         for target in targets {
             let place = self.place(target.owner, target.function);
             let mut called = self.called.iter();
@@ -2736,9 +2846,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.called.push((target.owner, target.function));
                 self.has_changed = true;
             }
-            self.pass_arguments(place, &it.arguments);
+            self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
-            for argument in it.arguments.iter().skip(count) {
+            for argument in arguments.iter().skip(count) {
                 is_dispatched = true;
                 if let Some(argument) = argument.as_expression() {
                     self.walk(argument);
@@ -2751,7 +2861,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         }
         if targets.is_empty() {
-            for argument in it.arguments.iter().filter_map(|it| it.as_expression()) {
+            for argument in arguments.iter().filter_map(|it| it.as_expression()) {
                 self.visit_expression(argument);
             }
         }
