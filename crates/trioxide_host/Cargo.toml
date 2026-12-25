@@ -64,7 +64,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "crypto", "decode", "deflate", "digest", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "url", "util", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "crypto", "decode", "deflate", "digest", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "url", "util", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
@@ -93,9 +93,10 @@ performance = []
 process = ["dep:rustix", "reactor", "rustix/process", "tokio/signal"]
 reactor = ["dep:tokio"]
 roots = ["dep:webpki-root-certs", "tls"]
-tcp = ["dep:socket2", "reactor", "tokio/net", "tokio/sync"]
+tcp = ["dep:rustix", "dep:socket2", "reactor", "rustix/event", "tokio/net", "tokio/sync"]
 threads = ["mailbox"]
 tls = ["dep:getrandom", "dep:rustls", "dep:webpki-roots"]
+tty = ["dep:rustix", "rustix/termios"]
 url = ["dep:url"]
 util = []
 websocket = ["dep:getrandom", "dep:sha1", "zlib"]

@@ -8,8 +8,8 @@ use std::{collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
-use oxc_span::SourceType;
-use oxc_syntax::reference::ReferenceId;
+use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::{node::NodeId, reference::ReferenceId};
 use oxc_transformer::TransformOptions;
 use rustc_hash::FxHashMap;
 use trioxide_common::{Diagnostic, ModuleId};
@@ -32,6 +32,7 @@ const MODULES: &[Source] = sources![
     "assert/strict",
     "async_hooks",
     "buffer",
+    "console",
     "constants",
     "crypto",
     "diagnostics_channel",
@@ -93,6 +94,11 @@ const MODULES: &[Source] = sources![
     "internal/performance/timeline",
     "internal/performance/user_timing",
     "internal/performance/utilization",
+    "internal/process/input",
+    "internal/process/output",
+    "internal/readline/cursor",
+    "internal/readline/interface",
+    "internal/readline/keys",
     "internal/remote",
     "internal/streams/bytes",
     "internal/streams/common",
@@ -110,6 +116,7 @@ const MODULES: &[Source] = sources![
     "internal/tls/server",
     "internal/tls/socket",
     "internal/url_format",
+    "internal/util/color_depth",
     "internal/util/colors",
     "internal/util/comparisons",
     "internal/util/debuglog",
@@ -141,6 +148,8 @@ const MODULES: &[Source] = sources![
     "process",
     "punycode",
     "querystring",
+    "readline",
+    "readline/promises",
     "stream",
     "stream/consumers",
     "stream/promises",
@@ -150,6 +159,7 @@ const MODULES: &[Source] = sources![
     "timers",
     "timers/promises",
     "tls",
+    "tty",
     "url",
     "util",
     "util/types",
@@ -203,6 +213,8 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/tls/certificates",
         CERTIFICATES,
     ),
+    ("process", "internal/process/input", &["stdin"]),
+    ("process", "internal/process/output", &["stderr", "stdout"]),
     (
         "tls",
         "internal/tls/roots",
@@ -424,6 +436,7 @@ pub const GLOBALS: &[(&str, &str)] = &[
     ("WritableStream", "node:stream/web"),
     ("WritableStreamDefaultController", "node:stream/web"),
     ("WritableStreamDefaultWriter", "node:stream/web"),
+    ("console", "node:console"),
     ("crypto", WEB_CRYPTO),
     ("fetch", "global:internal/fetch/fetch"),
     ("navigator", "global:internal/navigator"),
@@ -483,6 +496,10 @@ impl Library<'_> {
             if !module.is_library && self.missing.has_global(global) {
                 continue;
             }
+            // The runtime has all of `console` but the class.
+            if *global == "console" && !mentions(module.module.source, &["Console"]) {
+                continue;
+            }
             let own = OWN_MEMBERS.iter().find(|(name, _)| name == global);
             let is_used = unresolved.iter().any(|(name, references)| {
                 *name == **global
@@ -525,8 +542,29 @@ impl Library<'_> {
 fn takes_only(module: &Parsed<'_>, reference: ReferenceId, members: &[&str]) -> bool {
     let node = module.scoping.get_reference(reference).node_id();
     match module.nodes.parent_kind(node) {
-        AstKind::StaticMemberExpression(member) => members.contains(&&*member.property.name),
+        AstKind::StaticMemberExpression(member) => {
+            let name = &*member.property.name;
+            let is_stream = matches!(name, "stderr" | "stdout") && !module.is_library;
+            members.contains(&name) && (!is_stream || is_only_written(module, member.node_id()))
+        }
         AstKind::UnaryExpression(unary) => unary.operator.is_typeof(),
+        _ => false,
+    }
+}
+
+/// Whether a program does no more with `process.stdout` than write to it, or ask if it's a terminal.
+fn is_only_written(module: &Parsed<'_>, stream: NodeId) -> bool {
+    let AstKind::StaticMemberExpression(member) = module.nodes.parent_kind(stream) else {
+        return false;
+    };
+    match &*member.property.name {
+        "fd" | "isTTY" => true,
+        "write" => matches!(
+            module.nodes.parent_kind(member.node_id()),
+            AstKind::CallExpression(call)
+                if call.callee.span() == member.span
+                    && matches!(&call.arguments[..], [only] if !only.is_spread())
+        ),
         _ => false,
     }
 }

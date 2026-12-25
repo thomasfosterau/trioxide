@@ -79,6 +79,7 @@ pub use self::{
         super_call, template_object,
     },
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
+    console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
     decorators::{
@@ -95,12 +96,12 @@ pub use self::{
     heap::Header,
     host::{
         EventSource, LoopTimes, flush_output, has_events, keep_running, loop_times, now,
-        queue_background_event, queue_closing, queue_event, run, set_event_source,
-        set_process_events,
+        queue_background_event, queue_closing, queue_event, run, set_event_source, set_exit_action,
+        set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
-        set_inspect_defaults, set_inspect_function,
+        set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},

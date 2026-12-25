@@ -18,6 +18,24 @@ pub fn format_with_options(call: &Call<'_>) -> Completion {
     Ok(js::format_with_options(&call.argument(0), values)?.into())
 }
 
+/// `string_width(text)`: the columns it takes in a terminal.
+pub fn string_width(call: &Call<'_>) -> Completion {
+    Ok(js::string_width(&crate::text(call, 0)?.to_string()).into())
+}
+
+/// `format_duration(milliseconds)`, as `console.timeEnd` shows it.
+pub fn format_duration(call: &Call<'_>) -> Completion {
+    let Value::Number(milliseconds) = call.argument(0) else {
+        return Ok(Value::Undefined);
+    };
+    Ok(js::format_duration(milliseconds).into())
+}
+
+/// `format_table(data, columns, options)`, as `console.table` shows it.
+pub fn format_table(call: &Call<'_>) -> Completion {
+    Ok(js::format_table(&call.argument(0), &call.argument(1), &call.argument(2))?.into())
+}
+
 /// `set_defaults(options)`: the options that apply where a program gives none.
 pub fn set_defaults(call: &Call<'_>) -> Completion {
     if let Value::Object(options) = &call.argument(0) {

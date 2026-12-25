@@ -33,7 +33,8 @@ Also useful:
 - `trioxide native main.ts -o main` compiles any other program by translating it one to one to
   Rust that calls ECMA-262's abstract operations (`trioxide_translate`, `trioxide_ecma`).
   `pnpm --filter trioxide-native-tests test` compares such binaries with Node;
-  `FIXTURE=generators` picks fixtures. Programs with threads are in `tests/native/workers`. The runtime's sources are embedded in the CLI, so rebuild
+  `FIXTURE=generators` picks fixtures. Programs with threads are in `tests/native/workers`, and what programs do with their
+  standard streams, in a terminal too, in `tests/native/stdio`. The runtime's sources are embedded in the CLI, so rebuild
   it after changing `trioxide_ecma` or `trioxide_host` (Node's modules, in JavaScript), and list
   new files in `trioxide_native/src/build.rs`.
 - `trioxide native --environment web|ecmascript` leaves out Node's globals and modules

@@ -4,10 +4,10 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeSet, VecDeque},
-    io::Write as _,
+    io::{IsTerminal, Write as _, stderr, stdout},
     process::ExitCode,
     rc::Rc,
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -157,7 +157,7 @@ where
     };
     drop(spawn::<()>(program).expect("a thread can be started"));
     match exited.recv() {
-        Ok(code) => std::process::exit(code),
+        Ok(code) => end(code),
         Err(_) => ExitCode::from(70),
     }
 }
@@ -257,11 +257,27 @@ pub(crate) fn exit(code: i32) -> ! {
     }
     let is_sent = EXIT.with(|exit| exit.get().is_some_and(|exit| exit.send(code).is_ok()));
     if !is_sent {
-        std::process::exit(code);
+        end(code);
     }
     loop {
         std::thread::park();
     }
+}
+
+static EXIT_ACTION: Mutex<Option<fn()>> = Mutex::new(None);
+
+/// What to do last, whatever ends the program.
+pub fn set_exit_action(action: fn()) {
+    let mut own = EXIT_ACTION.lock().unwrap_or_else(PoisonError::into_inner);
+    *own = Some(action);
+}
+
+fn end(code: i32) -> ! {
+    let action = EXIT_ACTION.lock().ok().and_then(|own| *own);
+    if let Some(action) = action {
+        action();
+    }
+    std::process::exit(code)
 }
 
 /// Frees what a worker leaves behind.
@@ -318,13 +334,22 @@ pub(crate) fn write_error(text: &str) {
 fn write_error_bytes(bytes: &[u8]) {
     flush();
     if thread::with_owner(|owner| owner.write(true, bytes.to_vec())).is_none() {
-        let _ = std::io::stderr().write_all(bytes);
+        let _ = stderr().write_all(bytes);
     }
 }
 
-pub(crate) fn write_output(text: &str) {
+/// Writes to the standard output, or to that for errors.
+pub fn write_standard(is_error: bool, bytes: &[u8]) {
+    if is_error {
+        write_error_bytes(bytes);
+    } else {
+        write_output(bytes);
+    }
+}
+
+fn write_output(bytes: &[u8]) {
     let is_long = OUTPUT.with_borrow_mut(|output| {
-        output.extend_from_slice(text.as_bytes());
+        output.extend_from_slice(bytes);
         output.len() > 1 << 14
     });
     if is_long {
@@ -345,7 +370,7 @@ pub(crate) fn flush() {
         if thread::with_owner(|owner| owner.write(false, std::mem::take(output))).is_some() {
             return;
         }
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = stdout().lock();
         let _ = stdout.write_all(output);
         let _ = stdout.flush();
         output.clear();
@@ -958,22 +983,35 @@ fn set_up_process(realm: &Intrinsics) {
         Ok(crate::BigInt::from(START.with(Instant::elapsed).as_nanos()).into())
     })]);
     process.define("hrtime", time.into(), Attributes::HIDDEN);
-    let write: [(&str, crate::Code); 2] = [
-        ("stdout", |call| {
-            write_output(&to_string(call.borrowed(0))?.to_string());
-            Ok(true.into())
-        }),
-        ("stderr", |call| {
-            write_error_bytes(to_string(call.borrowed(0))?.to_string().as_bytes());
-            Ok(true.into())
-        }),
+    let write: [(&str, crate::Code, bool); 2] = [
+        (
+            "stdout",
+            |call| write_chunk(call, false),
+            stdout().is_terminal(),
+        ),
+        (
+            "stderr",
+            |call| write_chunk(call, true),
+            stderr().is_terminal(),
+        ),
     ];
-    for (name, code) in write {
+    for (index, (name, code, is_terminal)) in (1..).zip(write) {
         let stream = Object::create(Some(realm.object_prototype.clone()));
         stream.methods(&[("write", 1, code)]);
-        stream.define("isTTY", false.into(), all);
+        if is_terminal {
+            stream.define("isTTY", true.into(), all);
+        }
+        stream.define("fd", Value::from(index), all);
         process.define(name, stream.into(), all);
     }
     process.to_string_tag("process");
     realm.define_global("process", process.into());
+}
+
+fn write_chunk(call: &Call<'_>, is_error: bool) -> Completion {
+    let chunk = call.argument(0);
+    if crate::with_bytes(&chunk, |bytes| write_standard(is_error, bytes)).is_none() {
+        write_standard(is_error, to_string(&chunk)?.to_string().as_bytes());
+    }
+    Ok(true.into())
 }

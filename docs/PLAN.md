@@ -1052,10 +1052,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
-  `async_hooks`, `buffer`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
+  `async_hooks`, `buffer`, `console`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
   `watchFile`, `glob` and `openAsBlob`), `http`, `https`, `net`, `os`, `path` (without the
-  experimental `matchesGlob`), `perf_hooks`, `process`, `punycode`, `querystring`, `stream`,
-  `string_decoder`, `sys`, `timers`, `tls`, `url`, `util`, `worker_threads` and `zlib`, and only
+  experimental `matchesGlob`), `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
+  `stream`, `string_decoder`, `sys`, `timers`, `tls`, `tty`, `url`, `util`, `worker_threads` and `zlib`, and only
   those a program reaches are translated and linked with it.
   What takes long to compile and few programs need, such as the streams of `node:fs` or
   `crypto.subtle`, is only there if the program's source names it (`OPTIONAL` in `library.rs`) or,

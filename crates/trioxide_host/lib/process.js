@@ -2,6 +2,7 @@
 
 import { EventEmitter } from 'events';
 import { checkString, codedError, invalidArgumentType } from 'internal/errors';
+import { provided } from 'internal/optional';
 import { architecture, change_directory, executable, kill as send, listen, unwatch, watch } from 'native:process';
 
 // The runtime makes the object, with what most programs use. This is the rest.
@@ -84,6 +85,20 @@ Object.defineProperty(process, 'versions', {
   enumerable: true,
 });
 
+// Streams, in the programs that use them as such. What isn't one can only be written to.
+for (const name of ['stdin', 'stdout', 'stderr']) {
+  const part = provided(name === 'stdin' ? 'process/input' : 'process/output');
+  if (part === undefined) continue;
+  Object.defineProperty(process, name, {
+    get: () => (name === 'stdin' ? part() : part()[name]),
+    set(value) {
+      Object.defineProperty(process, name, { value, writable: true });
+    },
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 const isSignal = (event) => typeof event === 'string' && event.startsWith('SIG');
 process.on('newListener', (event) => {
   if (!isSignal(event) || process.listenerCount(event) > 0) return;
@@ -125,6 +140,7 @@ export const {
   platform,
   release,
   stderr,
+  stdin,
   stdout,
   title,
   uptime,

@@ -107,13 +107,17 @@ impl Default for Options {
 impl Options {
     /// Reads the options a program passes to `util.inspect` or `console.dir`.
     pub(crate) fn from_object(options: &Value) -> Completion<Self> {
+        Self::default().with_object(options)
+    }
+
+    pub(crate) fn with_object(self, options: &Value) -> Completion<Self> {
         match options {
             Value::Object(options) => {
-                let mut result = Self::default().with(options)?;
+                let mut result = self.with(options)?;
                 result.user = Some(options.clone());
                 Ok(result)
             }
-            _ => Ok(Self::default()),
+            _ => Ok(self),
         }
     }
 
@@ -496,13 +500,24 @@ fn length(text: &str) -> usize {
 }
 
 /// The columns a text takes in a terminal.
-pub(crate) fn width(text: &str) -> usize {
-    if text.is_ascii() {
+pub fn string_width(text: &str) -> usize {
+    if text.bytes().all(|byte| matches!(byte, 0x20..0x7f)) {
         return text.len();
+    }
+    // The codes of colours take none.
+    if let Some((before, rest)) = text.split_once("\x1b[") {
+        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ';');
+        return string_width(before) + string_width(rest.strip_prefix('m').unwrap_or(rest));
     }
     text.chars()
         .map(|c| match u32::from(c) {
-            0x300..0x370 | 0x200b..=0x200f | 0x20d0..0x2100 | 0xfe00..0xfe10 | 0xfe20..0xfe30 => 0,
+            0..0x20
+            | 0x7f..0xa0
+            | 0x300..0x370
+            | 0x200b..=0x200f
+            | 0x20d0..0x2100
+            | 0xfe00..0xfe10
+            | 0xfe20..0xfe30 => 0,
             0x1100..0x1160
             | 0x2e80..0x303f
             | 0x3041..0xa4d0
@@ -1413,7 +1428,7 @@ impl Inspector {
         self.indentation += usize::from(is_compact);
         let mut value = self.property_value(object, property, level);
         self.indentation -= usize::from(is_compact);
-        if is_compact && self.options.break_length < width(&without_colors(&value)) {
+        if is_compact && self.options.break_length < string_width(&without_colors(&value)) {
             value = format!("\n{}{value}", " ".repeat(self.indentation + 3));
         } else {
             value.insert(0, ' ');
@@ -1534,9 +1549,9 @@ impl Inspector {
             .iter()
             .map(|entry| {
                 if self.options.colors {
-                    width(&without_colors(entry))
+                    string_width(&without_colors(entry))
                 } else {
-                    width(entry)
+                    string_width(entry)
                 }
             })
             .collect();
@@ -1650,7 +1665,7 @@ fn plain_number(value: &Value, options: &Options) -> String {
     }
 }
 
-fn format_with(options: &Options, arguments: &[Value]) -> Completion<String> {
+pub(crate) fn format_with(options: &Options, arguments: &[Value]) -> Completion<String> {
     let mut text = String::new();
     let mut rest = arguments;
     if let [Value::String(first), others @ ..] = arguments {
