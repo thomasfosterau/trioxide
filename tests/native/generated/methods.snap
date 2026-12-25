@@ -183,15 +183,13 @@ pub fn evaluate() -> js::Completion<()> {
                     0,
                     [],
                     |call| {
-                        let arguments = js::Value::Object(
-                            js::create_arguments_object(call.arguments),
-                        );
+                        let argument_count = call.argument_count();
                         let rest = call.rest(0);
                         return Ok(
-                            js::add(
-                                &js::get_v_at(&rest, js::site!("length"))?,
-                                &js::get_v_at(&arguments, js::site!("length"))?,
-                            )?,
+                            js::Value::Number(
+                                js::get_number_at(&rest, js::site!("length"))?
+                                    + argument_count,
+                            ),
                         );
                     },
                 ),

@@ -2,10 +2,10 @@
 
 use rustc_hash::FxHashSet;
 
-use super::{call, get_method, get_v, to_boolean};
+use super::{call, get_v, to_boolean};
 use crate::{
-    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Symbol, Throw, Value, error, key,
-    realm::intrinsics,
+    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Throw, Value, error, get_v_at,
+    literal, object_literal, operations::get_method_at, realm::intrinsics, site, site::symbol_site,
 };
 
 /// An Iterator Record.
@@ -22,10 +22,8 @@ pub struct Iterator {
 
 /// `CreateIterResultObject`.
 pub fn create_iter_result_object(value: Value, done: bool) -> Value {
-    let result = Object::new();
-    result.define(key!("value"), value, crate::Attributes::ALL);
-    result.define(key!("done"), done.into(), crate::Attributes::ALL);
-    result.into()
+    let keys = literal!["value".into(), "done".into()];
+    object_literal(keys, [value, done.into()]).into()
 }
 
 /// `GetIterator` with kind sync. `name` is how the source refers to `value`, for errors; it is
@@ -50,7 +48,7 @@ fn get_method_for(value: &Value, name: &str) -> Completion {
     if value.is_nullish() {
         return Err(not_iterable(value, name));
     }
-    let method = get_v(value, &Symbol::iterator().into())?;
+    let method = get_v_at(value, symbol_site!(iterator))?;
     if method.as_callable().is_none() {
         return Err(not_iterable(value, name));
     }
@@ -93,7 +91,7 @@ pub(crate) fn get_iterator_from_method(value: &Value, method: &Value) -> Complet
 
 /// `GetIteratorDirect`.
 pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
-    let next = get_v(&iterator, &key!("next"))?;
+    let next = get_v_at(&iterator, site!("next"))?;
     Ok(Iterator {
         iterator,
         next,
@@ -107,7 +105,7 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
     if value.is_nullish() {
         return Err(not_async_iterable(value, name));
     }
-    let method = get_method(value, &Symbol::async_iterator().into())?;
+    let method = get_method_at(value, symbol_site!(async_iterator))?;
     if !method.is_undefined() {
         let iterator = call(&method, value, &[])?;
         if !matches!(iterator, Value::Object(_)) {
@@ -117,7 +115,7 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
         }
         return get_iterator_direct(iterator);
     }
-    let method = get_method(value, &Symbol::iterator().into())?;
+    let method = get_method_at(value, symbol_site!(iterator))?;
     if method.is_undefined() {
         return Err(not_async_iterable(value, name));
     }
@@ -165,10 +163,10 @@ impl Iterator {
             if !matches!(result, Value::Object(_)) {
                 return Err(not_an_object(&result));
             }
-            if to_boolean(&get_v(&result, &key!("done"))?) {
+            if to_boolean(&get_v_at(&result, site!("done"))?) {
                 return Ok(None);
             }
-            get_v(&result, &key!("value")).map(Some)
+            get_v_at(&result, site!("value")).map(Some)
         };
         let value = step();
         self.done = !matches!(value, Ok(Some(_)));
@@ -197,7 +195,7 @@ impl Iterator {
         if self.array.is_some() {
             return Ok(());
         }
-        let method = get_method(&self.iterator, &key!("return"))?;
+        let method = get_method_at(&self.iterator, site!("return"))?;
         if method.is_undefined() {
             return Ok(());
         }
@@ -251,7 +249,7 @@ impl Iterator {
 
     /// `return` of an async iterator, for `AsyncIteratorClose` to await: `None` if it has none.
     pub fn call_return(&self) -> Completion<Option<Value>> {
-        let method = get_method(&self.iterator, &key!("return"))?;
+        let method = get_method_at(&self.iterator, site!("return"))?;
         if method.is_undefined() {
             return Ok(None);
         }
@@ -268,11 +266,11 @@ impl Iterator {
         if !matches!(result, Value::Object(_)) {
             return Err(not_an_object(result));
         }
-        if to_boolean(&get_v(result, &key!("done"))?) {
+        if to_boolean(&get_v_at(result, site!("done"))?) {
             self.done = true;
             return Ok(None);
         }
-        get_v(result, &key!("value")).map(Some)
+        get_v_at(result, site!("value")).map(Some)
     }
 }
 
@@ -373,7 +371,7 @@ pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
             "{name} is not iterable (cannot read property undefined)"
         )));
     }
-    if get_v(value, &Symbol::iterator().into())?
+    if get_v_at(value, symbol_site!(iterator))?
         .as_callable()
         .is_none()
     {

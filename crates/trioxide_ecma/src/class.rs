@@ -171,8 +171,7 @@ struct InstanceLayout {
 
 impl InstanceLayout {
     fn new(fields: &[FieldDefinition]) -> Option<Self> {
-        let object = Object::new();
-        let mut values = Vec::new();
+        let (mut keys, mut values) = (Vec::new(), Vec::new());
         for field in fields {
             let ElementName::Property(key) = &field.name else {
                 break;
@@ -180,15 +179,10 @@ impl InstanceLayout {
             if field.initializer.is_some() || field.decorated.is_some() {
                 break;
             }
-            object.literal_property(key.clone(), field.constant.clone());
-            // Not where a key is there twice, or can't be part of a shape.
-            let is_new = object.shape_with(values.len() + 1).is_some();
-            if !is_new {
-                return None;
-            }
+            keys.push(key.clone());
             values.push(field.constant.clone());
         }
-        let shape = object.shape_with(values.len())?;
+        let shape = Shape::of(&keys)?;
         (!values.is_empty()).then_some(Self { shape, values })
     }
 }
@@ -532,6 +526,11 @@ fn find_private(
 
 /// `PrivateGet`.
 pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(field) = object.private_field(name)
+    {
+        return Ok(field);
+    }
     match find_private(value, name, "read")?.1 {
         PrivateElement::Field(value) | PrivateElement::Method(value) => Ok(value),
         PrivateElement::Accessor(Value::Undefined, _) => Err(error::type_error(&format!(
@@ -544,6 +543,13 @@ pub fn private_get(value: &Value, name: &PrivateName) -> Completion {
 
 /// `PrivateSet`.
 pub fn private_set(target: &Value, name: &PrivateName, value: Value) -> Completion<()> {
+    let value = match target {
+        Value::Object(object) => match object.replace_private_field(name, value) {
+            Ok(()) => return Ok(()),
+            Err(value) => value,
+        },
+        _ => value,
+    };
     let (object, element) = find_private(target, name, "write")?;
     match element {
         PrivateElement::Field(_) => {

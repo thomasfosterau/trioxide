@@ -13,10 +13,10 @@ use crate::{
     },
     create_array_from_list, error,
     function::{self, get_prototype_from_constructor},
-    get_v, is_regexp, key,
+    get_v, get_v_at, is_regexp, key, literal,
     operations::{set, species_constructor, to_length},
     realm::{Intrinsics, intrinsics},
-    same_value, to_boolean, to_integer_or_infinity, to_object, to_string, to_uint32,
+    same_value, site, to_boolean, to_integer_or_infinity, to_object, to_string, to_uint32,
 };
 
 /// `[[OriginalSource]]`, `[[OriginalFlags]]` and `[[RegExpMatcher]]`.
@@ -97,49 +97,56 @@ impl RegExp {
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Match> {
-        let found = with_input(text, |input| match input {
-            Input::Ascii(text) if self.is_ascii_safe => {
-                self.regex.find_from_ascii(text, start).next()
+        let mut first = None;
+        self.find_each(text, start, |found| {
+            first = Some(found);
+            false
+        });
+        first.filter(|found| !self.has('y') || found.start() == start)
+    }
+
+    /// Passes the matches at or after `start` to `take`, until it returns false. As when
+    /// `lastIndex` moves on, one after an empty match starts later than that.
+    fn find_each(&self, text: &JsString, start: usize, take: impl FnMut(Match) -> bool) {
+        fn each(matches: impl Iterator<Item = Match>, mut take: impl FnMut(Match) -> bool) {
+            for found in matches {
+                if !take(found) {
+                    return;
+                }
             }
-            Input::Ascii(text) => {
-                let units: Vec<u16> = text.bytes().map(u16::from).collect();
-                self.regex.find_from_utf16(&units, start).next()
-            }
-            Input::Units(units) if self.is_unicode() => {
-                self.regex.find_from_utf16(units, start).next()
-            }
-            Input::Units(units) => self.regex.find_from_ucs2(units, start).next(),
-        })?;
-        (!self.has('y') || found.start() == start).then_some(found)
+        }
+        if self.is_ascii_safe
+            && let Some(text) = text.as_ascii()
+        {
+            each(self.regex.find_from_ascii(text, start), take);
+            return;
+        }
+        let units = units_of(text);
+        if self.is_unicode() || text.as_ascii().is_some() {
+            each(self.regex.find_from_utf16(&units, start), take);
+        } else {
+            each(self.regex.find_from_ucs2(&units, start), take);
+        }
     }
 }
 
-/// A string as `regress` reads it.
-#[derive(Debug)]
-enum Input {
-    Ascii(Box<str>),
-    Units(Vec<u16>),
-}
-
 thread_local! {
-    /// The string matched last: loops match the same one again and again.
-    static INPUT: RefCell<Option<(JsString, Rc<Input>)>> = const { RefCell::new(None) };
+    /// The string matched last that isn't ASCII, and its code units: loops match the same one
+    /// again and again.
+    static UNITS: RefCell<Option<(JsString, Rc<[u16]>)>> = const { RefCell::new(None) };
 }
 
-fn with_input<T>(text: &JsString, action: impl FnOnce(&Input) -> T) -> T {
-    let known = INPUT.with_borrow(|input| match input {
-        Some((of, input)) if of.is_same(text) => Some(input.clone()),
+/// A string's code units, as `regress` reads those that aren't ASCII.
+fn units_of(text: &JsString) -> Rc<[u16]> {
+    let known = UNITS.with_borrow(|last| match last {
+        Some((of, units)) if of.is_same(text) => Some(units.clone()),
         _ => None,
     });
-    let input = known.unwrap_or_else(|| {
-        let input = Rc::new(match text.as_ascii() {
-            Some(text) => Input::Ascii(text.into()),
-            None => Input::Units(text.to_units()),
-        });
-        INPUT.set(Some((text.clone(), input.clone())));
-        input
-    });
-    action(&input)
+    known.unwrap_or_else(|| {
+        let units: Rc<[u16]> = text.to_units().into();
+        UNITS.set(Some((text.clone(), units.clone())));
+        units
+    })
 }
 
 fn slots(value: &Value) -> Option<Rc<RegExp>> {
@@ -199,7 +206,7 @@ fn construct(call: &Call<'_>) -> Completion {
     } else {
         let own = intrinsics().regexp();
         if is_pattern_regexp && flags.is_undefined() {
-            let constructor = get_v(&pattern, &key!("constructor"))?;
+            let constructor = get_v_at(&pattern, site!("constructor"))?;
             if same_value(&constructor, &(&own).into()) {
                 return Ok(pattern);
             }
@@ -215,9 +222,9 @@ fn construct(call: &Call<'_>) -> Completion {
         (regexp.source.clone(), flags)
     } else {
         let (source, flags) = if is_pattern_regexp {
-            let source = get_v(&pattern, &key!("source"))?;
+            let source = get_v_at(&pattern, site!("source"))?;
             let flags = if flags.is_undefined() {
-                get_v(&pattern, &key!("flags"))?
+                get_v_at(&pattern, site!("flags"))?
             } else {
                 flags
             };
@@ -289,8 +296,21 @@ fn advance(text: &JsString, index: usize, is_unicode: bool) -> usize {
     }
 }
 
+/// The object's expression, if every property that the methods of `RegExp.prototype` use is as
+/// it was made: what they would look up is known then, and calls nothing of the program's.
+fn unpatched(object: &Object) -> Option<Rc<RegExp>> {
+    let Slots::RegExp(regexp) = object.slots() else {
+        return None;
+    };
+    let prototype = &intrinsics().regexp_prototype;
+    let is_unpatched = object.inherits_from(prototype)
+        && prototype.is_as_set_up()
+        && object.plain_properties().is_one_writable_number();
+    is_unpatched.then(|| regexp.borrow().clone())
+}
+
 fn last_index(object: &Object) -> Completion<usize> {
-    to_length(&object.get(&key!("lastIndex"), &object.into())?)
+    to_length(&object.read(site!("lastIndex"))?)
 }
 
 fn set_last_index(object: &Object, index: usize) -> Completion<()> {
@@ -386,6 +406,12 @@ fn set_up_last_match(constructor: &Object) {
     }
 }
 
+/// Makes `found` what `RegExp.$1` and the like are about.
+fn remember(text: &JsString, found: &Match) {
+    LAST_MATCH.set(Some(LastMatch::new(text, found)));
+    LAST_INPUT.set(text.clone());
+}
+
 /// The start of `RegExpBuiltinExec`: matches, and updates `lastIndex`.
 fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<Match>> {
     let start = last_index(object)?;
@@ -397,13 +423,25 @@ fn find(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Option<
         regexp.find(text, start)
     };
     if let Some(found) = &found {
-        LAST_MATCH.set(Some(LastMatch::new(text, found)));
-        LAST_INPUT.set(text.clone());
+        remember(text, found);
     }
     if keeps_index {
         set_last_index(object, found.as_ref().map_or(0, Match::end))?;
     }
     Ok(found)
+}
+
+/// The object of a match's named groups, or `undefined` if there are none.
+fn named_groups(found: &Match, value: &dyn Fn(Option<regress::Range>) -> Value) -> Value {
+    let mut names = found.named_groups().peekable();
+    if names.peek().is_none() {
+        return Value::Undefined;
+    }
+    let groups = Object::create(None);
+    for (name, range) in names {
+        groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
+    }
+    groups.into()
 }
 
 /// `RegExpBuiltinExec`.
@@ -416,27 +454,21 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
         None => Value::Undefined,
     };
     let result = create_array_from_list(found.groups().map(part));
-    result.define(key!("index"), found.start().into(), Attributes::ALL);
-    result.define(key!("input"), text.clone().into(), Attributes::ALL);
-    let groups = |value: &dyn Fn(Option<regress::Range>) -> Value| {
-        let mut names = found.named_groups().peekable();
-        if names.peek().is_none() {
-            return Value::Undefined;
-        }
-        let groups = Object::create(None);
-        for (name, range) in names {
-            groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
-        }
-        groups.into()
-    };
-    result.define(key!("groups"), groups(&part), Attributes::ALL);
+    result.start_with(
+        literal!["index".into(), "input".into(), "groups".into()],
+        [
+            found.start().into(),
+            text.clone().into(),
+            named_groups(&found, &part),
+        ],
+    );
     if regexp.has('d') {
         let pair = |range: Option<regress::Range>| match range {
             Some(range) => create_array_from_list([range.start.into(), range.end.into()]).into(),
             None => Value::Undefined,
         };
         let indices = create_array_from_list(found.groups().map(pair));
-        indices.define(key!("groups"), groups(&pair), Attributes::ALL);
+        indices.define(key!("groups"), named_groups(&found, &pair), Attributes::ALL);
         result.define(key!("indices"), indices.into(), Attributes::ALL);
     }
     Ok(result.into())
@@ -445,7 +477,7 @@ fn builtin_exec(object: &Object, regexp: &RegExp, text: &JsString) -> Completion
 /// `RegExpExec`.
 fn exec(object: &Object, text: &JsString) -> Completion {
     let this: Value = object.into();
-    let method = object.get(&key!("exec"), &this)?;
+    let method = object.read(site!("exec"))?;
     if method.as_callable().is_some() && !is_original_exec(&method) {
         let result = crate::call(&method, &this, &[text.clone().into()])?;
         return if matches!(result, Value::Object(_) | Value::Null) {
@@ -478,7 +510,7 @@ fn this_object<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Object> {
 }
 
 fn flags_of(object: &Object) -> Completion<JsString> {
-    to_string(&object.get(&key!("flags"), &object.into())?)
+    to_string(&object.read(site!("flags"))?)
 }
 
 fn contains(flags: &JsString, flag: &str) -> bool {
@@ -495,10 +527,37 @@ fn step_over_empty(object: &Object, text: &JsString, unicode: bool) -> Completio
     set_last_index(object, advance(text, index, unicode))
 }
 
+/// Every match of a global expression that isn't sticky, which leaves `lastIndex` at 0.
+fn all_matches(object: &Object, regexp: &RegExp, text: &JsString) -> Completion<Vec<Match>> {
+    set_last_index(object, 0)?;
+    let mut matches = Vec::new();
+    regexp.find_each(text, 0, |found| {
+        matches.push(found);
+        true
+    });
+    if let Some(last) = matches.last() {
+        remember(text, last);
+    }
+    Ok(matches)
+}
+
 /// `RegExp.prototype[Symbol.match]`.
 fn match_(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@match")?;
     let text = to_string(call.borrowed(0))?;
+    if let Some(regexp) = unpatched(object) {
+        if !regexp.has('g') {
+            return builtin_exec(object, &regexp, &text);
+        }
+        if !regexp.has('y') {
+            let matches = all_matches(object, &regexp, &text)?;
+            if matches.is_empty() {
+                return Ok(Value::Null);
+            }
+            let matched = |found: Match| text.substring(found.start(), found.end()).into();
+            return Ok(create_array_from_list(matches.into_iter().map(matched)).into());
+        }
+    }
     let flags = flags_of(object)?;
     if !contains(&flags, "g") {
         return exec(object, &text);
@@ -567,6 +626,11 @@ fn replace(call: &Call<'_>) -> Completion {
     } else {
         to_string(&replacement)?
     };
+    if let Some(regexp) = unpatched(object)
+        && !regexp.has('y')
+    {
+        return replace_unpatched(object, &regexp, &text, &replacement, &template);
+    }
     let flags = flags_of(object)?;
     let is_global = contains(&flags, "g");
     if is_global {
@@ -590,11 +654,11 @@ fn replace(call: &Call<'_>) -> Completion {
     let mut out = StringBuilder::default();
     let mut next = 0;
     for result in results {
-        let count = to_length(&get_v(&result, &key!("length"))?)?;
+        let count = to_length(&get_v_at(&result, site!("length"))?)?;
         let matched = to_string(&get_v(&result, &key!("0"))?)?;
         #[expect(clippy::cast_precision_loss, reason = "lengths are under 2^53")]
-        let position =
-            to_integer_or_infinity(&get_v(&result, &key!("index"))?)?.clamp(0.0, text.len() as f64);
+        let position = to_integer_or_infinity(&get_v_at(&result, site!("index"))?)?
+            .clamp(0.0, text.len() as f64);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -610,7 +674,7 @@ fn replace(call: &Call<'_>) -> Completion {
                 to_string(&capture)?.into()
             });
         }
-        let mut groups = get_v(&result, &key!("groups"))?;
+        let mut groups = get_v_at(&result, site!("groups"))?;
         let mut replaced = StringBuilder::default();
         if is_function {
             let mut arguments = vec![matched.clone().into()];
@@ -646,30 +710,94 @@ fn replace(call: &Call<'_>) -> Completion {
     Ok(out.finish().into())
 }
 
+/// The rest of [`replace`] for an [`unpatched`] expression that isn't sticky. `template` counts
+/// where `replacement` is no function.
+fn replace_unpatched(
+    object: &Object,
+    regexp: &RegExp,
+    text: &JsString,
+    replacement: &Value,
+    template: &JsString,
+) -> Completion {
+    let matches = if regexp.has('g') {
+        all_matches(object, regexp, text)?
+    } else {
+        find(object, regexp, text)?.into_iter().collect()
+    };
+    if matches.is_empty() {
+        return Ok(text.clone().into());
+    }
+    let is_function = replacement.as_callable().is_some();
+    let is_plain = template.index_of(&"$".into(), 0).is_none();
+    let part = |range: Option<regress::Range>| -> Value {
+        range.map_or(Value::Undefined, |range| {
+            text.substring(range.start, range.end).into()
+        })
+    };
+    let mut out = StringBuilder::default();
+    let mut next = 0;
+    for found in matches {
+        out.push_range(text, next, found.start());
+        next = found.end();
+        if !is_function && is_plain {
+            out.push(template);
+            continue;
+        }
+        let groups = named_groups(&found, &part);
+        if is_function {
+            let mut arguments: Vec<Value> = found.groups().map(part).collect();
+            arguments.extend([found.start().into(), text.clone().into()]);
+            if !groups.is_undefined() {
+                arguments.push(groups);
+            }
+            let value = crate::call(replacement, &Value::Undefined, &arguments)?;
+            out.push(&to_string(&value)?);
+        } else {
+            let captures: Vec<Value> = found.groups().skip(1).map(part).collect();
+            let of = Substitution {
+                matched: &text.substring(found.start(), found.end()),
+                text,
+                position: found.start(),
+                captures: &captures,
+                groups: &groups,
+            };
+            get_substitution(&mut out, &of, template)?;
+        }
+    }
+    out.push_range(text, next, text.len());
+    Ok(out.finish().into())
+}
+
 /// `RegExp.prototype[Symbol.search]`.
 fn search(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@search")?;
     let text = to_string(call.borrowed(0))?;
-    let this: Value = object.into();
-    let previous = object.get(&key!("lastIndex"), &this)?;
+    let previous = object.read(site!("lastIndex"))?;
     if !same_value(&previous, &0.0.into()) {
         set_last_index(object, 0)?;
     }
     let result = exec(object, &text)?;
-    let current = object.get(&key!("lastIndex"), &this)?;
+    let current = object.read(site!("lastIndex"))?;
     if !same_value(&current, &previous) {
         set(object, &key!("lastIndex"), previous)?;
     }
     if matches!(result, Value::Null) {
         return Ok((-1.0).into());
     }
-    get_v(&result, &key!("index"))
+    get_v_at(&result, site!("index"))
 }
 
 /// `RegExp.prototype[Symbol.split]`.
 fn split(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@split")?;
     let text = to_string(call.borrowed(0))?;
+    if intrinsics().regexp().is_as_set_up()
+        && matches!(call.borrowed(1), Value::Undefined)
+        && let Some(regexp) = unpatched(object)
+        && !regexp.has('y')
+    {
+        return Ok(split_unpatched(&regexp, &text));
+    }
     let constructor = species_constructor(object, &intrinsics().regexp())?;
     let flags = flags_of(object)?;
     let unicode = is_unicode(&flags);
@@ -725,7 +853,7 @@ fn split(call: &Call<'_>) -> Completion {
             return Ok(create_array_from_list(parts).into());
         }
         start = end;
-        let count = to_length(&get_v(&result, &key!("length"))?)?;
+        let count = to_length(&get_v_at(&result, site!("length"))?)?;
         for capture in 1..count {
             parts.push(get_v(&result, &PropertyKey::from_index(capture))?);
             if is_full(&parts) {
@@ -738,21 +866,59 @@ fn split(call: &Call<'_>) -> Completion {
     Ok(create_array_from_list(parts).into())
 }
 
+/// [`split`] without a limit, for an [`unpatched`] expression that isn't sticky.
+fn split_unpatched(regexp: &RegExp, text: &JsString) -> Value {
+    if text.is_empty() {
+        let found = regexp.find(text, 0);
+        if let Some(found) = &found {
+            remember(text, found);
+        }
+        let whole = found.is_none().then(|| text.clone().into());
+        return create_array_from_list(whole).into();
+    }
+    let mut parts: Vec<Value> = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let mut last = None;
+    while index < text.len()
+        && let Some(found) = regexp.find(text, index)
+        && found.start() < text.len()
+    {
+        let end = found.end();
+        if end == start {
+            index = advance(text, found.start(), regexp.is_unicode());
+            last = Some(found);
+            continue;
+        }
+        parts.push(text.substring(start, found.start()).into());
+        for group in found.groups().skip(1) {
+            parts.push(match group {
+                Some(range) => text.substring(range.start, range.end).into(),
+                None => Value::Undefined,
+            });
+        }
+        start = end;
+        index = end;
+        last = Some(found);
+    }
+    if let Some(found) = &last {
+        remember(text, found);
+    }
+    parts.push(text.substring(start, text.len()).into());
+    create_array_from_list(parts).into()
+}
+
 /// Where an unmodified expression matches at or after `index`; the text's length if nowhere.
 fn next_match(object: &Object, text: &JsString, index: usize) -> Completion<Option<usize>> {
     let this: Value = object.into();
-    if !is_original_exec(&object.get(&key!("exec"), &this)?) {
+    if !is_original_exec(&object.read(site!("exec"))?) {
         return Ok(None);
     }
     Ok(slots(&this).map(|regexp| {
-        let found = with_input(text, |input| match input {
-            Input::Ascii(text) if regexp.is_ascii_safe => {
-                regexp.regex.find_from_ascii(text, index).next()
-            }
-            Input::Units(units) if !regexp.is_unicode() => {
-                regexp.regex.find_from_ucs2(units, index).next()
-            }
-            _ => regexp.find(text, index),
+        let mut found = None;
+        regexp.find_each(text, index, |first| {
+            found = Some(first);
+            false
         });
         match found {
             Some(found) => found.start(),
@@ -900,7 +1066,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("test", 1, |call| {
             let object = this_object(call, "test")?;
             let text = to_string(call.borrowed(0))?;
-            if is_original_exec(&object.get(&key!("exec"), call.this)?)
+            if is_original_exec(&object.read(site!("exec"))?)
                 && let Some(regexp) = slots(call.this)
             {
                 return Ok(find(object, &regexp, &text)?.is_some().into());
@@ -911,9 +1077,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let object = this_object(call, "toString")?;
             let mut out = StringBuilder::default();
             out.push_str("/");
-            out.push(&to_string(&object.get(&key!("source"), call.this)?)?);
+            out.push(&to_string(&object.read(site!("source"))?)?);
             out.push_str("/");
-            out.push(&to_string(&object.get(&key!("flags"), call.this)?)?);
+            out.push(&to_string(&object.read(site!("flags"))?)?);
             Ok(out.finish().into())
         }),
     ]);

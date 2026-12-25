@@ -7,12 +7,11 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Object, PropertyKey, Value,
     builtins::Slots,
-    error, get_v,
+    error, get_v_at,
     host::write_standard,
     inspect::{Options, enumerable_keys, format_with, inspect_with, string_width},
-    key,
     realm::Intrinsics,
-    to_string,
+    site, to_string,
 };
 
 thread_local! {
@@ -26,7 +25,7 @@ thread_local! {
 /// Makes `console` write to `process.stdout` and `process.stderr` as streams.
 pub fn set_console_streams(stdout: &Value, stderr: &Value) -> Completion<()> {
     let of = |stream: &Value| {
-        let write = get_v(stream, &key!("write"))?;
+        let write = get_v_at(stream, site!("write"))?;
         Ok(stream.as_object().cloned().map(|stream| (stream, write)))
     };
     let streams = of(stdout)?.zip(of(stderr)?);
@@ -40,7 +39,7 @@ fn put(is_error: bool, text: &str) {
     let own = STREAMS.with_borrow(|own| own.as_ref().map(|all| all[usize::from(is_error)].clone()));
     if let Some((stream, original)) = own {
         let stream = Value::from(&stream);
-        let write = get_v(&stream, &key!("write")).unwrap_or_default();
+        let write = get_v_at(&stream, site!("write")).unwrap_or_default();
         if !crate::is_strictly_equal(&write, &original) {
             // As in Node, an error there is not the concern of who logs.
             let _ = crate::call(&write, &stream, &[text.into()]);
@@ -323,7 +322,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("timeEnd", 0, |call| clock(call, true)),
         ("timeLog", 0, |call| clock(call, false)),
     ]);
-    let grouped = get_v(&(&console).into(), &key!("group")).expect("just defined");
+    let grouped = get_v_at(&(&console).into(), site!("group")).expect("just defined");
     console.define("groupCollapsed", grouped, Attributes::HIDDEN);
     console.to_string_tag("console");
     realm.define_global("console", console.into());
