@@ -186,10 +186,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
             },
-            Expression::AwaitExpression(it) => {
-                let value = self.expression(&it.argument).owned();
-                Ex::value(format!("coroutine.await_value({value}).await?"))
-            }
+            Expression::AwaitExpression(it) => self.await_expression(it),
             Expression::YieldExpression(it) => self.yield_expression(it),
             Expression::ImportExpression(it) => self.import_expression(it),
             Expression::ImportMeta(_) => {
@@ -601,7 +598,7 @@ impl<'a> Lowerer<'_, 'a> {
         format!("js::Callee {{ function: {function}, this: {this} }}")
     }
 
-    fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+    pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
                 return call;
@@ -856,8 +853,7 @@ impl<'a> Lowerer<'_, 'a> {
             arguments.push(self.passed_to(place.0, function, index, &argument));
         }
         let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
-        let code = format!("{name}({})?", arguments.join(", "));
-        Some(returned(function.returns, code))
+        Some(self.called_result(it.node_id.get(), place, function, &name, &arguments))
     }
 
     fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {

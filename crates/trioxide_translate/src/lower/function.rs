@@ -11,7 +11,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
+use super::{Body, Destructured, Ex, Jump, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -237,6 +237,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         match (self.body.is_async, self.body.is_generator) {
+            _ if self.body.is_direct => start + &run,
             (false, false) => format!("{start}{run}"),
             // An error in an async function's parameters rejects its promise.
             (true, false) => format!(
@@ -697,13 +698,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let frame = analysis.frame_of[&id];
         let body = Body {
             returns: function.returns,
+            is_async: function.is_async(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
+        let mut types = Vec::new();
         if function.is_method() {
-            signature.push(format!("this: &{}", self.representation(receiver)));
+            types.push(format!("&{}", self.representation(receiver)));
+            signature.push(format!("this: {}", types[0]));
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
@@ -722,11 +726,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     _ => "&js::Binding".to_owned(),
                 };
                 signature.push(format!("{name}: {ty}"));
+                types.push(ty);
             }
             for index in 0..function.count() {
                 let (symbol, ty) = analysis.parameter(function, index);
                 let is_reference = analysis.by_reference.contains(&symbol);
                 let representation = this.parameter_type(ty, is_reference);
+                types.push(representation.clone());
                 let is_local = this.variable(symbol).is_some_and(Variable::is_held);
                 if is_local {
                     let name = this.name(Capture::Symbol(symbol));
@@ -763,6 +769,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             ""
         };
+        if function.is_async() {
+            let signature = signature.join(", ");
+            let _ = write!(
+                self.items,
+                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> js::Completion{returns} {{ {code} }}\n",
+            );
+            self.starting_function(&name, public, &types, function.returns);
+            return;
+        }
         let _ = write!(
             self.items,
             "\n{public}fn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
@@ -799,16 +814,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let argument = Ex::value(format!("call.argument({index})"));
             arguments.push(self.passed(function, index, &argument));
         }
-        let call = format!(
-            "js::Depth::replace(|| self::{name}({}))",
-            arguments.join(", ")
-        );
+        let arguments = arguments.join(", ");
+        if function.is_async() {
+            return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
+        }
+        let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
         match function.returns {
-            Type::Number => format!("Ok(js::Value::number({call}?))"),
-            Type::Boolean => format!("Ok(js::Value::boolean({call}?))"),
-            ty if ty.is_optional() => format!("Ok({call}?.value())"),
-            Type::String => format!("Ok(js::Value::String({call}?))"),
-            _ => call,
+            Type::Any | Type::Unknown => call,
+            ty => format!("Ok({})", returned(ty, format!("{call}?")).owned()),
         }
     }
 
@@ -884,7 +897,11 @@ pub(super) fn direct_names(
     functions.sort_unstable_by_key(|(id, _)| **id);
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
-        direct.insert(*id, names.variable(&format!("{}_direct", function.name)));
+        let name = names.variable(&format!("{}_direct", function.name));
+        if function.is_async() {
+            names.variable(&format!("{name}_start"));
+        }
+        direct.insert(*id, name);
         if function.is_constructor {
             let class = function.name.trim_end_matches(" constructor");
             new.insert(*id, names.variable(&format!("{class}_new")));

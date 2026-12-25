@@ -23,6 +23,7 @@
 //! one struct, with the properties of all of them. The module can read and assign those. If it
 //! names them by Strings that it calculates, they are dictionaries (`dictionaries.rs`).
 
+mod awaiting;
 mod dictionaries;
 mod families;
 mod functions;
@@ -3095,6 +3096,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 kind.map_or(Ty::OTHER, Ty::instance)
             }
             Expression::CallExpression(it) => self.ty_of_call(it),
+            Expression::AwaitExpression(it) => {
+                if let Some((_, result)) = self.awaited(it) {
+                    return result;
+                }
+                // Awaiting a primitive value gives that.
+                let ty = self.ty(&it.argument);
+                let is_primitive = ty.class.is_none() && ty.others != Kinds::ANY;
+                if is_primitive { ty } else { Ty::OTHER }
+            }
             Expression::NewExpression(it) => self
                 .constructed(it)
                 .or_else(|| self.new_list(it))
@@ -3249,6 +3259,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn ty_of_call(&self, it: &CallExpression<'a>) -> Ty {
+        if self.async_result(it).is_some() {
+            return Ty::OTHER;
+        }
         if let Some(targets) = self.methods(it) {
             return self.ty_of_results(&targets);
         }
@@ -3412,7 +3425,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 self.walk_function(expression, kind);
             }
-            Expression::CallExpression(it) => self.walk_call(it),
+            Expression::CallExpression(it) => {
+                if self.is_checking
+                    && let Some(result) = self.async_result(it)
+                {
+                    // What the promise is for is any value.
+                    self.drop_class(result.class);
+                }
+                self.walk_call(it);
+            }
+            Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {
+                self.walk_awaited(call, result);
+            }
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {

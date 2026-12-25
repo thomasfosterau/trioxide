@@ -1,6 +1,7 @@
 //! Lowering: Rust source text for each module.
 
 mod assign;
+mod awaits;
 mod callbacks;
 mod class;
 mod closures;
@@ -513,6 +514,8 @@ struct ProgramNames {
     direct: Vec<FxHashMap<NodeId, String>>,
     /// Those that other modules call.
     shared: FxHashSet<FunctionPlace>,
+    /// The async functions that can await a call of themselves.
+    recursive: FxHashSet<FunctionPlace>,
     structs: Vec<structs::StructNames>,
 }
 
@@ -533,6 +536,8 @@ struct Lowerer<'g, 'a> {
     chains: Vec<Chain>,
     /// The lists of resources `using` declarations add to.
     disposables: Vec<String>,
+    /// The call that an `await` is of, which is lowered as a part of that.
+    awaited: Option<NodeId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -674,6 +679,7 @@ pub fn program(
     let mut names = ProgramNames {
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
+        recursive: awaits::recursive(graph),
         structs: Vec::new(),
     };
     // Each module's items, and its functions that make instances for objects.
@@ -713,6 +719,7 @@ pub fn program(
             jumps: Vec::new(),
             chains: Vec::new(),
             disposables: Vec::new(),
+            awaited: None,
             next_id: 0,
             items: String::new(),
             item_names,

@@ -8,16 +8,16 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     fmt,
-    future::Future,
-    pin::Pin,
+    future::{Future, poll_fn},
+    pin::{Pin, pin},
     rc::Rc,
     task::{Context, Poll, Waker},
 };
 
 use crate::{
-    Abrupt, Call, Completion, Object, StatementCompletion, Throw, Value,
+    Abrupt, Call, Completion, Depth, Object, StatementCompletion, Throw, Value,
     builtins::Slots,
-    create_iter_result_object, error, function_result, get_v_at, hooks,
+    context, create_iter_result_object, error, function_result, get_v_at, hooks,
     promise::{self, Capability},
     realm::intrinsics,
     site,
@@ -40,9 +40,20 @@ struct Channel {
 #[derive(Debug)]
 enum Suspension {
     Await(Value),
+    /// Like awaiting a primitive value.
+    Turn,
     Yield(Value),
     /// A result object passed on by `yield*` as it is.
     YieldResult(Value),
+}
+
+impl Suspension {
+    fn awaited(self) -> Value {
+        match self {
+            Self::Await(value) | Self::Yield(value) | Self::YieldResult(value) => value,
+            Self::Turn => Value::Undefined,
+        }
+    }
 }
 
 /// Suspends once.
@@ -74,6 +85,35 @@ impl Coroutine {
     /// `Await`.
     pub async fn await_value(&self, value: Value) -> Completion {
         function_result(self.suspend(Suspension::Await(value)).await)
+    }
+
+    /// Lets the jobs run that are waiting, as awaiting a value does that isn't a promise.
+    pub async fn turn(&self) {
+        let _ = self.suspend(Suspension::Turn).await;
+    }
+
+    /// Awaits a call of an async function that nothing else sees the promise of. Its body then
+    /// runs as part of this one. What it returns can't be a promise.
+    pub async fn call<T>(&self, body: impl Future<Output = Completion<T>>) -> Completion<T> {
+        let (result, context) = run_called(body).await;
+        context::restore(context);
+        self.turn().await;
+        result
+    }
+
+    /// The same for one that can return anything.
+    pub async fn call_any(&self, body: impl Future<Output = Completion>) -> Completion {
+        let (result, context) = run_called(body).await;
+        if let Ok(value @ Value::Object(_)) = result {
+            // It could be a promise, or something else with a method `then`.
+            let promise = promise::new_promise();
+            promise::resolve_promise(&promise, value);
+            context::restore(context);
+            return self.await_value(promise.into()).await;
+        }
+        context::restore(context);
+        self.turn().await;
+        result
     }
 
     /// `Yield` in a generator. A `return` completion is what `generator.return()` resumes with.
@@ -180,6 +220,22 @@ impl Coroutine {
     }
 }
 
+/// Runs the body of a function, and returns the async context in which its caller goes on: the one
+/// at the end of what it ran at once.
+async fn run_called<T>(body: impl Future<Output = Completion<T>>) -> (Completion<T>, Value) {
+    let mut body = pin!(body);
+    let mut caller = None;
+    poll_fn(|cx| {
+        let polled = match Depth::enter() {
+            Ok(_depth) => body.as_mut().poll(cx),
+            Err(throw) => Poll::Ready(Err(throw)),
+        };
+        let caller = caller.get_or_insert_with(context::async_context);
+        polled.map(|result| (result, std::mem::take(caller)))
+    })
+    .await
+}
+
 type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
 
 /// A function body that can suspend, and its state.
@@ -249,6 +305,10 @@ fn when_settled(
     outer: Option<&Object>,
     continuation: impl Fn(Completion) + 'static,
 ) {
+    if !matches!(value, Value::Object(_)) && !hooks::hears_promises() {
+        let value = value.clone();
+        return next_turn(move || continuation(Ok(value.clone())));
+    }
     if hooks::hears_promises() && outer.is_some() && !promise::is_promise(value) {
         // The same, for hooks to hear where the promise is from.
         let promise = promise::derived_promise(outer);
@@ -263,6 +323,14 @@ fn when_settled(
     }
 }
 
+/// Continues in a job of its own.
+fn next_turn(continuation: impl Fn() + 'static) {
+    match context::runner() {
+        None => promise::enqueue_job(continuation),
+        Some(run) => promise::enqueue_job(move || run(&continuation)),
+    }
+}
+
 /// `AsyncFunctionStart`: runs an async function's body up to its first `await`, and returns
 /// the promise for its result.
 pub fn async_function_start<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
@@ -273,9 +341,10 @@ where
         match body.resume(with.map_err(Into::into)) {
             Step::Completed(Ok(value)) => promise::resolve_promise(promise, value),
             Step::Completed(Err(Throw(reason))) => promise::reject_promise(promise, reason),
-            Step::Suspended(Suspension::Await(value)) => {
+            Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
                 let (body, promise) = (Rc::clone(body), promise.clone());
                 let outer = promise.clone();
+                let value = suspension.awaited();
                 when_settled(&value, Some(&outer), move |outcome| {
                     step(&body, &promise, outcome);
                 });
@@ -330,7 +399,9 @@ pub(crate) fn generator_resume(
         Step::Completed(result) => Ok(create_iter_result_object(result?, true)),
         Step::Suspended(Suspension::Yield(value)) => Ok(create_iter_result_object(value, false)),
         Step::Suspended(Suspension::YieldResult(result)) => Ok(result),
-        Step::Suspended(Suspension::Await(_)) => unreachable!("generators can't await"),
+        Step::Suspended(Suspension::Await(_) | Suspension::Turn) => {
+            unreachable!("generators can't await")
+        }
     }
 }
 
@@ -456,7 +527,8 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
             generator.executing.set(false);
             async_generator_complete(generator, Ok((value, false)));
         }
-        Step::Suspended(Suspension::Await(value)) => {
+        Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
+            let value = suspension.awaited();
             let object = object.clone();
             when_settled(&value, None, move |outcome| {
                 async_generator_step(&object, outcome.map_err(Into::into));

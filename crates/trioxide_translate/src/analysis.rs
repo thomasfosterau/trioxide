@@ -299,6 +299,7 @@ pub struct Direct {
     callback: Option<(ListMethod, NodeId)>,
     /// Whether it is a value without an object, which calls find in variables, fields and so on.
     is_value: bool,
+    is_async: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -311,6 +312,7 @@ pub struct ImportedFunction {
     pub module: usize,
     pub function: NodeId,
     pub returns: Type,
+    pub is_async: bool,
 }
 
 /// The results for one module.
@@ -325,6 +327,8 @@ pub struct Analysis {
     pub direct: FxHashMap<NodeId, Direct>,
     /// The calls of them that do.
     direct_calls: FxHashMap<NodeId, NodeId>,
+    /// The calls that `await` gets the result of, with the frame that awaits it.
+    pub awaited: FxHashMap<NodeId, FrameId>,
     /// Parameters of them that are passed as a `&js::Value`.
     pub by_reference: FxHashSet<SymbolId>,
     pub frames: Vec<Frame>,
@@ -428,6 +432,7 @@ pub(crate) struct Collector<'s, 'a> {
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
+    awaited: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
     parameters: FxHashSet<SymbolId>,
@@ -1342,6 +1347,9 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
 
     fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
         self.suspend();
+        if let Expression::CallExpression(call) = it.argument.get_inner_expression() {
+            self.awaited.insert(call.node_id.get(), self.current);
+        }
         walk::walk_await_expression(self, it);
     }
 
@@ -1385,7 +1393,7 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        if it.r#async || it.generator {
+        if it.generator {
             return;
         }
         let (Some(parameters), Some(body)) = (plain_parameters(&it.params), &it.body) else {
@@ -1410,6 +1418,7 @@ impl<'a> Collector<'_, 'a> {
             is_constructor: false,
             callback: None,
             is_value: false,
+            is_async: it.r#async,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1476,6 +1485,7 @@ impl<'a> Collector<'_, 'a> {
             is_constructor: false,
             callback: None,
             is_value: false,
+            is_async: false,
         };
         Some((frame, direct))
     }
@@ -1654,6 +1664,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
+        awaited: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
         parameters: FxHashSet::default(),
@@ -2154,6 +2165,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 module,
                 function,
                 returns: Type::Unknown,
+                is_async: false,
             };
             (call, function)
         });
@@ -2165,6 +2177,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     module,
                     function,
                     returns: Type::Unknown,
+                    is_async: false,
                 };
                 (classes, function)
             });
@@ -2190,6 +2203,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             patterns: FxHashMap::default(),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
+            awaited: std::mem::take(&mut collector.awaited),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -2701,6 +2715,11 @@ impl Direct {
         self.callback.is_some()
     }
 
+    /// Whether it is an async function. What it returns is then what its promise is for.
+    pub fn is_async(&self) -> bool {
+        self.is_async
+    }
+
     /// The class of a method.
     pub fn class_name(&self) -> &str {
         self.name.split(' ').next().unwrap_or_default()
@@ -2803,7 +2822,9 @@ fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     let mut dispatches = std::mem::take(&mut analyses[place].dispatches);
     let targets = dispatches.values_mut().flatten().map(|(_, it)| it);
     for it in calls.values_mut().chain(targets) {
-        let returns = analyses[it.module].direct[&it.function].returns;
+        let function = &analyses[it.module].direct[&it.function];
+        let returns = function.returns;
+        it.is_async = function.is_async;
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
@@ -3301,6 +3322,37 @@ impl Analysis {
         }
     }
 
+    /// The call that an `await` is of, if that calls an async function directly.
+    pub fn awaited_call<'e, 'a>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let Expression::CallExpression(call) = it.argument.get_inner_expression() else {
+            return None;
+        };
+        self.is_async_call(call.node_id.get()).then_some(call)
+    }
+
+    /// Whether a call calls an async function directly.
+    fn is_async_call(&self, call: NodeId) -> bool {
+        self.called_function(call)
+            .is_some_and(|(_, is_async)| is_async)
+    }
+
+    /// What the functions return that a call or getter calls directly, and whether they are async.
+    fn called_function(&self, call: NodeId) -> Option<(Type, bool)> {
+        if let Some(targets) = self.dispatches.get(&call) {
+            let results = targets.iter().map(|(_, it)| it.returns);
+            let is_async = targets.iter().any(|(_, it)| it.is_async);
+            return Some((results.fold(Type::Unknown, Type::join), is_async));
+        }
+        if let Some(function) = self.imported_calls.get(&call) {
+            return Some((function.returns, function.is_async));
+        }
+        let function = self.direct.get(self.direct_calls.get(&call)?)?;
+        Some((function.returns, function.is_async))
+    }
+
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
         let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
         match expression {
@@ -3350,6 +3402,19 @@ impl Analysis {
                 }
                 target => self.known.node(target.node_id()),
             },
+            Expression::AwaitExpression(it) => match self.awaited_call(it) {
+                Some(call) => {
+                    let function = self.called_function(call.node_id.get());
+                    function.map_or(Type::Any, |(returns, _)| returns)
+                }
+                // Awaiting a primitive value gives that.
+                None => match ty(&it.argument) {
+                    Type::Instance(_) => Type::Any,
+                    ty => ty,
+                },
+            },
+            // That makes a promise.
+            Expression::CallExpression(it) if self.is_async_call(it.node_id.get()) => Type::Any,
             Expression::CallExpression(it)
                 if self.math_call(scoping, it).is_some()
                     || self.math_spread(scoping, it).is_some() =>

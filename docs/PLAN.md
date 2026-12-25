@@ -1064,6 +1064,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Both start as an ordinary struct or list in the analysis. The use that needs the other form
   turns them, and the analysis starts again (`trioxide_translate`'s `structs/dictionaries.rs`).
 - `text.split(separator)` with a String or a regular expression literal without the `y` flag makes a list of Strings.
+- A function that is kept in a variable, a field, a list or a `Map`, or passed on, is a struct with
+  a pointer to its code and what it captured (`trioxide_ecma::closure`), if the program only calls,
+  compares and tests it. Calls go through the pointer with the Rust types of the parameters and of
+  the result, joined over all functions that can be there (`trioxide_translate`'s
+  `structs/functions.rs` and `lower/closures.rs`). Reading its `name`, `typeof`, `call` and passing
+  it to something unknown need an object, as does `this`.
+- `await f(…)` of an async function that can be called directly runs its body as part of the
+  caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
+  that the promise would take. So there is no promise and no second coroutine, and other code runs
+  in the same order as in JavaScript. The result keeps its Rust type. Calls without `await` make a
+  promise as before, and so do results that can have a method `then`
+  (`trioxide_translate`'s `structs/awaiting.rs` and `lower/awaits.rs`).
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values
