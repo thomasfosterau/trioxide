@@ -15,6 +15,7 @@
 
 mod analysis;
 mod block_functions;
+mod bounds;
 mod commonjs;
 mod declared;
 mod environment;

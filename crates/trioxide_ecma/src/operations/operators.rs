@@ -264,15 +264,23 @@ pub fn known_integer(number: f64) -> i64 {
 
 /// The Number that the result of a calculation with integers is rounded to.
 #[inline]
+pub fn rounded_integer(integer: i64) -> i64 {
+    if integer.unsigned_abs() <= 1 << 53 {
+        return integer;
+    }
+    round(integer)
+}
+
+/// In a function of its own, as calculating this every time to choose from the two takes longer than
+/// all else that a loop does with its counter.
+#[cold]
+#[inline(never)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "this is the rounding"
 )]
-pub fn rounded_integer(integer: i64) -> i64 {
-    if integer.unsigned_abs() <= 1 << 53 {
-        return integer;
-    }
+fn round(integer: i64) -> i64 {
     integer as f64 as i64
 }
 

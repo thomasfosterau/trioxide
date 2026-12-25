@@ -563,7 +563,7 @@ fn escape(units: &[u16], single_quotes: bool) -> String {
     let mut text = String::new();
     for c in char::decode_utf16(units.iter().copied()) {
         match c {
-            Err(lone) => text += &format!("\\u{:X}", lone.unpaired_surrogate()),
+            Err(lone) => text += &format!("\\u{:x}", lone.unpaired_surrogate()),
             Ok('\'') if single_quotes => text += "\\'",
             Ok('\\') => text += "\\\\",
             Ok('\u{8}') => text += "\\b",

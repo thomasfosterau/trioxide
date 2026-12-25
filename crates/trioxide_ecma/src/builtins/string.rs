@@ -481,6 +481,9 @@ fn locale_compare(a: &JsString, b: &JsString) -> i32 {
         };
         (rank, c.to_lowercase().next().unwrap_or(c))
     }
+    if let (Some(a), Some(b)) = (a.as_ascii(), b.as_ascii()) {
+        return compare_ascii(a.as_bytes(), b.as_bytes()) as i32;
+    }
     let decompose = |text: &JsString| -> Vec<char> { text.to_string().nfd().collect() };
     let (a, b) = (decompose(a), decompose(b));
     let is_mark = |c: &&char| ('\u{300}'..='\u{36F}').contains(*c);
@@ -496,6 +499,50 @@ fn locale_compare(a: &JsString, b: &JsString) -> i32 {
         .cmp(&letters(&b))
         .then_with(|| marks(&a).cmp(&marks(&b)))
         .then_with(|| cases(&a).cmp(&cases(&b))) as i32
+}
+
+/// [`locale_compare`] of ASCII strings, which have no accents.
+#[cfg(not(feature = "intl"))]
+fn compare_ascii(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    /// How each character's base letter sorts: white space, punctuation, digits, letters.
+    const BASES: [u8; 128] = {
+        let mut bases = [0; 128];
+        let mut next = 0;
+        let mut rank = 0;
+        while rank < 4 {
+            let mut c = 0;
+            while c < 128 {
+                let of = match c {
+                    b'\t'..=b'\r' | b' ' => 0,
+                    b'0'..=b'9' => 2,
+                    b'a'..=b'z' => 3,
+                    b'A'..=b'Z' => 4,
+                    _ => 1,
+                };
+                if of == rank {
+                    bases[c as usize] = next;
+                    next += 1;
+                }
+                c += 1;
+            }
+            rank += 1;
+        }
+        let mut c = b'A';
+        while c <= b'Z' {
+            bases[c as usize] = bases[c.to_ascii_lowercase() as usize];
+            c += 1;
+        }
+        bases
+    };
+    let base = |c: &u8| BASES[usize::from(c & 127)];
+    let letters = a.iter().map(base).cmp(b.iter().map(base));
+    letters.then_with(|| {
+        // They have the same letters, so as many characters.
+        let differs = a.iter().zip(b).find(|(a, b)| a != b);
+        differs.map_or(std::cmp::Ordering::Equal, |(a, b)| {
+            a.is_ascii_uppercase().cmp(&b.is_ascii_uppercase())
+        })
+    })
 }
 
 /// `match`, `matchAll` and `search`: the pattern's own method, or a new `RegExp`'s.

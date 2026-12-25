@@ -12,7 +12,7 @@ use oxc_span::GetSpan as _;
 
 use super::{
     Destructured, Ex, Exits, Jump, Kind, Lowerer, collections::Iteration, expression::returned,
-    quote,
+    quote, strings::unit_as, structs::tag_as,
 };
 use crate::{
     analysis::{Capture, Storage, Type},
@@ -81,12 +81,24 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn labelled(&mut self, statement: &Statement<'a>, mut labels: Vec<String>, out: &mut String) {
+        if let Some(count) = self.view_strings(statement, out) {
+            self.unviewed(statement, labels, out);
+            self.views.truncate(self.views.len() - count);
+            out.push_str("}\n");
+            return;
+        }
+        if let Statement::LabeledStatement(it) = statement {
+            labels.push(it.label.name.to_string());
+            self.labelled(&it.body, labels, out);
+            return;
+        }
+        self.unviewed(statement, labels, out);
+    }
+
+    /// Lowers a statement whose strings have been looked at.
+    fn unviewed(&mut self, statement: &Statement<'a>, labels: Vec<String>, out: &mut String) {
         match statement {
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
-            Statement::LabeledStatement(it) => {
-                labels.push(it.label.name.to_string());
-                self.labelled(&it.body, labels, out);
-            }
             Statement::WhileStatement(it) => {
                 let id = self.id();
                 let test = self.condition(&it.test);
@@ -770,11 +782,19 @@ impl<'a> Lowerer<'_, 'a> {
         let discriminant = self.expression(&it.discriminant);
         let name = self.unique("discriminant");
         let ty = discriminant.ty;
-        let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
-        let discriminant = Ex {
-            ty,
-            kind: Kind::Variable(None),
-            ..Ex::value(name)
+        let discriminant = if let Some(tag) = &discriminant.tag {
+            let _ = write!(out, "{{ let {name} = {tag};");
+            tag_as(ty, name)
+        } else if let Some(unit) = &discriminant.unit {
+            let _ = write!(out, "{{ let {name} = {};", unit.code);
+            unit_as(ty, name, unit.or_empty)
+        } else {
+            let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
+            Ex {
+                ty,
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            }
         };
         for case in &it.cases {
             self.hoist_block(&case.consequent, out, None);

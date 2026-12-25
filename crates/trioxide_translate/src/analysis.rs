@@ -5,6 +5,8 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod tags;
+
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
 
 use oxc_ast::{
@@ -33,6 +35,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    bounds,
     declared::declared_primitive,
     facts::Known,
     globals::{self, Pattern},
@@ -201,6 +204,9 @@ pub enum Type {
     Instance(InstanceType),
     /// Any ECMAScript language value.
     Any,
+    /// How fields that [`structs::Field::is_tag`] is for keep a String or `undefined`. No value has
+    /// this type.
+    Tag,
 }
 
 impl Type {
@@ -222,7 +228,7 @@ impl Type {
             Self::Number | Self::OptionalNumber => Self::OptionalNumber,
             Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
             Self::String | Self::OptionalString => Self::OptionalString,
-            Self::Instance(_) | Self::Any => Self::Any,
+            Self::Instance(_) | Self::Any | Self::Tag => Self::Any,
         }
     }
 
@@ -357,6 +363,8 @@ pub struct Analysis {
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
+    /// See [`bounds::find`].
+    pub inside: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -1754,6 +1762,7 @@ pub fn analyse(
         parts.push(rest);
     }
     infer_types(&mut analyses, structs, &parts);
+    tags::find(&mut analyses, &parts);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
@@ -2219,6 +2228,11 @@ impl<'s, 'a> Draft<'s, 'a> {
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
+            inside: bounds::find(
+                collector.nodes.program(),
+                collector.scoping,
+                collector.nodes,
+            ),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {

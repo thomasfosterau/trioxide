@@ -6,7 +6,7 @@ use oxc_ast::ast::{
 };
 use oxc_syntax::operator::BinaryOperator;
 
-use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote};
+use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote, tag_of};
 use crate::analysis::{Type, Variable};
 
 impl Ex {
@@ -69,6 +69,10 @@ impl Ex {
             _ => (false, false),
         };
         let not = if is_negated { "!" } else { "" };
+        if is_equality && let Some(tag) = &self.tag {
+            let symbol = if is_negated { "!=" } else { "==" };
+            return Some(Self::boolean(format!("{tag} {symbol} {}", tag_of(text))));
+        }
         if let Some(unit) = &self.unit
             && let Some(literal) = single_unit(text)
         {
@@ -122,6 +126,10 @@ impl Ex {
         if let Some(text) = &self.text {
             return vec![format!("js::Part::ascii({text})")];
         }
+        if let Some(unit) = &self.unit {
+            let otherwise = if unit.or_empty { "" } else { "undefined" };
+            return vec![format!("js::Part::unit({}, {otherwise:?})", unit.code)];
+        }
         vec![match self.ty {
             Type::String => format!("js::Part::text({})", self.string_ref()),
             Type::Number => format!("js::Part::number({})", self.code),
@@ -129,6 +137,27 @@ impl Ex {
             Type::OptionalString => format!("js::Part::optional({})", self.string_ref()),
             _ => format!("js::Part::text(&js::{convert}({})?)", self.by_ref()),
         }]
+    }
+}
+
+/// The String, or what may be `undefined`, that `unit`, an `Option<u16>`, stands for.
+pub(super) fn unit_as(ty: Type, unit: String, or_empty: bool) -> Ex {
+    let method = if or_empty {
+        "of_unit_or_empty"
+    } else {
+        "of_unit"
+    };
+    let code = format!("js::JsString::{method}({unit})");
+    Ex {
+        unit: Some(Unit {
+            code: unit,
+            or_empty,
+        }),
+        ..match (ty, or_empty) {
+            (Type::String, _) => Ex::string(code),
+            (_, true) => Ex::optional(ty, format!("js::OptionalString::from({code})")),
+            (_, false) => Ex::optional(ty, code),
+        }
     }
 }
 
@@ -197,7 +226,10 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let operands = self.operands(&[&it.object, &it.expression]);
-        let around = self.text_place(&operands[0], &[&it.expression]);
+        let around = match self.view(&it.object) {
+            Some(view) => view,
+            None => self.text_place(&operands[0], &[&it.expression]),
+        };
         let text = &around.place;
         let index = operands[1].index();
         Some(Ex {
@@ -287,7 +319,8 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalString => ".reading(\"length\")?",
             _ => return None,
         };
-        let around = self.expression(&it.object).place();
+        let object = self.expression(&it.object);
+        let around = self.view(&it.object).unwrap_or_else(|| object.place());
         let length = around.wrap(&format!("{}{check}.length()", around.place));
         Some(Ex::integer(Integer::Unsigned(length)))
     }
@@ -339,7 +372,14 @@ impl<'a> Lowerer<'_, 'a> {
             around.place.clone()
         };
         if method.rust == "char_code_at" && operands[1].integer.is_some() {
-            let code = format!("{text}.code_at({})", operands[1].index());
+            let view = self.view(object).filter(|_| !is_optional);
+            let text = view.map_or(text, |view| view.place);
+            let index = operands[1].index();
+            if analysis.is_code_inside(&self.module.scoping, it) {
+                let code = around.wrap(&format!("{text}.known_code_at({index})"));
+                return Some(Ex::integer(Integer::Unsigned(code)));
+            }
+            let code = format!("{text}.code_at({index})");
             return Some(returned(Type::Number, around.wrap(&code)));
         }
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));

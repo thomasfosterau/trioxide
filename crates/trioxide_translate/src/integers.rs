@@ -6,7 +6,10 @@
 
 use oxc_ast::{
     AstKind,
-    ast::{AssignmentExpression, BinaryExpression, CallExpression, Expression, UpdateExpression},
+    ast::{
+        AssignmentExpression, BinaryExpression, CallExpression, Expression, SimpleAssignmentTarget,
+        UpdateExpression,
+    },
 };
 use oxc_semantic::{Scoping, SymbolFlags};
 use oxc_syntax::{
@@ -45,6 +48,11 @@ impl Range {
     const I32: Self = Self {
         min: i32::MIN as i64,
         max: i32::MAX as i64,
+    };
+    /// Of a code unit of a string.
+    const UNIT: Self = Self {
+        min: 0,
+        max: u16::MAX as i64,
     };
     const U32: Self = Self {
         min: 0,
@@ -373,6 +381,44 @@ impl Analysis {
         }
     }
 
+    /// Whether a call is `text.charCodeAt(index)` with an index that is inside the string.
+    pub fn is_code_inside(&self, scoping: &Scoping, it: &CallExpression<'_>) -> bool {
+        self.inside.contains(&it.node_id.get())
+            && self
+                .code_range(scoping, it, &|symbol| self.variables[&symbol].range)
+                .is_some()
+    }
+
+    /// The range of what that gives, if `it` is one whose index is less than the length.
+    fn code_range(
+        &self,
+        scoping: &Scoping,
+        it: &CallExpression<'_>,
+        variable: &dyn Fn(SymbolId) -> Option<Range>,
+    ) -> Option<Range> {
+        let (text, _) = self.string_call(scoping, it)?;
+        let index = match it
+            .arguments
+            .first()?
+            .as_expression()?
+            .get_inner_expression()
+        {
+            // Its value is the one before.
+            Expression::UpdateExpression(it) => match &it.argument {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id,
+                _ => return None,
+            },
+            Expression::Identifier(id) => id,
+            _ => return None,
+        };
+        let symbol = scoping
+            .get_reference(index.reference_id.get()?)
+            .symbol_id()?;
+        self.variables.get(&symbol)?;
+        let is_inside = variable(symbol)?.min >= 0 && self.type_of(scoping, text) == Type::String;
+        is_inside.then_some(Range::UNIT)
+    }
+
     /// The range of an expression that is calculated with integers.
     pub fn range(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<Range> {
         self.range_in(scoping, expression, &|symbol| self.variables[&symbol].range)
@@ -418,6 +464,17 @@ impl Analysis {
                 _ => return None,
             },
             Expression::BinaryExpression(it) => self.binary_range_in(scoping, it, variable)?,
+            Expression::CallExpression(it)
+                if matches!(
+                    self.math_call(scoping, it),
+                    Some(MathFunction::Function2("imul"))
+                ) =>
+            {
+                Range::I32
+            }
+            Expression::CallExpression(it) if self.inside.contains(&it.node_id.get()) => {
+                self.code_range(scoping, it, variable)?
+            }
             Expression::CallExpression(it) => {
                 let division = self.whole_division(scoping, it)?;
                 of(&division.left)?;
@@ -481,7 +538,10 @@ impl Analysis {
     /// The range that a variable has before `++` or `--`, given everything it can be, and what
     /// it gets, before that is rounded.
     pub fn update_range(&self, it: &UpdateExpression<'_>, all: Range) -> (Range, Range) {
-        let before = all.within(self.known.range(it.argument.node_id()));
+        let mut before = all.within(self.known.range(it.argument.node_id()));
+        if self.inside.contains(&it.node_id.get()) {
+            before.max = before.max.min(Range::U32.max);
+        }
         let one = Range { min: 1, max: 1 };
         let operator = match it.operator {
             UpdateOperator::Increment => BinaryOperator::Addition,

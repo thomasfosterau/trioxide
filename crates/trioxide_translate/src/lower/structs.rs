@@ -105,6 +105,7 @@ pub(super) struct FieldAccess {
     pub object: InstanceType,
     pub ty: Type,
     pub is_link: bool,
+    pub is_tag: bool,
 }
 
 impl FieldAccess {
@@ -116,6 +117,9 @@ impl FieldAccess {
             object.to_owned()
         };
         let code = format!("{receiver}.{}.get()", self.name);
+        if self.is_tag {
+            return tag_as(self.ty, code);
+        }
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
@@ -129,6 +133,16 @@ impl FieldAccess {
         }
     }
 
+    /// The value of the field of `self` in one of the types that fields have.
+    pub fn stored_value(&self) -> String {
+        let code = format!("self.{}.get()", self.name);
+        if self.is_tag {
+            format!("{code}.text(&crate::TAGS)")
+        } else {
+            code
+        }
+    }
+
     /// Reads the field of an instance where that is stored.
     pub fn read(mut self, object: &Ex) -> Ex {
         if let Type::Instance(ty) = object.ty {
@@ -136,7 +150,8 @@ impl FieldAccess {
         }
         let around = object.place();
         let value = self.get(&around.place);
-        let stored = place_of(self.ty).map(|place| {
+        let place = place_of(self.ty).filter(|_| !self.is_tag);
+        let stored = place.map(|place| {
             let object = if self.object.is_nullable {
                 format!("{}.reading({})?", around.place, self.key)
             } else {
@@ -146,6 +161,7 @@ impl FieldAccess {
         });
         Ex {
             code: around.wrap(&value.code),
+            tag: value.tag.as_ref().map(|tag| around.wrap(tag)),
             stored,
             ..value
         }
@@ -176,7 +192,25 @@ impl FieldAccess {
 
     /// The type of what the field stores. It starts without an instance.
     pub(super) fn stored(&self) -> Type {
-        stored(self.ty)
+        if self.is_tag {
+            Type::Tag
+        } else {
+            stored(self.ty)
+        }
+    }
+}
+
+/// The String, or what may be `undefined`, that a `js::Tag` stands for.
+pub(super) fn tag_as(ty: Type, tag: String) -> Ex {
+    let code = format!("{tag}.text(&crate::TAGS)");
+    let value = if ty == Type::String {
+        Ex::string(format!("{code}.known_string()"))
+    } else {
+        Ex::optional(ty, code)
+    };
+    Ex {
+        tag: Some(tag),
+        ..value
     }
 }
 
@@ -926,6 +960,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
+            Type::Tag => "js::Tag".to_owned(),
             Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
     }
@@ -948,6 +983,7 @@ impl<'a> Lowerer<'_, 'a> {
             object,
             ty: field.ty,
             is_link: field.is_link,
+            is_tag: field.is_tag,
         })
     }
 
@@ -968,6 +1004,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
+                _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
                 ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
@@ -1020,6 +1057,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let ty = self.representation(access.stored());
                 let _ = write!(parameters, "argument_{index}: {ty},");
                 let field = match access.ty {
+                    _ if access.is_tag => "::std::cell::Cell",
                     ty if ty.is_copied() => "::std::cell::Cell",
                     Type::Instance(_) if access.is_link => "js::Link",
                     _ if access.is_link => "js::ValueLink",
@@ -1058,6 +1096,7 @@ impl<'a> Lowerer<'_, 'a> {
             },
             ty: field.ty,
             is_link: field.is_link,
+            is_tag: field.is_tag,
         }
     }
 

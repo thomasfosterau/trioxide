@@ -15,6 +15,7 @@ mod records;
 mod statement;
 mod strings;
 mod structs;
+mod views;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -64,6 +65,8 @@ struct Ex {
     stored: Option<Stored>,
     /// How to only get the code unit of a String that has at most one.
     unit: Option<Unit>,
+    /// The code for the `js::Tag` that a String, or what may be `undefined`, is.
+    tag: Option<String>,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -139,6 +142,7 @@ impl Ex {
             parts: None,
             stored: None,
             unit: None,
+            tag: None,
         }
     }
 
@@ -287,6 +291,7 @@ impl Ex {
             Type::OptionalString => Self {
                 ty: Type::String,
                 is_pure: self.is_pure,
+                tag: self.tag.clone(),
                 ..Self::reference(format!("{operand}.known_text()"))
             }
             .boxed(self),
@@ -380,8 +385,23 @@ impl Ex {
     }
 
     /// In the representation of a variable of type `ty`.
+    /// Code for the `js::Tag` that this is, if that needs no search.
+    fn as_tag(&self) -> Option<String> {
+        if self.tag.is_some() {
+            return self.tag.clone();
+        }
+        if let Some(text) = &self.text {
+            return Some(tag_of(text));
+        }
+        (self.code == "js::Value::Undefined").then(|| undefined(Type::Tag).to_owned())
+    }
+
     fn represented_as(&self, ty: Type) -> String {
         match (ty, self.ty) {
+            (Type::Tag, _) => self.as_tag().unwrap_or_else(|| {
+                let text = self.represented_as(Type::OptionalString);
+                format!("js::Tag::of_string(&crate::TAGS, &{text})")
+            }),
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::String, Type::OptionalString) => match self.kind {
@@ -423,12 +443,18 @@ impl Ex {
     }
 }
 
+/// The `js::Tag` of a text, given as a Rust literal.
+fn tag_of(text: &str) -> String {
+    format!("const {{ js::Tag::of(&crate::TAGS, {text}) }}")
+}
+
 /// `undefined` in the representation of an optional type.
 fn undefined(ty: Type) -> &'static str {
     match ty {
         Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
+        Type::Tag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }
 }
@@ -567,6 +593,11 @@ struct Lowerer<'g, 'a> {
     uses_import_meta: bool,
     /// Where the value of the next pattern comes from.
     destructured: Destructured,
+    /// The strings whose code units the loops around here have at hand.
+    views: Vec<views::View>,
+    /// The variables that hold a code unit for a String of at most one, and whether they are the
+    /// empty String without one, and not `undefined`.
+    units: FxHashMap<SymbolId, bool>,
 }
 
 /// How errors refer to a value a pattern takes apart, which follows V8.
@@ -607,6 +638,25 @@ fn declare_workers(
         modules
     );
     "js::run_with_workers(&WORKERS, "
+}
+
+/// Declares the texts that tags stand for, if there are any.
+fn tag_texts(graph: &Graph<'_>) -> String {
+    let module = graph.0.first();
+    let Some(tags) = module.map(|it| &it.analysis.structs.tags) else {
+        return String::new();
+    };
+    if tags.is_empty() {
+        return String::new();
+    }
+    let texts = tags
+        .iter()
+        .map(|text| format!("js::StaticText::new({}),", quote(text)));
+    format!(
+        "\nstatic TAGS: [js::StaticText; {}] = [{}];\n",
+        tags.len(),
+        texts.collect::<String>()
+    )
 }
 
 /// Modules by their paths relative to the program's.
@@ -678,6 +728,7 @@ pub fn program(
         };
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {
         let dispatches = module.analysis.dispatches.values().flatten();
@@ -740,6 +791,8 @@ pub fn program(
             errors: Vec::new(),
             uses_import_meta: false,
             destructured: Destructured::Nested,
+            views: Vec::new(),
+            units: FxHashMap::default(),
         };
         let source = lowerer.module();
         if lowerer.errors.is_empty() {
@@ -869,6 +922,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ..Ex::reference(name)
             };
         }
+        if let Some(or_empty) = self.units.get(&symbol) {
+            return strings::unit_as(variable.ty, name, *or_empty).pure();
+        }
         // Its value could change before it is used.
         let is_pure =
             variable.storage == Storage::Constant || !self.module.scoping.symbol_is_mutated(symbol);
@@ -892,6 +948,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 parts: None,
                 stored: None,
                 unit: None,
+                tag: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
