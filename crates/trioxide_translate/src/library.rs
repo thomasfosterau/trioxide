@@ -141,6 +141,7 @@ const MODULES: &[Source] = sources![
     "internal/process/input",
     "internal/process/output",
     "internal/process/usage",
+    "internal/process/warning",
     "internal/readline/cursor",
     "internal/readline/interface",
     "internal/readline/keys",
