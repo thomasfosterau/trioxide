@@ -38,6 +38,7 @@ export function connect(...args) {
   const open = (changes) => openSession({ ...options, ...changes }, !isOwnCheck);
   const socket = new TLSSocket(options.socket, { allowHalfOpen, highWaterMark, signal, open, ca: options.ca });
   socket._rejectUnauthorized = rejects;
+  socket._sentName = options.servername || undefined;
   if (callback !== null) socket.once('secureConnect', callback);
   // The server gets the end of the handshake only if this side agrees to the connection.
   socket._agrees = () => {

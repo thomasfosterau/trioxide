@@ -40,6 +40,8 @@ pub mod global;
 pub mod histogram;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "http2")]
+pub mod http2;
 #[cfg(feature = "mailbox")]
 pub mod mailbox;
 #[cfg(feature = "messaging")]

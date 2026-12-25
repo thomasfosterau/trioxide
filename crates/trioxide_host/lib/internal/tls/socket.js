@@ -47,6 +47,7 @@ export class TLSSocket extends Socket {
     this.authorizationError = null;
     this.alpnProtocol = null;
     this.servername = null;
+    this._sentName = undefined;
     this.secureConnecting = true;
     this._isServer = isServer;
     this._requestCert = !isServer || Boolean(options.requestCert);
@@ -72,6 +73,12 @@ export class TLSSocket extends Socket {
     // The constructor of a socket reads before there is anything else.
     if (!this[kInner]) super._read(size);
     else this[kInner].resume();
+  }
+
+  resume() {
+    // Something may have taken what arrived before, and then no `_read` was answered.
+    if (this[kPlain] === null && !this.connecting) this._read();
+    return super.resume();
   }
 
   _write(chunk, encoding, callback) {
@@ -344,7 +351,7 @@ function decrypt(socket, data) {
     const [version, protocol, problem, name, reason] = details;
     socket._version = version;
     socket.alpnProtocol = protocol ?? false;
-    if (socket._isServer) socket.servername = name ?? false;
+    socket.servername = (socket._isServer ? name : socket._sentName) ?? false;
     if (problem !== undefined) socket._problem = Object.assign(new Error(reason), { code: problem });
     if (socket._agrees?.() === false) return;
     socket.secureConnecting = false;
