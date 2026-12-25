@@ -90,7 +90,8 @@ fn trimmed_bytes(text: &JsString) -> Vec<u8> {
         .collect()
 }
 
-fn parse_float(text: &JsString) -> f64 {
+/// `parseFloat` of a String.
+pub fn parse_float(text: &JsString) -> f64 {
     let bytes = trimmed_bytes(text);
     let digits = |from: usize| {
         bytes[from..]
@@ -131,7 +132,8 @@ fn parse_float(text: &JsString) -> f64 {
         .unwrap_or(f64::NAN)
 }
 
-fn parse_int(text: &JsString, radix: i32) -> f64 {
+/// `parseInt` of a String. No radix is 0.
+pub fn parse_int(text: &JsString, radix: i32) -> f64 {
     let bytes = trimmed_bytes(text);
     let mut digits = &bytes[..];
     let negative = digits.first() == Some(&b'-');

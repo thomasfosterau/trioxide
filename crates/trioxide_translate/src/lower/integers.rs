@@ -27,6 +27,15 @@ impl Ex {
             .unwrap_or_else(|| format!("js::known_integer({})", self.to_number()))
     }
 
+    /// A Number as an index: an `i64` or an `f64`.
+    pub(super) fn index(&self) -> String {
+        if self.is_counted() {
+            self.to_whole()
+        } else {
+            self.to_number()
+        }
+    }
+
     /// Whether it is an integer that isn't known yet.
     pub(super) fn is_counted(&self) -> bool {
         !matches!(self.integer, None | Some(Integer::Literal(_)))

@@ -487,8 +487,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn list_index(&mut self, index: &Expression<'a>) -> String {
         let index = self.expression(index);
         match index.ty {
-            Type::Number if index.is_counted() => index.to_whole(),
-            Type::Number => index.code,
+            Type::Number => index.index(),
             _ => index.represented_as(Type::OptionalNumber),
         }
     }

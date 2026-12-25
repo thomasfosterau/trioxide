@@ -1,13 +1,13 @@
 //! What the language does with strings, for operands that the compiler knows are Strings and
 //! Numbers. A position that a program leaves out is `None`.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cmp::Ordering};
 
 use crate::{
     Completion, JsString, Value,
     builtins::string::{Substitution, change_case, get_substitution},
     error,
-    list::{OptionalNumber, OptionalString},
+    list::{ListKey, OptionalNumber, OptionalString},
     operations::{Hint, NumberText, check_length, to_primitive, to_string, trim_string},
     string::{StringBuilder, Units},
 };
@@ -182,15 +182,28 @@ impl JsString {
         self.is_ascii_text(text.as_bytes())
     }
 
-    /// `this[index]`.
-    #[expect(clippy::float_cmp, reason = "checks whether it is an index")]
+    /// How it compares with a literal of only ASCII characters.
     #[inline]
-    pub fn element(&self, index: f64) -> OptionalString {
-        let place = place(index).filter(|&place| number(Some(place)) == index);
-        let place = place.filter(|&place| place < self.len());
-        place
-            .map(|place| self.substring(place, place + 1))
-            .map_or(OptionalString::UNDEFINED, OptionalString::from)
+    pub fn order(&self, text: &'static str) -> Option<Ordering> {
+        Some(match self.units() {
+            Units::Latin1(units) => units.cmp(text.as_bytes()),
+            Units::Utf16(units) => units.iter().copied().cmp(text.bytes().map(u16::from)),
+        })
+    }
+
+    /// `this[index]`.
+    #[inline]
+    pub fn element(&self, index: impl ListKey) -> OptionalString {
+        match self.unit(index) {
+            Some(unit) => Self::from_unit(unit).into(),
+            None => OptionalString::UNDEFINED,
+        }
+    }
+
+    /// The code unit that `this[index]` is made of.
+    #[inline]
+    pub fn unit(&self, index: impl ListKey) -> Option<u16> {
+        self.code_unit_at(index.index()? as usize)
     }
 
     /// `charAt`.
@@ -198,7 +211,7 @@ impl JsString {
     #[must_use]
     pub fn char_at(&self, position: f64) -> Self {
         match place(position) {
-            Some(place) if place < self.len() => self.substring(place, place + 1),
+            Some(place) if let Some(unit) = self.code_unit_at(place) => Self::from_unit(unit),
             _ => Self::empty(),
         }
     }

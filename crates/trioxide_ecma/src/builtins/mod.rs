@@ -14,7 +14,7 @@ pub(crate) mod dom_exception;
 mod errors;
 pub mod events;
 mod function;
-mod global;
+pub mod global;
 #[cfg(feature = "intl")]
 pub(crate) mod intl;
 pub(crate) mod iterator;

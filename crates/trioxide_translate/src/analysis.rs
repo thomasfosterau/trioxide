@@ -34,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     facts::Known,
+    globals::{self, Pattern},
     integers::Range,
     intrinsics::Changes,
     module::{Graph, Links, Module},
@@ -337,8 +338,10 @@ pub struct Analysis {
     pub items: Names,
     /// Whether `Math.x` can't have been changed by the program.
     pub math_is_intrinsic: bool,
-    /// Whether the methods of Strings can't have been changed by the program.
-    strings_are_intrinsic: bool,
+    /// What the program can change of the language.
+    pub changes: Changes,
+    /// The constants that hold a regular expression that is only used for `test`.
+    pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
@@ -1666,7 +1669,7 @@ pub fn analyse(
     let mut analyses = Vec::new();
     for (draft, (structs, values)) in drafts.into_iter().zip(found) {
         let (mut analysis, rest) = draft.analysis(structs, values);
-        analysis.strings_are_intrinsic = !changes.strings;
+        analysis.changes = changes;
         analyses.push(analysis);
         parts.push(rest);
     }
@@ -2118,11 +2121,19 @@ impl<'s, 'a> Draft<'s, 'a> {
             statics: FxHashMap::default(),
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
-            strings_are_intrinsic: false,
+            changes: Changes::default(),
+            patterns: FxHashMap::default(),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             known: self.known,
         };
+        analysis.patterns = globals::patterns(&collector, |symbol| {
+            !self.links.exported.contains(&symbol)
+                && analysis
+                    .variables
+                    .get(&symbol)
+                    .is_some_and(|it| !it.is_checked)
+        });
         analysis.find_constants(&collector, &self.links.exported);
         let candidates = analysis.untyped(&collector);
         let parts = Parts {
@@ -3238,6 +3249,14 @@ impl Analysis {
             {
                 Type::Number
             }
+            Expression::CallExpression(it) if self.pattern_test(scoping, it).is_some() => {
+                Type::Boolean
+            }
+            Expression::CallExpression(it)
+                if let Some(function) = self.global_call(scoping, it) =>
+            {
+                function.returns()
+            }
             Expression::CallExpression(it) if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
@@ -3376,7 +3395,7 @@ impl Analysis {
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
-        let is_plain = self.strings_are_intrinsic
+        let is_plain = !self.changes.strings
             && !it.optional
             && !member.optional
             && !matches!(member.object, Expression::Super(_))

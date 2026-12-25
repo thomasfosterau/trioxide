@@ -123,6 +123,18 @@ impl JsString {
         self.flat().units()
     }
 
+    /// The string of one code unit. Those up to U+00FF are only made once.
+    pub fn from_unit(unit: u16) -> Self {
+        thread_local!(static ALL: [OnceCell<JsString>; 256] = const { [const { OnceCell::new() }; 256] });
+        let Ok(byte) = u8::try_from(unit) else {
+            return Self::from_utf16(&[unit]);
+        };
+        ALL.with(|all| {
+            let text = all[usize::from(byte)].get_or_init(|| Self::from_latin1(&[&[byte]]));
+            text.clone()
+        })
+    }
+
     /// A string of the given code units.
     pub fn from_utf16(units: &[u16]) -> Self {
         let latin1: Option<Vec<u8>> = units.iter().map(|&u| u8::try_from(u).ok()).collect();
@@ -130,11 +142,6 @@ impl JsString {
             Some(latin1) => Self::from_latin1(&[&latin1]),
             None => Self::new(Flat::Utf16(units.into())),
         }
-    }
-
-    /// A string of one code unit.
-    pub fn from_unit(unit: u16) -> Self {
-        Self::from_utf16(&[unit])
     }
 
     /// Whether both are the same string in memory.

@@ -1,10 +1,12 @@
 //! Strings whose type is known, which are `js::JsString`s.
 
 use oxc_ast::ast::{
-    CallExpression, ComputedMemberExpression, Expression, StaticMemberExpression, TemplateLiteral,
+    CallExpression, ComputedMemberExpression, Expression, SimpleAssignmentTarget,
+    StaticMemberExpression, TemplateLiteral,
 };
+use oxc_syntax::operator::BinaryOperator;
 
-use super::{Ex, Integer, Kind, Lowerer, expression::returned, quote};
+use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote};
 use crate::analysis::Type;
 
 impl Ex {
@@ -49,6 +51,59 @@ impl Ex {
         }
     }
 
+    /// This String compared with a literal, whose Rust code is `text`.
+    pub(super) fn compared_with(&self, operator: BinaryOperator, text: &str) -> Option<Self> {
+        use BinaryOperator as Op;
+        let (is_equality, is_negated) = match operator {
+            Op::StrictEquality | Op::Equality => (true, false),
+            Op::StrictInequality | Op::Inequality => (true, true),
+            _ => (false, false),
+        };
+        let not = if is_negated { "!" } else { "" };
+        if let Some(unit) = &self.unit
+            && let Some(literal) = single_unit(text)
+        {
+            let code = &unit.code;
+            let symbol = match operator {
+                _ if is_negated => "!=",
+                _ if is_equality => "==",
+                Op::LessThan => "<",
+                Op::LessEqualThan => "<=",
+                Op::GreaterThan => ">",
+                Op::GreaterEqualThan => ">=",
+                _ => return None,
+            };
+            return Some(Self::boolean(if is_equality {
+                format!("{code} {symbol} ::std::option::Option::Some({literal})")
+            } else {
+                // The empty String is before all others, and `undefined` compares with none.
+                let is_before = matches!(operator, Op::LessThan | Op::LessEqualThan);
+                let test = if unit.or_empty && is_before {
+                    "is_none_or"
+                } else {
+                    "is_some_and"
+                };
+                format!("{code}.{test}(|it| it {symbol} {literal})")
+            }));
+        }
+        let around = self.place();
+        let place = &around.place;
+        let code = if is_equality {
+            format!("{not}{}", around.wrap(&format!("{place}.is({text})")))
+        } else {
+            let test = match operator {
+                Op::LessThan => "is_lt",
+                Op::LessEqualThan => "is_le",
+                Op::GreaterThan => "is_gt",
+                Op::GreaterEqualThan => "is_ge",
+                _ => return None,
+            };
+            let order = around.wrap(&format!("{place}.order({text})"));
+            format!("{order}.is_some_and(::std::cmp::Ordering::{test})")
+        };
+        Some(Self::boolean(code))
+    }
+
     /// The `js::Part`s that this adds to a String. `convert` is what converts a value that
     /// isn't primitive.
     fn string_parts(&self, convert: &str) -> Vec<String> {
@@ -66,6 +121,15 @@ impl Ex {
             _ => format!("js::Part::text(&js::{convert}({})?)", self.by_ref()),
         }]
     }
+}
+
+/// The code unit that a literal, given as Rust code, is, if it is only one.
+fn single_unit(text: &str) -> Option<String> {
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let is_single = inner.len() == 1 || inner.len() == 2 && inner.starts_with('\\');
+    // `'"'` needs no escape, and `'\''` does.
+    let inner = if inner == "'" { "\\'" } else { inner };
+    is_single.then(|| format!("u16::from(b'{inner}')"))
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -124,11 +188,73 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let operands = self.operands(&[&it.object, &it.expression]);
-        let (text, index) = (operands[0].operand(), operands[1].to_number());
-        Some(returned(
-            Type::OptionalString,
-            format!("{text}.element({index})"),
-        ))
+        let around = self.text_place(&operands[0], &[&it.expression]);
+        let text = &around.place;
+        let index = operands[1].index();
+        Some(Ex {
+            unit: Some(Unit {
+                code: around.wrap(&format!("{text}.unit({index})")),
+                or_empty: false,
+            }),
+            ..returned(
+                Type::OptionalString,
+                around.wrap(&format!("{text}.element({index})")),
+            )
+        })
+    }
+
+    /// Where a String is that something is done with, and the value itself if evaluating
+    /// `others`, which happens in between, could do more than calculate.
+    fn text_place(&self, text: &Ex, others: &[&Expression<'a>]) -> Stored {
+        if others.iter().all(|it| self.is_quiet(it)) {
+            return text.place();
+        }
+        Stored {
+            place: text.operand(),
+            ..Stored::default()
+        }
+    }
+
+    /// Whether evaluating this runs no other code of the program, and changes only Numbers.
+    fn is_quiet(&self, whole: &Expression<'a>) -> bool {
+        let analysis = &self.module.analysis;
+        match whole.without_parentheses() {
+            Expression::Identifier(it) => self.symbol(it).is_some(),
+            Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::ThisExpression(_) => true,
+            Expression::BinaryExpression(it) => {
+                it.operator.is_arithmetic()
+                    && [&it.left, &it.right]
+                        .iter()
+                        .all(|it| self.type_of(it).defined() == Type::Number && self.is_quiet(it))
+            }
+            Expression::StaticMemberExpression(it) => {
+                let is_length = it.property.name == "length"
+                    && (analysis.list(&it.object).is_some()
+                        || self.type_of(&it.object) == Type::String);
+                let is_field = || {
+                    analysis
+                        .struct_field(&it.object, &it.property.name)
+                        .is_some()
+                };
+                (is_length || is_field()) && self.is_quiet(&it.object)
+            }
+            Expression::UpdateExpression(it) => {
+                self.type_of(whole) == Type::Number
+                    && match &it.argument {
+                        SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => true,
+                        SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                            analysis
+                                .struct_field(&it.object, &it.property.name)
+                                .is_some_and(|(_, field)| field.ty == Type::Number)
+                                && self.is_quiet(&it.object)
+                        }
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
     }
 
     /// `text.length`, of a String or one that may be `undefined`.
@@ -141,8 +267,8 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalString => ".reading(\"length\")?",
             _ => return None,
         };
-        let text = self.expression(&it.object).operand();
-        let length = format!("{text}{check}.length()");
+        let around = self.expression(&it.object).place();
+        let length = around.wrap(&format!("{}{check}.length()", around.place));
         Some(Ex::integer(Integer::Unsigned(length)))
     }
 
@@ -182,16 +308,17 @@ impl<'a> Lowerer<'_, 'a> {
             })
             .collect();
         let check = if method.throws { "?" } else { "" };
+        let around = self.text_place(&operands[0], &expressions);
         let text = if is_optional {
             let name = match &it.callee {
                 Expression::StaticMemberExpression(member) => member.property.name.as_str(),
                 _ => return None,
             };
-            format!("{}.reading({})?", operands[0].operand(), quote(name))
+            format!("{}.reading({})?", around.place, quote(name))
         } else {
-            operands[0].operand()
+            around.place.clone()
         };
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
-        Some(returned(method.returns(&types), code))
+        Some(returned(method.returns(&types), around.wrap(&code)))
     }
 }

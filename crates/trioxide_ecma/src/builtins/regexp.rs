@@ -147,6 +147,15 @@ impl RegExp {
         self.has('u') || self.has('v')
     }
 
+    /// Whether one that isn't global or sticky matches anywhere.
+    pub fn test(&self, text: &JsString, is_remembered: bool) -> bool {
+        let found = self.find(text, 0);
+        if is_remembered && let Some(found) = &found {
+            remember(text, found);
+        }
+        found.is_some()
+    }
+
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
         let mut first = None;
@@ -257,6 +266,22 @@ macro_rules! regexp {
         );
         PATTERN.with(|pattern| match pattern {
             Ok(pattern) => Ok($crate::regexp_create(pattern)),
+            Err(error) => Err(error.clone()),
+        })
+    }};
+}
+
+/// `/pattern/.test(text)`, whose last argument is whether something could ask for `RegExp.$1`.
+#[macro_export]
+macro_rules! regexp_test {
+    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        let text: &$crate::JsString = $text;
+        PATTERN.with(|pattern| match pattern {
+            Ok(pattern) => Ok(pattern.test(text, $is_remembered)),
             Err(error) => Err(error.clone()),
         })
     }};

@@ -6,6 +6,7 @@ mod class;
 mod collections;
 mod expression;
 mod function;
+mod globals;
 mod integers;
 mod json;
 mod statement;
@@ -56,6 +57,16 @@ struct Ex {
     parts: Option<Vec<String>>,
     /// How to look at the value where it is stored.
     stored: Option<Stored>,
+    /// How to only get the code unit of a String that has at most one.
+    unit: Option<Unit>,
+}
+
+/// Code for an `Option<u16>`, the code unit of `text[index]`.
+#[derive(Debug, Clone)]
+struct Unit {
+    code: String,
+    /// Whether without one it is the empty String, and not `undefined`.
+    or_empty: bool,
 }
 
 /// Code around something that looks at a value where it is stored, which saves a copy and with
@@ -122,6 +133,7 @@ impl Ex {
             integer: None,
             parts: None,
             stored: None,
+            unit: None,
         }
     }
 
@@ -862,6 +874,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 integer: None,
                 parts: None,
                 stored: None,
+                unit: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,

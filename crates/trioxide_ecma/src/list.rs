@@ -343,6 +343,12 @@ impl OptionalString {
         self.0.as_ref().is_some_and(|own| own.is(text))
     }
 
+    /// How it compares with a literal of only ASCII characters: `undefined` with none.
+    #[inline]
+    pub fn order(&self, text: &'static str) -> Option<std::cmp::Ordering> {
+        self.0.as_ref()?.order(text)
+    }
+
     /// As any value.
     #[inline]
     pub fn value(self) -> Value {
