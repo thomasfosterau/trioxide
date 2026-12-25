@@ -41,7 +41,7 @@ export class Response {
   }
 
   static json(data, init = {}) {
-    requireArguments(arguments, 1, 'Response.json');
+    requireArguments(arguments.length, 1, 'Response.json');
     const options = init === null ? null : toResponseInit(init);
     const text = JSON.stringify(data);
     if (text === undefined) throw new TypeError('Value is not JSON serializable');
@@ -52,7 +52,7 @@ export class Response {
   }
 
   static redirect(url, status = 302) {
-    requireArguments(arguments, 1, 'Response.redirect');
+    requireArguments(arguments.length, 1, 'Response.redirect');
     const text = toUSVString(url);
     const code = toUnsignedShort(status);
     const location = parseUrl(text);
@@ -64,7 +64,7 @@ export class Response {
 
   constructor(body = null, init = {}) {
     if (body === INTERNAL) {
-      const [, state, guard] = arguments;
+      const { state, guard } = init;
       this.#state = state;
       this.#headers = createHeaders(state.headers, guard);
       return;
@@ -148,7 +148,7 @@ export function createState(own = {}) {
 
 /** The public object of a response. */
 export function createResponse(state, guard) {
-  return new Response(INTERNAL, state, guard);
+  return new Response(INTERNAL, { state, guard });
 }
 
 export function parseUrl(text) {

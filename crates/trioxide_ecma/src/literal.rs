@@ -8,8 +8,8 @@ use crate::{Object, PropertyKey, Value, properties::Shape};
 #[derive(Debug)]
 pub struct Literal {
     keys: Vec<PropertyKey>,
-    /// The shape its objects have, once it made one. Stays empty if they don't share their keys,
-    /// or if a key is there twice.
+    /// The shape its objects have, once it made one. Stays empty if a key is an array index, or
+    /// there twice.
     shape: Cell<Option<&'static Shape>>,
 }
 
@@ -21,6 +21,22 @@ impl Literal {
             keys,
             shape: Cell::new(None),
         })
+    }
+
+    pub(crate) fn keys(&self) -> &[PropertyKey] {
+        &self.keys
+    }
+
+    /// The shape of the literal's objects, unless they have their keys for themselves.
+    #[inline]
+    pub(crate) fn shape(&self) -> Option<&'static Shape> {
+        self.shape.get().or_else(|| self.find_shape())
+    }
+
+    #[cold]
+    fn find_shape(&self) -> Option<&'static Shape> {
+        self.shape.set(Shape::of(&self.keys));
+        self.shape.get()
     }
 }
 
@@ -39,14 +55,13 @@ macro_rules! literal {
 #[inline]
 pub fn object_literal<const N: usize>(literal: &'static Literal, values: [Value; N]) -> Object {
     // The object is newer than its values, so it can't be what closes a cycle.
-    if let Some(shape) = literal.shape.get() {
+    if let Some(shape) = literal.shape() {
         return Object::with_shape(shape, values);
     }
     let object = Object::new();
     for (key, value) in literal.keys.iter().zip(values) {
         object.literal_property(key.clone(), value);
     }
-    literal.shape.set(object.shape_with(N));
     object
 }
 

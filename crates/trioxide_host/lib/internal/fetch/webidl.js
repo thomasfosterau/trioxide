@@ -18,7 +18,7 @@ export function illegalInvocation() {
   return error;
 }
 
-export function requireArguments({ length }, least, name) {
+export function requireArguments(length, least, name) {
   if (length >= least) return;
   const only = length === 0 ? '' : ' only';
   throw failure(name, `${least} argument${least === 1 ? '' : 's'} required, but${only} ${length} found.`);
@@ -159,7 +159,7 @@ export function defineIterable(Class, entriesOf) {
     },
     forEach(callback, thisArg = globalThis.globalThis) {
       entriesOf(this);
-      requireArguments(arguments, 1, `${name}.forEach`);
+      requireArguments(arguments.length, 1, `${name}.forEach`);
       if (typeof callback !== 'function') {
         throw new TypeError(`Failed to execute 'forEach' on '${name}': parameter 1 is not of type 'Function'.`);
       }

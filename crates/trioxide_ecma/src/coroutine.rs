@@ -17,9 +17,11 @@ use std::{
 use crate::{
     Abrupt, Call, Completion, Object, StatementCompletion, Throw, Value,
     builtins::Slots,
-    create_iter_result_object, error, function_result, get_v, key,
+    create_iter_result_object, error, function_result, get_v_at,
     promise::{self, Capability},
     realm::intrinsics,
+    site,
+    site::symbol_site,
     to_boolean,
     trace::{Trace, Tracer},
 };
@@ -93,7 +95,7 @@ impl Coroutine {
         if iterable.is_nullish() {
             return Err(crate::not_iterable(&iterable, "").into());
         }
-        let method = get_v(&iterable, &crate::Symbol::iterator().into())?;
+        let method = get_v_at(&iterable, symbol_site!(iterator))?;
         if method.as_callable().is_none() {
             return Err(crate::not_iterable(&iterable, "").into());
         }
@@ -130,7 +132,7 @@ impl Coroutine {
             let (result, returning) = match received {
                 Ok(value) => (settle(iterator.call_next(&[value])?).await?, false),
                 Err(Abrupt::Throw(value)) => {
-                    let method = crate::get_method(target, &key!("throw"))?;
+                    let method = crate::get_method_at(target, site!("throw"))?;
                     if method.is_undefined() {
                         if let Some(closing) = iterator.call_return()? {
                             settle(closing).await?;
@@ -146,7 +148,7 @@ impl Coroutine {
                     )
                 }
                 Err(Abrupt::Return(value)) => {
-                    let method = crate::get_method(target, &key!("return"))?;
+                    let method = crate::get_method_at(target, site!("return"))?;
                     if method.is_undefined() {
                         return Err(Abrupt::Return(value));
                     }
@@ -154,8 +156,8 @@ impl Coroutine {
                 }
                 Err(abrupt) => return Err(abrupt),
             };
-            if to_boolean(&get_v(&result, &key!("done"))?) {
-                let value = get_v(&result, &key!("value"))?;
+            if to_boolean(&get_v_at(&result, site!("done"))?) {
+                let value = get_v_at(&result, site!("value"))?;
                 return if returning {
                     Err(Abrupt::Return(value))
                 } else {
@@ -163,7 +165,7 @@ impl Coroutine {
                 };
             }
             received = if is_async {
-                let value = get_v(&result, &key!("value"))?;
+                let value = get_v_at(&result, site!("value"))?;
                 match self.suspend(Suspension::Yield(value)).await {
                     Err(Abrupt::Return(value)) => match self.await_value(value).await {
                         Ok(value) => Err(Abrupt::Return(value)),
@@ -366,7 +368,7 @@ pub(crate) fn async_generator_enqueue(
     generator: &Value,
     with: StatementCompletion<Value>,
 ) -> Completion {
-    let capability = promise::new_promise_capability(&intrinsics().promise().into())?;
+    let capability = promise::own_capability();
     let result = capability.promise.clone();
     match generator.as_object() {
         Some(object) if matches!(object.slots(), Slots::AsyncGenerator(_)) => {
@@ -382,7 +384,7 @@ pub(crate) fn async_generator_enqueue(
                 "next method called on incompatible receiver {}",
                 error::describe(generator)
             ));
-            crate::call(&capability.reject, &Value::Undefined, &[reason])?;
+            capability.reject(reason)?;
         }
     }
     Ok(result)
@@ -458,11 +460,7 @@ fn async_generator_complete(generator: &AsyncGenerator, result: Completion<(Valu
         return;
     };
     let _ = match result {
-        Ok((value, done)) => crate::call(
-            &capability.resolve,
-            &Value::Undefined,
-            &[create_iter_result_object(value, done)],
-        ),
-        Err(Throw(reason)) => crate::call(&capability.reject, &Value::Undefined, &[reason]),
+        Ok((value, done)) => capability.resolve(create_iter_result_object(value, done)),
+        Err(Throw(reason)) => capability.reject(reason),
     };
 }

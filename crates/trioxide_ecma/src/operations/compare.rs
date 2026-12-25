@@ -3,7 +3,7 @@
 use num_traits::ToPrimitive as _;
 
 use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
-use crate::{BigInt, Completion, Object, Value, builtins::Slots, error};
+use crate::{BigInt, Completion, Object, Value, builtins::Slots, error, site::symbol_site};
 
 /// `SameValue`.
 pub fn same_value(x: &Value, y: &Value) -> bool {
@@ -201,7 +201,7 @@ pub(crate) fn is_regexp(value: &Value) -> Completion<bool> {
     let Value::Object(object) = value else {
         return Ok(false);
     };
-    let matcher = object.get(&crate::Symbol::match_().into(), value)?;
+    let matcher = object.read(symbol_site!(match_))?;
     Ok(super::to_boolean(&matcher))
 }
 
@@ -212,7 +212,7 @@ pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
             "Right-hand side of 'instanceof' is not callable",
         ));
     }
-    let handler = super::get_method(target, &crate::Symbol::has_instance().into())?;
+    let handler = super::get_method_at(target, symbol_site!(has_instance))?;
     if !handler.is_undefined() {
         return Ok(super::to_boolean(&crate::call(
             &handler,

@@ -23,6 +23,8 @@ struct Inner {
     /// The halves of a string that hasn't been joined yet.
     rope: RefCell<Option<(JsString, JsString)>>,
     hash: Cell<u32>,
+    /// Whether every code unit is ASCII, once something asked.
+    is_ascii: Cell<Option<bool>>,
 }
 
 /// Where a string keeps its code units. Unlike the string, other threads can have it.
@@ -71,6 +73,7 @@ impl JsString {
             flat: OnceCell::from(flat),
             rope: RefCell::new(None),
             hash: Cell::new(0),
+            is_ascii: Cell::new(None),
         }))
     }
 
@@ -257,6 +260,7 @@ impl JsString {
             flat: OnceCell::new(),
             rope: RefCell::new(Some((self.clone(), other.clone()))),
             hash: Cell::new(0),
+            is_ascii: Cell::new(None),
         }))
     }
 
@@ -311,10 +315,16 @@ impl JsString {
 
     /// The string's bytes, if every code unit is ASCII.
     pub fn as_ascii(&self) -> Option<&str> {
-        match self.units() {
-            Units::Latin1(units) if units.is_ascii() => std::str::from_utf8(units).ok(),
-            _ => None,
-        }
+        let Units::Latin1(units) = self.units() else {
+            return None;
+        };
+        let is_ascii = self.0.is_ascii.get().unwrap_or_else(|| {
+            let is_ascii = units.is_ascii();
+            self.0.is_ascii.set(Some(is_ascii));
+            is_ascii
+        });
+        // SAFETY: ASCII is UTF-8, and a string never changes.
+        is_ascii.then(|| unsafe { std::str::from_utf8_unchecked(units) })
     }
 
     /// Whether it has no unpaired surrogate.
@@ -489,6 +499,19 @@ impl StringBuilder {
         }
     }
 
+    /// Appends the part of a string from `start` to before `end`.
+    pub(crate) fn push_range(&mut self, text: &JsString, start: usize, end: usize) {
+        match (text.units(), &mut self.utf16) {
+            (Units::Latin1(units), None) => self.latin1.extend_from_slice(&units[start..end]),
+            (Units::Latin1(units), Some(utf16)) => {
+                utf16.extend(units[start..end].iter().map(|&unit| u16::from(unit)));
+            }
+            (Units::Utf16(units), _) => units[start..end]
+                .iter()
+                .for_each(|&unit| self.push_unit(unit)),
+        }
+    }
+
     /// Appends text.
     pub fn push_str(&mut self, text: &str) {
         if self.utf16.is_none() && text.is_ascii() {
@@ -541,10 +564,11 @@ impl StringBuilder {
     }
 
     /// The string.
-    pub fn finish(&self) -> JsString {
-        match &self.utf16 {
-            Some(utf16) => JsString::from_utf16(utf16),
-            None => JsString::from_latin1(&[&self.latin1]),
+    pub fn finish(self) -> JsString {
+        match self.utf16 {
+            Some(utf16) => JsString::from_utf16(&utf16),
+            None if self.latin1.len() <= MOST_SHORT => JsString::from_latin1(&[&self.latin1]),
+            None => JsString::new(Flat::Latin1(self.latin1.into())),
         }
     }
 }
@@ -571,10 +595,14 @@ mod tests {
             let text = "a".repeat(length);
             let string = JsString::from(text.as_str());
             assert_eq!((string.len(), string.to_string()), (length, text.clone()));
-            let mut builder = StringBuilder::default();
-            builder.push(&string);
-            builder.push_unit(0xE9);
-            assert_eq!(builder.finish(), JsString::from(format!("{text}é")));
+            let narrow = || {
+                let mut builder = StringBuilder::default();
+                builder.push(&string);
+                builder.push_unit(0xE9);
+                builder
+            };
+            assert_eq!(narrow().finish(), JsString::from(format!("{text}é")));
+            let mut builder = narrow();
             builder.push_code_point(0x1F600);
             builder.push(&string);
             assert_eq!(builder.len(), 2 * length + 3);

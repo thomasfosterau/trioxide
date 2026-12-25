@@ -51,7 +51,7 @@ export class MessageEvent extends Event {
 
   constructor(type, eventInitDict = {}) {
     const prefix = 'MessageEvent constructor';
-    requireArguments(arguments, 1, prefix);
+    requireArguments(arguments.length, 1, prefix);
     const own = toDOMString(type, prefix, 'type');
     const init = toMessageInit(eventInitDict, prefix, 'eventInitDict');
     super(own, init);
@@ -89,7 +89,7 @@ export class MessageEvent extends Event {
     type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = [],
   ) {
     MessageEvent.#of(this);
-    requireArguments(arguments, 1, 'MessageEvent.initMessageEvent');
+    requireArguments(arguments.length, 1, 'MessageEvent.initMessageEvent');
     return new MessageEvent(type, { bubbles, cancelable, data, origin, lastEventId, source, ports });
   }
 }
@@ -101,7 +101,7 @@ export class CloseEvent extends Event {
 
   constructor(type, eventInitDict = {}) {
     const prefix = 'CloseEvent constructor';
-    requireArguments(arguments, 1, prefix);
+    requireArguments(arguments.length, 1, prefix);
     const own = toDOMString(type, prefix, 'type');
     const init = toCloseInit(eventInitDict, prefix, 'eventInitDict');
     super(own, init);
@@ -133,7 +133,7 @@ export class ErrorEvent extends Event {
 
   constructor(type, eventInitDict = {}) {
     const prefix = 'ErrorEvent constructor';
-    requireArguments(arguments, 1, prefix);
+    requireArguments(arguments.length, 1, prefix);
     const own = toDOMString(type, prefix, 'type');
     const init = toErrorInit(eventInitDict, prefix, 'eventInitDict');
     super(own, init);

@@ -9,11 +9,12 @@ use std::{
 use crate::{
     Completion, Object, Symbol, Throw, Value,
     builtins::Slots,
-    context::{self, bind_async_context},
+    context::{self, async_context, bind_async_context, run_in},
     error,
     function::{closure, get_prototype_from_constructor},
-    get_v, key,
+    get_v_at,
     realm::intrinsics,
+    site,
     trace::{Trace, Tracer},
 };
 
@@ -42,8 +43,59 @@ impl Default for State {
 #[derive(Debug, Clone)]
 pub(crate) struct Capability {
     pub(crate) promise: Value,
-    pub(crate) resolve: Value,
-    pub(crate) reject: Value,
+    settling: Settling,
+}
+
+/// How to settle the promise of a capability.
+#[derive(Debug, Clone)]
+enum Settling {
+    /// `[[Resolve]]` and `[[Reject]]`.
+    Functions(Value, Value),
+    /// It is a promise of `%Promise%` whose functions nothing asked for, so nothing else can
+    /// settle it.
+    Directly,
+}
+
+impl Capability {
+    /// Calls `[[Resolve]]`. One of this and [`reject`](Self::reject) can be called once.
+    pub(crate) fn resolve(&self, value: Value) -> Completion<()> {
+        match (&self.settling, &self.promise) {
+            (Settling::Functions(resolve, _), _) => {
+                crate::call(resolve, &Value::Undefined, &[value]).map(drop)
+            }
+            (Settling::Directly, Value::Object(promise)) => {
+                resolve_promise(promise, value);
+                Ok(())
+            }
+            _ => unreachable!("promises are objects"),
+        }
+    }
+
+    /// Calls `[[Reject]]`.
+    pub(crate) fn reject(&self, reason: Value) -> Completion<()> {
+        match (&self.settling, &self.promise) {
+            (Settling::Functions(_, reject), _) => {
+                crate::call(reject, &Value::Undefined, &[reason]).map(drop)
+            }
+            (Settling::Directly, Value::Object(promise)) => {
+                reject_promise(promise, reason);
+                Ok(())
+            }
+            _ => unreachable!("promises are objects"),
+        }
+    }
+
+    /// `[[Resolve]]` and `[[Reject]]`, which others may call as often as they like.
+    pub(crate) fn functions(&mut self) -> (Value, Value) {
+        if let (Settling::Directly, Value::Object(promise)) = (&self.settling, &self.promise) {
+            let (resolve, reject) = create_resolving_functions(promise);
+            self.settling = Settling::Functions(resolve.into(), reject.into());
+        }
+        match &self.settling {
+            Settling::Functions(resolve, reject) => (resolve.clone(), reject.clone()),
+            Settling::Directly => unreachable!("replaced above"),
+        }
+    }
 }
 
 /// The fulfil and reject `PromiseReaction` Records made by one `then`.
@@ -65,6 +117,9 @@ enum Handler {
     Functions(Value, Value),
     /// The runtime continues with the outcome, as `Await` does.
     Native(Rc<dyn Fn(Completion)>),
+    /// Another promise of `%Promise%` was resolved to this one, in an async context, and settles
+    /// in the same way.
+    Adopt(Object, Value),
 }
 
 impl Trace for Promise {
@@ -85,17 +140,26 @@ impl Trace for State {
 impl Trace for Capability {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.promise.trace(tracer);
-        self.resolve.trace(tracer);
-        self.reject.trace(tracer);
+        if let Settling::Functions(resolve, reject) = &self.settling {
+            resolve.trace(tracer);
+            reject.trace(tracer);
+        }
     }
 }
 
 impl Trace for Reaction {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.capability.trace(tracer);
-        if let Handler::Functions(on_fulfilled, on_rejected) = &self.handler {
-            on_fulfilled.trace(tracer);
-            on_rejected.trace(tracer);
+        match &self.handler {
+            Handler::Functions(on_fulfilled, on_rejected) => {
+                on_fulfilled.trace(tracer);
+                on_rejected.trace(tracer);
+            }
+            Handler::Adopt(promise, context) => {
+                promise.trace(tracer);
+                context.trace(tracer);
+            }
+            Handler::Native(_) => {}
         }
     }
 }
@@ -206,23 +270,54 @@ pub(crate) fn resolve_promise(promise: &Object, resolution: Value) {
         let Throw(reason) = error::type_error("Chaining cycle detected for promise #<Promise>");
         return reject_promise(promise, reason);
     }
-    let then = match get_v(&resolution, &key!("then")) {
+    let then = match get_v_at(&resolution, site!("then")) {
         Ok(then) => then,
         Err(Throw(reason)) => return reject_promise(promise, reason),
     };
     if then.as_callable().is_none() {
         return fulfill_promise(promise, resolution);
     }
+    if is_unpatched(thenable) {
+        // The same as below, without the functions that only `then` gets to see.
+        let (promise, thenable, context) = (promise.clone(), thenable.clone(), async_context());
+        enqueue_job(move || {
+            if is_unpatched(&thenable) {
+                let handler = Handler::Adopt(promise, context);
+                perform_then(
+                    &thenable,
+                    Reaction {
+                        capability: None,
+                        handler,
+                    },
+                );
+            } else {
+                run_in(context, || call_then(&promise, &thenable.into(), &then));
+            }
+        });
+        return;
+    }
     // NewPromiseResolveThenableJob.
     let (promise, then) = (promise.clone(), bind_async_context(then));
-    enqueue_job(move || {
-        let (resolve, reject) = create_resolving_functions(&promise);
-        if let Err(Throw(reason)) =
-            crate::call(&then, &resolution, &[resolve.into(), (&reject).into()])
-        {
-            let _ = reject.call(&Value::Undefined, &[reason]);
-        }
-    });
+    enqueue_job(move || call_then(&promise, &resolution, &then));
+}
+
+/// What a `NewPromiseResolveThenableJob` does.
+fn call_then(promise: &Object, thenable: &Value, then: &Value) {
+    let (resolve, reject) = create_resolving_functions(promise);
+    if let Err(Throw(reason)) = crate::call(then, thenable, &[resolve.into(), (&reject).into()]) {
+        let _ = reject.call(&Value::Undefined, &[reason]);
+    }
+}
+
+/// Whether an object is a promise of `%Promise%` for which `then`, `constructor` and the
+/// constructor's species are the built-in ones.
+fn is_unpatched(object: &Object) -> bool {
+    let intrinsics = intrinsics();
+    matches!(object.slots(), Slots::Promise(_))
+        && object.inherits_from(&intrinsics.promise_prototype)
+        && !object.plain_properties().is_changed()
+        && intrinsics.promise_prototype.is_as_set_up()
+        && intrinsics.promise().is_as_set_up()
 }
 
 /// `CreateResolvingFunctions`.
@@ -256,13 +351,7 @@ pub(crate) fn new_promise_capability(constructor: &Value) -> Completion<Capabili
         )));
     };
     if *constructor == intrinsics().promise() {
-        let promise = new_promise();
-        let (resolve, reject) = create_resolving_functions(&promise);
-        return Ok(Capability {
-            promise: promise.into(),
-            resolve: resolve.into(),
-            reject: reject.into(),
-        });
+        return Ok(own_capability());
     }
     let functions: Rc<RefCell<(Value, Value)>> = Rc::default();
     let executor = {
@@ -287,31 +376,39 @@ pub(crate) fn new_promise_capability(constructor: &Value) -> Completion<Capabili
     }
     Ok(Capability {
         promise: promise.into(),
-        resolve,
-        reject,
+        settling: Settling::Functions(resolve, reject),
     })
+}
+
+/// `NewPromiseCapability(%Promise%)`.
+pub(crate) fn own_capability() -> Capability {
+    Capability {
+        promise: new_promise().into(),
+        settling: Settling::Directly,
+    }
 }
 
 /// `PromiseResolve`.
 pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion {
     if is_promise(value) {
-        let own = get_v(value, &key!("constructor"))?;
+        if *constructor == intrinsics().promise()
+            && matches!(value, Value::Object(promise) if is_unpatched(promise))
+        {
+            return Ok(value.clone());
+        }
+        let own = get_v_at(value, site!("constructor"))?;
         if matches!(&own, Value::Object(own) if own == constructor) {
             return Ok(value.clone());
         }
     }
     let capability = new_promise_capability(&constructor.into())?;
-    crate::call(
-        &capability.resolve,
-        &Value::Undefined,
-        std::slice::from_ref(value),
-    )?;
+    capability.resolve(value.clone())?;
     Ok(capability.promise)
 }
 
 fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
-    if is_pending(promise) && matches!(reaction.handler, Handler::Functions(..)) {
+    if is_pending(promise) && !matches!(reaction.handler, Handler::Native(_)) {
         promise.add_candidate();
     }
     let outcome = match &mut *slots.state.borrow_mut() {
@@ -370,6 +467,12 @@ fn enqueue_reaction(reaction: Reaction, outcome: Completion) {
     enqueue_job(move || {
         let (on_fulfilled, on_rejected) = match reaction.handler {
             Handler::Native(handler) => return handler(outcome),
+            Handler::Adopt(promise, context) => {
+                return run_in(context, || match outcome {
+                    Ok(value) => resolve_promise(&promise, value),
+                    Err(Throw(reason)) => reject_promise(&promise, reason),
+                });
+            }
             Handler::Functions(on_fulfilled, on_rejected) => (on_fulfilled, on_rejected),
         };
         let handler = if outcome.is_ok() {
@@ -387,8 +490,8 @@ fn enqueue_reaction(reaction: Reaction, outcome: Completion) {
             return;
         };
         let _ = match result {
-            Ok(value) => crate::call(&capability.resolve, &Value::Undefined, &[value]),
-            Err(Throw(reason)) => crate::call(&capability.reject, &Value::Undefined, &[reason]),
+            Ok(value) => capability.resolve(value),
+            Err(Throw(reason)) => capability.reject(reason),
         };
     });
 }
@@ -427,8 +530,12 @@ pub(crate) fn then(promise: &Value, on_fulfilled: Value, on_rejected: Value) -> 
     if !is_promise(promise) {
         return Err(incompatible(promise));
     }
-    let constructor = crate::species_constructor(object, &intrinsics().promise())?;
-    let capability = new_promise_capability(&constructor.into())?;
+    let capability = if is_unpatched(object) {
+        own_capability()
+    } else {
+        let constructor = crate::species_constructor(object, &intrinsics().promise())?;
+        new_promise_capability(&constructor.into())?
+    };
     let result = capability.promise.clone();
     perform_promise_then(object, on_fulfilled, on_rejected, Some(capability));
     Ok(result)

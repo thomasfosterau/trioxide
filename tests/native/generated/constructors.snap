@@ -178,14 +178,8 @@ pub fn evaluate() -> js::Completion<()> {
             0,
             [],
             |call| {
-                let arguments = js::Value::Object(
-                    js::create_arguments_object(call.arguments),
-                );
-                js::put_value_at(
-                    call.this,
-                    js::site!("count"),
-                    js::get_v_at(&arguments, js::site!("length"))?,
-                )?;
+                let argument_count = call.argument_count();
+                js::put_number_at(call.this, js::site!("count"), argument_count)?;
                 Ok(js::Value::Undefined)
             },
         )?;

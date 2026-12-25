@@ -17,12 +17,12 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
     StatementCompletion, Symbol, Throw, Value, bind_async_context, call, context,
-    create_array_from_list, error, get_v,
+    create_array_from_list, error, get_v_at,
     inspect::inspect,
-    key, lasting,
+    lasting,
     promise::{run_jobs, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
-    thread, to_number, to_string,
+    site, thread, to_number, to_string,
 };
 
 /// Stack space for the program: enough for the deepest recursion calls may reach
@@ -234,8 +234,9 @@ fn tell_exit(code: i32) -> i32 {
 }
 
 fn process_exit_code() -> Value {
-    let process = get_v(&intrinsics().host_global().into(), &key!("process")).unwrap_or_default();
-    get_v(&process, &key!("exitCode")).unwrap_or_default()
+    let process =
+        get_v_at(&intrinsics().host_global().into(), site!("process")).unwrap_or_default();
+    get_v_at(&process, site!("exitCode")).unwrap_or_default()
 }
 
 fn exit_code() -> i32 {
