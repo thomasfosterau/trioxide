@@ -22,6 +22,7 @@ mod allocator;
 mod array;
 mod builtins;
 mod class;
+mod closure;
 mod completion;
 mod console;
 mod context;
@@ -86,6 +87,7 @@ pub use self::{
         private_set, set_class_elements, set_decorated_elements, set_literal_prototype, super_base,
         super_call, template_object,
     },
+    closure::Captures,
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},

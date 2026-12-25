@@ -3,6 +3,7 @@
 mod assign;
 mod callbacks;
 mod class;
+mod closures;
 mod collections;
 mod expression;
 mod function;
@@ -976,8 +977,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// `function` with those of its captures that are values.
     fn with_values(&self, function: String, captures: &[Capture]) -> String {
+        let values = self.captured_values(captures);
+        if values.is_empty() {
+            return function;
+        }
+        format!("js::with_values({function}, [{}])", values.join(", "))
+    }
+
+    /// The `&js::Value`s that a function made here captures.
+    fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
-        let values: Vec<String> = captures
+        captures
             .map(|capture| {
                 let name = self.captured_name(*capture);
                 let is_reference = match capture {
@@ -995,11 +1005,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     format!("&{name}")
                 }
             })
-            .collect();
-        if values.is_empty() {
-            return function;
-        }
-        format!("js::with_values({function}, [{}])", values.join(", "))
+            .collect()
     }
 
     /// The `&js::Binding`s a function made here captures.

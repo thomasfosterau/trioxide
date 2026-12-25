@@ -266,6 +266,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// Declares the kinds of lists and of objects that literals make.
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
+        out.push_str(&self.function_structs());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.entry().is_some() {
@@ -1720,7 +1721,7 @@ fn is_plain(it: &Expression<'_>) -> bool {
 }
 
 /// The visibility of a struct and its fields.
-fn public(structure: &Struct) -> &'static str {
+pub(super) fn public(structure: &Struct) -> &'static str {
     if structure.is_shared { "pub " } else { "" }
 }
 

@@ -25,6 +25,7 @@
 
 mod dictionaries;
 mod families;
+mod functions;
 
 use std::{
     cell::{Cell, RefCell},
@@ -62,6 +63,7 @@ pub use self::{
         split_call,
     },
     families::Families,
+    functions::parameter_field,
 };
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
@@ -165,6 +167,8 @@ pub enum Form {
     List,
     Map,
     Set,
+    /// What function expressions make. The fields are for what it returns and is passed.
+    Function,
 }
 
 /// The methods of `Map`s and `Set`s, except for those that make iterators.
@@ -223,7 +227,7 @@ impl Items {
             Form::List => Some(Self::Elements),
             Form::Map => Some(Self::Entries),
             Form::Set => Some(Self::Keys),
-            Form::Class | Form::Object | Form::Tuple | Form::Record => None,
+            Form::Class | Form::Object | Form::Tuple | Form::Record | Form::Function => None,
         }
     }
 
@@ -522,6 +526,8 @@ pub enum Assigned<'a> {
     Property(&'a Expression<'a>, &'a str),
     /// Something that isn't in the source, of this type.
     Known(Type),
+    /// What a function of the module returns.
+    Result(NodeId),
     Undefined,
 }
 
@@ -556,6 +562,8 @@ pub struct Structs {
     pub calls: Vec<(NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     pub callbacks: FxHashSet<NodeId>,
+    /// The functions that are values without objects.
+    pub functions: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
     pub parsed: FxHashMap<NodeId, Parsed>,
 }
@@ -1301,6 +1309,7 @@ fn find_in<'a>(
         for &module in modules {
             literals.module = module;
             literals.visit_program(context.modules[module].program);
+            literals.add_functions(context.modules[module].direct.iter());
         }
     }
     let candidates = context.candidates.iter();
@@ -1341,6 +1350,8 @@ struct Literals<'a> {
     forms: Vec<Form>,
     /// For each object literal the numbers of its properties' names, and `None` for others.
     records: Vec<Option<Vec<usize>>>,
+    /// How many parameters each function has.
+    counts: Vec<usize>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
     /// The array literals that are taken for tuples.
@@ -1366,6 +1377,7 @@ impl<'a> Literals<'a> {
         self.modules.push(self.module);
         self.forms.push(form);
         self.records.push(None);
+        self.counts.push(0);
         self.turns.push(None);
     }
 
@@ -1574,6 +1586,8 @@ struct Walker<'w, 'c, 'a> {
     kinds: RefCell<Vec<usize>>,
     /// The properties of all objects of a kind, by the literal that stands for it.
     records: RefCell<Vec<Option<Vec<usize>>>>,
+    /// The same for how many parameters functions have at most.
+    counts: RefCell<Vec<usize>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The types of member expressions and calls, which chains of them ask for again and again,
@@ -1630,6 +1644,8 @@ struct Walker<'w, 'c, 'a> {
     calls: Vec<(usize, NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     callbacks: Vec<FunctionPlace>,
+    /// Those that are values without objects.
+    functions: Vec<FunctionPlace>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
     /// In each module, the classes that `new` makes instances of, and the ones `super(…)` is in.
@@ -1663,6 +1679,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             literals,
             kinds: RefCell::new((0..literals.records.len()).collect()),
             records: RefCell::new(literals.records.clone()),
+            counts: RefCell::new(literals.counts.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
             evaluated: Vec::new(),
@@ -1692,6 +1709,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
+            functions: Vec::new(),
             values: Vec::new(),
             made: Vec::new(),
             super_calls: Vec::new(),
@@ -2062,6 +2080,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
+        if !self.has_changed {
+            self.fill_functions();
+        }
         self.has_changed
     }
 
@@ -2121,6 +2142,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                         .collect::<Vec<_>>(),
                 );
             }
+            let mut counts = self.counts.borrow_mut();
+            counts[to - count] = counts[to - count].max(counts[from - count]);
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             self.known.borrow_mut().clear();
@@ -2144,7 +2167,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// What holds the elements, keys and values of a kind of list or collection.
     fn item_slots(&self, kind: usize) -> Vec<Slot> {
         match self.form(kind) {
-            Form::Class | Form::Object | Form::Tuple => Vec::new(),
+            Form::Class | Form::Object | Form::Tuple | Form::Function => Vec::new(),
             Form::List => vec![Slot::Element(kind)],
             Form::Map | Form::Record => vec![Slot::Key(kind), Slot::Element(kind)],
             Form::Set => vec![Slot::Key(kind)],
@@ -2221,7 +2244,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let place = (self.module, id);
         let direct = self.here().direct.get(&id);
         // Methods of other classes are called through their objects.
-        let known = direct.filter(|it| self.this.is_some() || !it.needs_object);
+        let known = direct
+            .filter(|it| self.this.is_some() || !it.needs_object)
+            .filter(|it| !it.is_value());
         if let Some(direct) = direct
             && known.is_none()
         {
@@ -2376,6 +2401,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &(module, function) in &self.callbacks {
             found[module].0.callbacks.insert(function);
         }
+        for &(module, function) in &self.functions {
+            found[module].0.functions.insert(function);
+        }
         for &(module, class, field, value) in &self.values {
             let index = self
                 .names(class)
@@ -2452,6 +2480,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 field(self.literals.names[name], slot, Type::Unknown)
             };
             names.iter().map(property).collect()
+        } else if form == Form::Function {
+            let slots = self.function_slots(kind);
+            slots.map(|slot| field("", slot, Type::Unknown)).collect()
         } else {
             let slots = self.item_slots(kind).into_iter();
             let item = |slot| {
@@ -2668,8 +2699,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn callback<'e>(&self, it: &'e CallExpression<'a>) -> Option<Callback<'e, 'a>> {
         let callback = Callback::of(it)?;
         let direct = &self.here().direct;
-        direct
-            .contains_key(&callback.function.node_id())
+        let function = direct.get(&callback.function.node_id());
+        function
+            .is_some_and(Direct::is_callback)
             .then_some(callback)
     }
 
@@ -3058,6 +3090,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::ObjectExpression(it) => {
                 self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
             }
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                let kind = self.made(expression.node_id());
+                kind.map_or(Ty::OTHER, Ty::instance)
+            }
             Expression::CallExpression(it) => self.ty_of_call(it),
             Expression::NewExpression(it) => self
                 .constructed(it)
@@ -3291,9 +3327,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         match self.function(it) {
             Some((function, _)) => self.slot(Slot::Result(function)),
-            None => self
-                .property(&it.callee)
-                .map_or(Ty::OTHER, |property| self.ty_of_unknown(property.object)),
+            None => self.ty_of_called(it),
         }
     }
 
@@ -3373,6 +3407,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::ComputedMemberExpression(it) => self.walk_element(it),
             Expression::ArrayExpression(it) => self.walk_array(it),
             Expression::ObjectExpression(it) => self.walk_object(it),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                if let Some(kind) = self.made(expression.node_id()) =>
+            {
+                self.walk_function(expression, kind);
+            }
             Expression::CallExpression(it) => self.walk_call(it),
             Expression::NewExpression(it) => self.walk_new(it),
             Expression::ChainExpression(it) => match &it.expression {
@@ -4007,6 +4046,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     _ => self.visit_expression(value),
                 }
             }
+        } else if let Some(kind) = self.called_kind(it) {
+            self.walk_function_call(it, kind);
         } else {
             if let Some((object, name)) = self.own_test(it) {
                 self.note_name(object, name);
@@ -4085,9 +4126,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Goes through the body of a function that a method of a list calls.
     fn enter_callback(&mut self, it: &Expression<'a>, method: ListMethod) {
+        let results = method.callback().map_or(Results::Value, |(_, it)| it);
+        self.enter_closure(it, results);
+    }
+
+    /// Goes through the body of a function without an object, which doesn't use its own `this`.
+    /// Its caller does `results` with what it returns.
+    fn enter_closure(&mut self, it: &Expression<'a>, results: Results) {
         let id = it.node_id();
         let function = self.function.replace(id);
-        let results = method.callback().map_or(Results::Value, |(_, it)| it);
         let results = std::mem::replace(&mut self.results, results);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
         let can_complete = self
@@ -4598,7 +4645,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let id = it.node_id.get();
-        let direct = self.here().direct.get(&id).filter(|it| !it.is_callback());
+        let direct = self.here().direct.get(&id);
+        if let Some(direct) = direct.filter(|it| it.is_value()) {
+            // It has an object, which anything can call.
+            for parameter in direct.parameters() {
+                self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
+            }
+        }
+        let direct = direct.filter(|it| !it.is_callback() && !it.is_value());
         let function = std::mem::replace(&mut self.function, direct.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
@@ -4928,7 +4982,11 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let captured = captured.map(|(index, _)| index).collect();
     let targets: Vec<Vec<usize>> = structs
         .iter()
-        .map(|it| it.fields.iter().filter_map(target).collect())
+        .map(|it| match it.form {
+            // What it holds is what it captured.
+            Form::Function => vec![values],
+            _ => it.fields.iter().filter_map(target).collect(),
+        })
         .chain([captured])
         .collect();
     let reaches = |from: usize, to: usize| {
@@ -4945,6 +5003,10 @@ pub fn find_cycles(structs: &mut [Struct]) {
         false
     };
     for (index, it) in structs.iter_mut().enumerate() {
+        if it.form == Form::Function {
+            it.is_cyclic = reaches(values, index);
+            continue;
+        }
         for field in &mut it.fields {
             field.is_link = target(field).is_some_and(|target| reaches(target, index));
             it.is_cyclic |= field.is_link;

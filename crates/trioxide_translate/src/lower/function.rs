@@ -22,10 +22,27 @@ use crate::{
 
 /// What a function runs.
 #[derive(Clone, Copy)]
-enum Code<'l, 'a> {
+pub(super) enum Code<'l, 'a> {
     Statements(&'l [Statement<'a>]),
     /// An arrow function's expression.
     Value(&'l Expression<'a>),
+}
+
+impl<'l, 'a> Code<'l, 'a> {
+    /// That of an arrow function or function expression.
+    pub(super) fn of(function: &'l Expression<'a>) -> Option<Self> {
+        Some(match function {
+            Expression::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => Self::Statements(&body.statements),
+                body => Self::Value(body.to_expression()),
+            },
+            Expression::FunctionExpression(it) => {
+                let body = it.body.as_ref();
+                Self::Statements(body.map_or(&[][..], |body| &body.statements))
+            }
+            _ => return None,
+        })
+    }
 }
 
 /// The parts of the lowerer's state that belong to one function.
@@ -172,7 +189,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.with_values(function, captures)
     }
 
-    fn code(
+    pub(super) fn code(
         &mut self,
         own_name: Option<SymbolId>,
         params: Option<&FormalParameters<'a>>,
@@ -666,19 +683,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Lowers the function that a variable is declared with, if that is only called directly.
     pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
         let id = it.node_id();
-        let Some(function) = self.module.analysis.direct.get(&id) else {
+        let function = self.module.analysis.direct.get(&id);
+        let (Some(function), Some(code)) = (function.filter(|it| !it.is_value()), Code::of(it))
+        else {
             return false;
-        };
-        let code = match it {
-            Expression::ArrowFunctionExpression(it) => match &it.body {
-                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
-                body => Code::Value(body.to_expression()),
-            },
-            Expression::FunctionExpression(it) => {
-                self.direct_function(it, function, Type::Any);
-                return true;
-            }
-            _ => return false,
         };
         self.direct_code(id, code, function, Type::Any);
         true
@@ -870,7 +878,9 @@ pub(super) fn direct_names(
     names: &mut Names,
 ) -> (FxHashMap<NodeId, String>, FxHashMap<NodeId, String>) {
     let functions = analysis.direct.iter();
-    let mut functions: Vec<_> = functions.filter(|(_, it)| !it.is_callback()).collect();
+    let mut functions: Vec<_> = functions
+        .filter(|(_, it)| !it.is_callback() && !it.is_value())
+        .collect();
     functions.sort_unstable_by_key(|(id, _)| **id);
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {

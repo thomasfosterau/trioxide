@@ -1,0 +1,229 @@
+//! Functions without objects that programs keep in variables, fields and lists, or pass to other
+//! functions: structs with a pointer to the code and what that captured.
+
+use std::fmt::Write as _;
+
+use oxc_ast::ast::{CallExpression, Expression};
+
+use super::{
+    Body, Ex, Kind, Lowerer,
+    expression::{argument_expression, returned},
+    function::Code,
+    quote,
+    structs::public,
+};
+use crate::{
+    analysis::{Capture, Type, Variable},
+    structs::{Form, StructId, parameter_field},
+};
+
+impl<'a> Lowerer<'_, 'a> {
+    /// Declares the structs for functions.
+    pub(super) fn function_structs(&self) -> String {
+        let mut out = String::new();
+        for (index, it) in self.module.analysis.structs.all.iter().enumerate() {
+            if it.module != self.place || it.form != Form::Function {
+                continue;
+            }
+            let (name, public) = (self.type_name(StructId(index)), public(it));
+            let parameters: Vec<String> = it.fields[parameter_field(0)..]
+                .iter()
+                .map(|field| self.passed_type(field.ty))
+                .collect();
+            let returns = self.representation(it.fields[0].ty);
+            let header = if it.is_cyclic {
+                format!("{public}header: js::Header,")
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                out,
+                "\n{public}struct {name} {{
+                    {header}
+                    {public}captures: js::Captures,
+                    {public}code: fn(&js::Captures, {}) -> js::Completion<{returns}>,
+                }}\n",
+                parameters.join(", ")
+            );
+            if it.is_cyclic {
+                let _ = write!(
+                    out,
+                    "\nimpl js::Cyclic for {name} {{
+                        fn header(&self) -> &js::Header {{ &self.header }}
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.captures(&self.captures); }}
+                    }}\n"
+                );
+            }
+        }
+        out
+    }
+
+    /// The Rust type of a parameter of such a function.
+    fn passed_type(&self, ty: Type) -> String {
+        let reference = if ty.is_copied() { "" } else { "&" };
+        format!("{reference}{}", self.representation(ty))
+    }
+
+    /// A function expression that has no object.
+    pub(super) fn typed_function(&mut self, it: &Expression<'a>) -> Option<Ex> {
+        let code = Code::of(it)?;
+        let analysis = &self.module.analysis;
+        let (id, scoping) = (it.node_id(), &self.module.scoping);
+        let ty = *analysis.structs.types.get(&id)?;
+        let function = analysis.direct.get(&id)?;
+        let (structure, _) = self.structure(ty.of);
+        let is_cyclic = structure.is_cyclic;
+        let fields: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();
+        let frame = analysis.frame_of[&id];
+        let body = Body {
+            returns: fields[0],
+            ..Body::PLAIN
+        };
+        let mut signature = Vec::new();
+        let code = self.in_function(frame, body, |this| {
+            let mut out = String::new();
+            for (index, given) in fields[parameter_field(0)..].iter().enumerate() {
+                let symbol = function.parameters().get(index).copied();
+                let Some(symbol) = symbol.filter(|it| !scoping.symbol_is_unused(*it)) else {
+                    signature.push(format!("_: {}", this.passed_type(*given)));
+                    continue;
+                };
+                let variable = this.variable(symbol);
+                let is_same = variable
+                    .is_some_and(|it| it.ty == *given && it.range.is_none() && it.is_held());
+                let is_reference = analysis.by_reference.contains(&symbol);
+                if is_same && is_reference != given.is_copied() {
+                    let name = this.name(Capture::Symbol(symbol));
+                    let is_mutated = scoping.symbol_is_mutated(symbol);
+                    let mutable = if is_mutated { "mut " } else { "" };
+                    signature.push(format!("{mutable}{name}: {}", this.passed_type(*given)));
+                    continue;
+                }
+                let name = this.temporary(&format!("argument_{index}"));
+                signature.push(format!("{name}: {}", this.passed_type(*given)));
+                let value = if given.is_copied() {
+                    returned(*given, name)
+                } else {
+                    Ex {
+                        ty: *given,
+                        ..Ex::reference(name)
+                    }
+                };
+                this.declare_early(symbol, &mut out);
+                if is_reference && variable.is_some_and(Variable::is_held) {
+                    let name = this.name(Capture::Symbol(symbol));
+                    let value = value.represented_as(variable.map_or(Type::Any, |it| it.ty));
+                    let _ = writeln!(out, "let {name} = &{value};");
+                } else {
+                    this.declare(symbol, &value.simple(), &mut out);
+                }
+            }
+            out.push_str(&this.code(None, None, code));
+            out
+        });
+        let captures = &analysis.frames[frame.0].captures;
+        let name = self.type_name(ty.of);
+        let header = if is_cyclic {
+            "header: js::Header::new(),"
+        } else {
+            ""
+        };
+        let code = format!(
+            "js::Instance::new({name} {{ {header}
+                captures: js::Captures::new({}, [{}]),
+                code: |call, {}| {{ let _depth = js::Depth::enter()?; {code} }} }})",
+            self.captures(captures),
+            self.captured_values(captures).join(", "),
+            signature.join(", ")
+        );
+        Some(Ex::instance(code, ty))
+    }
+
+    /// A call of a function that has no object.
+    pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (ty, returns) = self.module.analysis.called_value(it)?;
+        let fields = &self.structure(ty.of).0.fields;
+        let parameters: Vec<Type> = fields.iter().map(|field| field.ty).collect();
+        let parameters = &parameters[parameter_field(0)..];
+        let arguments = it.arguments.iter().map(argument_expression);
+        let arguments: Vec<&Expression<'a>> = arguments.collect();
+        let source = quote(&self.describe(&it.callee));
+
+        let mut callee = self.expression(&it.callee);
+        let mut is_nullable = matches!(callee.ty, Type::Instance(ty) if ty.is_nullable);
+        let mut code = String::from("{ ");
+        self.keep(&mut callee, &arguments);
+        // Something could take it out of where it is while it runs.
+        let is_kept = matches!(callee.kind, Kind::Variable(_) | Kind::Reference) && callee.is_pure;
+        let function = if is_kept && !(is_nullable && it.optional) {
+            callee.code
+        } else {
+            let name = self.temporary("callee");
+            let _ = write!(code, "let {name} = {};", callee.owned());
+            if is_nullable && it.optional {
+                let stop = self.stop_chain();
+                let _ = write!(
+                    code,
+                    "if {name}.is_nullish() {{ {stop} }} let {name} = {name}.known();"
+                );
+                is_nullable = false;
+            }
+            name
+        };
+        let mut passed = Vec::new();
+        let operands = self.operands(&arguments);
+        for (index, parameter) in parameters.iter().enumerate() {
+            let undefined = Ex::undefined();
+            let argument = operands.get(index).unwrap_or(&undefined);
+            let argument = match (parameter, argument.ty) {
+                (ty, _) if ty.is_copied() => argument.represented_as(*ty),
+                (Type::Instance(to), Type::Instance(from)) if *to == from => argument.by_ref(),
+                (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
+                    argument.string_ref()
+                }
+                (Type::Any, _) => argument.by_ref(),
+                (ty, _) => format!("&{}", argument.represented_as(*ty)),
+            };
+            passed.push(argument);
+        }
+        let extra = operands.get(parameters.len()..).unwrap_or_default();
+        let extra = extra.iter().filter(|it| !it.is_pure);
+        let extra: Vec<String> = extra
+            .map(|it| format!("{{ let _ = {}; }}", it.code))
+            .collect();
+        let is_plain = extra.is_empty() && !(is_nullable && operands.iter().any(|it| !it.is_pure));
+        let called = |function: &str, passed: &[String]| {
+            let captures = format!("&{function}.captures");
+            let passed = std::iter::once(&captures).chain(passed);
+            let passed: Vec<&str> = passed.map(String::as_str).collect();
+            format!("({function}.code)({})?", passed.join(", "))
+        };
+        let look = format!("let function = {function}.callable({source})?;");
+        let _ = match (is_plain, is_nullable) {
+            (true, false) => write!(code, "{} }}", called(&function, &passed)),
+            (true, true) => write!(code, "{look} {} }}", called("function", &passed)),
+            (false, _) => {
+                // What is passed is evaluated before the function is looked at.
+                let names: Vec<String> = (0..passed.len())
+                    .map(|index| self.temporary(&format!("passed_{index}")))
+                    .collect();
+                let mut patterns = names.clone();
+                patterns.resize(names.len() + extra.len(), "_".to_owned());
+                passed.extend(extra);
+                let (function, look) = if is_nullable {
+                    ("function", &*look)
+                } else {
+                    (&*function, "")
+                };
+                write!(
+                    code,
+                    "match ({},) {{ ({},) => {{ {look} {} }} }} }}",
+                    passed.join(", "),
+                    patterns.join(", "),
+                    called(function, &names)
+                )
+            }
+        };
+        Some(returned(returns, code))
+    }
+}

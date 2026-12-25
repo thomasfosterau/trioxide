@@ -412,7 +412,7 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
-    fn stop_chain(&self) -> String {
+    pub(super) fn stop_chain(&self) -> String {
         match self.chains.last() {
             Some(chain) => format!("break {} {};", chain.label, chain.otherwise),
             None => String::new(),
@@ -666,6 +666,9 @@ impl<'a> Lowerer<'_, 'a> {
             return call;
         }
         if let Some(call) = self.print(it) {
+            return call;
+        }
+        if let Some(call) = self.function_call(it) {
             return call;
         }
         let source = quote(&self.describe(&it.callee));
@@ -1692,6 +1695,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
     /// `key` is Rust code for a `js::PropertyKey`.
     pub(super) fn named(&mut self, expression: &Expression<'a>, key: &str) -> Ex {
+        if let Some(function) = self.typed_function(expression) {
+            return function;
+        }
         match expression {
             Expression::FunctionExpression(function) => {
                 let code = self.function(function, key, false);
@@ -1747,7 +1753,9 @@ fn view_method(it: &CallExpression<'_>) -> Option<&'static str> {
     })
 }
 
-fn argument_expression<'l, 'a>(argument: &'l oxc_ast::ast::Argument<'a>) -> &'l Expression<'a> {
+pub(super) fn argument_expression<'l, 'a>(
+    argument: &'l oxc_ast::ast::Argument<'a>,
+) -> &'l Expression<'a> {
     match argument {
         oxc_ast::ast::Argument::SpreadElement(spread) => &spread.argument,
         argument => argument.to_expression(),

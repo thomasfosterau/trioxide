@@ -12,7 +12,7 @@ use std::{any::Any, cell::Cell, mem::ManuallyDrop, ops::Deref, rc::Rc};
 
 use crate::{
     Completion, Throw, Value,
-    environment::uninitialized,
+    environment::{Binding, uninitialized},
     heap::{self, Freed, Header},
     list::Elements,
     operations::{get_v, put_value},
@@ -359,6 +359,11 @@ impl Links<'_, '_> {
         if let (Tracer::Visit(visit), Nullable::Object(instance)) = (&mut *self.0, value) {
             visit(Reference::Instance(&instance.0));
         }
+    }
+
+    /// Reports a variable that a function captured.
+    pub(crate) fn binding(&mut self, binding: &Binding) {
+        binding.trace(self.0);
     }
 
     /// Reports a value that a table refers to.
