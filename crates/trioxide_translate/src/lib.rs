@@ -134,7 +134,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let roots = std::iter::once(input.entry)
         .chain(prelude.filter(|_| has_workers))
         .chain(input.workers.iter().copied());
-    let order = evaluation_order(roots, &parsed, &library, &mut diagnostics);
+    let order = evaluation_order(roots, &parsed, &library, &mut diagnostics, &mut warnings);
     let cyclic = cyclic_modules(&order, &parsed, &library);
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let changes = parsed
@@ -241,6 +241,7 @@ fn evaluation_order(
     parsed: &FxHashMap<ModuleId, Parsed<'_>>,
     library: &Library<'_>,
     diagnostics: &mut Vec<Diagnostic>,
+    warnings: &mut Vec<Diagnostic>,
 ) -> Vec<ModuleId> {
     fn visit(
         id: ModuleId,
@@ -249,6 +250,7 @@ fn evaluation_order(
         seen: &mut FxHashSet<ModuleId>,
         order: &mut Vec<ModuleId>,
         diagnostics: &mut Vec<Diagnostic>,
+        warnings: &mut Vec<Diagnostic>,
     ) {
         if !seen.insert(id) {
             return;
@@ -260,9 +262,20 @@ fn evaluation_order(
         for specifier in module.specifiers.iter().chain(&module.dynamic) {
             match requests.get(specifier) {
                 Some(target) if parsed.contains_key(target) => {
-                    visit(*target, parsed, library, seen, order, diagnostics);
+                    visit(*target, parsed, library, seen, order, diagnostics, warnings);
                 }
                 None if module.is_library && library::native(specifier).is_some() => {}
+                None if let Some(name) = specifier.strip_prefix(library::REQUIRE) => {
+                    warnings.push(
+                        Diagnostic::warning(format!(
+                            "requiring \"{name}\" will throw: of Node's modules only {} can be \
+                             compiled",
+                            library.list()
+                        ))
+                        .with_code(CODE)
+                        .with_file(module.module.path),
+                    );
+                }
                 _ => diagnostics.push(
                     Diagnostic::error(if library.is_missing(specifier) {
                         library.missing_message(specifier)
@@ -289,7 +302,15 @@ fn evaluation_order(
     let mut order = Vec::new();
     let mut seen = FxHashSet::default();
     for root in roots {
-        visit(root, parsed, library, &mut seen, &mut order, diagnostics);
+        visit(
+            root,
+            parsed,
+            library,
+            &mut seen,
+            &mut order,
+            diagnostics,
+            warnings,
+        );
     }
     order
 }

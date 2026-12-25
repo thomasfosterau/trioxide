@@ -493,17 +493,46 @@ impl<'a> Graph<'a> {
         links
     }
 
-    /// Where a module is, relative to the directory all of the program's modules share.
+    /// Whether a module, or one that it imports, has a top-level `await`.
+    pub fn waits(&self, id: ModuleId) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            if seen.insert(id) {
+                let module = self.module(id);
+                if module.is_async {
+                    return true;
+                }
+                next.extend(&module.order);
+            }
+        }
+        false
+    }
+
+    /// Where a module is, relative to the directory all of the program's own modules share.
     pub fn relative_path(&self, id: ModuleId) -> String {
-        let mut shared = self.module(id).path.parent().unwrap_or(Path::new(""));
+        let is_in_package = |path: &Path| {
+            let mut parts = path.components();
+            parts.any(|part| part.as_os_str() == "node_modules")
+        };
+        let mut shared = self.0.iter().filter(|module| !module.is_library);
+        let mut shared = shared
+            .find(|module| !is_in_package(module.path))
+            .unwrap_or_else(|| self.module(id))
+            .path
+            .parent()
+            .unwrap_or(Path::new(""));
         for module in self.0.iter().filter(|module| !module.is_library) {
-            while !module.path.starts_with(shared) {
+            while !is_in_package(module.path) && !module.path.starts_with(shared) {
                 shared = shared.parent().unwrap_or(Path::new(""));
             }
         }
-        let path = self.module(id).path;
-        let path = path.strip_prefix(shared).unwrap_or(path);
-        path.to_string_lossy().replace('\\', "/")
+        // The module that registers a CommonJS file has a path of its own.
+        let path = trioxide_common::relative_path(shared, self.module(id).path);
+        match path.strip_suffix(".json.js") {
+            Some(json) => json.replace("?commonjs", ".json"),
+            None => path.replace("?commonjs", ""),
+        }
     }
 
     /// `ResolveExport`: `None` if there is no such export, or it is ambiguous.

@@ -1,0 +1,1 @@
+{ "name": "data", "list": [1, 2, { "three": "\u2028" }], "__proto__": 1 }

@@ -2,13 +2,13 @@
 
 import { addAbortListener } from 'events';
 import { AbortError } from 'internal/errors';
+import { clearLine, clearScreenDown, cursorTo, moveCursor } from 'internal/readline/cursor';
 import { InterfaceConstructor, checkSignal } from 'internal/readline/interface';
 import { emitKeypressEvents } from 'internal/readline/keys';
-import * as promises from 'readline/promises';
+import promises from 'readline/promises';
 import { inspect, promisify } from 'util';
 
-export { clearLine, clearScreenDown, cursorTo, moveCursor } from 'internal/readline/cursor';
-export { emitKeypressEvents, promises };
+export { clearLine, clearScreenDown, cursorTo, emitKeypressEvents, moveCursor, promises };
 
 /** A completer calls back with what it found, unless it takes only the line. */
 const calling = (completer) =>
@@ -92,3 +92,14 @@ Interface.prototype._tabComplete = function (wasTab) {
 export function createInterface(input, output, completer, terminal) {
   return new Interface(input, output, completer, terminal);
 }
+
+export default {
+  Interface,
+  clearLine,
+  clearScreenDown,
+  createInterface,
+  cursorTo,
+  emitKeypressEvents,
+  moveCursor,
+  promises,
+};

@@ -179,6 +179,14 @@ impl<'a> Lowerer<'_, 'a> {
             && it.options.is_none()
             && let Some(target) = target(&specifier)
         {
+            if specifier.starts_with(crate::library::REQUIRE) {
+                let id = self.module.requests[&specifier];
+                return Ex::value(if self.graph.waits(id) {
+                    "js::require_async_module()?".to_owned()
+                } else {
+                    format!("js::require_module({target})?")
+                });
+            }
             return Ex::value(format!("js::import_module({target})?"));
         }
         let known: Vec<String> = self

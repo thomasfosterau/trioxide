@@ -12,9 +12,12 @@ use oxc_resolver::{
 };
 use oxc_span::{SourceType, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{Diagnostic, ModuleId};
+use trioxide_common::{Diagnostic, ModuleId, relative_path};
 
-use crate::{ContentHash, ProjectError};
+use crate::{
+    ContentHash, ProjectError,
+    commonjs::{self, Required, Virtual},
+};
 
 /// Extensions of files trioxide compiles. Declaration files (`.d.ts`) are excluded separately.
 const MODULE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -22,6 +25,10 @@ const MODULE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "m
 /// Whether `path` is a source file trioxide compiles: TS or JS, not a declaration file, and
 /// not inside `node_modules`.
 pub fn is_module_path(path: &Path) -> bool {
+    has_module_extension(path) && !is_in_package(path)
+}
+
+fn has_module_extension(path: &Path) -> bool {
     let has_module_extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -37,9 +44,7 @@ pub fn is_module_path(path: &Path) -> bool {
                 .iter()
                 .any(|ts| ext.eq_ignore_ascii_case(ts))
         });
-    has_module_extension
-        && !is_declaration
-        && !path.components().any(|c| c.as_os_str() == "node_modules")
+    has_module_extension && !is_declaration
 }
 
 /// The language and module kind to parse `path` as.
@@ -54,6 +59,25 @@ pub fn source_type_of(path: &Path) -> SourceType {
         source_type.with_module(true)
     } else {
         source_type
+    }
+}
+
+struct Loaded {
+    source: Arc<str>,
+    source_type: SourceType,
+    origin: Option<(PathBuf, u32)>,
+}
+
+fn is_json(path: &Path) -> bool {
+    path.extension().is_some_and(|it| it == "json")
+}
+
+/// Whether Node knows that the file is an ES module without looking into it.
+fn is_es_module(path: &Path) -> bool {
+    match path.extension().and_then(|it| it.to_str()) {
+        Some("mjs" | "mts") => true,
+        Some("cjs" | "cts") => false,
+        _ => in_module_package(path),
     }
 }
 
@@ -130,6 +154,38 @@ pub struct Module {
     pub imports: Vec<Import>,
     /// Problems found while loading (unreadable file, unresolved imports).
     pub diagnostics: Vec<Diagnostic>,
+    /// The file it was made from, and how much comes before that in the source, if the graph made it
+    /// (see [`ModuleGraph::include_packages`]).
+    pub origin: Option<(PathBuf, u32)>,
+}
+
+/// How Node resolves what a program requires and imports.
+struct Packages {
+    imports: Resolver,
+    requires: Resolver,
+}
+
+impl Packages {
+    /// For files in `node_modules`, which are what Node would run: no `a.js` is an `a.ts` there.
+    fn new() -> Self {
+        let resolver = |kind: &str| {
+            Resolver::new(ResolveOptions {
+                extensions: [".js", ".json", ".cjs", ".mjs"].map(String::from).to_vec(),
+                condition_names: vec!["node".into(), kind.into(), "default".into()],
+                main_fields: vec!["main".into()],
+                ..ResolveOptions::default()
+            })
+        };
+        Self {
+            imports: resolver("import"),
+            requires: resolver("require"),
+        }
+    }
+}
+
+fn is_in_package(path: &Path) -> bool {
+    path.components()
+        .any(|part| part.as_os_str() == "node_modules")
 }
 
 /// The module graph of a project (PLAN §2 step 1).
@@ -139,10 +195,12 @@ pub struct Module {
 pub struct ModuleGraph {
     options: GraphOptions,
     resolver: Resolver,
+    packages: Option<Packages>,
     modules: Vec<Module>,
     by_path: FxHashMap<PathBuf, ModuleId>,
     overrides: FxHashMap<PathBuf, Arc<str>>,
     entries: Vec<ModuleId>,
+    entry_paths: FxHashSet<PathBuf>,
 }
 
 impl std::fmt::Debug for ModuleGraph {
@@ -187,16 +245,46 @@ impl ModuleGraph {
         Self {
             options,
             resolver,
+            packages: None,
             modules: Vec::new(),
             by_path: FxHashMap::default(),
             overrides: FxHashMap::default(),
             entries: Vec::new(),
+            entry_paths: FxHashSet::default(),
         }
     }
 
     /// The options the graph was created with.
     pub fn options(&self) -> &GraphOptions {
         &self.options
+    }
+
+    /// From now on also loads packages in `node_modules`, `CommonJS` and JSON files, as ES modules
+    /// with the same behaviour. This is for programs that are compiled whole, where nothing else
+    /// loads them; nothing may have been loaded yet.
+    ///
+    /// A `CommonJS` file becomes two modules: one that registers its code, and one with the file's own
+    /// path that ES modules import, which runs it.
+    pub fn include_packages(&mut self) {
+        self.packages = Some(Packages::new());
+    }
+
+    /// Points a diagnostic about a module that the graph made at the file it was made from.
+    pub fn original(&self, mut diagnostic: Diagnostic) -> Diagnostic {
+        let file = diagnostic.file.as_deref();
+        let module = file.and_then(|file| self.by_path.get(file));
+        if let Some(id) = module
+            && let Some((path, start)) = &self.modules[id.index()].origin
+        {
+            for label in &mut diagnostic.labels {
+                label.span = Span::new(
+                    label.span.start.saturating_sub(*start),
+                    label.span.end.saturating_sub(*start),
+                );
+            }
+            diagnostic.file = Some(path.clone());
+        }
+        diagnostic
     }
 
     /// Adds entry points and loads everything they reach. Returns the entries' ids.
@@ -212,11 +300,7 @@ impl ModuleGraph {
             {
                 return Err(ProjectError::Entry { path, source });
             }
-            let id = self.load(&path);
-            if !self.entries.contains(&id) {
-                self.entries.push(id);
-            }
-            ids.push(id);
+            ids.push(self.load_entry(&path));
         }
         Ok(ids)
     }
@@ -260,15 +344,9 @@ impl ModuleGraph {
                 if !is_module_path(&path) {
                     continue;
                 }
-                let id = match self.by_path.get(&path) {
-                    Some(id) => *id,
-                    None => self.load(&path),
-                };
+                let id = self.load_entry(&path);
                 if !ids.contains(&id) {
                     ids.push(id);
-                }
-                if !self.entries.contains(&id) {
-                    self.entries.push(id);
                 }
             }
         }
@@ -359,6 +437,19 @@ impl ModuleGraph {
         std::fs::canonicalize(&absolute).unwrap_or(absolute)
     }
 
+    /// Loads a module that a thread of the program starts with.
+    fn load_entry(&mut self, path: &Path) -> ModuleId {
+        if let Some(id) = self.by_path.get(path)
+            && self.entries.contains(id)
+        {
+            return *id;
+        }
+        self.entry_paths.insert(path.to_path_buf());
+        let id = self.load(path);
+        self.entries.push(id);
+        id
+    }
+
     /// Loads (or reloads) `path` and everything it reaches that isn't loaded yet.
     fn load(&mut self, path: &Path) -> ModuleId {
         let first = self.load_one(path);
@@ -368,7 +459,7 @@ impl ModuleGraph {
                 .imports
                 .iter()
                 .filter_map(|import| match &import.target {
-                    ImportTarget::External { path: Some(path) } if is_module_path(path) => {
+                    ImportTarget::External { path: Some(path) } if self.has_source(path) => {
                         Some(path.clone())
                     }
                     _ => None,
@@ -402,21 +493,11 @@ impl ModuleGraph {
     /// are left as `External { path: Some(..) }` for `load` to link up.
     fn load_one(&mut self, path: &Path) -> ModuleId {
         let mut diagnostics = Vec::new();
-        let source: Arc<str> = match self.overrides.get(path) {
-            Some(source) => Arc::clone(source),
-            None => match std::fs::read_to_string(path) {
-                Ok(source) => source.into(),
-                Err(error) => {
-                    diagnostics.push(
-                        Diagnostic::error(format!("cannot read {}: {error}", path.display()))
-                            .with_code("trioxide(read)")
-                            .with_file(path),
-                    );
-                    "".into()
-                }
-            },
-        };
-        let source_type = source_type_of(path);
+        let Loaded {
+            source,
+            source_type,
+            origin,
+        } = self.read(path, &mut diagnostics);
         let imports = self.scan_imports(path, &source, source_type, &mut diagnostics);
         let hash = ContentHash::of(source.as_bytes());
 
@@ -434,6 +515,7 @@ impl ModuleGraph {
                 source_type,
                 imports: Vec::new(),
                 diagnostics: Vec::new(),
+                origin: None,
             });
             id
         };
@@ -443,7 +525,239 @@ impl ModuleGraph {
         module.source_type = source_type;
         module.imports = imports;
         module.diagnostics = diagnostics;
+        module.origin = origin;
         id
+    }
+
+    /// Whether the graph loads the file.
+    fn has_source(&self, path: &Path) -> bool {
+        if self.packages.is_none() {
+            return is_module_path(path);
+        }
+        let is_json = path.extension().is_some_and(|it| it == "json");
+        is_json || has_module_extension(path)
+    }
+
+    /// The file that `specifier` means in the file at `from`.
+    fn resolve(&self, from: &Path, specifier: &str, is_require: bool) -> Option<PathBuf> {
+        let own = |specifier: &str| {
+            let resolved = self.resolver.resolve_file(from, specifier).ok()?;
+            Some(resolved.into_path_buf())
+        };
+        let Some(packages) = &self.packages else {
+            return own(specifier);
+        };
+        // What a `CommonJS` file requires was resolved when it was read.
+        if let Some(path) = specifier.strip_prefix(commonjs::REQUIRE) {
+            let path = Path::new(path);
+            return path.is_absolute().then(|| path.to_path_buf());
+        }
+        let path = Path::new(specifier);
+        if commonjs::virtual_path(path).is_some() {
+            return Some(path.to_path_buf());
+        }
+        if commonjs::built_in(specifier).is_some() {
+            return None;
+        }
+        let is_path = specifier.starts_with(['.', '/']);
+        if is_path && !is_in_package(from) {
+            return own(specifier);
+        }
+        let resolver = if is_require {
+            &packages.requires
+        } else {
+            &packages.imports
+        };
+        match resolver.resolve_file(from, specifier) {
+            Ok(resolved) => Some(resolved.into_path_buf()),
+            Err(_) if is_in_package(from) => None,
+            Err(_) => own(specifier),
+        }
+    }
+
+    /// The source of a module, which for some files isn't what they contain.
+    fn read(&self, path: &Path, diagnostics: &mut Vec<Diagnostic>) -> Loaded {
+        let source_type = source_type_of(path);
+        if let Some(source) = self.overrides.get(path) {
+            // What was made of a `CommonJS` file is an ES module.
+            let is_made = self.packages.is_some() && source_type.is_commonjs();
+            return Loaded {
+                source: Arc::clone(source),
+                source_type: if is_made {
+                    source_type.with_module(true)
+                } else {
+                    source_type
+                },
+                origin: None,
+            };
+        }
+        let (file, is_marked) = match commonjs::virtual_path(path) {
+            Some(Virtual::Wrapped(file)) if self.packages.is_some() => (Some(file), false),
+            Some(Virtual::Marked(file)) if self.packages.is_some() => (Some(file), true),
+            _ => (None, false),
+        };
+        let from = file.as_deref().unwrap_or(path);
+        let source = match std::fs::read_to_string(from) {
+            Ok(source) => source,
+            Err(error) => {
+                diagnostics.push(
+                    Diagnostic::error(format!("cannot read {}: {error}", from.display()))
+                        .with_code("trioxide(read)")
+                        .with_file(from),
+                );
+                String::new()
+            }
+        };
+        let (made, start) = if self.packages.is_none() {
+            (None, 0)
+        } else if is_marked {
+            (Some(commonjs::marked(&from.to_string_lossy())), 0)
+        } else {
+            self.lower(from, &source, file.is_some(), diagnostics)
+        };
+        let source_type = if made.is_some() {
+            source_type_of(from).with_module(true)
+        } else {
+            source_type
+        };
+        Loaded {
+            origin: made.is_some().then(|| (from.to_path_buf(), start)),
+            source: made.unwrap_or(source).into(),
+            source_type,
+        }
+    }
+
+    /// Makes an ES module of a `CommonJS` or JSON file: the one that registers it if `is_wrapped`.
+    /// Returns nothing for a file that is one already.
+    fn lower(
+        &self,
+        path: &Path,
+        source: &str,
+        is_wrapped: bool,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> (Option<String>, u32) {
+        let is_entry = self.entry_paths.contains(path);
+        let source_type = source_type_of(path);
+        let wrapped = commonjs::wrapped_path(path);
+        let wrapped = wrapped.to_string_lossy();
+        if is_json(path) {
+            return if is_wrapped {
+                (Some(commonjs::wrap(&commonjs::json(source), &[]).0), 0)
+            } else {
+                (Some(commonjs::facade(&wrapped, &[], is_entry)), 0)
+            };
+        }
+        let found = commonjs::find(
+            source,
+            source_type,
+            is_es_module(path),
+            is_entry && !is_wrapped,
+        );
+        let Some(found) = found else {
+            if source.contains("createRequire") {
+                let requires = commonjs::find_created(source, source_type);
+                if !requires.is_empty() {
+                    let required = self.required(path, requires, diagnostics);
+                    let (source, start) = commonjs::link(source, &required);
+                    return (Some(source), start);
+                }
+            }
+            return (None, 0);
+        };
+        if is_wrapped {
+            let required = self.required(path, found.requires, diagnostics);
+            let (source, start) = commonjs::wrap(source, &required);
+            return (Some(source), start);
+        }
+        let mut names = Vec::new();
+        let mut seen = FxHashSet::from_iter([path.to_path_buf()]);
+        self.add_names(path, found.names, &found.reexports, &mut seen, &mut names);
+        (Some(commonjs::facade(&wrapped, &names, is_entry)), 0)
+    }
+
+    /// The names that ES modules can import from a `CommonJS` file, also those of what it exports.
+    fn add_names(
+        &self,
+        path: &Path,
+        own: Vec<String>,
+        reexports: &[String],
+        seen: &mut FxHashSet<PathBuf>,
+        names: &mut Vec<String>,
+    ) {
+        for name in own {
+            if name != "default" && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        for specifier in reexports {
+            let Some(file) = self.resolve(path, specifier, true) else {
+                continue;
+            };
+            if is_json(&file) || !self.has_source(&file) || !seen.insert(file.clone()) {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            let is_module = is_es_module(&file);
+            if let Some(found) = commonjs::find(&source, source_type_of(&file), is_module, false) {
+                self.add_names(&file, found.names, &found.reexports, seen, names);
+            }
+        }
+    }
+
+    /// What the specifiers mean that a file requires. A `require` of what isn't there throws, which
+    /// programs may expect.
+    fn required(
+        &self,
+        path: &Path,
+        specifiers: Vec<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Vec<(String, Required)> {
+        let mut required = Vec::new();
+        for specifier in specifiers {
+            if let Some(name) = commonjs::built_in(&specifier) {
+                let name = name.to_owned();
+                required.push((specifier, Required::BuiltIn(name)));
+                continue;
+            }
+            let file = self.resolve(path, &specifier, true);
+            let Some(file) = file.filter(|file| self.has_source(file)) else {
+                if !is_in_package(path) {
+                    diagnostics.push(
+                        Diagnostic::warning(format!(
+                            "cannot resolve \"{specifier}\", so requiring it will throw"
+                        ))
+                        .with_code("trioxide(unresolved-import)")
+                        .with_file(path),
+                    );
+                }
+                continue;
+            };
+            let is_module = !is_json(&file)
+                && std::fs::read_to_string(&file).is_ok_and(|source| {
+                    let source_type = source_type_of(&file);
+                    commonjs::find(&source, source_type, is_es_module(&file), false).is_none()
+                });
+            let target = if is_module {
+                let source = std::fs::read_to_string(&file).unwrap_or_default();
+                let marked = commonjs::needs_mark(&source, source_type_of(&file));
+                let module = if marked {
+                    commonjs::marked_path(&file)
+                } else {
+                    file.clone()
+                };
+                let directory = path.parent().unwrap_or(path);
+                Required::Module {
+                    path: module.to_string_lossy().into_owned(),
+                    relative: relative_path(directory, &file),
+                }
+            } else {
+                Required::Wrapped(commonjs::wrapped_path(&file).to_string_lossy().into_owned())
+            };
+            required.push((specifier, target));
+        }
+        required
     }
 
     fn scan_imports(
@@ -512,11 +826,9 @@ impl ModuleGraph {
         requests
             .into_iter()
             .map(|(span, specifier, kind)| {
-                let target = match self.resolver.resolve_file(path, &specifier) {
-                    Ok(resolution) => ImportTarget::External {
-                        path: Some(resolution.into_path_buf()),
-                    },
-                    Err(_) if specifier.starts_with('.') || specifier.starts_with('/') => {
+                let target = match self.resolve(path, &specifier, false) {
+                    Some(path) => ImportTarget::External { path: Some(path) },
+                    None if specifier.starts_with('.') || specifier.starts_with('/') => {
                         diagnostics.push(
                             Diagnostic::warning(format!("cannot resolve import \"{specifier}\""))
                                 .with_code("trioxide(unresolved-import)")
@@ -525,7 +837,7 @@ impl ModuleGraph {
                         );
                         ImportTarget::Unresolved
                     }
-                    Err(_) => ImportTarget::External { path: None },
+                    None => ImportTarget::External { path: None },
                 };
                 Import {
                     specifier,

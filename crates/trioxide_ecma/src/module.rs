@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     pin::Pin,
+    rc::Rc,
     sync::OnceLock,
     thread::LocalKey,
 };
@@ -168,6 +169,40 @@ pub fn import_module(module: Module, namespace: fn() -> Value) -> Completion {
     })
 }
 
+/// `require` of an ES module that has no top-level `await`, like those it imports: runs it now, unless
+/// it has run already.
+pub fn require_module(module: Module, namespace: fn() -> Value) -> Completion {
+    let result = Rc::new(RefCell::new(None));
+    let kept = Rc::clone(&result);
+    async_function_start(move |coroutine| async move {
+        let evaluated = evaluate_module(&coroutine, module).await;
+        kept.replace(Some(match evaluated {
+            Err(crate::Abrupt::Throw(value)) => Err(Throw(value)),
+            _ => Ok(()),
+        }));
+        Ok(Value::Undefined)
+    })?;
+    let result = result.take();
+    // Otherwise it's already running, and requires itself through others.
+    result.unwrap_or_else(|| {
+        Err(crate::error::with_code(
+            crate::type_error("Cannot require() ES Module in a cycle."),
+            "ERR_REQUIRE_CYCLE_MODULE",
+        ))
+    })?;
+    Ok(namespace())
+}
+
+/// `require` of an ES module that has to wait for something.
+pub fn require_async_module() -> Completion {
+    Err(crate::error::with_code(
+        crate::error::error(
+            "require() cannot be used on an ESM graph with top-level await. Use import() instead.",
+        ),
+        "ERR_REQUIRE_ASYNC_MODULE",
+    ))
+}
+
 /// A module `import()` may load: its specifier, its record and what makes its namespace.
 pub type KnownModule = (&'static str, Module, fn() -> Value);
 
@@ -193,10 +228,7 @@ fn not_found(specifier: &JsString) -> Throw {
     let error = crate::error::error(&format!(
         "Cannot find module '{specifier}': it isn't part of the compiled program"
     ));
-    if let Value::Object(object) = &error.0 {
-        object.define("code", "ERR_MODULE_NOT_FOUND".into(), Attributes::ALL);
-    }
-    error
+    crate::error::with_code(error, "ERR_MODULE_NOT_FOUND")
 }
 
 /// Where a module is at run time, which is relative to the executable, given where its source was

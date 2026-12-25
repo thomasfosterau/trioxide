@@ -83,3 +83,5 @@ export class Readline {
 export function createInterface(input, output, completer, terminal) {
   return new Interface(input, output, completer, terminal);
 }
+
+export default { Interface, Readline, createInterface };

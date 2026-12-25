@@ -1,0 +1,10 @@
+exports.a = 1;
+module.exports.b = 2;
+exports['quoted name'] = 3;
+module.exports['c'] = exports.d = 4;
+const renamed = 5;
+module.exports.renamed = renamed;
+if (globalThis.never) exports.never = 6;
+exports.default = 'its default';
+const own = exports;
+own.hidden = 7;

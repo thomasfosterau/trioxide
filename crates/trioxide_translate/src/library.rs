@@ -50,6 +50,7 @@ const MODULES: &[Source] = sources![
     "internal/blob",
     "internal/broadcast",
     "internal/child_process",
+    "internal/commonjs",
     "internal/crypto/asymmetric",
     "internal/crypto/cipher",
     "internal/crypto/common",
@@ -167,6 +168,7 @@ const MODULES: &[Source] = sources![
     "internal/zlib/constants",
     "internal/zlib/deflate",
     "internal/zlib/zstd",
+    "module",
     "net",
     "os",
     "path",
@@ -624,9 +626,14 @@ fn is_only_written(module: &Parsed<'_>, stream: NodeId) -> bool {
     }
 }
 
+/// Comes before a specifier that a `CommonJS` file requires. Of a module of Node's, that only fails when
+/// it runs. An `import()` of an ES module gives its namespace object at once.
+pub const REQUIRE: &str = "require:";
+
 type Source = (&'static str, &'static str, &'static str);
 
 fn find(specifier: &str, is_library: bool) -> Option<&'static Source> {
+    let specifier = specifier.strip_prefix(REQUIRE).unwrap_or(specifier);
     let global = specifier.strip_prefix("global:");
     let name = global.unwrap_or_else(|| specifier.strip_prefix("node:").unwrap_or(specifier));
     MODULES

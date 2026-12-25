@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path};
 
+use trioxide_common::{Diagnostic, Span};
 use trioxide_project::{
     CompilerSettings, GraphOptions, ImportKind, ImportTarget, JsxMode, ModuleGraph, find_tsconfig,
     source_type_of,
@@ -199,4 +200,62 @@ fn package_type_decides_the_module_kind() {
     assert!(is_module("untyped/a.mts"));
     assert!(is_open("commonjs/a.ts"));
     assert!(is_open("broken/a.ts"));
+}
+
+#[test]
+fn commonjs_files_become_modules_when_packages_are_included() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    write(
+        &root,
+        &[
+            ("main.mjs", "import { a } from \"pkg\";\nconsole.log(a);\n"),
+            (
+                "node_modules/pkg/package.json",
+                r#"{ "exports": { "import": "./index.js", "require": "./never.js" } }"#,
+            ),
+            (
+                "node_modules/pkg/index.js",
+                "module.exports = require(\"./own.js\");\n",
+            ),
+            (
+                "node_modules/pkg/own.js",
+                "exports.a = require(\"./data.json\");\nif (!exports.a) require(\"fs\");\n",
+            ),
+            ("node_modules/pkg/data.json", "1"),
+        ],
+    );
+    let mut graph = ModuleGraph::new(GraphOptions {
+        root: root.clone(),
+        tsconfig: None,
+    });
+    graph.include_packages();
+    graph.add_entries(&["main.mjs".into()]).unwrap();
+    assert_eq!(
+        names(&graph, &root),
+        [
+            "main.mjs",
+            "node_modules/pkg/index.js",
+            "node_modules/pkg/index?commonjs.js",
+            "node_modules/pkg/own?commonjs.js",
+            "node_modules/pkg/data?commonjs.json.js",
+        ]
+    );
+    let source = |path: &str| {
+        let id = graph.get(&root.join(path)).unwrap();
+        &*graph.module(id).source
+    };
+    // The name comes from the file that it exports.
+    assert!(source("node_modules/pkg/index.js").contains("as \"a\""));
+
+    let own = root.join("node_modules/pkg/own?commonjs.js");
+    let made = source("node_modules/pkg/own?commonjs.js");
+    let start = made.find("if (").unwrap();
+    let found = graph.original(
+        Diagnostic::error("wrong")
+            .with_file(&own)
+            .with_label(Span::sized(u32::try_from(start).unwrap(), 2), None),
+    );
+    assert_eq!(found.file, Some(root.join("node_modules/pkg/own.js")));
+    assert_eq!(found.labels[0].span, Span::sized(36, 2));
 }
