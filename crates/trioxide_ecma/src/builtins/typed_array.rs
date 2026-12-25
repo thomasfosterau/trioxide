@@ -270,7 +270,7 @@ impl Element {
         let mut bytes = [0; 8];
         let mut put = |source: &[u8]| bytes[..source.len()].copy_from_slice(source);
         if self.is_bigint() {
-            put(&crate::bigint_low_bits(&to_bigint(value)?).to_le_bytes());
+            put(&to_bigint(value)?.low_bits().to_le_bytes());
             return Ok(bytes);
         }
         let number = to_number(value)?;

@@ -1,11 +1,9 @@
 //! Operators (ECMA-262 §13.5-13.15): `ApplyStringOrNumericBinaryOperator` for each operator,
 //! with Numbers handled first.
 
-use num_traits::{Signed as _, Zero as _};
-
 use super::{
-    Hint, convert::NumberText, number_to_int32, number_to_uint32, shift_distance, to_numeric,
-    to_primitive, to_string,
+    Hint, convert::NumberText, number_to_int32, number_to_uint32, to_numeric, to_primitive,
+    to_string,
 };
 use crate::{BigInt, Completion, Value, error};
 
@@ -37,7 +35,11 @@ pub(crate) fn check_length(length: usize) -> Completion<()> {
     Ok(())
 }
 
+#[inline(never)]
 fn add_slow(x: &Value, y: &Value) -> Completion {
+    if let (Value::BigInt(x), Value::BigInt(y)) = (x, y) {
+        return Ok(Value::BigInt(x + y));
+    }
     let x = to_primitive(x, Hint::Default)?;
     let y = to_primitive(y, Hint::Default)?;
     if matches!(x, Value::String(_)) || matches!(y, Value::String(_)) {
@@ -49,12 +51,16 @@ fn add_slow(x: &Value, y: &Value) -> Completion {
 }
 
 /// Applies an operator to two operands of the same numeric type.
+#[inline(never)]
 fn numeric(
     x: &Value,
     y: &Value,
     number: impl Fn(f64, f64) -> f64,
     bigint: impl Fn(&BigInt, &BigInt) -> Completion<BigInt>,
 ) -> Completion {
+    if let (Value::BigInt(x), Value::BigInt(y)) = (x, y) {
+        return Ok(Value::BigInt(bigint(x, y)?));
+    }
     let x = to_numeric(x)?;
     let y = to_numeric(y)?;
     match (&x, &y) {
@@ -94,34 +100,15 @@ numeric_operators! {
     /// `x * y`.
     multiply = |x, y| x * y, |x, y| Ok(x * y);
     /// `x / y`.
-    divide = |x, y| x / y, |x, y| {
-        if y.is_zero() {
-            return Err(error::range_error("Division by zero"));
-        }
-        Ok(x / y)
-    };
+    divide = |x, y| x / y, BigInt::divide;
     /// `x % y`.
-    remainder = number_remainder, |x, y| {
-        if y.is_zero() {
-            return Err(error::range_error("Division by zero"));
-        }
-        Ok(x % y)
-    };
+    remainder = number_remainder, BigInt::remainder;
     /// `x ** y`.
-    exponentiate = number_exponentiate, |x, y| {
-        if y.is_negative() {
-            return Err(error::range_error("Exponent must be non-negative"));
-        }
-        let exponent = u32::try_from(y)
-            .map_err(|_| error::range_error("Maximum BigInt size exceeded"))?;
-        Ok(x.pow(exponent))
-    };
+    exponentiate = number_exponentiate, BigInt::exponentiate;
     /// `x << y`.
-    left_shift = |x, y| f64::from(number_to_int32(x) << count(y)), |x, y| shift(x, shift_distance(y));
+    left_shift = |x, y| f64::from(number_to_int32(x) << count(y)), BigInt::left_shift;
     /// `x >> y`.
-    signed_right_shift = |x, y| f64::from(number_to_int32(x) >> count(y)), |x, y| {
-        shift(x, shift_distance(y).map(|distance| -distance))
-    };
+    signed_right_shift = |x, y| f64::from(number_to_int32(x) >> count(y)), BigInt::right_shift;
     /// `x >>> y`.
     unsigned_right_shift = |x, y| f64::from(number_to_uint32(x) >> count(y)), |_, _| {
         Err(error::type_error("BigInts have no unsigned right shift, use >> instead"))
@@ -164,19 +151,10 @@ pub fn number_exponentiate(base: f64, exponent: f64) -> f64 {
     trioxide_rt::math::pow(base, exponent)
 }
 
-fn shift(value: &BigInt, distance: Option<i64>) -> Completion<BigInt> {
-    match distance {
-        Some(distance @ 0..=1_073_741_824) => Ok(value << distance),
-        Some(distance) if distance < 0 => Ok(value >> distance.unsigned_abs()),
-        _ if value.is_zero() => Ok(BigInt::ZERO),
-        _ => Err(error::range_error("Maximum BigInt size exceeded")),
-    }
-}
-
 /// `-value`.
 pub fn unary_minus(value: &Value) -> Completion {
     Ok(match to_numeric(value)? {
-        Value::BigInt(value) => (-&*value).into(),
+        Value::BigInt(value) => (-&value).into(),
         value => Value::number(-super::to_number(&value)?),
     })
 }
@@ -184,7 +162,7 @@ pub fn unary_minus(value: &Value) -> Completion {
 /// `~value`.
 pub fn bitwise_not(value: &Value) -> Completion {
     Ok(match to_numeric(value)? {
-        Value::BigInt(value) => (!&*value).into(),
+        Value::BigInt(value) => (!&value).into(),
         value => Value::from(!super::to_int32(&value)?),
     })
 }
@@ -192,7 +170,7 @@ pub fn bitwise_not(value: &Value) -> Completion {
 /// `value + 1` for `++`, where `value` is already numeric.
 pub fn increment(value: &Value) -> Completion {
     Ok(match value {
-        Value::BigInt(value) => Value::from(BigInt::clone(value) + 1),
+        Value::BigInt(value) => (value + &1_i64.into()).into(),
         _ => Value::number(super::to_number(value)? + 1.0),
     })
 }
@@ -200,7 +178,7 @@ pub fn increment(value: &Value) -> Completion {
 /// `value - 1` for `--`, where `value` is already numeric.
 pub fn decrement(value: &Value) -> Completion {
     Ok(match value {
-        Value::BigInt(value) => Value::from(BigInt::clone(value) - 1),
+        Value::BigInt(value) => (value - &1_i64.into()).into(),
         _ => Value::number(super::to_number(value)? - 1.0),
     })
 }

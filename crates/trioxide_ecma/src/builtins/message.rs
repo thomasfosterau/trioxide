@@ -39,7 +39,7 @@ enum Part {
     Boolean(bool),
     Number(f64),
     String(Flat),
-    BigInt(BigInt),
+    BigInt(num_bigint::BigInt),
     /// The index of an object.
     Object(usize),
 }
@@ -123,7 +123,7 @@ impl Packer {
             Value::Boolean(own) => Part::Boolean(own.get()),
             Value::Number(own) => Part::Number(own.get()),
             Value::String(own) => Part::String(own.to_flat()),
-            Value::BigInt(own) => Part::BigInt((**own).clone()),
+            Value::BigInt(own) => Part::BigInt(own.large().into_owned()),
             Value::Symbol(_) => unreachable!("symbols can't be cloned"),
             Value::Object(object) => {
                 if let Some(place) = self.places.get(&object.address()) {
@@ -165,7 +165,7 @@ impl Packer {
             Slots::Boolean(own) => Packed::Primitive(Part::Boolean(*own)),
             Slots::Number(own) => Packed::Primitive(Part::Number(*own)),
             Slots::String(own) => Packed::Primitive(Part::String(own.to_flat())),
-            Slots::BigInt(own) => Packed::Primitive(Part::BigInt((**own).clone())),
+            Slots::BigInt(own) => Packed::Primitive(Part::BigInt(own.large().into_owned())),
             Slots::Date(time) => Packed::Date(time.get()),
             Slots::RegExp(regexp) => {
                 let regexp = regexp.borrow();
@@ -273,7 +273,7 @@ impl Unpacker {
             Part::Boolean(own) => own.into(),
             Part::Number(own) => own.into(),
             Part::String(own) => text(own).into(),
-            Part::BigInt(own) => own.into(),
+            Part::BigInt(own) => BigInt::from(own).into(),
             Part::Object(place) => match &self.made[place] {
                 Some(object) => object.into(),
                 None => self.object(place)?.into(),
@@ -336,7 +336,7 @@ impl Unpacker {
             Packed::Primitive(part) => note(crate::to_object(&match part {
                 Part::Boolean(own) => own.into(),
                 Part::Number(own) => own.into(),
-                Part::BigInt(own) => own.into(),
+                Part::BigInt(own) => BigInt::from(own).into(),
                 Part::String(own) => text(own).into(),
                 _ => unreachable!("the others have no objects"),
             })?),

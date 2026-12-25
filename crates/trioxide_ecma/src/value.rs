@@ -2,9 +2,7 @@
 
 use std::{fmt, rc::Rc};
 
-pub use num_bigint::BigInt;
-
-use crate::{JsString, Object};
+use crate::{BigInt, JsString, Object};
 
 /// A language value: one variant per language type.
 ///
@@ -27,7 +25,7 @@ pub enum Value {
     /// The Symbol type.
     Symbol(Symbol),
     /// The `BigInt` type.
-    BigInt(Rc<BigInt>),
+    BigInt(BigInt),
     /// The Object type.
     Object(Object),
 }
@@ -81,7 +79,7 @@ impl Clone for Value {
             Self::Undefined | Self::Null | Self::Boolean(_) | Self::Number(_) => {}
             Self::String(text) => std::mem::forget(text.clone()),
             Self::Symbol(symbol) => std::mem::forget(symbol.clone()),
-            Self::BigInt(number) => std::mem::forget(Rc::clone(number)),
+            Self::BigInt(number) => std::mem::forget(number.clone()),
             Self::Object(object) => std::mem::forget(object.clone()),
         }
         // SAFETY: the copy owns the reference that was counted above and not given back.
@@ -148,7 +146,7 @@ impl fmt::Debug for Value {
             Self::Number(value) => fmt::Display::fmt(&value.get(), f),
             Self::String(value) => fmt::Debug::fmt(value, f),
             Self::Symbol(value) => fmt::Debug::fmt(value, f),
-            Self::BigInt(value) => write!(f, "{value}n"),
+            Self::BigInt(value) => fmt::Debug::fmt(value, f),
             Self::Object(_) => f.write_str("[object]"),
         }
     }
@@ -217,7 +215,7 @@ impl From<Symbol> for Value {
 
 impl From<BigInt> for Value {
     fn from(value: BigInt) -> Self {
-        Self::BigInt(Rc::new(value))
+        Self::BigInt(value)
     }
 }
 
@@ -328,7 +326,8 @@ well_known_symbols! {
 pub fn bigint_literal(digits: &str) -> Value {
     Value::from(
         digits
-            .parse::<BigInt>()
+            .parse::<num_bigint::BigInt>()
+            .map(BigInt::from)
             .expect("the compiler writes decimal digits"),
     )
 }

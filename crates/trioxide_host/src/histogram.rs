@@ -276,7 +276,7 @@ fn pairs(all: impl Iterator<Item = (Value, i64)>) -> Value {
 #[expect(clippy::cast_possible_truncation, reason = "saturates")]
 fn integer(call: &Call<'_>, index: usize) -> Completion<i64> {
     match call.argument(index) {
-        Value::BigInt(value) => Ok(i64::try_from(&*value).unwrap_or(i64::MAX)),
+        Value::BigInt(value) => Ok(value.to_i64().unwrap_or(i64::MAX)),
         value => Ok(js::to_number(&value)? as i64),
     }
 }

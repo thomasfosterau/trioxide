@@ -46,7 +46,7 @@ fn to_js(datum: &Datum) -> Value {
 fn from_js(value: &Value) -> Datum {
     match value {
         Value::Number(number) => Datum::from_float(number.get()),
-        Value::BigInt(own) => Datum::from_integer(i64::try_from(&**own).unwrap_or(0)),
+        Value::BigInt(own) => Datum::from_integer(own.to_i64().unwrap_or(0)),
         Value::String(text) => Datum::from_text(text.to_string()),
         Value::Symbol(_) => Datum::error_with_message("function failed".to_owned()),
         value => {

@@ -1,7 +1,7 @@
 //! Type conversion (ECMA-262 §7.1).
 
-use num_bigint::Sign;
-use num_traits::{Num as _, ToPrimitive as _, Zero as _};
+use num_bigint::BigInt as Large;
+use num_traits::Num as _;
 
 use crate::{
     BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
@@ -182,15 +182,15 @@ pub(crate) fn digits_to_number(digits: &str, radix: u32) -> f64 {
     if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
         return f64::NAN;
     }
-    BigInt::from_str_radix(digits, radix).map_or(f64::NAN, |value| bigint_to_number(&value))
+    Large::from_str_radix(digits, radix).map_or(f64::NAN, |value| bigint_to_number(&value.into()))
 }
 
 /// The Number nearest to a `BigInt`, ties to even.
 pub fn bigint_to_number(value: &BigInt) -> f64 {
-    // `to_f64` truncates; the shortest exact way to round is through decimal digits.
-    let bits = value.bits();
-    if bits <= 53 {
-        return value.to_f64().unwrap_or(f64::NAN);
+    // num-bigint's own conversion truncates; the shortest exact way to round is through decimal digits.
+    if let Some(value) = value.small() {
+        #[expect(clippy::cast_precision_loss, reason = "it rounds to even")]
+        return value as f64;
     }
     value.to_string().parse().unwrap_or(f64::NAN)
 }
@@ -420,7 +420,7 @@ pub(crate) fn string_to_bigint(text: &JsString) -> Option<BigInt> {
     let trimmed = trim_string(text, true, true);
     let text = trimmed.as_ascii()?;
     if text.is_empty() {
-        return Some(BigInt::ZERO);
+        return Some(0_i64.into());
     }
     let (radix, digits) = radix_prefix(text).unwrap_or((10, text));
     let unsigned = if radix == 10 {
@@ -431,11 +431,11 @@ pub(crate) fn string_to_bigint(text: &JsString) -> Option<BigInt> {
     if unsigned.is_empty() || !unsigned.chars().all(|c| c.is_digit(radix)) {
         return None;
     }
-    let value = BigInt::from_str_radix(unsigned, radix).ok()?;
+    let value = Large::from_str_radix(unsigned, radix).ok()?;
     Some(if digits.starts_with('-') {
-        -value
+        (-value).into()
     } else {
-        value
+        value.into()
     })
 }
 
@@ -443,7 +443,7 @@ pub(crate) fn string_to_bigint(text: &JsString) -> Option<BigInt> {
 pub fn to_bigint(value: &Value) -> Completion<BigInt> {
     let primitive = to_primitive(value, Hint::Number)?;
     match &primitive {
-        Value::BigInt(value) => Ok((**value).clone()),
+        Value::BigInt(value) => Ok(value.clone()),
         Value::Boolean(value) => Ok(BigInt::from(u8::from(value.get()))),
         Value::String(text) => string_to_bigint(text)
             .ok_or_else(|| error::syntax_error(&format!("Cannot convert {text} to a BigInt"))),
@@ -462,28 +462,16 @@ pub(crate) fn number_to_bigint(value: f64) -> Completion<BigInt> {
             number_to_string(value)
         )));
     }
-    let bits = value.abs().to_bits();
-    let exponent = i64::try_from(bits >> 52).unwrap_or(0) - 1075;
-    let magnitude = if value == 0.0 {
-        BigInt::ZERO
-    } else {
-        let mantissa = BigInt::from(bits & ((1 << 52) - 1) | 1 << 52);
-        if exponent >= 0 {
-            mantissa << exponent
-        } else {
-            mantissa >> -exponent
-        }
-    };
-    Ok(if value < 0.0 { -magnitude } else { magnitude })
-}
-
-/// A `BigInt` modulo 2^64, as `ToBigInt64` and `ToBigUint64` need.
-pub(crate) fn bigint_low_bits(value: &BigInt) -> u64 {
-    let (sign, digits) = value.to_u64_digits();
-    let low = digits.first().copied().unwrap_or(0);
-    if sign == Sign::Minus {
-        low.wrapping_neg()
-    } else {
-        low
+    if value.abs() < 9.0e18 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "it is an integer that fits"
+        )]
+        return Ok((value as i64).into());
     }
+    let bits = value.to_bits() & !(1 << 63);
+    let exponent = i64::try_from(bits >> 52).unwrap_or(0) - 1075;
+    let mantissa = Large::from(bits & ((1 << 52) - 1) | 1 << 52);
+    let magnitude = mantissa << exponent;
+    Ok(if value < 0.0 { -magnitude } else { magnitude }.into())
 }
