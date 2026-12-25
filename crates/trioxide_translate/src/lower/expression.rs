@@ -1400,12 +1400,14 @@ impl<'a> Lowerer<'_, 'a> {
                 left.operand()
             )));
         }
-        let left =
-            if left.boxed.is_none() && matches!(left.kind, Kind::Variable(_) | Kind::Reference) {
-                left
-            } else {
-                Ex::value(left.owned())
-            };
+        let is_place = left.boxed.is_none()
+            && !left.ty.is_optional()
+            && matches!(left.kind, Kind::Variable(_) | Kind::Reference);
+        let left = if is_place {
+            left
+        } else {
+            Ex::value(left.owned())
+        };
         let method = if !is_strict {
             "is_nullish"
         } else if right_is_undefined {
