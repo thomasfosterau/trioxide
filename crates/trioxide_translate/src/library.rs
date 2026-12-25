@@ -40,6 +40,7 @@ const MODULES: &[Source] = sources![
     "diagnostics_channel",
     "dns",
     "dns/promises",
+    "domain",
     "events",
     "fs",
     "fs/promises",
@@ -122,8 +123,12 @@ const MODULES: &[Source] = sources![
     "internal/performance/user_timing",
     "internal/performance/utilization",
     "internal/process/channel",
+    "internal/process/credentials",
+    "internal/process/environment",
+    "internal/process/finalization",
     "internal/process/input",
     "internal/process/output",
+    "internal/process/usage",
     "internal/readline/cursor",
     "internal/readline/interface",
     "internal/readline/keys",
@@ -158,6 +163,7 @@ const MODULES: &[Source] = sources![
     "internal/util/style",
     "internal/util/system_errors",
     "internal/util/types",
+    "internal/v8/serdes",
     "internal/websocket",
     "internal/websocket/events",
     "internal/worker/errors",
@@ -180,6 +186,7 @@ const MODULES: &[Source] = sources![
     "querystring",
     "readline",
     "readline/promises",
+    "sea",
     "stream",
     "stream/consumers",
     "stream/promises",
@@ -189,13 +196,18 @@ const MODULES: &[Source] = sources![
     "timers",
     "timers/promises",
     "tls",
+    "trace_events",
     "tty",
     "url",
     "util",
     "util/types",
+    "v8",
     "worker_threads",
     "zlib",
 ];
+
+/// The modules that programs only get with `node:`, as packages may have their names.
+const PREFIXED: &[&str] = &["sea"];
 
 /// The module that sets up a worker before its own does.
 pub const WORKER_PRELUDE: &str = "node:worker_threads";
@@ -263,8 +275,27 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/process/channel",
         &["'message'", "\"message\"", "disconnect", "send"],
     ),
-    ("process", "internal/process/input", &["stdin"]),
+    ("process", "internal/process/credentials", CREDENTIALS),
+    ("process", "internal/process/environment", &["loadEnvFile"]),
+    (
+        "process",
+        "internal/process/finalization",
+        &["finalization"],
+    ),
+    ("process", "internal/process/input", &["openStdin", "stdin"]),
     ("process", "internal/process/output", &["stderr", "stdout"]),
+    (
+        "process",
+        "internal/process/usage",
+        &[
+            "availableMemory",
+            "constrainedMemory",
+            "cpuUsage",
+            "memoryUsage",
+            "resourceUsage",
+            "threadCpuUsage",
+        ],
+    ),
     (
         "tls",
         "internal/tls/roots",
@@ -306,6 +337,21 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/worker/stdio",
         &["stderr", "stdout"],
     ),
+];
+const CREDENTIALS: &[&str] = &[
+    "execve",
+    "getegid",
+    "geteuid",
+    "getgid",
+    "getgroups",
+    "getuid",
+    "initgroups",
+    "setegid",
+    "seteuid",
+    "setgid",
+    "setgroups",
+    "setuid",
+    "umask",
 ];
 /// Like [`OPTIONAL`], but for names too common to look for anywhere: the program has to take one
 /// of these exports from the module.
@@ -635,7 +681,11 @@ type Source = (&'static str, &'static str, &'static str);
 fn find(specifier: &str, is_library: bool) -> Option<&'static Source> {
     let specifier = specifier.strip_prefix(REQUIRE).unwrap_or(specifier);
     let global = specifier.strip_prefix("global:");
-    let name = global.unwrap_or_else(|| specifier.strip_prefix("node:").unwrap_or(specifier));
+    let node = specifier.strip_prefix("node:");
+    let name = global.or(node).unwrap_or(specifier);
+    if !is_library && global.or(node).is_none() && PREFIXED.contains(&name) {
+        return None;
+    }
     MODULES
         .iter()
         .find(|(own, ..)| *own == name && (is_library || global.is_some() || !is_internal(own)))

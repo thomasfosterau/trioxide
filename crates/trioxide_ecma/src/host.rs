@@ -304,6 +304,7 @@ fn clear_queues() {
 /// loop has nothing left to do then, so this is only for code that the loop calls.
 pub(crate) fn report_uncaught(throw: &Throw) {
     let Throw(value) = throw;
+    context::enter_thrower();
     if tell_process("uncaughtException", std::slice::from_ref(value)) {
         return;
     }
@@ -390,9 +391,11 @@ fn run_microtasks() {
             run_task(tick);
         }
     }
-    if let Some((promise, throw)) = take_unhandled_rejection() {
+    if let Some((promise, throw, context)) = take_unhandled_rejection() {
+        drop(crate::set_async_context(context));
         let arguments = [throw.0.clone(), promise.into()];
         if tell_process("unhandledRejection", &arguments) {
+            context::clear();
             return run_microtasks();
         }
         report_uncaught(&match &throw.0 {
@@ -402,6 +405,7 @@ fn run_microtasks() {
             reason if thread::with_owner(|_| ()).is_some() => rejection_error(reason),
             _ => throw,
         });
+        context::clear();
     }
 }
 
@@ -433,6 +437,7 @@ fn run_task(task: Task) {
         report_uncaught(&throw);
     }
     context::clear();
+    context::forget_thrower();
 }
 
 fn elapsed() -> u64 {

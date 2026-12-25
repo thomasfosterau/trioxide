@@ -20,6 +20,8 @@ pub mod buffer;
 pub mod child;
 #[cfg(feature = "codec")]
 mod codec;
+#[cfg(feature = "credentials")]
+pub mod credentials;
 #[cfg(feature = "crypto")]
 pub mod crypto;
 #[cfg(feature = "decode")]
@@ -68,6 +70,8 @@ pub mod tty;
 pub mod udp;
 #[cfg(feature = "url")]
 pub mod url;
+#[cfg(feature = "usage")]
+pub mod usage;
 #[cfg(feature = "util")]
 pub mod util;
 #[cfg(feature = "watch")]

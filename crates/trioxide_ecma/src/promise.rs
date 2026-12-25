@@ -168,7 +168,8 @@ type Job = Box<dyn FnOnce()>;
 
 thread_local! {
     static JOBS: RefCell<VecDeque<Job>> = RefCell::default();
-    static UNHANDLED: RefCell<Vec<Object>> = RefCell::default();
+    /// With the contexts that they were rejected in.
+    static UNHANDLED: RefCell<Vec<(Object, Value)>> = RefCell::default();
 }
 
 /// `HostEnqueuePromiseJob`.
@@ -190,15 +191,15 @@ pub(crate) fn clear_jobs() {
     drop(UNHANDLED.take());
 }
 
-/// The reason of the first promise that was rejected and has no handler, if any
+/// The first promise that was rejected and has no handler, if any, with the reason and the context
 /// (`HostPromiseRejectionTracker`).
-pub(crate) fn take_unhandled_rejection() -> Option<(Object, Throw)> {
+pub(crate) fn take_unhandled_rejection() -> Option<(Object, Throw, Value)> {
     let unhandled = UNHANDLED.with_borrow_mut(std::mem::take);
     unhandled
         .iter()
-        .find_map(|promise| match &*slots(promise).state.borrow() {
+        .find_map(|(promise, context)| match &*slots(promise).state.borrow() {
             State::Rejected(reason) if !slots(promise).handled.get() => {
-                Some((promise.clone(), Throw(reason.clone())))
+                Some((promise.clone(), Throw(reason.clone()), context.clone()))
             }
             _ => None,
         })
@@ -244,7 +245,7 @@ fn settle(promise: &Object, outcome: &Completion) {
         unreachable!("promises settle once");
     };
     if outcome.is_err() && !slots.handled.get() {
-        UNHANDLED.with_borrow_mut(|unhandled| unhandled.push(promise.clone()));
+        UNHANDLED.with_borrow_mut(|unhandled| unhandled.push((promise.clone(), async_context())));
     }
     for reaction in reactions {
         enqueue_reaction(reaction, outcome.clone());

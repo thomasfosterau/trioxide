@@ -5,6 +5,9 @@ import { codedError } from 'internal/errors';
 
 const parts = { __proto__: null };
 
+/** Node's modules that something in the program requires, for `process.getBuiltinModule` */
+export const builtInModules = new Map();
+
 export function provide(name, part) {
   parts[name] = part;
 }

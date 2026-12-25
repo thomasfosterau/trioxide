@@ -65,7 +65,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "util", "watch", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
@@ -77,6 +77,7 @@ child = [
     "dep:rustix", "dep:socket2", "reactor", "rustix/process", "tokio/net", "tokio/process",
 ]
 codec = ["reactor"]
+credentials = ["dep:nix"]
 crypto = [
     "dep:aes", "dep:aes-kw", "dep:blake2", "dep:cbc", "dep:chacha20", "dep:ctr", "dep:ecb",
     "dep:getrandom", "dep:ghash", "dep:hkdf", "dep:hmac", "dep:md-5", "dep:pbkdf2",
@@ -105,6 +106,7 @@ tls = ["dep:getrandom", "dep:rustls", "dep:webpki-roots"]
 tty = ["dep:rustix", "rustix/termios"]
 udp = ["dep:rustix", "dep:socket2", "reactor", "rustix/net", "socket2/all", "tokio/net"]
 url = ["dep:url"]
+usage = ["dep:nix", "dep:rustix", "nix/resource", "rustix/param"]
 util = []
 watch = ["fs", "tokio/net"]
 websocket = ["dep:getrandom", "dep:sha1", "zlib"]

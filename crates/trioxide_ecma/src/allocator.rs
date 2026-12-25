@@ -96,6 +96,11 @@ struct Heap {
     /// Pages without blocks, up to [`KEPT_PAGES`].
     empty: Cell<*mut Page>,
     empty_len: Cell<usize>,
+    /// How many pages of each class have a block.
+    pages: [Cell<usize>; CLASSES],
+    /// The bytes of the system's blocks that this heap's thread has, less those it has freed for
+    /// others.
+    large: Cell<isize>,
     /// Shared: pages where another thread has freed a block since this heap last looked.
     pages_freed_elsewhere: AtomicPtr<Page>,
     /// The next heap without a thread.
@@ -333,6 +338,8 @@ impl Heap {
             }; CLASSES],
             empty: Cell::new(ptr::null_mut()),
             empty_len: Cell::new(0),
+            pages: [const { Cell::new(0) }; CLASSES],
+            large: Cell::new(0),
             pages_freed_elsewhere: AtomicPtr::new(ptr::null_mut()),
             next: Cell::new(ptr::null_mut()),
         }
@@ -484,6 +491,8 @@ impl Heap {
 
     /// Keeps an empty page, or gives it to every thread.
     fn keep(&self, page: &Page) {
+        let pages = &self.pages[page.class.get()];
+        pages.set(pages.get() - 1);
         let this = ptr::from_ref(page).cast_mut();
         if self.empty_len.get() < KEPT_PAGES {
             page.next.set(self.empty.replace(this));
@@ -510,6 +519,7 @@ impl Heap {
         let Some(page) = (unsafe { page.as_ref() }) else {
             return false;
         };
+        self.pages[class].set(self.pages[class].get() + 1);
         page.class.set(class);
         page.heap.set(self);
         page.free.set(ptr::null_mut());
@@ -518,9 +528,33 @@ impl Heap {
         true
     }
 
+    fn usage(&self) -> MemoryUsage {
+        self.collect();
+        let large = usize::try_from(self.large.get()).unwrap_or(0);
+        let mut usage = MemoryUsage {
+            total: self.empty_len.get() * PAGE + large,
+            used: large,
+        };
+        for (class, list) in self.lists.iter().enumerate() {
+            let pages = self.pages[class].get();
+            let mut blocks = pages * ((PAGE - HEADER) / size_of_class(class));
+            // Pages that aren't listed are full.
+            let mut page = list.first.get();
+            // SAFETY: the list has pages of this heap, or `NO_PAGE`.
+            while let Some(current) = unsafe { page.as_ref() }.filter(|it| it.is_listed.get()) {
+                blocks -= (PAGE - HEADER) / size_of_class(class) - current.used.get();
+                page = current.next.get();
+            }
+            usage.total += pages * PAGE;
+            usage.used += blocks * size_of_class(class);
+        }
+        usage
+    }
+
     /// Leaves the heap to another thread, and its empty pages to all.
     fn give_up(&self) {
         self.collect();
+        self.large.set(0);
         for list in &self.lists {
             // SAFETY: the list has a page of this heap, or `NO_PAGE`.
             let page = unsafe { &*list.first.get() };
@@ -561,6 +595,32 @@ fn allocate_without_heap(class: usize) -> *mut u8 {
     block
 }
 
+/// The memory of a thread, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryUsage {
+    /// What the thread has from the system for its objects.
+    pub total: usize,
+    /// The part of `total` that objects are in.
+    pub used: usize,
+}
+
+/// How much memory the objects of this thread take. Zero before it has any.
+#[must_use]
+pub fn memory_usage() -> MemoryUsage {
+    // SAFETY: heaps are never freed, and this one is the thread's.
+    let heap = unsafe { HEAP.get().as_ref() };
+    heap.map(Heap::usage).unwrap_or_default()
+}
+
+/// Counts a block of the system's that this thread has got (or freed, if it's negative).
+#[inline]
+fn count_large(size: isize) {
+    // SAFETY: as in `memory_usage`.
+    if let Some(heap) = unsafe { HEAP.get().as_ref() } {
+        heap.large.set(heap.large.get() + size);
+    }
+}
+
 /// The allocator of compiled programs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Allocator;
@@ -571,40 +631,42 @@ pub(crate) struct Allocator;
 unsafe impl GlobalAlloc for Allocator {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        match class_of(layout) {
-            Some(class) => {
-                // SAFETY: heaps are never freed, and this one is the thread's.
-                match unsafe { HEAP.get().as_ref() } {
-                    Some(heap) => heap.allocate(class),
-                    None => allocate_without_heap(class),
-                }
-            }
+        let Some(class) = class_of(layout) else {
+            count_large(layout.size().cast_signed());
             // SAFETY: as the caller says.
-            None => unsafe { System.alloc(layout) },
+            return unsafe { System.alloc(layout) };
+        };
+        // SAFETY: heaps are never freed, and this one is the thread's.
+        match unsafe { HEAP.get().as_ref() } {
+            Some(heap) => heap.allocate(class),
+            None => allocate_without_heap(class),
         }
     }
 
     #[inline]
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-        match class_of(layout) {
-            // SAFETY: the caller got the block with this layout, so from a page, and is done with
-            // it. The page is this thread's if its heap is.
-            Some(_) => unsafe {
-                let block = block.cast();
-                let page = Page::of(block);
-                match HEAP.get().as_ref() {
-                    Some(heap) if ptr::eq(heap, page.heap.get()) => heap.free(page, block),
-                    _ => page.free_elsewhere(block),
-                }
-            },
+        if class_of(layout).is_none() {
+            count_large(-layout.size().cast_signed());
             // SAFETY: as the caller says.
-            None => unsafe { System.dealloc(block, layout) },
+            unsafe { System.dealloc(block, layout) };
+            return;
+        }
+        // SAFETY: the caller got the block with this layout, so from a page, and is done with it.
+        // The page is this thread's if its heap is.
+        unsafe {
+            let block = block.cast();
+            let page = Page::of(block);
+            match HEAP.get().as_ref() {
+                Some(heap) if ptr::eq(heap, page.heap.get()) => heap.free(page, block),
+                _ => page.free_elsewhere(block),
+            }
         }
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if class_of(layout).is_none() {
+            count_large(layout.size().cast_signed());
             // SAFETY: as the caller says.
             return unsafe { System.alloc_zeroed(layout) };
         }
@@ -623,8 +685,11 @@ unsafe impl GlobalAlloc for Allocator {
         let new_layout = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
         match (class_of(layout), class_of(new_layout)) {
             (Some(old), Some(new)) if old == new => return block,
-            // SAFETY: as the caller says. Both blocks are the system's.
-            (None, None) => return unsafe { System.realloc(block, layout, size) },
+            (None, None) => {
+                count_large(size.cast_signed() - layout.size().cast_signed());
+                // SAFETY: as the caller says. Both blocks are the system's.
+                return unsafe { System.realloc(block, layout, size) };
+            }
             _ => {}
         }
         // SAFETY: the blocks are apart, and each has at least the bytes copied.
@@ -643,7 +708,7 @@ unsafe impl GlobalAlloc for Allocator {
 mod tests {
     use std::{collections::HashSet, sync::mpsc, thread};
 
-    use super::{Allocator, GlobalAlloc, LARGEST, Layout, PAGE};
+    use super::{Allocator, GlobalAlloc, LARGEST, Layout, PAGE, memory_usage};
 
     /// A block filled with a number, which `check` finds changed if another block overlaps it.
     struct Filled {
@@ -746,6 +811,24 @@ mod tests {
             assert!((0..200).all(|index| block.add(index).read() == 0));
             Allocator.dealloc(block, layout);
         }
+    }
+
+    #[test]
+    fn memory_in_use_is_counted() {
+        // On a thread of its own, whose heap no other test uses.
+        let measure = || {
+            let before = memory_usage();
+            let small: Vec<Filled> = (0..5000).map(|_| Filled::new(48, 8, 1)).collect();
+            let large = Filled::new(300_000, 8, 1);
+            let during = memory_usage();
+            drop((small, large));
+            (before, during, memory_usage())
+        };
+        let (before, during, after) = thread::spawn(measure).join().expect("no panic");
+        let used = during.used - before.used;
+        assert!((540_000..1_000_000).contains(&used), "{used}");
+        assert!(during.total >= during.used);
+        assert_eq!(after.used, before.used);
     }
 
     #[test]

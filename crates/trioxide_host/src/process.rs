@@ -159,3 +159,39 @@ pub fn change_directory(call: &Call<'_>) -> Completion {
     let path = crate::text(call, 0)?.to_string();
     Ok(std::env::set_current_dir(path).is_ok().into())
 }
+
+/// `parent()`: the number of the process that started this one.
+pub fn parent(_: &Call<'_>) -> Completion {
+    #[cfg(unix)]
+    let parent = std::os::unix::process::parent_id();
+    #[cfg(not(unix))]
+    let parent = 0;
+    Ok(parent.into())
+}
+
+/// `abort()`: ends the process as a crash.
+pub fn abort(_: &Call<'_>) -> Completion {
+    js::flush_output();
+    std::process::abort()
+}
+
+/// `mask(mode)`: sets the permissions that new files don't get, or leaves them if there is no
+/// mode, and returns what they were.
+pub fn mask(call: &Call<'_>) -> Completion {
+    #[cfg(unix)]
+    {
+        use rustix::{fs::Mode, process::umask};
+
+        let own = match call.argument(0) {
+            Value::Undefined => {
+                let old = umask(Mode::empty());
+                umask(old);
+                old
+            }
+            mode => umask(Mode::from_bits_truncate(js::to_uint32(&mode)?)),
+        };
+        Ok(f64::from(own.bits()).into())
+    }
+    #[cfg(not(unix))]
+    Ok(js::to_uint32(&call.argument(0))?.into())
+}

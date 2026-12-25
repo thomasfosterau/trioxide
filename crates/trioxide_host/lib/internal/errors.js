@@ -79,6 +79,10 @@ export function checkObject(value, name) {
   }
 }
 
+export function checkArray(value, name) {
+  if (!Array.isArray(value)) throw invalidArgumentType(name, 'an instance of Array', value);
+}
+
 export function checkBoolean(value, name) {
   if (typeof value !== 'boolean') throw invalidArgumentType(name, 'of type boolean', value);
 }

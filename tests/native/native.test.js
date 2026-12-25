@@ -151,6 +151,8 @@ for (const name of fixtures) {
     assert.equal(node.code, 0, `the fixture failed in Node:\n${node.stderr}`);
     assert.equal(native.stdout, withoutPositions(node.stdout), native.stderr);
     assert.equal(native.code, 0, native.stderr);
-    assert.deepEqual(collecting, native);
+    // Warnings have the id of their process.
+    const withoutId = (own) => ({ ...own, stderr: own.stderr.replace(/^\(node:\d+\)/gm, '(node)') });
+    assert.deepEqual(withoutId(collecting), withoutId(native));
   });
 }
