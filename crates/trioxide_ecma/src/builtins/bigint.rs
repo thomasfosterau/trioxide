@@ -15,7 +15,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }
         let value = to_primitive(call.borrowed(0), crate::Hint::Number)?;
         Ok(match value {
-            Value::Number(value) => number_to_bigint(value)?,
+            Value::Number(value) => number_to_bigint(value.get())?,
             value => to_bigint(&value)?,
         }
         .into())

@@ -120,8 +120,8 @@ impl Packer {
         Ok(match value {
             Value::Undefined => Part::Undefined,
             Value::Null => Part::Null,
-            Value::Boolean(own) => Part::Boolean(*own),
-            Value::Number(own) => Part::Number(*own),
+            Value::Boolean(own) => Part::Boolean(own.get()),
+            Value::Number(own) => Part::Number(own.get()),
             Value::String(own) => Part::String(own.to_flat()),
             Value::BigInt(own) => Part::BigInt((**own).clone()),
             Value::Symbol(_) => unreachable!("symbols can't be cloned"),

@@ -106,7 +106,7 @@ impl ListElement for Value {
     }
 
     fn is_nan(&self) -> bool {
-        matches!(self, Self::Number(number) if number.is_nan())
+        matches!(self, Self::Number(number) if number.get().is_nan())
     }
 
     fn text(&self) -> Completion<JsString> {
@@ -168,7 +168,7 @@ impl OptionalNumber {
         if self.is_undefined() {
             Value::Undefined
         } else {
-            Value::Number(self.0)
+            Value::number(self.0)
         }
     }
 }
@@ -230,8 +230,8 @@ impl OptionalBoolean {
     pub fn value(self) -> Value {
         match self {
             Self::Undefined => Value::Undefined,
-            Self::False => Value::Boolean(false),
-            Self::True => Value::Boolean(true),
+            Self::False => Value::boolean(false),
+            Self::True => Value::boolean(true),
         }
     }
 
@@ -239,7 +239,7 @@ impl OptionalBoolean {
     pub fn known(value: &Value) -> Self {
         match value {
             Value::Undefined => Self::Undefined,
-            Value::Boolean(value) => (*value).into(),
+            Value::Boolean(value) => value.get().into(),
             _ => unreachable!("the compiler proved that this is a Boolean or undefined"),
         }
     }
@@ -347,7 +347,7 @@ impl ListKey for f64 {
     }
 
     fn value(self) -> Value {
-        Value::Number(self)
+        Value::number(self)
     }
 }
 

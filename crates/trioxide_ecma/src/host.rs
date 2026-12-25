@@ -15,7 +15,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
+    Attributes, Boolean, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
     StatementCompletion, Symbol, Throw, Value, bind_async_context, call, context,
     create_array_from_list, error, get_v_at,
     inspect::inspect,
@@ -677,7 +677,7 @@ fn timer_field(object: &Object, name: &PrivateName) -> Value {
 }
 
 fn is_set(object: &Object, name: &PrivateName) -> bool {
-    matches!(timer_field(object, name), Value::Boolean(true))
+    matches!(timer_field(object, name), Value::Boolean(Boolean::True))
 }
 
 fn set_timer_field(object: &Object, name: &PrivateName, value: Value) {

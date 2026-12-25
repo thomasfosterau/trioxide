@@ -71,7 +71,7 @@ mod tests {
     use crate::{Object, Value, inspect};
 
     fn make(first: f64, second: f64) -> [Object; 3] {
-        let values = || [Value::Number(first), Value::Number(second)];
+        let values = || [Value::number(first), Value::number(second)];
         [
             object_literal(literal!["b".into(), "a".into()], values()),
             object_literal(literal!["b".into(), "b".into()], values()),

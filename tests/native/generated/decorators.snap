@@ -61,7 +61,7 @@ pub fn evaluate() -> js::Completion<()> {
         fields
             .push(
                 js::FieldDefinition::new(js::key!("count"), None)
-                    .constant(js::Value::Number(0.0))
+                    .constant(js::Value::number(0.0))
                     .decorated(&initializers),
             );
         let decorators = ::std::vec![
@@ -77,7 +77,7 @@ pub fn evaluate() -> js::Completion<()> {
         fields
             .push(
                 js::FieldDefinition::private(&ACCESSOR_STORAGE.private_name(), None)
-                    .constant(js::Value::Number(1.0))
+                    .constant(js::Value::number(1.0))
                     .decorated(&initializers_2),
             );
         {
@@ -155,7 +155,7 @@ pub fn evaluate() -> js::Completion<()> {
         COUNTER.initialize((&class).into());
         decoration.initialize_static_methods(&class)?;
         js::FieldDefinition::private(&INSTANCES.private_name(), None)
-            .constant(js::Value::Number(0.0))
+            .constant(js::Value::number(0.0))
             .decorated(&initializers_3)
             .define(&class)?;
         class_initializers.run(&class)?;

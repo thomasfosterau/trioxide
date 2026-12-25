@@ -82,7 +82,7 @@ fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion
                                     let [this] = call.values();
                                     let factor = js::to_number(&call.argument(0))?;
                                     Ok(
-                                        js::Value::Number(
+                                        js::Value::number(
                                             factor * js::get_number_at(this, js::site!("x"))?,
                                         ),
                                     )
@@ -126,7 +126,7 @@ pub fn evaluate() -> js::Completion<()> {
                     1,
                     [],
                     |call| Ok(
-                        js::Value::Number(
+                        js::Value::number(
                             js::Depth::replace(|| self::vector_dot_direct(
                                 call.this,
                                 &call.argument(0),
@@ -148,7 +148,7 @@ pub fn evaluate() -> js::Completion<()> {
                     0,
                     [],
                     |call| Ok(
-                        js::Value::Number(
+                        js::Value::number(
                             js::Depth::replace(|| self::vector_length_direct(call.this))?,
                         ),
                     ),
@@ -188,7 +188,7 @@ pub fn evaluate() -> js::Completion<()> {
                         let argument_count = call.argument_count();
                         let rest = call.rest(0);
                         return Ok(
-                            js::Value::Number(
+                            js::Value::number(
                                 js::get_number_at(&rest, js::site!("length"))?
                                     + argument_count,
                             ),
@@ -200,7 +200,7 @@ pub fn evaluate() -> js::Completion<()> {
         }
         js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
         js::FieldDefinition::new(js::key!("origin"), None)
-            .constant(js::Value::Number(0.0))
+            .constant(js::Value::number(0.0))
             .define(&constructor)?;
         js::Value::Object(constructor)
     };
@@ -219,7 +219,7 @@ pub fn evaluate() -> js::Completion<()> {
                     )?
                     .call(
                         &[
-                            js::Value::Number(
+                            js::Value::number(
                                 self::vector_length_direct(
                                     js::receiver(&vector_2, js::site!("length"))?,
                                 )?,
@@ -228,13 +228,13 @@ pub fn evaluate() -> js::Completion<()> {
                                 js::receiver(&vector_2, js::site!("scaled"))?,
                                 &js::Value::Object(
                                     js::create_array_from_list([
-                                        js::Value::Number(1.0),
-                                        js::Value::Number(2.0),
+                                        js::Value::number(1.0),
+                                        js::Value::number(2.0),
                                     ]),
                                 ),
                             )?,
                             js::Method::member(&vector_2, js::site!("all"))?
-                                .call(&[js::Value::Number(1.0)], "vector.all")?,
+                                .call(&[js::Value::number(1.0)], "vector.all")?,
                         ],
                         "console.log",
                     )?;

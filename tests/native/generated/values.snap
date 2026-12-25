@@ -90,7 +90,7 @@ fn words_direct(count: &js::Value) -> js::Completion {
     return Ok(
         js::add(
             &list.sort_as_text()?.join("-")?,
-            &js::Value::Boolean(list.includes(&js::string!("a"))),
+            &js::Value::boolean(list.includes(&js::string!("a"))),
         )?,
     );
 }
@@ -104,8 +104,8 @@ fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
             )?,
             js::site!("fill"),
         )?
-        .call(&[js::Value::Boolean(true)], "(intermediate value).fill")?;
-    js::put_element(&flags, &js::Value::Number(0.0), js::Value::Boolean(false))?;
+        .call(&[js::Value::boolean(true)], "(intermediate value).fill")?;
+    js::put_element(&flags, &js::Value::number(0.0), js::Value::boolean(false))?;
     let mut total = 0.0;
     {
         let mut iterator = js::iterate(&flags, "flags")?;
@@ -120,7 +120,7 @@ fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
 fn cyclic_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let list = js::Value::Object(
-        js::create_array_from_list([js::Value::Number(1.0), js::Value::Null]),
+        js::create_array_from_list([js::Value::number(1.0), js::Value::Null]),
     );
     js::Method::member(&list, js::site!("push"))?
         .call(
@@ -145,7 +145,7 @@ fn cyclic_direct() -> js::Completion<f64> {
         )?;
     return Ok(
         js::known_number(
-            &js::Method::element(&list, &js::Value::Number(2.0))?.call(&[], "list[2]")?,
+            &js::Method::element(&list, &js::Value::number(2.0))?.call(&[], "list[2]")?,
         ),
     );
 }

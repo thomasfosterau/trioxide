@@ -584,7 +584,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("toJSON", 1, |call| {
             let object: Value = crate::to_object(call.this)?.into();
             let time = to_primitive(&object, Hint::Number)?;
-            if matches!(time, Value::Number(time) if !time.is_finite()) {
+            if matches!(time, Value::Number(time) if !time.get().is_finite()) {
                 return Ok(Value::Null);
             }
             crate::invoke(&object, &key!("toISOString"), &[])

@@ -183,9 +183,9 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 found.join(" ")?,
-                js::Value::Number(found.index_of(&js::OptionalNumber::from(6.0))),
-                js::Value::Boolean(found.includes(&js::OptionalNumber::from(4.0))),
-                js::Value::Boolean({
+                js::Value::number(found.index_of(&js::OptionalNumber::from(6.0))),
+                js::Value::boolean(found.includes(&js::OptionalNumber::from(4.0))),
+                js::Value::boolean({
                     let key = 1.0;
                     found.has(key)
                 }),

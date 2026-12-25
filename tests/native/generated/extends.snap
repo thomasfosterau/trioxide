@@ -160,6 +160,6 @@ pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(&[js::Value::Number(self::run_direct(10.0)?)], "console.log")?;
+        .call(&[js::Value::number(self::run_direct(10.0)?)], "console.log")?;
     Ok(())
 }
