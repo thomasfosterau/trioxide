@@ -44,7 +44,7 @@ pub fn put_number_at(value: &Value, site: &'static Site, new: f64) -> Completion
     {
         return Ok(());
     }
-    put_value_at(value, site, Value::Number(new))
+    put_value_at(value, site, new.into())
 }
 
 /// `value[property] = new`.

@@ -162,7 +162,7 @@ pub fn evaluate() -> js::Completion<()> {
                 let this = js::Binding::uninitialized();
                 js::evaluate_super_call(
                     &call.function.into(),
-                    &[js::Value::Number(1.0), js::Value::Number(2.0)],
+                    &[js::Value::number(1.0), js::Value::number(2.0)],
                     &call.new_target(),
                     &this,
                 )?;
@@ -193,14 +193,14 @@ pub fn evaluate() -> js::Completion<()> {
         js::create_array_from_list([
             self::point_new(
                 &POINT.value(),
-                &js::Value::Number(x),
-                &js::Value::Number({
+                &js::Value::number(x),
+                &js::Value::number({
                     let assigned = x + 1.0;
                     x = assigned;
                     assigned
                 }),
             )?,
-            self::box_new(&BOX.value(), &js::Value::Number(x), &js::string!("a"))?,
+            self::box_new(&BOX.value(), &js::Value::number(x), &js::string!("a"))?,
             self::box_new(&BOX.value(), &js::Value::Null, &js::Value::Undefined)?,
         ]),
     );
@@ -213,7 +213,7 @@ pub fn evaluate() -> js::Completion<()> {
                 js::evaluate_new(&counts, &[], "Counts")?,
                 js::evaluate_new(
                     &self::pick_direct(x > 1.0)?,
-                    &[js::Value::Number(1.0), js::Value::Number(2.0)],
+                    &[js::Value::number(1.0), js::Value::number(2.0)],
                     "pick(...)",
                 )?,
             ],

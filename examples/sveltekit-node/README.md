@@ -20,16 +20,17 @@ names a CLI and `SERVER_BIN` a compiled server to use instead of building them.
 
 ## Speed
 
-Requests per second with 8 connections on one machine, one run each. "Trained" is a build with
-`trioxide native --train`.
+Requests per second with 8 connections on one machine, the median of three runs of 2 seconds, after
+every path was requested for 5 seconds. Such numbers differ by 10% and more between runs. "Trained"
+is a build with `trioxide native --train`.
 
 | Path | Native | Trained | Node | Node without optimising compilers |
 |---|---|---|---|---|
-| `/` | 1,001 | 1,309 | 4,510 | 1,314 |
-| `/about` | 1,028 | 1,351 | 5,766 | 1,314 |
-| `/products` | 402 | 518 | 2,172 | 667 |
-| `/products/small-lamp` | 853 | 1,044 | 4,163 | 1,053 |
-| `/api/products` | 1,838 | 2,549 | 9,035 | 2,101 |
+| `/` | 1,143 | 1,430 | 5,504 | 1,248 |
+| `/about` | 1,137 | 1,410 | 5,799 | 1,261 |
+| `/products` | 494 | 650 | 2,212 | 653 |
+| `/products/small-lamp` | 927 | 1,173 | 3,870 | 1,140 |
+| `/api/products` | 2,067 | 3,097 | 8,841 | 2,236 |
 
 Without its optimising compilers (`node --no-maglev --no-opt`), Node is about as fast as the trained
 binary on most paths. So what is missing is what those compilers do with what they saw at run time:

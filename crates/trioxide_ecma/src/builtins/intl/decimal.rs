@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use num_bigint::BigUint;
 
 use super::{number_option, string_option};
-use crate::{Completion, Value, error, to_boolean};
+use crate::{Boolean, Completion, Value, error, to_boolean};
 
 /// `digits` × 10^`exponent`, without leading or trailing zeros in `digits`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,7 +419,7 @@ pub(super) fn grouping_option(
     if value.is_undefined() {
         return Ok(Some(default));
     }
-    if matches!(value, Value::Boolean(true)) {
+    if matches!(value, Value::Boolean(Boolean::True)) {
         return Ok(Some("always"));
     }
     if !to_boolean(&value) {

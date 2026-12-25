@@ -2,6 +2,7 @@
 
 import { checkString, codedError } from 'internal/errors';
 import { provide } from 'internal/optional';
+import { emitWarning } from 'internal/process/warning';
 import { formatParts, SLASHED } from 'internal/url_format';
 import { parse as parseUrl } from 'native:url';
 import { parse as parseQuery } from 'querystring';
@@ -48,7 +49,8 @@ function limitHostname(url, rest, input) {
   if (end === -1) return rest;
   if (hostname[end] === ':' && !hasWarned) {
     hasWarned = true;
-    process.emitWarning(
+    // Not by its name, which would bring all of `node:process`.
+    (globalThis.process.emitWarning ?? emitWarning)(
       `The URL ${input} is invalid. Future versions of Node.js will throw an error.`,
       'DeprecationWarning',
       'DEP0170',

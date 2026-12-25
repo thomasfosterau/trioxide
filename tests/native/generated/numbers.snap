@@ -119,7 +119,7 @@ fn find_direct(numbers: &js::Instance<List_3>, wanted: f64) -> js::Completion {
         while let Some(value) = iterator.next() {
             let number = value.number();
             if number >= wanted {
-                return Ok(js::Value::Number(number));
+                return Ok(js::Value::number(number));
             }
         }
     }
@@ -159,7 +159,7 @@ pub fn evaluate() -> js::Completion<()> {
             .call(
                 &[
                     found.clone(),
-                    js::Value::Number(js::number_operand(&found)? * 2.0),
+                    js::Value::number(js::number_operand(&found)? * 2.0),
                     primes.at(99.0).value(),
                 ],
                 "console.log",
@@ -168,7 +168,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Number(
+                js::Value::number(
                     self::first_direct(
                         &self::list_new_2([
                             js::Nullable::Object(primes.clone()),
@@ -181,7 +181,7 @@ pub fn evaluate() -> js::Completion<()> {
         )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[js::Value::Number(self::mix_direct(self::mix_direct(0.0, 1.0)?, 2.0)?)],
+            &[js::Value::number(self::mix_direct(self::mix_direct(0.0, 1.0)?, 2.0)?)],
             "console.log",
         )?;
     Ok(())

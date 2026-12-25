@@ -5,6 +5,7 @@ import {
   checkInteger, checkString, codedError, invalidArgumentType,
 } from 'internal/errors';
 import { builtInModules, provided } from 'internal/optional';
+import { emitWarning as warn } from 'internal/process/warning';
 import {
   abort as crash, architecture, change_directory, executable, kill as send, listen, parent, unwatch, watch,
 } from 'native:process';
@@ -88,52 +89,7 @@ Object.assign(process, {
     const code = ERRORS[failed] ?? 'EINVAL';
     throw Object.assign(new Error(`kill ${code}`), { errno: -failed, code, syscall: 'kill' });
   },
-  emitWarning(warning, type, code, constructor) {
-    let detail;
-    if (type !== null && typeof type === 'object' && !Array.isArray(type)) {
-      constructor = type.ctor;
-      code = type.code;
-      if (typeof type.detail === 'string') detail = type.detail;
-      type = type.type || 'Warning';
-    } else if (typeof type === 'function') {
-      constructor = type;
-      code = undefined;
-      type = 'Warning';
-    }
-    if (type !== undefined) checkString(type, 'type');
-    if (typeof code === 'function') {
-      constructor = code;
-      code = undefined;
-    } else if (code !== undefined) {
-      checkString(code, 'code');
-    }
-    if (typeof warning === 'string') {
-      const error = new Error(warning);
-      error.name = String(type || 'Warning');
-      if (code !== undefined) error.code = code;
-      if (detail !== undefined) error.detail = detail;
-      Error.captureStackTrace(error, constructor || process.emitWarning);
-      warning = error;
-    } else if (!(warning instanceof Error)) {
-      throw invalidArgumentType('warning', 'of type string or an instance of Error', warning);
-    }
-    const isDeprecation = warning.name === 'DeprecationWarning';
-    if (isDeprecation && process.noDeprecation) return;
-    if (isDeprecation && process.throwDeprecation) {
-      process.nextTick(() => {
-        throw warning;
-      });
-      return;
-    }
-    process.nextTick(() => {
-      const isTraced = process.traceProcessWarnings || (isDeprecation && process.traceDeprecation);
-      const shown = warning.code ? `[${warning.code}] ` : '';
-      const text = isTraced && warning.stack ? warning.stack : warning;
-      process.stderr.write(`(node:${process.pid}) ${shown}${text}\n`);
-      if (typeof warning.detail === 'string') process.stderr.write(`${warning.detail}\n`);
-      process.emit('warning', warning);
-    });
-  },
+  emitWarning: warn,
   abort: () => crash(),
   /** Which flags `NODE_OPTIONS` may have: none, as nothing reads it */
   allowedNodeEnvironmentFlags: Object.freeze(new Set()),

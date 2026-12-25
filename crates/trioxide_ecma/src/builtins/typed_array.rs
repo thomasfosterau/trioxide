@@ -934,7 +934,7 @@ fn create_from(constructor: &Object, arguments: &[Value]) -> Completion<Object> 
     let created_value = Value::from(&created);
     let (_, length) = validate(&created_value)?;
     if let [Value::Number(wanted)] = arguments
-        && length_to_number(length) < *wanted
+        && length_to_number(length) < wanted.get()
     {
         return Err(error::type_error(
             "Derived TypedArray constructor created an array which was too small",
@@ -1395,9 +1395,11 @@ fn sorted(array: &TypedArray, comparator: &Value) -> Completion<Vec<Value>> {
     }
     values.sort_by(|a, b| match (a, b) {
         // -0 comes before +0, and NaN last.
-        (Value::Number(a), Value::Number(b)) => {
-            a.is_nan().cmp(&b.is_nan()).then_with(|| a.total_cmp(b))
-        }
+        (Value::Number(a), Value::Number(b)) => a
+            .get()
+            .is_nan()
+            .cmp(&b.get().is_nan())
+            .then_with(|| a.get().total_cmp(&b.get())),
         (Value::BigInt(a), Value::BigInt(b)) => a.cmp(b),
         _ => std::cmp::Ordering::Equal,
     });
@@ -1542,7 +1544,7 @@ macro_rules! view_methods {
                 pub fn $get(&self, arguments: &[Value], source: &str) -> Completion {
                     match (self, arguments) {
                         (Self::BuiltIn(_), [Value::Number(index)]) => {
-                            self.$get_at(*index, false, source)
+                            self.$get_at(index.get(), false, source)
                         }
                         (Self::BuiltIn(view), _) => {
                             let index = view_index(arguments.first().unwrap_or(&Value::Undefined))?;
@@ -1558,7 +1560,7 @@ macro_rules! view_methods {
                 pub fn $get_at(&self, index: f64, little_endian: bool, source: &str) -> Completion {
                     match self {
                         Self::BuiltIn(view) => match view.0.bytes_at(index) {
-                            Some(bytes) => Ok(Value::Number(f64::from(if little_endian {
+                            Some(bytes) => Ok(Value::number(f64::from(if little_endian {
                                 $number::from_le_bytes(bytes)
                             } else {
                                 $number::from_be_bytes(bytes)

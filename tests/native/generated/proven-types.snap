@@ -94,12 +94,12 @@ pub fn evaluate() -> js::Completion<()> {
         fields
             .push(
                 js::FieldDefinition::new(js::key!("balance"), None)
-                    .constant(js::Value::Number(0.0)),
+                    .constant(js::Value::number(0.0)),
             );
         fields
             .push(
                 js::FieldDefinition::new(js::key!("open"), None)
-                    .constant(js::Value::Boolean(true)),
+                    .constant(js::Value::boolean(true)),
             );
         fields.push(js::FieldDefinition::new(js::key!("owner"), None));
         fields.push(js::FieldDefinition::new(js::key!("count"), None));
@@ -114,7 +114,7 @@ pub fn evaluate() -> js::Completion<()> {
                     1,
                     [],
                     |call| Ok(
-                        js::Value::Number(
+                        js::Value::number(
                             js::Depth::replace(|| self::account_deposit_direct(
                                 call.this,
                                 js::to_number(&call.argument(0))?,
@@ -174,10 +174,10 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Number(
+                js::Value::number(
                     js::get_number_at(&accounts.at(0.0), js::site!("balance"))? + 1.0,
                 ),
-                js::add(&lied, &js::Value::Number(1.0))?,
+                js::add(&lied, &js::Value::number(1.0))?,
                 js::get_v_at(&accounts.at(0.0), js::site!("count"))?,
             ],
             "console.log",

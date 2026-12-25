@@ -168,9 +168,9 @@ pub fn evaluate() -> js::Completion<()> {
             )?
         };
         's1: {
-            let case = if js::is_strictly_equal(&discriminant, &js::Value::Number(1.0)) {
+            let case = if js::is_strictly_equal(&discriminant, &js::Value::number(1.0)) {
                 0
-            } else if js::is_strictly_equal(&discriminant, &js::Value::Number(2.0)) {
+            } else if js::is_strictly_equal(&discriminant, &js::Value::number(2.0)) {
                 1
             } else {
                 2

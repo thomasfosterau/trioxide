@@ -59,7 +59,7 @@ fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
 }
 fn counter_direct() -> js::Completion {
     let _depth = js::Depth::enter()?;
-    let count = js::Binding::new(js::Value::Number(0.0));
+    let count = js::Binding::new(js::Value::number(0.0));
     const STEP: f64 = 2.0;
     return Ok(
         js::Value::Object(
@@ -71,9 +71,9 @@ fn counter_direct() -> js::Completion {
                 |call| {
                     let [count] = call.captures();
                     Ok(
-                        js::Value::Number({
+                        js::Value::number({
                             let assigned = js::known_number(&count.value()) + STEP;
-                            count.initialize(js::Value::Number(assigned));
+                            count.initialize(js::Value::number(assigned));
                             assigned
                         }),
                     )
@@ -98,7 +98,7 @@ fn early_direct() -> js::Completion<f64> {
         ),
     );
     let before = read.clone();
-    later.initialize(js::Value::Number(1.0));
+    later.initialize(js::Value::number(1.0));
     return Ok(js::known_number(&js::call_function(&before, &[], "before")?));
 }
 /// Creates the module's functions.
@@ -117,6 +117,6 @@ pub fn evaluate() -> js::Completion<()> {
             &js::call_function(&self::counter_direct()?, &[], "counter(...)")?,
         )) + self::early_direct()?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(&[js::Value::Number(total)], "console.log")?;
+        .call(&[js::Value::number(total)], "console.log")?;
     Ok(())
 }

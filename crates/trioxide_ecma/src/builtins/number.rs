@@ -40,18 +40,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
     }
     constructor.methods(&[
         ("isFinite", 1, |call| {
-            Ok(matches!(call.argument(0), Value::Number(x) if x.is_finite()).into())
+            Ok(matches!(call.argument(0), Value::Number(x) if x.get().is_finite()).into())
         }),
         ("isInteger", 1, |call| {
             Ok(is_integral_number(call.borrowed(0)).into())
         }),
         ("isNaN", 1, |call| {
-            Ok(matches!(call.argument(0), Value::Number(x) if x.is_nan()).into())
+            Ok(matches!(call.argument(0), Value::Number(x) if x.get().is_nan()).into())
         }),
         ("isSafeInteger", 1, |call| {
             let value = call.argument(0);
             Ok((is_integral_number(&value)
-                && matches!(value, Value::Number(x) if x.abs() <= MAX_SAFE_INTEGER))
+                && matches!(value, Value::Number(x) if x.get().abs() <= MAX_SAFE_INTEGER))
             .into())
         }),
     ]);
@@ -168,7 +168,7 @@ pub(super) fn radix_argument(value: &Value) -> Completion<u32> {
 
 fn this_number(this: &Value) -> Completion<f64> {
     match this {
-        Value::Number(value) => Ok(*value),
+        Value::Number(value) => Ok(value.get()),
         Value::Object(object) if let Slots::Number(value) = object.slots() => Ok(*value),
         _ => Err(super::incompatible_receiver(
             "Number.prototype.valueOf",

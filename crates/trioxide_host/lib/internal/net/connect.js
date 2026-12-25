@@ -242,8 +242,13 @@ export function connectTo(socket, host, options, established) {
 export function connectToPath(socket, path, established) {
   const startTime = performance.now();
   const onDone = whenOver(socket, () => id, (failure, handle) => {
-    if (failure === undefined) established(handle, path, startTime);
-    else socket.destroy(systemError(failure, 'connect', path));
+    if (failure === undefined) {
+      established(handle, path, startTime);
+      return;
+    }
+    const error = systemError(failure, 'connect', path);
+    socket.emit('connectionAttemptFailed', path, undefined, undefined, error);
+    socket.destroy(error);
   });
   const id = connect_to(path, onDone);
   socket[kAttempt] = { id, timer: undefined };

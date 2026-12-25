@@ -3,6 +3,7 @@
 use crate::{
     Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue,
     StringBuilder, Value,
+    array::create_array_from_literal,
     builtins::Slots,
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
     function::get_prototype_from_constructor,
@@ -118,6 +119,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("keys", 1, |call| {
             let object = to_object(call.borrowed(0))?;
+            if let Some(names) = object.plain_names() {
+                return Ok(create_array_from_literal(names).into());
+            }
             let mut keys = Vec::new();
             for key in object.own_property_keys()? {
                 if !key.is_symbol()
@@ -441,24 +445,24 @@ fn lookup_accessor(call: &Call<'_>, getter: bool) -> Completion {
 /// `Object.prototype.toString`.
 pub(super) fn to_string_method(this: &Value) -> Completion {
     let object = match this {
-        Value::Undefined => return Ok("[object Undefined]".into()),
-        Value::Null => return Ok("[object Null]".into()),
+        Value::Undefined => return Ok(crate::string!("[object Undefined]")),
+        Value::Null => return Ok(crate::string!("[object Null]")),
         _ => to_object(this)?,
     };
     let builtin = if is_array(&(&object).into())? {
-        "[object Array]"
+        crate::string!("[object Array]")
     } else if object.is_callable() {
-        "[object Function]"
+        crate::string!("[object Function]")
     } else {
         match object.slots() {
-            Slots::Arguments(_) => "[object Arguments]",
-            Slots::Error => "[object Error]",
-            Slots::Boolean(_) => "[object Boolean]",
-            Slots::Number(_) => "[object Number]",
-            Slots::String(_) => "[object String]",
-            Slots::Date(_) => "[object Date]",
-            Slots::RegExp(_) => "[object RegExp]",
-            _ => "[object Object]",
+            Slots::Arguments(_) => crate::string!("[object Arguments]"),
+            Slots::Error => crate::string!("[object Error]"),
+            Slots::Boolean(_) => crate::string!("[object Boolean]"),
+            Slots::Number(_) => crate::string!("[object Number]"),
+            Slots::String(_) => crate::string!("[object String]"),
+            Slots::Date(_) => crate::string!("[object Date]"),
+            Slots::RegExp(_) => crate::string!("[object RegExp]"),
+            _ => crate::string!("[object Object]"),
         }
     };
     let tag = object.read(symbol_site!(to_string_tag))?;
@@ -470,6 +474,6 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
             text.push_str("]");
             text.finish().into()
         }
-        _ => builtin.into(),
+        _ => builtin,
     })
 }

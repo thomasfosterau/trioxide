@@ -7,6 +7,10 @@ pub use num_bigint::BigInt;
 use crate::{JsString, Object};
 
 /// A language value: one variant per language type.
+///
+/// What each variant holds is one integer or pointer of 8 bytes. Only so does the compiler treat a
+/// value as two registers, its variant and that, rather than as 16 bytes of memory. A `bool` or an
+/// `f64` in a variant would undo it, so those are [`Boolean`] and [`Number`].
 #[derive(Default)]
 pub enum Value {
     /// The Undefined type.
@@ -15,9 +19,9 @@ pub enum Value {
     /// The Null type.
     Null,
     /// The Boolean type.
-    Boolean(bool),
+    Boolean(Boolean),
     /// The Number type.
-    Number(f64),
+    Number(Number),
     /// The String type.
     String(JsString),
     /// The Symbol type.
@@ -26,6 +30,46 @@ pub enum Value {
     BigInt(Rc<BigInt>),
     /// The Object type.
     Object(Object),
+}
+
+/// A Boolean value as a [`Value`] holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
+pub enum Boolean {
+    /// `false`.
+    False,
+    /// `true`.
+    True,
+}
+
+impl Boolean {
+    /// The value.
+    #[inline]
+    #[must_use]
+    pub const fn get(self) -> bool {
+        matches!(self, Self::True)
+    }
+}
+
+/// A Number value as a [`Value`] holds it: its bits.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Number(u64);
+
+impl Number {
+    /// `value`, as its bits.
+    #[inline]
+    #[must_use]
+    pub const fn new(value: f64) -> Self {
+        Self(value.to_bits())
+    }
+
+    /// The value.
+    #[inline]
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
 }
 
 /// Counts a reference, if the value is one, and copies the value as it is, which is much less code
@@ -46,6 +90,20 @@ impl Clone for Value {
 }
 
 impl Value {
+    /// A Number value.
+    #[inline]
+    #[must_use]
+    pub const fn number(value: f64) -> Self {
+        Self::Number(Number::new(value))
+    }
+
+    /// A Boolean value.
+    #[inline]
+    #[must_use]
+    pub const fn boolean(value: bool) -> Self {
+        Self::Boolean(if value { Boolean::True } else { Boolean::False })
+    }
+
     /// Whether the value is `undefined` or `null`.
     pub fn is_nullish(&self) -> bool {
         matches!(self, Self::Undefined | Self::Null)
@@ -86,8 +144,8 @@ impl fmt::Debug for Value {
         match self {
             Self::Undefined => f.write_str("undefined"),
             Self::Null => f.write_str("null"),
-            Self::Boolean(value) => fmt::Display::fmt(value, f),
-            Self::Number(value) => fmt::Display::fmt(value, f),
+            Self::Boolean(value) => fmt::Display::fmt(&value.get(), f),
+            Self::Number(value) => fmt::Display::fmt(&value.get(), f),
             Self::String(value) => fmt::Debug::fmt(value, f),
             Self::Symbol(value) => fmt::Debug::fmt(value, f),
             Self::BigInt(value) => write!(f, "{value}n"),
@@ -98,32 +156,32 @@ impl fmt::Debug for Value {
 
 impl From<bool> for Value {
     fn from(value: bool) -> Self {
-        Self::Boolean(value)
+        Self::boolean(value)
     }
 }
 
 impl From<f64> for Value {
     fn from(value: f64) -> Self {
-        Self::Number(value)
+        Self::number(value)
     }
 }
 
 impl From<u32> for Value {
     fn from(value: u32) -> Self {
-        Self::Number(f64::from(value))
+        Self::number(f64::from(value))
     }
 }
 
 impl From<i32> for Value {
     fn from(value: i32) -> Self {
-        Self::Number(f64::from(value))
+        Self::number(f64::from(value))
     }
 }
 
 /// A length or an index, all far below 2^53.
 impl From<usize> for Value {
     fn from(value: usize) -> Self {
-        Self::Number(length_to_number(value))
+        Self::number(length_to_number(value))
     }
 }
 

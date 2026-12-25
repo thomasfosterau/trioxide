@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 
 use crate::{
-    Attributes, Completion, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value,
-    builtins::Slots, function::FunctionKind, get_v, get_v_at, key, number_to_string,
+    Attributes, Boolean, Completion, JsString, Object, Property, PropertyKey, PropertyValue,
+    Symbol, Value, builtins::Slots, function::FunctionKind, get_v, get_v_at, key, number_to_string,
     promise::State, realm::intrinsics, site,
 };
 
@@ -156,8 +156,8 @@ impl Options {
         }
         if let Some(compact) = get("compact")? {
             self.compact = match compact {
-                Value::Boolean(true) => Compact::Lines,
-                Value::Number(levels) => Compact::Levels(crate::number_to_index(levels)),
+                Value::Boolean(Boolean::True) => Compact::Lines,
+                Value::Number(levels) => Compact::Levels(crate::number_to_index(levels.get())),
                 _ => Compact::Levels(0),
             };
         }
@@ -183,7 +183,7 @@ impl Options {
         }
         if let Some(getters) = get("getters")? {
             self.getters = match getters {
-                Value::Boolean(true) => Getters::All,
+                Value::Boolean(Boolean::True) => Getters::All,
                 Value::String(kind) if kind.to_string() == "get" => Getters::WithoutSetter,
                 Value::String(kind) if kind.to_string() == "set" => Getters::WithSetter,
                 _ => Getters::None,
@@ -635,7 +635,7 @@ impl Inspector {
                 self.stylize(plain_number(value, &self.options), Style::Number)
             }
             Value::Symbol(symbol) => self.stylize(symbol.descriptive_string(), Style::String),
-            Value::Boolean(value) => self.stylize(value.to_string(), Style::Number),
+            Value::Boolean(value) => self.stylize(value.get().to_string(), Style::Number),
             Value::Null => self.stylize("null", Style::Null),
             _ => self.stylize("undefined", Style::Undefined),
         }
@@ -1650,7 +1650,7 @@ pub fn format_with_options(options: &Value, arguments: &[Value]) -> Completion<S
 /// A number or bigint without its colour.
 fn plain_number(value: &Value, options: &Options) -> String {
     let text = match value {
-        Value::Number(number) => format_number(*number),
+        Value::Number(number) => format_number(number.get()),
         Value::BigInt(value) => value.to_string(),
         _ => return String::new(),
     };
