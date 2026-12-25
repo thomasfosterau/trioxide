@@ -157,9 +157,13 @@ async function frames(): Promise<void> {
   ];
   for (const [name, list, extension] of cases) {
     show('---', name);
+    // Node decompresses on another thread, so the client may take a while to answer.
     const [server, url] = await serve(answers(extension), (socket) => {
       for (const frame of list) socket.write(framed(frame));
-      setTimeout(() => socket.end(), 30);
+      const timer = setTimeout(() => socket.end(), 2000);
+      socket.on('close', () => clearTimeout(timer));
+    }, (socket, first) => {
+      if (first === CLOSE) socket.end();
     });
     const socket = new WebSocket(url);
     socket.binaryType = 'arraybuffer';

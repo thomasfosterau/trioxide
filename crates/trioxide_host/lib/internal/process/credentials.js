@@ -1,8 +1,7 @@
 // Whom the program runs as, and what else only POSIX systems have.
 
 import {
-  checkArray, checkInteger, checkObject, checkString, codedError, describeSystemError, invalidArgumentType,
-  invalidArgumentValue,
+  checkArray, checkInteger, checkObject, checkString, codedError, invalidArgumentType, invalidArgumentValue,
 } from 'internal/errors';
 import { provide } from 'internal/optional';
 import {
@@ -18,8 +17,8 @@ function checkId(id, name) {
 /** Throws what the system said, and returns which argument stands for nobody. */
 function finish(result, syscall) {
   if (!Array.isArray(result)) return result;
-  const [code, errno] = result;
-  throw Object.assign(new Error(`${code}: ${describeSystemError(code)}, ${syscall}`), { errno, code, syscall });
+  const [code, errno, description] = result;
+  throw Object.assign(new Error(`${code}, ${description}`), { errno, code, syscall });
 }
 
 const unknown = (kind, id) =>
