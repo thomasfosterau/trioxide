@@ -10,6 +10,7 @@ const RESERVED: &[&str] = &[
     "coroutine",
     "this",
     "arguments",
+    "argument_count",
     "new_target",
     "home_object",
     "active_function",

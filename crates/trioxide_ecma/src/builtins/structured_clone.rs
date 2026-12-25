@@ -10,8 +10,10 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Object, PrivateElement, PrivateName, PropertyKey, Throw, Value,
     builtins::{Slots, collections::Table, date, dom_exception, regexp, typed_array},
-    call, create_data_property_or_throw, error, get_v, iterable_to_list, key,
+    call, create_data_property_or_throw, error, get_v_at, iterable_to_list, key,
     realm::{Intrinsics, intrinsics},
+    site,
+    site::symbol_site,
     to_string,
 };
 
@@ -41,7 +43,7 @@ thread_local! {
 /// Without any, they can't be cloned.
 pub fn set_clone_steps(prototype: &Object, steps: Value) {
     if !steps.is_nullish()
-        && let Ok(Value::String(name)) = get_v(&steps, &key!("name"))
+        && let Ok(Value::String(name)) = get_v_at(&steps, site!("name"))
     {
         NAMED.with_borrow_mut(|named| named.insert(name.to_string(), steps.clone()));
     }
@@ -128,7 +130,7 @@ pub fn structured_clone(
     {
         match steps {
             Some(steps) => {
-                let step = get_v(steps, &key!("move"))?;
+                let step = get_v_at(steps, site!("move"))?;
                 call(&step, steps, &[object.into(), copy.into()])?;
             }
             None => typed_array::move_buffer(object, copy),
@@ -150,7 +152,7 @@ fn prepare(value: &Value, before: &[Transfer], source: Option<&Value>) -> Comple
     let is_buffer = matches!(object.slots(), Slots::ArrayBuffer(buffer) if !buffer.is_shared());
     let steps = steps_of(object);
     let step = match &steps {
-        Some(steps) if !steps.is_nullish() => get_v(steps, &key!("transfer"))?,
+        Some(steps) if !steps.is_nullish() => get_v_at(steps, site!("transfer"))?,
         _ => Value::Undefined,
     };
     if !is_buffer && step.is_undefined() {
@@ -292,7 +294,7 @@ impl Cloner {
                 if !dom_exception::is_exception(object)
                     && object.get_own_property(&key!("cause"))?.is_some()
                 {
-                    let cause = self.clone(&get_v(value, &key!("cause"))?)?;
+                    let cause = self.clone(&get_v_at(value, site!("cause"))?)?;
                     copy.define("cause", cause, Attributes::HIDDEN);
                 }
             }
@@ -323,7 +325,7 @@ fn clone_with(steps: &Value, value: &Value) -> Completion {
     if steps.is_nullish() {
         return Err(data_clone_error("Cannot clone object of unsupported type."));
     }
-    let step = get_v(steps, &key!("clone"))?;
+    let step = get_v_at(steps, site!("clone"))?;
     if step.is_undefined() {
         return Err(data_clone_error(
             "Object that needs transfer was found in message but not listed in transferList",
@@ -338,7 +340,7 @@ fn empty_error(error: &Object, value: &Value) -> Completion<Object> {
         return Ok(copy);
     }
     let realm = intrinsics();
-    let name = to_string(&get_v(value, &key!("name"))?)?;
+    let name = to_string(&get_v_at(value, site!("name"))?)?;
     let prototype = match name.to_string().as_str() {
         "EvalError" => &realm.eval_error_prototype,
         "RangeError" => &realm.range_error_prototype,
@@ -349,11 +351,11 @@ fn empty_error(error: &Object, value: &Value) -> Completion<Object> {
         _ => &realm.error_prototype,
     };
     let copy = Object::with_slots(Some(prototype.clone()), Slots::Error);
-    if let Value::String(stack) = get_v(value, &key!("stack"))? {
+    if let Value::String(stack) = get_v_at(value, site!("stack"))? {
         copy.define("stack", stack.into(), Attributes::HIDDEN);
     }
     if object_has(error, &key!("message"))? {
-        let message = to_string(&get_v(value, &key!("message"))?)?;
+        let message = to_string(&get_v_at(value, site!("message"))?)?;
         copy.define("message", message.into(), Attributes::HIDDEN);
     }
     Ok(copy)
@@ -398,12 +400,12 @@ fn transfer_option(call: &Call<'_>) -> Completion<Vec<Value>> {
     if options.as_object().is_none() {
         return Err(failed("Options cannot be converted to a dictionary"));
     }
-    let transfer = get_v(&options, &key!("transfer"))?;
+    let transfer = get_v_at(&options, site!("transfer"))?;
     if transfer.is_undefined() {
         return Ok(Vec::new());
     }
     let is_iterable = transfer.as_object().is_some()
-        && get_v(&transfer, &crate::Symbol::iterator().into())?
+        && get_v_at(&transfer, symbol_site!(iterator))?
             .as_callable()
             .is_some();
     if !is_iterable {

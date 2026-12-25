@@ -5,11 +5,13 @@ use unicode_normalization::UnicodeNormalization as _;
 use crate::{
     Attributes, Call, Completion, JsString, PropertyKey, StringBuilder, Symbol, Value,
     builtins::{Slots, create_from_constructor, iterator},
-    call, check_length, create_array_from_list, error, get_method, get_v, is_regexp, key,
+    call, check_length, create_array_from_list, error, get_method, get_v, get_v_at, is_regexp, key,
     length_of_array_like,
+    operations::get_method_at,
     realm::{Intrinsics, intrinsics},
-    relative_index, to_integer_or_infinity, to_number, to_object, to_string, to_uint32,
-    trim_string,
+    relative_index, site,
+    site::symbol_site,
+    to_integer_or_infinity, to_number, to_object, to_string, to_uint32, trim_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -53,7 +55,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(text.finish().into())
         }),
         ("raw", 1, |call| {
-            let raw = to_object(&get_v(&to_object(call.borrowed(0))?.into(), &key!("raw"))?)?;
+            let raw = to_object(&get_v_at(
+                &to_object(call.borrowed(0))?.into(),
+                site!("raw"),
+            )?)?;
             let length = length_of_array_like(&raw)?;
             let mut text = StringBuilder::default();
             for index in 0..length {
@@ -162,7 +167,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("matchAll", 1, |call| {
             let pattern = call.argument(0);
             if is_regexp(&pattern)? {
-                let flags = to_string(&get_v(&pattern, &key!("flags"))?)?;
+                let flags = to_string(&get_v_at(&pattern, site!("flags"))?)?;
                 if flags.index_of(&"g".into(), 0).is_none() {
                     return Err(error::type_error(
                         "String.prototype.matchAll called with a non-global RegExp argument",
@@ -525,14 +530,14 @@ fn replace(call: &Call<'_>, all: bool) -> Completion {
     let replacement = call.argument(1);
     if matches!(search, Value::Object(_)) {
         if all && is_regexp(&search)? {
-            let flags = to_string(&get_v(&search, &key!("flags"))?)?;
+            let flags = to_string(&get_v_at(&search, site!("flags"))?)?;
             if flags.index_of(&"g".into(), 0).is_none() {
                 return Err(error::type_error(
                     "replaceAll must be called with a global RegExp",
                 ));
             }
         }
-        let replacer = get_method(&search, &Symbol::replace().into())?;
+        let replacer = get_method_at(&search, symbol_site!(replace))?;
         if !replacer.is_undefined() {
             return self::call(&replacer, &search, &[call.this.clone(), replacement]);
         }
@@ -672,7 +677,7 @@ fn split(call: &Call<'_>) -> Completion {
     }
     let (separator, limit) = (call.argument(0), call.argument(1));
     if matches!(separator, Value::Object(_)) {
-        let splitter = get_method(&separator, &Symbol::split().into())?;
+        let splitter = get_method_at(&separator, symbol_site!(split))?;
         if !splitter.is_undefined() {
             return self::call(&splitter, &separator, &[call.this.clone(), limit]);
         }

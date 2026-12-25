@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use crate::{
     Attributes, Call, Completion, JsString, Object, StringBuilder, Throw, Value,
     builtins::{Slots, create_from_constructor, dom_exception, typed_array},
-    error, get_v, key,
+    error, get_v, get_v_at, key,
     realm::{Intrinsics, intrinsics},
-    to_boolean, to_string,
+    site, to_boolean, to_string,
 };
 
 /// What a `TextDecoder` was made with, and the bytes of a character that isn't complete yet.
@@ -316,7 +316,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             })?,
         };
         let options = call.argument(1);
-        let is_stream = !options.is_nullish() && to_boolean(&get_v(&options, &key!("stream"))?);
+        let is_stream = !options.is_nullish() && to_boolean(&get_v_at(&options, site!("stream"))?);
         Ok(decoder.decode(&bytes, is_stream)?.into())
     })]);
     decoder.getter("encoding", |call| {
