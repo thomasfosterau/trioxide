@@ -1,8 +1,8 @@
 // Whether to write in colour.
 
 /** How many bits of colour the environment asks for, if it does. */
-export function forcedDepth() {
-  const { FORCE_COLOR } = process.env;
+export function forcedDepth(env = process.env) {
+  const { FORCE_COLOR } = env;
   if (FORCE_COLOR === undefined) return undefined;
   if (['', '1', 'true'].includes(FORCE_COLOR)) return 4;
   return { 2: 8, 3: 24 }[FORCE_COLOR] ?? 1;

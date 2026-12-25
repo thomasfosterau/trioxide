@@ -1,5 +1,5 @@
-//! The two kinds of connections that `node:net` has: over TCP, and over a Unix socket, which has a
-//! path for an address.
+//! The kinds of connections that `node:net` has: over TCP, over a Unix socket, which has a path for
+//! an address, and what the program was started with.
 
 use std::{
     io,
@@ -8,31 +8,32 @@ use std::{
 };
 
 use socket2::SockRef;
+#[cfg(unix)]
+use socket2::{Domain, Type};
 use tokio::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
+
+#[cfg(unix)]
+use super::descriptor::Descriptor;
+#[cfg(not(unix))]
+use super::descriptor::Reading;
 
 pub(super) enum Connection {
     Tcp(TcpStream),
     #[cfg(unix)]
     Unix(UnixStream),
+    #[cfg(unix)]
+    Descriptor(Descriptor),
+    /// The standard input, where nothing tells when it is ready.
+    #[cfg(not(unix))]
+    Input(Reading),
 }
 
 pub(super) enum Listener {
     Tcp(TcpListener),
     #[cfg(unix)]
     Unix(UnixListener),
-}
-
-/// Calls a method that both kinds have.
-macro_rules! either {
-    ($own:expr, $socket:ident => $action:expr) => {
-        match $own {
-            Self::Tcp($socket) => $action,
-            #[cfg(unix)]
-            Self::Unix($socket) => $action,
-        }
-    };
 }
 
 impl Connection {
@@ -49,32 +50,130 @@ impl Connection {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn tcp(&self) -> Option<&TcpStream> {
-        match self {
-            Self::Tcp(socket) => Some(socket),
-            #[cfg(unix)]
-            Self::Unix(_) => None,
+    /// What a descriptor stands for, which the connection owns from then on, but for the ones that
+    /// every program starts with.
+    #[cfg(unix)]
+    pub(super) fn of_descriptor(descriptor: i32) -> io::Result<Self> {
+        use std::os::fd::{BorrowedFd, FromRawFd, OwnedFd};
+
+        // SAFETY: a descriptor that isn't open makes the calls fail that use it.
+        let borrowed = unsafe { BorrowedFd::borrow_raw(descriptor) };
+        let own = if descriptor <= 2 {
+            borrowed.try_clone_to_owned()?
+        } else {
+            rustix::io::fcntl_getfd(borrowed)?;
+            // SAFETY: it's open, and the program gave it away.
+            unsafe { OwnedFd::from_raw_fd(descriptor) }
+        };
+        let socket = SockRef::from(&own);
+        let is_stream = socket.r#type().is_ok_and(|own| own == Type::STREAM);
+        let domain = socket.domain().ok().filter(|_| is_stream);
+        match domain {
+            Some(Domain::UNIX) => {
+                socket.set_nonblocking(true)?;
+                UnixStream::from_std(own.into()).map(Self::Unix)
+            }
+            Some(Domain::IPV4 | Domain::IPV6) => {
+                socket.set_nonblocking(true)?;
+                TcpStream::from_std(own.into()).map(Self::Tcp)
+            }
+            _ => Descriptor::new(own).map(Self::Descriptor),
         }
     }
 
-    pub(super) fn options(&self) -> SockRef<'_> {
-        either!(self, socket => SockRef::from(socket))
+    /// What a descriptor stands for, which is only known for the standard input here.
+    #[cfg(not(unix))]
+    pub(super) fn of_descriptor(descriptor: i32) -> io::Result<Self> {
+        match descriptor {
+            0 => Ok(Self::Input(Reading::new(io::stdin()))),
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
+    pub(super) fn tcp(&self) -> Option<&TcpStream> {
+        match self {
+            Self::Tcp(socket) => Some(socket),
+            _ => None,
+        }
+    }
+
+    /// The options of a socket. Other connections have none.
+    pub(super) fn options(&self) -> Option<SockRef<'_>> {
+        match self {
+            Self::Tcp(socket) => Some(SockRef::from(socket)),
+            #[cfg(unix)]
+            Self::Unix(socket) => Some(SockRef::from(socket)),
+            _ => None,
+        }
+    }
+
+    /// Whether something arrived that wasn't read yet, even if it's the end.
+    pub(super) fn has_pending(&self) -> bool {
+        let Some(socket) = self.options() else {
+            return match self {
+                #[cfg(unix)]
+                Self::Descriptor(own) => own.is_ready(),
+                #[cfg(not(unix))]
+                Self::Input(own) => own.is_ready(),
+                _ => false,
+            };
+        };
+        let mut byte = [std::mem::MaybeUninit::uninit()];
+        match socket.peek(&mut byte) {
+            Ok(_) => true,
+            Err(error) => !super::is_retried(&error),
+        }
     }
 
     pub(super) async fn readable(&self) -> io::Result<()> {
-        either!(self, socket => socket.readable().await)
+        match self {
+            Self::Tcp(socket) => socket.readable().await,
+            #[cfg(unix)]
+            Self::Unix(socket) => socket.readable().await,
+            #[cfg(unix)]
+            Self::Descriptor(own) => own.readable().await,
+            #[cfg(not(unix))]
+            Self::Input(own) => {
+                own.readable().await;
+                Ok(())
+            }
+        }
     }
 
     pub(super) async fn writable(&self) -> io::Result<()> {
-        either!(self, socket => socket.writable().await)
+        match self {
+            Self::Tcp(socket) => socket.writable().await,
+            #[cfg(unix)]
+            Self::Unix(socket) => socket.writable().await,
+            #[cfg(unix)]
+            Self::Descriptor(own) => own.writable().await,
+            #[cfg(not(unix))]
+            Self::Input(_) => Ok(()),
+        }
     }
 
     pub(super) fn try_read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        either!(self, socket => socket.try_read(buffer))
+        match self {
+            Self::Tcp(socket) => socket.try_read(buffer),
+            #[cfg(unix)]
+            Self::Unix(socket) => socket.try_read(buffer),
+            #[cfg(unix)]
+            Self::Descriptor(own) => own.try_read(buffer),
+            #[cfg(not(unix))]
+            Self::Input(own) => own.try_read(buffer),
+        }
     }
 
     pub(super) fn try_write(&self, bytes: &[u8]) -> io::Result<usize> {
-        either!(self, socket => socket.try_write(bytes))
+        match self {
+            Self::Tcp(socket) => socket.try_write(bytes),
+            #[cfg(unix)]
+            Self::Unix(socket) => socket.try_write(bytes),
+            #[cfg(unix)]
+            Self::Descriptor(own) => own.try_write(bytes),
+            #[cfg(not(unix))]
+            Self::Input(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
     }
 }
 
@@ -93,7 +192,7 @@ impl Listener {
     pub(super) fn bind(path: &Path, backlog: u32, mode: u32) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
 
-        use socket2::{Domain, SockAddr, Socket, Type};
+        use socket2::{SockAddr, Socket};
 
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         socket.set_nonblocking(true)?;

@@ -4,6 +4,7 @@
 //! calls the function the module gave for it, so the program's code never runs inside Tokio.
 
 mod connection;
+mod descriptor;
 
 use std::{
     cell::{Cell, RefCell},
@@ -156,6 +157,8 @@ fn failure(error: &io::Error) -> Value {
         ErrorKind::PermissionDenied => "EACCES",
         ErrorKind::TimedOut => "ETIMEDOUT",
         ErrorKind::Unsupported => "ENOTSUP",
+        _ if error.raw_os_error() == Some(5) => "EIO",
+        _ if error.raw_os_error() == Some(9) => "EBADF",
         _ => "UNKNOWN",
     };
     let number = error.raw_os_error().map_or(-4094, |number| -number);
@@ -272,6 +275,16 @@ pub fn connect_to(call: &Call<'_>) -> Completion {
     Ok(Value::Undefined)
 }
 
+/// `open(descriptor)`: a stream for a descriptor that is open, or an error.
+pub fn open(call: &Call<'_>) -> Completion {
+    let descriptor = js::to_int32(&call.argument(0))?;
+    let _guard = reactor().runtime.enter();
+    Ok(match Connection::of_descriptor(descriptor) {
+        Ok(connection) => sockets().insert_stream(connection).into(),
+        Err(error) => failure(&error),
+    })
+}
+
 fn begin(connected: Value, connecting: impl Future<Output = io::Result<Connection>> + 'static) {
     let connected = js::bind_async_context(connected);
     let reactor = reactor();
@@ -343,13 +356,8 @@ pub fn read_start(call: &Call<'_>) -> Completion {
 
 /// `has_pending(stream)`: whether something arrived that wasn't read yet, even if it's the end.
 pub fn has_pending(call: &Call<'_>) -> Completion {
-    let is_pending = sockets().stream(&call.argument(0)).is_some_and(|stream| {
-        let mut byte = [std::mem::MaybeUninit::uninit()];
-        match stream.socket.options().peek(&mut byte) {
-            Ok(_) => true,
-            Err(error) => !is_retried(&error),
-        }
-    });
+    let stream = sockets().stream(&call.argument(0));
+    let is_pending = stream.is_some_and(|stream| stream.socket.has_pending());
     Ok(is_pending.into())
 }
 
@@ -467,7 +475,10 @@ impl Stream {
     /// Writes as much as the socket takes.
     fn attempt(&self, write: &mut Write) -> io::Result<()> {
         if write.is_end {
-            return self.socket.options().shutdown(std::net::Shutdown::Write);
+            return self
+                .socket
+                .options()
+                .map_or(Ok(()), |socket| socket.shutdown(std::net::Shutdown::Write));
         }
         while write.written < write.bytes.len() {
             write.written += self.socket.try_write(&write.bytes[write.written..])?;
@@ -545,8 +556,10 @@ pub fn close(call: &Call<'_>) -> Completion {
 
 /// `reset(stream)`: makes closing it abort the connection.
 pub fn reset(call: &Call<'_>) -> Completion {
-    if let Some(stream) = sockets().stream(&call.argument(0)) {
-        let _ = stream.socket.options().set_linger(Some(Duration::ZERO));
+    if let Some(stream) = sockets().stream(&call.argument(0))
+        && let Some(socket) = stream.socket.options()
+    {
+        let _ = socket.set_linger(Some(Duration::ZERO));
     }
     Ok(Value::Undefined)
 }
@@ -599,8 +612,9 @@ pub fn no_delay(call: &Call<'_>) -> Completion {
 /// `keep_alive(stream, isOn, seconds)`.
 pub fn keep_alive(call: &Call<'_>) -> Completion {
     let delay = crate::size(call, 2, 0)?;
-    if let Some(stream) = sockets().stream(&call.argument(0)) {
-        let socket = stream.socket.options();
+    if let Some(stream) = sockets().stream(&call.argument(0))
+        && let Some(socket) = stream.socket.options()
+    {
         let _ = socket.set_keepalive(js::to_boolean(&call.argument(1)));
         if delay > 0 {
             let time = Duration::from_secs(delay as u64);

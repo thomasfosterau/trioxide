@@ -54,6 +54,8 @@ pub mod tcp;
 pub mod threads;
 #[cfg(feature = "tls")]
 pub mod tls;
+#[cfg(feature = "tty")]
+pub mod tty;
 #[cfg(feature = "url")]
 pub mod url;
 #[cfg(feature = "util")]

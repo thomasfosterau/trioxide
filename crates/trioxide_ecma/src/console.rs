@@ -1,6 +1,6 @@
 //! `console`, as Node implements it.
 
-use std::{cell::RefCell, time::Instant};
+use std::{cell::RefCell, io::IsTerminal, sync::OnceLock, time::Instant};
 
 use rustc_hash::FxHashMap;
 
@@ -8,8 +8,8 @@ use crate::{
     Attributes, Call, Completion, Object, PropertyKey, Value,
     builtins::Slots,
     error, get_v,
-    host::{write_error, write_output},
-    inspect::{Options, enumerable_keys, format, inspect_with, width},
+    host::write_standard,
+    inspect::{Options, enumerable_keys, format_with, inspect_with, string_width},
     key,
     realm::Intrinsics,
     to_string,
@@ -19,6 +19,65 @@ thread_local! {
     static GROUP: RefCell<String> = const { RefCell::new(String::new()) };
     static COUNTS: RefCell<FxHashMap<String, u32>> = RefCell::default();
     static CLOCKS: RefCell<FxHashMap<String, Instant>> = RefCell::default();
+    /// The streams to write to, each with the method that it had for that.
+    static STREAMS: RefCell<Option<[(Object, Value); 2]>> = const { RefCell::new(None) };
+}
+
+/// Makes `console` write to `process.stdout` and `process.stderr` as streams.
+pub fn set_console_streams(stdout: &Value, stderr: &Value) -> Completion<()> {
+    let of = |stream: &Value| {
+        let write = get_v(stream, &key!("write"))?;
+        Ok(stream.as_object().cloned().map(|stream| (stream, write)))
+    };
+    let streams = of(stdout)?.zip(of(stderr)?);
+    STREAMS.set(streams.map(|(stdout, stderr)| [stdout, stderr]));
+    Ok(())
+}
+
+/// Writes a line of the console's. Programs that replace the method of a stream get it instead.
+fn put(is_error: bool, text: &str) {
+    let text = grouped(text);
+    let own = STREAMS.with_borrow(|own| own.as_ref().map(|all| all[usize::from(is_error)].clone()));
+    if let Some((stream, original)) = own {
+        let stream = Value::from(&stream);
+        let write = get_v(&stream, &key!("write")).unwrap_or_default();
+        if !crate::is_strictly_equal(&write, &original) {
+            // As in Node, an error there is not the concern of who logs.
+            let _ = crate::call(&write, &stream, &[text.into()]);
+            return;
+        }
+    }
+    write_standard(is_error, text.as_bytes());
+}
+
+/// What Node warns of through `process`.
+fn warn(message: &str) {
+    write_standard(
+        true,
+        format!("(node:{}) Warning: {message}\n", std::process::id()).as_bytes(),
+    );
+}
+
+/// A time as `console.timeEnd` shows it.
+pub fn format_duration(milliseconds: f64) -> String {
+    let seconds = milliseconds / 1000.0;
+    if seconds < 1.0 {
+        let shown = format!("{milliseconds:.3}");
+        return format!("{}ms", shown.trim_end_matches('0').trim_end_matches('.'));
+    }
+    if seconds < 60.0 {
+        return format!("{seconds:.3}s");
+    }
+    let (hours, minutes) = (
+        (seconds / 3600.0).floor(),
+        (seconds % 3600.0 / 60.0).floor(),
+    );
+    let rest = format!("{:06.3}", seconds % 60.0);
+    if hours > 0.0 {
+        format!("{hours}:{minutes:02}:{rest} (h:mm:ss.mmm)")
+    } else {
+        format!("{minutes}:{rest} (m:ss.mmm)")
+    }
 }
 
 /// A line of console output, indented by the open groups.
@@ -33,13 +92,109 @@ fn grouped(text: &str) -> String {
     })
 }
 
+/// How values are shown, which is in colour in a terminal.
+fn options(is_error: bool) -> Options {
+    let mut options = Options::default();
+    options.colors |= has_colors(is_error);
+    options
+}
+
+fn format(is_error: bool, arguments: &[Value]) -> Completion<String> {
+    match arguments {
+        // The options have no say in this.
+        [Value::String(text)] => Ok(text.to_string()),
+        _ => format_with(&options(is_error), arguments),
+    }
+}
+
+/// Whether a standard stream shows colours, by what the environment says, as in Node.
+fn has_colors(is_error: bool) -> bool {
+    static KNOWN: OnceLock<[bool; 2]> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let forced = std::env::var("FORCE_COLOR").ok();
+        [
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        ]
+        .map(|is_terminal| match forced.as_deref() {
+            Some(forced) => matches!(forced, "" | "1" | "true" | "2" | "3"),
+            None => is_terminal && has_colored_terminal(),
+        })
+    })[usize::from(is_error)]
+}
+
+/// Whether the environment tells of a terminal with colours. `getColorDepth` in `node:tty` says how
+/// many it has.
+fn has_colored_terminal() -> bool {
+    const SERVICES: [&str; 8] = [
+        "APPVEYOR",
+        "BUILDKITE",
+        "CIRCLECI",
+        "DRONE",
+        "GITEA_ACTIONS",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "TRAVIS",
+    ];
+    const TERMINALS: [&str; 17] = [
+        "cons25",
+        "console",
+        "cygwin",
+        "dtterm",
+        "eterm",
+        "gnome",
+        "hurd",
+        "jfbterm",
+        "konsole",
+        "kterm",
+        "mlterm",
+        "mosh",
+        "putty",
+        "rxvt-unicode-24bit",
+        "st",
+        "terminator",
+        "xterm-kitty",
+    ];
+    let has = |name: &str| std::env::var_os(name).is_some();
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    let terminal = get("TERM").to_lowercase();
+    if has("NODE_DISABLE_COLORS") || has("NO_COLOR") || terminal == "dumb" {
+        return false;
+    }
+    if cfg!(windows) || !get("TMUX").is_empty() || (has("TF_BUILD") && has("AGENT_NAME")) {
+        return true;
+    }
+    if has("CI") {
+        return SERVICES.iter().any(|name| has(name)) || get("CI_NAME") == "codeship";
+    }
+    if has("TEAMCITY_VERSION") {
+        let version = get("TEAMCITY_VERSION");
+        let mut parts = version.split('.');
+        let major = parts.next().and_then(|own| own.parse::<u32>().ok());
+        let minor = parts.next().and_then(|own| own.parse::<u32>().ok());
+        return major.is_some_and(|major| major > 9 || (major == 9 && minor > Some(0)));
+    }
+    let program = get("TERM_PROGRAM");
+    matches!(
+        &*program,
+        "iTerm.app" | "HyperTerm" | "MacTerm" | "Apple_Terminal"
+    ) || !get("COLORTERM").is_empty()
+        || TERMINALS.contains(&&*terminal)
+        || ["ansi", "color", "linux", "direct"]
+            .iter()
+            .any(|part| terminal.contains(part))
+        || ["rxvt", "screen", "xterm", "vt100", "vt220"]
+            .iter()
+            .any(|start| terminal.starts_with(start))
+}
+
 fn log(call: &Call<'_>) -> Completion {
-    write_output(&grouped(&format(call.arguments)?));
+    put(false, &format(false, call.arguments)?);
     Ok(Value::Undefined)
 }
 
 fn log_error(call: &Call<'_>) -> Completion {
-    write_error(grouped(&format(call.arguments)?).trim_end_matches('\n'));
+    put(true, &format(true, call.arguments)?);
     Ok(Value::Undefined)
 }
 
@@ -59,10 +214,22 @@ fn clock(call: &Call<'_>, stop: bool) -> Completion {
             clocks.get(&label).copied()
         }
     });
-    if let Some(started) = started {
-        let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
-        write_output(&grouped(&format!("{label}: {milliseconds:.3}ms")));
+    let Some(started) = started else {
+        let method = if stop { "timeEnd" } else { "timeLog" };
+        warn(&format!("No such label '{label}' for console.{method}()"));
+        return Ok(Value::Undefined);
+    };
+    let mut text = format!(
+        "{label}: {}",
+        format_duration(started.elapsed().as_secs_f64() * 1000.0)
+    );
+    if let Some(rest @ [_, ..]) = call.arguments.get(1..)
+        && !stop
+    {
+        text.push(' ');
+        text.push_str(&format(false, rest)?);
     }
+    put(false, &text);
     Ok(Value::Undefined)
 }
 
@@ -75,12 +242,12 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("error", 0, log_error),
         ("warn", 0, log_error),
         ("trace", 0, |call| {
-            write_error(&grouped(&format!("Trace: {}", format(call.arguments)?)));
+            put(true, &format!("Trace: {}", format(true, call.arguments)?));
             Ok(Value::Undefined)
         }),
         ("dir", 0, |call| {
-            let options = Options::from_object(call.borrowed(1))?;
-            write_output(&grouped(&inspect_with(call.borrowed(0), options)));
+            let options = options(false).with_object(call.borrowed(1))?;
+            put(false, &inspect_with(call.borrowed(0), options));
             Ok(Value::Undefined)
         }),
         ("dirxml", 0, log),
@@ -88,11 +255,15 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("assert", 0, |call| {
             if !crate::to_boolean(call.borrowed(0)) {
                 let rest = call.arguments.get(1..).unwrap_or(&[]);
-                write_error(&if rest.is_empty() {
-                    "Assertion failed".into()
-                } else {
-                    format!("Assertion failed: {}", format(rest)?)
-                });
+                let separator = match rest {
+                    [] => "",
+                    [Value::String(_), ..] => ": ",
+                    _ => " ",
+                };
+                put(
+                    true,
+                    &format!("Assertion failed{separator}{}", format(true, rest)?),
+                );
             }
             Ok(Value::Undefined)
         }),
@@ -116,17 +287,37 @@ pub(crate) fn set_up(realm: &Intrinsics) {
                 *count += 1;
                 *count
             });
-            write_output(&grouped(&format!("{label}: {count}")));
+            put(false, &format!("{label}: {count}"));
             Ok(Value::Undefined)
         }),
         ("countReset", 0, |call| {
             let label = label(call)?;
-            COUNTS.with_borrow_mut(|counts| counts.remove(&label));
+            if COUNTS
+                .with_borrow_mut(|counts| counts.remove(&label))
+                .is_none()
+            {
+                warn(&format!("Count for '{label}' does not exist"));
+            }
             Ok(Value::Undefined)
         }),
         ("time", 0, |call| {
             let label = label(call)?;
-            CLOCKS.with_borrow_mut(|clocks| clocks.insert(label, Instant::now()));
+            let is_running = CLOCKS.with_borrow(|clocks| clocks.contains_key(&label));
+            if is_running {
+                warn(&format!(
+                    "Label '{label}' already exists for console.time()"
+                ));
+            } else {
+                CLOCKS.with_borrow_mut(|clocks| clocks.insert(label, Instant::now()));
+            }
+            Ok(Value::Undefined)
+        }),
+        ("clear", 0, |_| {
+            if std::io::stdout().is_terminal()
+                && std::env::var("TERM").is_ok_and(|own| own != "dumb")
+            {
+                write_standard(false, b"\x1b[1;1H\x1b[0J");
+            }
             Ok(Value::Undefined)
         }),
         ("timeEnd", 0, |call| clock(call, true)),
@@ -139,7 +330,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
 }
 
 /// A value in a cell of `console.table`.
-fn cell(value: &Value) -> String {
+fn cell(value: &Value, options: &Options) -> String {
     let is_large = matches!(value, Value::Object(object)
         if !object.is_callable()
             && !matches!(object.slots(), Slots::Array(_))
@@ -150,19 +341,38 @@ fn cell(value: &Value) -> String {
             depth: Some(if is_large { -1 } else { 0 }),
             break_length: usize::MAX,
             max_array_length: 3,
-            ..Options::default()
+            ..options.clone()
         },
     )
 }
 
 fn table(call: &Call<'_>) -> Completion {
-    let Value::Object(data) = call.argument(0) else {
-        return log(call);
+    match call.argument(0) {
+        data @ Value::Object(_) => {
+            put(
+                false,
+                &table_text(&data, &call.argument(1), &options(false))?,
+            );
+            Ok(Value::Undefined)
+        }
+        _ => log(call),
+    }
+}
+
+/// What `console.table` shows of an object, with only these columns if there are any.
+pub fn format_table(data: &Value, columns: &Value, options: &Value) -> Completion<String> {
+    table_text(data, columns, &Options::from_object(options)?)
+}
+
+fn table_text(data: &Value, columns: &Value, options: &Options) -> Completion<String> {
+    let Value::Object(data) = data else {
+        return Ok(String::new());
     };
-    let filter = match call.argument(1) {
+    let cell = |value: &Value| cell(value, options);
+    let filter = match columns {
         Value::Undefined => None,
         filter @ Value::Object(_) => Some(
-            crate::iterable_to_list(&filter, "")?
+            crate::iterable_to_list(filter, "")?
                 .iter()
                 .map(crate::to_property_key)
                 .collect::<Completion<Vec<_>>>()?,
@@ -197,11 +407,11 @@ fn table(call: &Call<'_>) -> Completion {
             ]
         }
         _ => {
-            let rows = enumerable_keys(&data, true);
+            let rows = enumerable_keys(data, true);
             let mut columns: Vec<(PropertyKey, Vec<String>)> = Vec::new();
             let mut primitives = Vec::new();
             for (row, index) in rows.iter().enumerate() {
-                let item = data.get(index, &(&data).into())?;
+                let item = data.get(index, &data.into())?;
                 let Value::Object(object) = &item else {
                     primitives.resize(row, String::new());
                     primitives.push(cell(&item));
@@ -243,16 +453,19 @@ fn table(call: &Call<'_>) -> Completion {
             all
         }
     };
-    write_output(&grouped(&draw_table(&columns)));
-    Ok(Value::Undefined)
+    Ok(draw_table(&columns))
 }
 
 fn draw_table(columns: &[(String, Vec<String>)]) -> String {
     let widths: Vec<_> = columns
         .iter()
         .map(|(name, cells)| {
-            let cells = cells.iter().map(|cell| width(cell)).max().unwrap_or(0);
-            cells.max(width(name)) + 2
+            let cells = cells
+                .iter()
+                .map(|cell| string_width(cell))
+                .max()
+                .unwrap_or(0);
+            cells.max(string_width(name)) + 2
         })
         .collect();
     let rule = |left: &str, middle: &str, right: &str| {
@@ -263,7 +476,7 @@ fn draw_table(columns: &[(String, Vec<String>)]) -> String {
         let cells: Vec<_> = cells
             .iter()
             .zip(&widths)
-            .map(|(cell, own)| format!(" {cell}{}", " ".repeat(own - 1 - width(cell))))
+            .map(|(cell, own)| format!(" {cell}{}", " ".repeat(own - 1 - string_width(cell))))
             .collect();
         format!("│{}│", cells.join("│"))
     };

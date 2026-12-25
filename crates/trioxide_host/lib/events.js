@@ -258,6 +258,18 @@ function onAbort(signal, aborted) {
   return () => signal.removeEventListener('abort', aborted);
 }
 
+/** Calls a listener once a signal aborts, or soon if it did. Disposing of the result undoes that. */
+export function addAbortListener(signal, listener) {
+  if (signal === undefined || signal === null || typeof signal !== 'object' || !('aborted' in signal)) {
+    throw invalidArgumentType('signal', 'an instance of AbortSignal', signal);
+  }
+  checkFunction(listener, 'listener');
+  let forget = () => {};
+  if (signal.aborted) queueMicrotask(() => listener());
+  else forget = onAbort(signal, listener);
+  return { __proto__: null, [Symbol.dispose]: forget };
+}
+
 /** A promise of the next event, with its arguments. */
 export async function once(emitter, name, options = {}) {
   const { signal } = options;
@@ -371,6 +383,7 @@ Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
 });
 Object.assign(EventEmitter, {
   EventEmitter,
+  addAbortListener,
   captureRejectionSymbol,
   errorMonitor,
   getEventListeners,
