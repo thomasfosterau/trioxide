@@ -857,6 +857,12 @@ impl<'a> Lowerer<'_, 'a> {
                     let this = js::Instance::new({name} {{ {initial} }}); {start} this
                 }}\n"
             );
+            if structure.is_written {
+                out.push_str(&self.write_json(id));
+            }
+            if structure.is_shown {
+                out.push_str(&self.copy_object(id));
+            }
         }
         out
     }

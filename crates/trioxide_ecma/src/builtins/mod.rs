@@ -18,7 +18,7 @@ mod global;
 #[cfg(feature = "intl")]
 pub(crate) mod intl;
 pub(crate) mod iterator;
-mod json;
+pub(crate) mod json;
 mod math;
 pub(crate) mod message;
 mod number;

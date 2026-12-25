@@ -485,3 +485,29 @@ fn the_shared_view_answers_like_the_oracle_from_many_threads() {
         assert_eq!(answer, expected[at], "worker {worker}, query {at}");
     }
 }
+
+#[test]
+fn declared_types_of_annotations() {
+    let mut fixture = Fixture::new(&[(
+        "a.ts",
+        "export interface Point { x: number; tree?: Tree }\n\
+         interface Tree { next: Tree }\n\
+         export let one: Point;\n\
+         export let more: Point[];\n",
+    )]);
+    let point = |oracle: &mut TsrsOracle, span| oracle.declared_type_at(module(0), span, 8);
+    // The name of a type has the same place in the text as the type.
+    let span = fixture.span(0, "Point", 1);
+    let Some(one) = point(&mut fixture.oracle, span) else {
+        panic!("no type");
+    };
+    let Type::Object(shape) = &one else {
+        panic!("{one:?}");
+    };
+    let names: Vec<_> = shape.properties.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(names, ["x", "tree"]);
+    assert_eq!(shape.properties[0].1, Type::NUMBER);
+    let span = fixture.span(0, "Point[]", 0);
+    let more = point(&mut fixture.oracle, span);
+    assert_eq!(more, Some(Type::Array(one.into())));
+}

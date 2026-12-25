@@ -1026,14 +1026,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   TypeScript is as cheap as an `Option`. `??`, `?.`, comparisons with `undefined` and conditions
   are Rust `if`s over them. `T | null` is a `Value`. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
-  `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
+  `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`). Comparing
+  a prototype, asking for the names of its properties, and comparing a key with `'__proto__'` are
+  no ways to change it, nor is keeping one in a constant that is only used like that.
 - An object literal makes a struct too if all its properties are `name: value`, and the module
   only reads and assigns those of the object. All literals that can end up in one place are one
   struct, with the properties of all of them. A declaration can take an instance or such an
   object apart, if its pattern gives properties to variables, also with default values. A literal
   can spread such an object, which copies the fields. If some objects of the kind lack a property,
   which isn't the same as `undefined` there, and the literal had one of that name before, it stays
-  an object. Printing an object, other patterns, computed keys, and passing it to a function that
+  an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
@@ -1045,6 +1047,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
   an index of 4 bytes an entry once there are more than 8. It can change while something goes
   through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
+- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if every
+  object of the kind has all of its properties, in one known order. The copies are made once all
+  arguments are evaluated, breadth first and no further in than Node prints.
+- `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
+  (`trioxide_ecma::json`), if every object of the kind has its properties in one known order and
+  the only other arguments are `null` and a literal for the indentation.
+- `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
+  passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
+  (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
+  TypeScript doesn't check what is in the text. So it is checked here, and what doesn't have the
+  type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
+  with the wrong value. A property that the program tests itself (`typeof`, comparisons with
+  `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
+  themselves, unions, and everything without `strictNullChecks`.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

@@ -8,8 +8,10 @@
 // A fixture that Node can't run has the right output in `expected.txt` instead.
 //
 // Fixtures are compiled into one program, so the runtime is linked once; its argument picks
-// the fixture to run. Those with their own tsconfig.json get a program for each different one, and
-// those for Node's modules several, as rustc would need more memory than CI has for them all at once.
+// the fixture to run. Those with their own tsconfig.json get a program for each different one. Those
+// about typed objects (`structs*`) get one too: a module that patches `Array.prototype` or the like
+// turns typed objects off in all of its program. Those for Node's modules get several, as rustc
+// would need more memory than CI has for them all at once.
 // Fixtures come from `fixtures/` here, which covers the language and its
 // library piece by piece, and from tests/fixtures, tests/islands and tests/wasm.
 //
@@ -67,6 +69,9 @@ let trioxide = process.env.TRIOXIDE_BIN;
 /** How many fixtures for Node's modules share a program. */
 const MODULE_FIXTURES = 36;
 
+/** Whether a fixture is about typed objects, and leaves the built-ins as they are. */
+const isTyped = (name) => /^tests\/native\/fixtures\/structs(?!-patched)/.test(name);
+
 /** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();
 let modules = 0;
@@ -74,7 +79,7 @@ for (const name of supported) {
   const own = path.join(repo, name, 'tsconfig.json');
   const config = readFileSync(existsSync(own) ? own : path.join(repo, 'tests/fixtures/tsconfig.json'), 'utf8');
   const part = name.startsWith('tests/native/fixtures/node/') ? 1 + Math.floor(modules++ / MODULE_FIXTURES) : 0;
-  const key = `${part} ${config}`;
+  const key = `${part} ${isTyped(name)} ${config}`;
   if (!programs.has(key)) {
     programs.set(key, { root: path.join(outDir, `program-${programs.size}`), config, names: [] });
   }

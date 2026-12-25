@@ -20,7 +20,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    islands,
+    islands, json_types,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
 };
@@ -440,8 +440,14 @@ impl Project {
         let mut workers = project.graph.add_entries(&paths).ok()?;
         let entry = workers.remove(0);
         project.built_from_entries = true;
-        for _ in 0..NATIVE_ROUNDS {
+        project.analyse();
+        if project.describe_parsed() {
             project.analyse();
+        }
+        for round in 0..NATIVE_ROUNDS {
+            if round > 0 {
+                project.analyse();
+            }
             let outputs: Vec<ModuleOutput> = (0..project.graph.modules().len())
                 // The passes only know strict code.
                 .filter_map(|index| {
@@ -470,6 +476,29 @@ impl Project {
         // The translation needs facts about the last round's output.
         project.analyse();
         Some((project, entry, workers))
+    }
+
+    /// Writes the types that calls of `JSON.parse` are declared to return into their modules, and
+    /// returns whether there are any.
+    fn describe_parsed(&mut self) -> bool {
+        // Otherwise a declaration doesn't say what can be `null`.
+        if !self.settings.strict_null_checks {
+            return false;
+        }
+        let oracle = &mut *self.oracle;
+        let modules = self.graph.modules().iter();
+        let described: Vec<_> = modules
+            .filter_map(|it| {
+                let source =
+                    json_types::describe_parsed(oracle, it.id, &it.source, it.source_type)?;
+                Some((it.path.clone(), source))
+            })
+            .collect();
+        let has_any = !described.is_empty();
+        for (path, source) in described {
+            self.graph.set_source(&path, Some(source));
+        }
+        has_any
     }
 
     /// Translates the graph's modules to Rust. `facts` are what an analysis of the graph as it

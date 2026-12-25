@@ -98,7 +98,7 @@ export function main(): void {
   console.log(it.next(), it.next(4), it.next(5), it.next());
 
   // Declared as numbers, but not numbers.
-  const wrong = JSON.parse('{"a":"1","b":null,"c":true}') as { a: number; b: number; c: number };
+  const wrong = JSON.parse('{"a":"1","b":null,"c":true}') as unknown as { a: number; b: number; c: number };
   wrong.b += 1;
   wrong.c++;
   console.log(wrong.a + 1, wrong.a * 2, wrong.b, wrong.c, wrong.a === 1);

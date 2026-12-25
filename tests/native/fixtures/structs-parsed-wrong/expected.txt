@@ -1,0 +1,10 @@
+1 a none 2 true
+TypeError: JSON.parse found "1" at id, where the program's types say a number
+TypeError: JSON.parse found null at paid, where the program's types say a boolean
+TypeError: JSON.parse found "a" at customer, where the program's types say an object
+TypeError: JSON.parse found 5 at customer.email, where the program's types say a string
+TypeError: JSON.parse found nothing at customer.name, where the program's types say there is a value
+TypeError: JSON.parse found an object at lines, where the program's types say an array
+TypeError: JSON.parse found "two" at lines[1].amounts[1], where the program's types say a number
+TypeError: JSON.parse found an array, where the program's types say an object
+TypeError: JSON.parse found null, where the program's types say an object

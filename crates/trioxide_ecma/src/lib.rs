@@ -25,6 +25,7 @@ mod class;
 mod completion;
 mod console;
 mod context;
+mod copy;
 mod coroutine;
 mod decorators;
 mod disposable;
@@ -36,6 +37,7 @@ mod hooks;
 mod host;
 mod inspect;
 mod instance;
+mod json;
 mod key;
 mod lasting;
 mod list;
@@ -85,6 +87,7 @@ pub use self::{
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
+    copy::{Copied, Copies, CopyStruct},
     coroutine::{Coroutine, async_function_start, async_generator_start, generator_start},
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
@@ -109,6 +112,10 @@ pub use self::{
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
+    json::{
+        JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
+        json_stringify,
+    },
     key::{Atom, Attributes, Property, PropertyKey, PropertyValue},
     list::{
         Elements, List, ListIteration, ListKey, ListPart, OptionalBoolean, OptionalNumber,

@@ -19,7 +19,10 @@ use super::{
 use crate::analysis::{
     Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, binary_type, math_constant,
 };
-use crate::{module::constant_specifier, structs::InstanceType};
+use crate::{
+    module::constant_specifier,
+    structs::{InstanceType, print_console},
+};
 
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
@@ -636,7 +639,16 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_from(it) {
             return list;
         }
+        if let Some(value) = self.parse(it) {
+            return value;
+        }
+        if let Some(text) = self.stringify(it) {
+            return text;
+        }
         if let Some(call) = self.string_call(it) {
+            return call;
+        }
+        if let Some(call) = self.print(it) {
             return call;
         }
         let source = quote(&self.describe(&it.callee));
@@ -691,6 +703,37 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::value(format!(
             "js::evaluate_call(&{callee}, {arguments}, {source})?"
         ))
+    }
+
+    /// A call of a method of `console` that prints instances, which gets copies of them.
+    fn print(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let console = print_console(it)?;
+        let arguments = it
+            .arguments
+            .iter()
+            .map(oxc_ast::ast::Argument::as_expression);
+        let arguments: Vec<&Expression<'a>> = arguments.collect::<Option<_>>()?;
+        let types = &self.module.analysis.structs.types;
+        let has_instance = arguments.iter().any(|it| types.contains_key(&it.node_id()));
+        if !has_instance || self.symbol(console).is_some() {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let method = self.called_method(it)?;
+        let operands = self.operands(&arguments).into_iter().map(|operand| {
+            let Type::Instance(ty) = operand.ty else {
+                return operand.owned();
+            };
+            let nullable = InstanceType {
+                is_nullable: true,
+                ..ty
+            };
+            format!("copies.copy(&{})", operand.as_instance(nullable))
+        });
+        let operands = operands.collect::<Vec<_>>().join(", ");
+        Some(Ex::value(format!(
+            "{method}.call(&{{ let mut copies = js::Copies::default(); let values = [{operands}]; copies.finish(values) }}, {source})?"
+        )))
     }
 
     /// The function of a method call, as a `js::Method`.
@@ -1357,12 +1400,14 @@ impl<'a> Lowerer<'_, 'a> {
                 left.operand()
             )));
         }
-        let left =
-            if left.boxed.is_none() && matches!(left.kind, Kind::Variable(_) | Kind::Reference) {
-                left
-            } else {
-                Ex::value(left.owned())
-            };
+        let is_place = left.boxed.is_none()
+            && !left.ty.is_optional()
+            && matches!(left.kind, Kind::Variable(_) | Kind::Reference);
+        let left = if is_place {
+            left
+        } else {
+            Ex::value(left.owned())
+        };
         let method = if !is_strict {
             "is_nullish"
         } else if right_is_undefined {

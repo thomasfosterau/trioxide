@@ -3,7 +3,7 @@
 use crate::{
     Attributes, Completion, JsString, Object, PropertyKey, StringBuilder, Throw, Value,
     builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, length_of_array_like,
-    realm::Intrinsics, site, to_number, to_string,
+    realm::Intrinsics, site, string::Units, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -168,14 +168,14 @@ impl Parser {
         };
         let length = self.units.len();
         let token = String::from_utf16_lossy(&[unit]);
-        let source = if length <= 40 {
+        let source = if length <= 20 {
             format!("\"{}\"", self.source())
         } else {
             let start = self.position.saturating_sub(10);
             let end = (self.position + 10).min(length);
             format!(
                 "{}\"{}\"{}",
-                if start > 0 { "..." } else { "" },
+                if self.position >= 10 { "..." } else { "" },
                 String::from_utf16_lossy(&self.units[start..end]),
                 if end < length { "..." } else { "" }
             )
@@ -236,7 +236,6 @@ impl Parser {
                     self.position += 1;
                     return Ok(create_array_from_list(values).into());
                 }
-                None => return Err(error::syntax_error("Unexpected end of JSON input")),
                 _ => return Err(self.error_at("Expected ',' or ']' after array element")),
             }
         }
@@ -254,10 +253,6 @@ impl Parser {
             self.skip_space();
             match self.peek() {
                 Some(b'"') => {}
-                None if first => {
-                    return Err(self.error_at("Expected property name or '}'"));
-                }
-                None => return Err(self.error_at("Expected double-quoted property name")),
                 _ if first => return Err(self.error_at("Expected property name or '}'")),
                 _ => return Err(self.error_at("Expected double-quoted property name")),
             }
@@ -266,7 +261,6 @@ impl Parser {
             self.skip_space();
             match self.peek() {
                 Some(b':') => self.position += 1,
-                None => return Err(error::syntax_error("Unexpected end of JSON input")),
                 _ => return Err(self.error_at("Expected ':' after property name")),
             }
             let value = self.value()?;
@@ -278,7 +272,6 @@ impl Parser {
                     self.position += 1;
                     return Ok(object.into());
                 }
-                None => return Err(error::syntax_error("Unexpected end of JSON input")),
                 _ => return Err(self.error_at("Expected ',' or '}' after property value")),
             }
         }
@@ -454,6 +447,30 @@ pub(crate) fn stringify(value: &Value, replacer: &Value, space: &Value) -> Compl
     }
     let written = serializer.property(&holder, &"".into(), value.clone())?;
     Ok(written.then(|| serializer.text.finish()).into())
+}
+
+/// Writes one property's value, or nothing for `undefined`.
+pub(crate) fn write_property(
+    value: &Value,
+    key: &dyn Fn() -> JsString,
+    (gap, indent): (&str, usize),
+    text: &mut StringBuilder,
+) -> Completion<()> {
+    let mut serializer = Serializer {
+        replacer: None,
+        allowed: None,
+        gap: gap.into(),
+        indent,
+        stack: Vec::new(),
+        text: std::mem::take(text),
+    };
+    let key = match value {
+        Value::Object(_) | Value::BigInt(_) => PropertyKey::from(&key()),
+        _ => PropertyKey::Index(0),
+    };
+    serializer.property(&Object::new(), &key, value.clone())?;
+    *text = serializer.text;
+    Ok(())
 }
 
 fn gap(space: &Value) -> Completion<JsString> {
@@ -681,13 +698,20 @@ impl Serializer {
 /// `QuoteJSONString`.
 pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
     output.push_unit(0x22);
-    if text.as_ascii().is_some_and(|text| {
-        text.bytes()
-            .all(|byte| byte >= 0x20 && !matches!(byte, b'"' | b'\\'))
-    }) {
-        output.push(text);
-        output.push_unit(0x22);
-        return;
+    if let Units::Latin1(units) = text.units() {
+        // Without an early end, which the compiler makes faster code of.
+        let special = units.iter().fold(0, |special, &unit| {
+            let is_special = [unit < 0x20, unit == b'"', unit == b'\\'];
+            is_special
+                .map(u8::from)
+                .into_iter()
+                .fold(special, |all, it| all | it)
+        });
+        if special == 0 {
+            output.push_units(Units::Latin1(units));
+            output.push_unit(0x22);
+            return;
+        }
     }
     let units = text.to_units();
     let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xdc00..0xe000).contains(unit));

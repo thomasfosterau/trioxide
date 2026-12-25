@@ -43,12 +43,21 @@ pub struct Converter<'a> {
     pub globals: &'a Globals,
     /// Maps a class or function declaration to the oxc node it corresponds to, if registered.
     pub resolve: &'a dyn Fn(P<Node>) -> Option<NodeRef>,
+    /// The object types that this is within, if the parts of types that contain themselves are
+    /// to be unknown.
+    pub path: Option<Vec<P<TsType>>>,
 }
 
 impl Converter<'_> {
     /// Converts `ty`.
     pub fn convert(&mut self, ty: P<TsType>) -> Type {
         self.convert_at(ty, MAX_DEPTH)
+    }
+
+    /// Converts `ty` with parts nested up to `depth` deep, but for those that contain themselves.
+    pub fn convert_deep(&mut self, ty: P<TsType>, depth: usize) -> Type {
+        self.path = Some(Vec::new());
+        self.convert_at(ty, depth)
     }
 
     fn convert_at(&mut self, ty: P<TsType>, depth: usize) -> Type {
@@ -117,7 +126,15 @@ impl Converter<'_> {
             };
         }
         if flags.intersects(TypeFlags::Object) {
-            return self.convert_object(ty, depth);
+            if let Some(path) = &mut self.path {
+                if path.contains(&ty) {
+                    return Type::Unknown;
+                }
+                path.push(ty);
+            }
+            let converted = self.convert_object(ty, depth);
+            self.path.as_mut().map(Vec::pop);
+            return converted;
         }
         Type::Unknown
     }
