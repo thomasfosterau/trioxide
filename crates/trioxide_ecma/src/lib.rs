@@ -38,6 +38,7 @@ mod hooks;
 mod host;
 mod inspect;
 mod instance;
+mod items;
 mod json;
 mod key;
 mod lasting;
@@ -116,6 +117,7 @@ pub use self::{
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
+    items::Items,
     json::{
         JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
         json_stringify,

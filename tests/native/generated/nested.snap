@@ -35,7 +35,6 @@ fn count_down_direct(
     Ok(js::Value::Undefined)
 }
 fn add_direct(total: &::std::cell::Cell<f64>, step: f64, x: f64) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     total.set(total.get() + (x * step));
     Ok(js::Value::Undefined)
 }
@@ -51,7 +50,6 @@ fn early_direct(label: &js::Value) -> js::Completion {
     Ok(self::later_direct(label)?)
 }
 fn later_direct(label: &js::Value) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     Ok(label.clone())
 }
 fn kept_direct(label: &js::Value) -> js::Completion {

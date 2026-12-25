@@ -43,6 +43,11 @@ pub fn name_in_errors(variable: &str) -> &str {
     }
 }
 
+/// Whether this is a variable for an element of an array that is taken apart at once.
+pub fn is_swapped(it: &BindingPattern<'_>) -> bool {
+    matches!(it, BindingPattern::BindingIdentifier(id) if id.name.starts_with(SWAPPED))
+}
+
 /// Moves the patterns of a program into declarations. With `can_swap`, for programs that don't
 /// change how arrays are iterated, it also replaces arrays that are only made to be taken apart,
 /// and returns whether there were any.

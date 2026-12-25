@@ -763,6 +763,15 @@ impl<T: ListElement> Contents<T> {
         self.set_other(key, value)
     }
 
+    /// Swaps two elements, unless one of them may be missing.
+    fn swap(&mut self, i: usize, j: usize) -> bool {
+        let is_present = self.sparse.is_none() && i.max(j) < self.dense.len();
+        if is_present {
+            self.dense.swap(i, j);
+        }
+        is_present
+    }
+
     #[cold]
     fn set_other(&mut self, key: impl ListKey, value: T) -> T {
         let sparse = self.sparse_part();
@@ -1036,6 +1045,19 @@ impl<L: List> Instance<L> {
         // Dropped once the list can be used again.
         let _old = self.elements().0.borrow_mut().set(key, value);
         L::added(self, is_newer);
+    }
+
+    /// `[list[i], list[j]] = [list[j], list[i]]`.
+    #[inline]
+    pub fn swap(&self, i: impl ListKey, j: impl ListKey) {
+        if let (Some(i), Some(j)) = (i.index(), j.index())
+            && self.elements().0.borrow_mut().swap(i as usize, j as usize)
+        {
+            return;
+        }
+        let (first, second) = (self.at(j), self.at(i));
+        self.set_at(i, first);
+        self.set_at(j, second);
     }
 
     /// `list.push(value)`.

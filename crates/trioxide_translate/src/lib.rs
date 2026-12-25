@@ -28,6 +28,7 @@ mod lower;
 mod module;
 mod names;
 mod patterns;
+mod stack;
 mod strings;
 mod structs;
 

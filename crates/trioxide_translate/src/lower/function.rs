@@ -18,6 +18,7 @@ use crate::{
         Variable,
     },
     names::Names,
+    stack::is_leaf,
 };
 
 /// What a function runs.
@@ -778,9 +779,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.starting_function(&name, public, &types, function.returns);
             return;
         }
+        let depth = if is_leaf(&code) {
+            ""
+        } else {
+            "let _depth = js::Depth::enter()?;"
+        };
         let _ = write!(
             self.items,
-            "\n{public}fn {name}({}) -> js::Completion{returns} {{ let _depth = js::Depth::enter()?; {code} }}\n",
+            "\n{public}fn {name}({}) -> js::Completion{returns} {{ {depth} {code} }}\n",
             signature.join(", ")
         );
     }

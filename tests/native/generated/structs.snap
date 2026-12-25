@@ -91,7 +91,6 @@ fn find_direct(
     tree: &js::Instance<Tree>,
     key: f64,
 ) -> js::Completion<js::Nullable<Tree>> {
-    let _depth = js::Depth::enter()?;
     let mut node = js::Nullable::Object(tree.clone());
     while ((node.is_object()) && (node.reading("key")?.key.get() != key)) {
         node = if key < node.reading("key")?.key.get() {
@@ -159,7 +158,6 @@ fn leaf_constructor_direct(
     this: &js::Instance<Leaf>,
     name: &js::JsString,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     (this).name.set(js::OptionalString::from(name.clone()));
     Ok(js::Value::Undefined)
 }
@@ -189,7 +187,6 @@ impl js::Cyclic for Tree {
     }
 }
 fn tree_constructor_direct(this: &js::Instance<Tree>, key: f64) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     (this).key.set(key);
     Ok(js::Value::Undefined)
 }
@@ -227,7 +224,6 @@ fn tree_insert_direct(
     );
 }
 fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     return Ok({
         let left = 'chain1: {
             js::Value::String(
@@ -334,7 +330,6 @@ fn branch_constructor_direct(
     this: &js::Instance<Branch>,
     name: &js::JsString,
 ) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     (this).name.set(js::OptionalString::from(name.clone()));
     Ok(js::Value::Undefined)
 }

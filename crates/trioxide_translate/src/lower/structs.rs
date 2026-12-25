@@ -3,10 +3,12 @@
 use std::fmt::Write as _;
 
 use oxc_ast::ast::{
-    Argument, ArrayExpression, ArrayExpressionElement, BinaryExpression, BindingPattern,
-    CallExpression, Class, ClassElement, ComputedMemberExpression, Expression, LogicalExpression,
-    NewExpression, ObjectExpression, PropertyKey, StaticMemberExpression,
+    Argument, ArrayExpression, ArrayExpressionElement, AssignmentTarget, BinaryExpression,
+    BindingPattern, BlockStatement, CallExpression, Class, ClassElement, ComputedMemberExpression,
+    Expression, LogicalExpression, NewExpression, ObjectExpression, PropertyKey, Statement,
+    StaticMemberExpression,
 };
+use oxc_span::GetSpan as _;
 use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator},
@@ -17,6 +19,7 @@ use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
+    patterns,
     structs::{
         Form, INDEXES, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId,
         Taken, element_name, parts, taken_apart,
@@ -361,6 +364,66 @@ impl<'a> Lowerer<'_, 'a> {
         let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
         let elements = self.list_values(&elements, element);
         Some(Ex::instance(format!("{new}([{elements}])"), ty))
+    }
+
+    /// `[list[i], list[j]] = [list[j], list[i]]`, which is four statements by now.
+    pub(super) fn swapped_elements<'e>(&mut self, it: &'e BlockStatement<'a>) -> Option<String> {
+        let [first, second, one, other] = &it.body[..] else {
+            return None;
+        };
+        let value = |it: &Statement<'a>| match it {
+            Statement::VariableDeclaration(it) => match &it.declarations[..] {
+                [it] if patterns::is_swapped(&it.id) => {
+                    it.init.as_ref()?.as_member_expression().map(|it| it.span())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let assigned = |it: &'e Statement<'a>| match it {
+            Statement::ExpressionStatement(it) => match &it.expression {
+                Expression::AssignmentExpression(it) => match &it.left {
+                    AssignmentTarget::ComputedMemberExpression(it) => Some(&**it),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let (one, other) = (assigned(one)?, assigned(other)?);
+        let is_swap = self.text(value(first)?) == self.text(other.span)
+            && self.text(value(second)?) == self.text(one.span)
+            && self.text(one.object.span()) == self.text(other.object.span());
+        let (list, _) = self.module.analysis.list(&one.object)?;
+        if !is_swap
+            || list.is_nullable
+            || !self.is_quiet(&one.object)
+            || !self.is_plain(&one.expression)
+            || !self.is_plain(&other.expression)
+        {
+            return None;
+        }
+        let list = self.expression(&one.object);
+        let (i, j) = (
+            self.list_index(&one.expression),
+            self.list_index(&other.expression),
+        );
+        let around = list.place();
+        let swap = around.wrap(&format!("{}.swap({i}, {j})", around.place));
+        Some(format!("{swap};\n"))
+    }
+
+    /// The code for an array literal that `variable` holds without a list on the heap.
+    pub(super) fn on_stack(&self, variable: SymbolId, ty: Type, literal: &str) -> Option<String> {
+        let Type::Instance(ty) = ty else {
+            return None;
+        };
+        if !self.module.analysis.arrays.contains(&variable) {
+            return None;
+        }
+        let element = self.representation(stored_element(self.structure(ty.of).0.element()?));
+        let elements = literal.strip_prefix(&self.maker(ty.of))?;
+        Some(format!("js::Items::<{element}, _>::new{elements}"))
     }
 
     /// Values for a list, in the representation that stores them.
@@ -941,30 +1004,33 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let id = StructId(index);
-            let (declaration, initial) = self.declare_struct(id);
+            let (declaration, _) = self.declare_struct(id);
             let (names, public) = (&self.names.structs[index], public(structure));
-            let (mut parameters, mut start) = (String::new(), String::new());
-            for index in 0..structure.fields.len() {
+            let mut parameters = String::new();
+            let mut values = if structure.is_cyclic {
+                "header: js::Header::new(),".to_owned()
+            } else {
+                String::new()
+            };
+            // The object is newer than all it refers to, so the collector needs no note of that.
+            for (index, rust) in names.fields.iter().enumerate() {
                 let access = self.field_access(id, index);
-                let ty = access.stored();
-                let _ = write!(parameters, "argument_{index}: {},", self.representation(ty));
-                let argument = match ty {
-                    Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
-                    Type::Number => Ex::number(format!("argument_{index}")),
-                    Type::Boolean => Ex::boolean(format!("argument_{index}")),
-                    ty => Ex {
-                        ty,
-                        ..Ex::value(format!("argument_{index}"))
-                    },
+                let ty = self.representation(access.stored());
+                let _ = write!(parameters, "argument_{index}: {ty},");
+                let field = match access.ty {
+                    ty if ty.is_copied() => "::std::cell::Cell",
+                    Type::Instance(_) if access.is_link => "js::Link",
+                    _ if access.is_link => "js::ValueLink",
+                    _ => "js::Field",
                 };
-                let _ = writeln!(start, "{}", access.set("this", &argument));
+                let _ = write!(values, "{rust}: {field}::new(argument_{index}),");
             }
             let (name, new) = (&names.name, &names.new);
             let _ = write!(
                 out,
                 "{declaration}
                 {public}fn {new}({parameters}) -> js::Instance<{name}> {{
-                    let this = js::Instance::new({name} {{ {initial} }}); {start} this
+                    js::Instance::new({name} {{ {values} }})
                 }}\n"
             );
             if structure.is_written {

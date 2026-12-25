@@ -73,7 +73,6 @@ fn box_new(
     )
 }
 fn pick_direct(first: bool) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     Ok(if first { POINT.value() } else { BOX.value() })
 }
 /// Creates the module's functions.

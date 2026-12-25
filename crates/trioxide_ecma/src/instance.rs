@@ -215,6 +215,7 @@ pub struct Field<T: Default>(Cell<T>);
 
 impl<T: Default + Clone> Field<T> {
     /// A field with a value.
+    #[inline]
     pub fn new(value: T) -> Self {
         Self(Cell::new(value))
     }
@@ -249,6 +250,12 @@ impl<T> Default for Link<T> {
 }
 
 impl<T> Link<T> {
+    /// A field of an instance that is made now, with a value that is older.
+    #[inline]
+    pub const fn new(value: Nullable<T>) -> Self {
+        Self(Cell::new(value))
+    }
+
     /// Its value.
     #[inline]
     pub fn get(&self) -> Nullable<T> {
@@ -267,6 +274,12 @@ impl<T> Link<T> {
 pub struct ValueLink(Cell<Value>);
 
 impl ValueLink {
+    /// [`Link::new`].
+    #[inline]
+    pub const fn new(value: Value) -> Self {
+        Self(Cell::new(value))
+    }
+
     /// Its value.
     #[inline]
     pub fn get(&self) -> Value {

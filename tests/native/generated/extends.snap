@@ -79,12 +79,10 @@ impl js::Cyclic for Shape {
     }
 }
 fn shape_constructor_direct(this: &js::Instance<Shape>, x: f64) -> js::Completion {
-    let _depth = js::Depth::enter()?;
     (this).x.set(x);
     Ok(js::Value::Undefined)
 }
 fn shape_move_direct(this: &js::Instance<Shape>, by: f64) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     (this).x.set((this).x.get() + by);
     return Ok(this.x.get());
 }
@@ -107,7 +105,6 @@ fn square_constructor_direct(
     Ok(js::Value::Undefined)
 }
 pub fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     return Ok(this.side.get() * this.side.get());
 }
 fn square_init(

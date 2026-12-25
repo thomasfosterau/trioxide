@@ -65,6 +65,10 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn block(&mut self, it: &BlockStatement<'a>, out: &mut String) {
+        if let Some(swap) = self.swapped_elements(it) {
+            out.push_str(&swap);
+            return;
+        }
         self.hoist_block(&it.body, out, None);
         self.scoped_statements(&it.body, out);
     }

@@ -40,6 +40,7 @@ use crate::{
     intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
+    stack,
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
@@ -349,6 +350,8 @@ pub struct Analysis {
     pub changes: Changes,
     /// The constants that hold a regular expression that is only used for `test`.
     pub patterns: FxHashMap<SymbolId, Pattern>,
+    /// The constants whose array can be on the stack.
+    pub arrays: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
@@ -2202,6 +2205,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             math_is_intrinsic: collector.math_is_intrinsic,
             changes: Changes::default(),
             patterns: FxHashMap::default(),
+            arrays: stack::arrays(&collector),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),

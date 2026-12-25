@@ -45,7 +45,6 @@ fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<L
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
-    let _depth = js::Depth::enter()?;
     let mut result = 0.0;
     {
         let mut iterator = values.clone().iterate();

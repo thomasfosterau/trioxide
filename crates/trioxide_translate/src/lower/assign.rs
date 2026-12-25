@@ -117,6 +117,12 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     String::new()
                 };
+                let on_stack = if variable.storage == Storage::Local {
+                    self.on_stack(symbol, variable.ty, &value)
+                } else {
+                    None
+                };
+                let value = on_stack.unwrap_or(value);
                 writeln!(out, "let {mutable}{name}{ty} = {value};")
             }
             Storage::Cell => {
