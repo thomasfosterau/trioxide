@@ -228,6 +228,30 @@ async function* numbers(count: number): AsyncGenerator<number> {
   for (let i = 0; i < count; i++) yield (await used(i)) + (await step('generator', 1));
 }
 
+async function throws(name: string, turns: number): Promise<number> {
+  await step(name, turns);
+  throw new Error(name);
+}
+
+// `Promise.all` in as many turns, and with the errors, that it has without anything typed.
+async function together(): Promise<string> {
+  const other = ticks(9);
+  const none: Promise<number>[] = [];
+  log.push(`${(await Promise.all(none)).length}`);
+  log.push((await Promise.all([step('slow', 3), 7, step('quick', 1), null, 'text'])).join());
+  try {
+    await Promise.all([step('goes on', 4), throws('second', 2), throws('first', 1)]);
+  } catch (error) {
+    log.push(String(error));
+  }
+  const then = (resolve: (value: string) => void) => resolve('from then');
+  log.push((await Promise.all([{ then }, step('last', 0)])).join());
+  const shared = step('shared', 1);
+  log.push((await Promise.all([shared, shared, Promise.all([shared])])).join('|'));
+  await other;
+  return log.splice(0).join('\n');
+}
+
 export async function main(): Promise<void> {
   console.log(await users());
   console.log(await order());
@@ -237,5 +261,6 @@ export async function main(): Promise<void> {
   console.log(await contexts());
   console.log(await objects());
   console.log(await nested());
+  console.log(await together());
   for await (const value of numbers(3)) console.log(value);
 }

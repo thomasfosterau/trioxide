@@ -18,6 +18,28 @@ function literals(a: number, b: Named): string {
   return `${seen.join()} ${at(1)} ${calls[0]()} ${changed} ${kept}`;
 }
 
+/** Lists of a given length, whatever that is. */
+function filled(length: number): string {
+  const squares = Array.from({ length }, (_, i) => i * i);
+  const rows = Array.from({ length }, () => Array.from({ length: 2 }, (_, i) => `${i}`));
+  rows[0]?.push("own");
+  return `${squares.length} ${squares.join()} ${rows.map((it) => it.join("")).join()}`;
+}
+
+function lists(): void {
+  for (const length of [3, 0, -1, 2.7, NaN]) console.log(filled(length));
+  for (const length of [Infinity, 2 ** 32]) {
+    try {
+      filled(length);
+    } catch (error) {
+      console.log(String(error));
+    }
+  }
+  // The first argument is always undefined, unless the object has elements too.
+  console.log(Array.from({ length: 2 }, (it) => it), Array.from({ length: 2, 0: "a" }, (it) => it));
+  console.log(Array.from({ length: "2" as unknown as number }, (_, i) => i));
+}
+
 /** Swaps, which need no array, unless the program changes what makes one iterable. */
 export function main(): void {
   const list: Named[] = [{ name: "a" }, { name: "b" }, { name: "c" }];
@@ -56,4 +78,5 @@ export function main(): void {
   let index = 0;
   [index, numbers[index]] = [2, 99];
   console.log(index, numbers.join());
+  lists();
 }
