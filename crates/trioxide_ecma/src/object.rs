@@ -24,7 +24,7 @@ use crate::{
     proxy,
     site::{Chain, Place, Site},
     trace::{Reference, Trace, Tracer},
-    value::length_to_number,
+    value::{Number, length_to_number},
 };
 
 /// An object. Clones refer to the same object.
@@ -1275,7 +1275,7 @@ impl Object {
         }
         let properties = self.0.properties.borrow();
         match properties.slot_at(site.first_own(properties.layout())?)? {
-            Slot::Data(Value::Number(number)) => Some(*number),
+            Slot::Data(Value::Number(number)) => Some(number.get()),
             _ => None,
         }
     }
@@ -1293,7 +1293,7 @@ impl Object {
         };
         match properties.value_at_mut(position) {
             Some(Value::Number(number)) => {
-                *number = new;
+                *number = Number::new(new);
                 true
             }
             _ => false,
@@ -1314,7 +1314,7 @@ impl Object {
         }
         match properties.value_at_mut(0) {
             Some(Value::Number(number)) => {
-                *number = new;
+                *number = Number::new(new);
                 true
             }
             _ => false,

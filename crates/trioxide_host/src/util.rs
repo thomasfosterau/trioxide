@@ -28,7 +28,7 @@ pub fn format_duration(call: &Call<'_>) -> Completion {
     let Value::Number(milliseconds) = call.argument(0) else {
         return Ok(Value::Undefined);
     };
-    Ok(js::format_duration(milliseconds).into())
+    Ok(js::format_duration(milliseconds.get()).into())
 }
 
 /// `format_table(data, columns, options)`, as `console.table` shows it.

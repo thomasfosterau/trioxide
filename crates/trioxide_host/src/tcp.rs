@@ -135,7 +135,7 @@ fn number(id: &Value) -> u32 {
             clippy::cast_sign_loss,
             reason = "ids are made here"
         )]
-        Value::Number(id) => *id as u32,
+        Value::Number(id) => id.get() as u32,
         _ => 0,
     }
 }

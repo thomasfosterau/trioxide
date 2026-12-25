@@ -122,5 +122,5 @@ pub use self::{
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },
-    value::{BigInt, Symbol, Value, bigint_literal},
+    value::{BigInt, Boolean, Number, Symbol, Value, bigint_literal},
 };

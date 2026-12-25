@@ -46,10 +46,14 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if target.get_own_property(&key!("length"))?.is_some()
                 && let Value::Number(own) = get_v_at(call.this, site!("length"))?
             {
-                length = if own.is_infinite() {
-                    own.max(0.0)
+                length = if own.get().is_infinite() {
+                    own.get().max(0.0)
                 } else {
-                    let own = if own.is_nan() { 0.0 } else { own.trunc() };
+                    let own = if own.get().is_nan() {
+                        0.0
+                    } else {
+                        own.get().trunc()
+                    };
                     (own - crate::value::length_to_number(bound_count)).max(0.0)
                 };
             }

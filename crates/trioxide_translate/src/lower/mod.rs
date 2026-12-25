@@ -216,8 +216,8 @@ impl Ex {
             return value.owned();
         }
         match (self.ty, self.kind) {
-            (Type::Number, _) => format!("js::Value::Number({})", self.code),
-            (Type::Boolean, _) => format!("js::Value::Boolean({})", self.code),
+            (Type::Number, _) => format!("js::Value::number({})", self.code),
+            (Type::Boolean, _) => format!("js::Value::boolean({})", self.code),
             (Type::OptionalNumber, _) => format!("{}.value()", self.operand()),
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),

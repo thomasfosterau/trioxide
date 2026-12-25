@@ -30,7 +30,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
 
 fn this_boolean(this: &Value) -> Completion<bool> {
     match this {
-        Value::Boolean(value) => Ok(*value),
+        Value::Boolean(value) => Ok(value.get()),
         Value::Object(object) if let Slots::Boolean(value) = object.slots() => Ok(*value),
         _ => Err(super::incompatible_receiver(
             "Boolean.prototype.valueOf",

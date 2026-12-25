@@ -13,13 +13,13 @@ use crate::{BigInt, Completion, Value, error};
 #[inline]
 pub fn add(x: &Value, y: &Value) -> Completion {
     match (x, y) {
-        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(x + y)),
+        (Value::Number(x), Value::Number(y)) => Ok(Value::number(x.get() + y.get())),
         (Value::String(x), Value::String(y)) => {
             check_length(x.len() + y.len())?;
             Ok(Value::String(x.concat(y)))
         }
         (Value::String(x), Value::Number(y)) => {
-            let y = NumberText::new(*y);
+            let y = NumberText::new(y.get());
             check_length(x.len() + y.as_bytes().len())?;
             Ok(Value::String(x.concat_ascii(y.as_bytes())))
         }
@@ -58,7 +58,7 @@ fn numeric(
     let x = to_numeric(x)?;
     let y = to_numeric(y)?;
     match (&x, &y) {
-        (Value::Number(x), Value::Number(y)) => Ok(Value::Number(number(*x, *y))),
+        (Value::Number(x), Value::Number(y)) => Ok(Value::number(number(x.get(), y.get()))),
         (Value::BigInt(x), Value::BigInt(y)) => Ok(bigint(x, y)?.into()),
         _ => Err(mixed_types()),
     }
@@ -76,7 +76,7 @@ macro_rules! numeric_operators {
         pub fn $name(x: &Value, y: &Value) -> Completion {
             let number: fn(f64, f64) -> f64 = $number;
             if let (Value::Number(x), Value::Number(y)) = (x, y) {
-                return Ok(Value::Number(number(*x, *y)));
+                return Ok(Value::number(number(x.get(), y.get())));
             }
             numeric(x, y, number, $bigint)
         }
@@ -177,7 +177,7 @@ fn shift(value: &BigInt, distance: Option<i64>) -> Completion<BigInt> {
 pub fn unary_minus(value: &Value) -> Completion {
     Ok(match to_numeric(value)? {
         Value::BigInt(value) => (-&*value).into(),
-        value => Value::Number(-super::to_number(&value)?),
+        value => Value::number(-super::to_number(&value)?),
     })
 }
 
@@ -193,7 +193,7 @@ pub fn bitwise_not(value: &Value) -> Completion {
 pub fn increment(value: &Value) -> Completion {
     Ok(match value {
         Value::BigInt(value) => Value::from(BigInt::clone(value) + 1),
-        _ => Value::Number(super::to_number(value)? + 1.0),
+        _ => Value::number(super::to_number(value)? + 1.0),
     })
 }
 
@@ -201,7 +201,7 @@ pub fn increment(value: &Value) -> Completion {
 pub fn decrement(value: &Value) -> Completion {
     Ok(match value {
         Value::BigInt(value) => Value::from(BigInt::clone(value) - 1),
-        _ => Value::Number(super::to_number(value)? - 1.0),
+        _ => Value::number(super::to_number(value)? - 1.0),
     })
 }
 
@@ -224,7 +224,7 @@ pub fn typeof_operator(value: &Value) -> Value {
 #[inline]
 pub fn known_number(value: &Value) -> f64 {
     match value {
-        Value::Number(number) => *number,
+        Value::Number(number) => number.get(),
         _ => disproved(),
     }
 }
@@ -233,7 +233,7 @@ pub fn known_number(value: &Value) -> f64 {
 #[inline]
 pub fn known_boolean(value: &Value) -> bool {
     match value {
-        Value::Boolean(boolean) => *boolean,
+        Value::Boolean(boolean) => boolean.get(),
         _ => disproved(),
     }
 }
@@ -248,9 +248,9 @@ fn disproved() -> ! {
 #[inline]
 pub fn number_operand(value: &Value) -> Completion<f64> {
     match value {
-        Value::Number(number) => Ok(*number),
+        Value::Number(number) => Ok(number.get()),
         value => match to_numeric(value)? {
-            Value::Number(number) => Ok(number),
+            Value::Number(number) => Ok(number.get()),
             _ => Err(mixed_types()),
         },
     }
