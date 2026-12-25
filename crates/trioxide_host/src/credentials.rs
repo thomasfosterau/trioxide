@@ -1,7 +1,7 @@
 //! `native:credentials`: the user and the groups the program runs as.
 //!
 //! What sets them takes numbers or names, and returns `undefined`, the index of the argument that
-//! names nobody (from 1), or an array with the code of the system's error and its number.
+//! names nobody (from 1), or an array with the code of the system's error, its number and its description.
 
 use trioxide_ecma::{Call, Completion};
 
@@ -76,7 +76,10 @@ mod system {
                     Errno::ENOMEM => "ENOMEM",
                     _ => "EINVAL",
                 };
-                list([code.into(), (-(error as i32)).into()])
+                // The standard library adds the number to the system's own words.
+                let words = std::io::Error::from(error).to_string();
+                let words = words.split(" (os error").next().unwrap_or_default();
+                list([code.into(), (error as i32).into(), words.into()])
             }
         }
     }
