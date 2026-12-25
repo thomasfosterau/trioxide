@@ -1,6 +1,7 @@
 // node:path: both kinds of paths, and those of the system as the module itself.
 
 import { checkObject, checkString } from 'internal/errors';
+import { provided, required } from 'internal/optional';
 
 const isSlash = (code) => code === 47;
 const isAnySlash = (code) => code === 47 || code === 92;
@@ -66,6 +67,9 @@ function formatWith(separator, path) {
   if (!dir) return base;
   return dir === path.root ? `${dir}${base}` : `${dir}${separator}${base}`;
 }
+
+const globs = (path, pattern, isWindows) =>
+  (provided('path/globs') ?? required('path/globs', '`path.matchesGlob`'))(path, pattern, isWindows);
 
 export const posix = {
   resolve(...paths) {
@@ -145,6 +149,10 @@ export const posix = {
   parse(path) {
     checkString(path, 'path');
     return parseAfter(path[0] === '/' ? '/' : '', path, isSlash);
+  },
+
+  matchesGlob(path, pattern) {
+    return globs(path, pattern, false);
   },
 
   sep: '/',
@@ -329,6 +337,10 @@ export const win32 = {
     return parseAfter(path.slice(0, rootLength(path)), path, isAnySlash);
   },
 
+  matchesGlob(path, pattern) {
+    return globs(path, pattern, true);
+  },
+
   sep: '\\',
   delimiter: ';',
   win32: null,
@@ -353,6 +365,7 @@ export const {
   format,
   isAbsolute,
   join,
+  matchesGlob,
   normalize,
   parse,
   relative,

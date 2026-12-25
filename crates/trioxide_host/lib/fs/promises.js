@@ -37,6 +37,14 @@ export const cp = promiseForm('cp', (...args) =>
   (provided('cp') ?? required('cp', '`cp`'))(...args),
 );
 
+export async function* glob(pattern, options) {
+  yield* (provided('glob') ?? required('glob', '`glob`')).glob(pattern, options);
+}
+
+export async function* watch(path, options) {
+  yield* (provided('watch/promises') ?? required('watch/promises', '`watch`'))(path, options);
+}
+
 export async function lchmod() {
   throw codedError(Error, 'ERR_METHOD_NOT_IMPLEMENTED', 'The lchmod() method is not implemented');
 }
@@ -76,6 +84,7 @@ const promises = {
   access,
   copyFile,
   cp,
+  glob,
   open,
   opendir,
   rename,
@@ -102,6 +111,7 @@ const promises = {
   writeFile,
   appendFile,
   readFile,
+  watch,
   constants,
 };
 provide('promises', promises);
