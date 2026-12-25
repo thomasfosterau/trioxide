@@ -4,8 +4,9 @@ use rustc_hash::FxHashSet;
 
 use super::{call, get_v, to_boolean};
 use crate::{
-    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Throw, Value, error, get_v_at,
-    literal, object_literal, operations::get_method_at, realm::intrinsics, site, site::symbol_site,
+    Abrupt, Completion, Object, PropertyKey, StatementCompletion, Throw, Value, builtins::Slots,
+    error, get_v_at, literal, object_literal, operations::get_method_at, realm::intrinsics, site,
+    site::symbol_site,
 };
 
 /// An Iterator Record.
@@ -382,52 +383,78 @@ pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
     iterable_to_list(value, name)
 }
 
-/// `EnumerateObjectProperties`: the keys `for…in` visits. A key deleted before its turn is
-/// skipped.
+/// `EnumerateObjectProperties`: the keys `for…in` visits. As in V8, those are the ones that the
+/// object has at the start and that are still there when it is their turn.
 #[derive(Debug)]
 pub struct PropertyEnumerator {
     object: Option<Object>,
     keys: std::vec::IntoIter<PropertyKey>,
-    visited: FxHashSet<PropertyKey>,
 }
 
 /// Starts `for (… in value)`: nothing for `undefined` and `null`.
 pub fn enumerate_object_properties(value: &Value) -> Completion<PropertyEnumerator> {
-    let object = if value.is_nullish() {
-        None
-    } else {
-        Some(super::to_object(value)?)
-    };
-    let keys = match &object {
-        Some(object) => object.own_property_keys()?,
-        None => Vec::new(),
-    };
+    if value.is_nullish() {
+        return Ok(PropertyEnumerator {
+            object: None,
+            keys: Vec::new().into_iter(),
+        });
+    }
+    let object = super::to_object(value)?;
+    let mut keys = object.own_property_keys()?;
+    if !object.inherits_no_enumerable() {
+        let own = std::mem::take(&mut keys);
+        keys = keys_of_chain(&object, own)?;
+    }
     Ok(PropertyEnumerator {
-        object,
+        object: Some(object),
         keys: keys.into_iter(),
-        visited: FxHashSet::default(),
     })
+}
+
+/// The keys of enumerable properties of `object`, whose own keys are `own`, and of what it
+/// inherits from. A proxy is only asked about its properties when it is their turn.
+#[expect(
+    clippy::mutable_key_type,
+    reason = "keys are compared by identity, which nothing changes"
+)]
+fn keys_of_chain(object: &Object, own: Vec<PropertyKey>) -> Completion<Vec<PropertyKey>> {
+    let mut keys = Vec::new();
+    let mut found = FxHashSet::default();
+    let mut next = Some((object.clone(), own));
+    while let Some((object, own)) = next {
+        let is_proxy = matches!(object.slots(), Slots::Proxy(_));
+        for key in own {
+            if found.insert(key.clone())
+                && (is_proxy || object.is_own_enumerable(&key)? == Some(true))
+            {
+                keys.push(key);
+            }
+        }
+        next = match object.get_prototype_of()? {
+            Some(prototype) => {
+                let own = prototype.own_property_keys()?;
+                Some((prototype, own))
+            }
+            None => None,
+        };
+    }
+    Ok(keys)
 }
 
 impl PropertyEnumerator {
     /// The next key, as a String.
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
-        while let Some(object) = &self.object {
-            for key in self.keys.by_ref() {
-                if key.is_symbol() || self.visited.contains(&key) {
-                    continue;
-                }
-                let Some(property) = object.get_own_property(&key)? else {
-                    continue;
-                };
-                self.visited.insert(key.clone());
-                if property.attributes.enumerable {
-                    return Ok(Some(key.to_value()));
-                }
+        for key in self.keys.by_ref() {
+            if key.is_symbol() {
+                continue;
             }
-            self.object = object.get_prototype_of()?;
-            if let Some(object) = &self.object {
-                self.keys = object.own_property_keys()?.into_iter();
+            let mut next = self.object.clone();
+            while let Some(object) = next {
+                match object.is_own_enumerable(&key)? {
+                    Some(true) => return Ok(Some(key.to_value())),
+                    Some(false) => break,
+                    None => next = object.get_prototype_of()?,
+                }
             }
         }
         Ok(None)

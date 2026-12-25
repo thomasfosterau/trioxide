@@ -13,6 +13,15 @@ export function main() {
   console.log("hello world".search(/o\b/), "x".search(/y/));
   const g = /a/g;
   console.log(g.test("aa"), g.lastIndex, g.test("aa"), g.lastIndex, g.test("aa"), g.lastIndex);
+  for (const start of [NaN, -1, 1.5, "1", undefined, 9, Infinity]) {
+    g.lastIndex = start as number;
+    console.log(start, g.test("aa"), g.lastIndex);
+  }
+  const frozen = Object.freeze(/a/g);
+  try { frozen.test("a"); } catch (e) { console.log((e as Error).name); }
+  const patched = Object.defineProperty(/b*/y, "lastIndex", { value: 1, writable: false });
+  try { patched.test("abb"); } catch (e) { console.log((e as Error).name); }
+  console.log("aabba".replace(/a*/g, "-"), "é<&\u2028".replace(/[<\u2028]/g, (c) => `[${c.charCodeAt(0)}]`), "a  b c".split(/\s+/), /^[a-z_]\w*$/.exec("snake_1"));
   const y = /foo/y;
   y.lastIndex = 3;
   console.log(y.test("barfoo"), y.lastIndex, y.test("barfoo"), y.lastIndex);

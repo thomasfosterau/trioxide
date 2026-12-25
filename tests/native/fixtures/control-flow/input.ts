@@ -100,6 +100,23 @@ export function main() {
   block: { if (i) break block; console.log("unreachable"); }
   const keys: string[] = [];
   for (const key in { b: 1, a: 2, 3: 1, 1: 1, __proto__: { inherited: 1, a: 3 } }) keys.push(key);
+  // What it inherits is looked at when its own keys are done.
+  class Base { own = 1; method() {} }
+  class Derived extends Base { more = 2; }
+  for (const key in new Derived()) keys.push(key);
+  const root: Record<string, unknown> = { __proto__: null, [Symbol("s")]: 1 };
+  const middle = Object.defineProperty(Object.create(root), "hidden", { value: 1 });
+  const leaf = Object.assign(Object.create(middle), { own: 1 });
+  for (const key in leaf) {
+    keys.push(key);
+    root.late = root.hidden = 1;
+  }
+  const traps = { ownKeys: () => ["trapped"], getOwnPropertyDescriptor: () => ({ value: 1, enumerable: true, configurable: true }) };
+  for (const key in Object.create(new Proxy({}, traps))) keys.push(key);
+  for (const key in new Proxy({}, { ...traps, getPrototypeOf: () => ({ after: 1 }) })) keys.push(key);
+  (Object.prototype as any).patched = 1;
+  for (const key in { first: 1 }) keys.push(key);
+  delete (Object.prototype as any).patched;
   for (const index in ["x", "y"]) keys.push(index + typeof index);
   for (const nothing in null as any) keys.push(nothing);
   console.log(keys);

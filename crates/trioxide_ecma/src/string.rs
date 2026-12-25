@@ -42,7 +42,7 @@ const MOST_SHORT: usize = 22;
 
 /// A string's code units.
 #[derive(Debug, Clone, Copy)]
-enum Units<'s> {
+pub(crate) enum Units<'s> {
     /// All at most U+00FF.
     Latin1(&'s [u8]),
     Utf16(&'s [u16]),
@@ -119,7 +119,7 @@ impl JsString {
     }
 
     #[inline]
-    fn units(&self) -> Units<'_> {
+    pub(crate) fn units(&self) -> Units<'_> {
         self.flat().units()
     }
 

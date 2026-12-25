@@ -539,6 +539,35 @@ impl Object {
         self.0.prototype.borrow().as_ref() == Some(prototype)
     }
 
+    /// Whether the own property `key` is enumerable, if there is one.
+    pub(crate) fn is_own_enumerable(&self, key: &PropertyKey) -> Completion<Option<bool>> {
+        if matches!(self.slots(), Slots::Ordinary) {
+            return Ok(self.0.properties.borrow().is_enumerable(key));
+        }
+        let property = self.get_own_property(key)?;
+        Ok(property.map(|property| property.attributes.enumerable))
+    }
+
+    /// Whether the prototype chain is known to have no properties that `for…in` visits, which
+    /// is so for most objects.
+    pub(crate) fn inherits_no_enumerable(&self) -> bool {
+        // A proxy's prototype is up to its handler.
+        if matches!(self.slots(), Slots::Proxy(_)) {
+            return false;
+        }
+        let mut next = self.0.prototype.borrow().clone();
+        while let Some(object) = next {
+            let is_known = matches!(object.slots(), Slots::Ordinary)
+                && !object.0.properties.borrow().has_enumerable();
+            if !is_known {
+                return false;
+            }
+            let prototype = object.0.prototype.borrow().clone();
+            next = prototype;
+        }
+        true
+    }
+
     /// Whether all its properties are those that `prototype`, a built-in object, started with.
     #[inline]
     pub(crate) fn has_only_inherited(&self, prototype: &Self) -> bool {
@@ -571,6 +600,11 @@ impl Object {
     /// The object's own properties, without those that its internal slots stand for.
     pub(crate) fn plain_properties(&self) -> std::cell::Ref<'_, Properties> {
         self.0.properties.borrow()
+    }
+
+    /// Gives an object without properties, which nothing refers to yet, its first one.
+    pub(crate) fn start(&self, key: &PropertyKey, property: Property) {
+        self.0.properties.borrow_mut().insert(key, property);
     }
 
     /// Gives an object without properties, which nothing refers to yet, those of a literal.
@@ -1258,6 +1292,27 @@ impl Object {
             return false;
         };
         match properties.value_at_mut(position) {
+            Some(Value::Number(number)) => {
+                *number = new;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Number that the first property holds, which isn't an accessor's.
+    pub(crate) fn first_number(&self) -> Option<f64> {
+        self.0.properties.borrow().first_number()
+    }
+
+    /// Overwrites a Number that [`first_number`](Self::first_number) would find, or returns
+    /// false if there is none or it can't be assigned.
+    pub(crate) fn set_first_number(&self, new: f64) -> bool {
+        let mut properties = self.0.properties.borrow_mut();
+        if properties.is_empty() || !properties.is_writable(0) {
+            return false;
+        }
+        match properties.value_at_mut(0) {
             Some(Value::Number(number)) => {
                 *number = new;
                 true
