@@ -1,0 +1,21 @@
+---
+source: crates/trioxide_js/tests/decisions.rs
+description: tests/fixtures/passes/inline-fn/replaced-methods
+input_file: tests/fixtures/passes/inline-fn/replaced-methods/input.ts
+---
+//- input.ts
+9:12 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+9:12 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+23:15 fold applied
+26:17 fold skipped: the expression has effects, so it stays
+31:17 fold skipped: the expression has effects, so it stays
+22:9 dce applied
+3:7 hidden-class skipped: `value` is on the prototype chain, so declaring it would hide it
+9:12 inline-fn skipped: `value` may no longer be the method
+26:17 inline-fn skipped: `value` may no longer be the method
+28:5 inline-fn skipped: `value` may no longer be the method
+31:17 inline-fn applied
+26:3 inline-fn applied
+27:3 inline-fn applied
+31:3 inline-fn applied
+13:1 inline-fn applied

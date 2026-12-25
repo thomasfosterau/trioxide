@@ -67,6 +67,7 @@ use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags, scope::ScopeId, sym
 use oxc_traverse::{Ancestor, Traverse, TraverseCtx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{NodeId, NodeRef};
+use trioxide_types::Type;
 
 use super::{
     Comments, Decisions, Position,
@@ -1085,6 +1086,17 @@ impl<'a> Visitor<'a, '_> {
                 }
                 if matches!(member.object, Expression::Super(_)) {
                     return Err(None);
+                }
+                // The call throws if the program put something else in the method's place.
+                let method = self.query.usable_ty(member.node_id());
+                if method.is_some_and(|ty| {
+                    let mut members = ty.members().iter();
+                    members.any(|it| !matches!(it, Type::Function(..) | Type::Undefined))
+                }) {
+                    return Err(Some(format!(
+                        "`{}` may no longer be the method",
+                        callee.name
+                    )));
                 }
                 receiver = self.receiver_kind(&member.object, scoping, call.node_id());
                 unit.node

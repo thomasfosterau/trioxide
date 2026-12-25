@@ -54,7 +54,11 @@ pub fn is_member(variable: &str) -> bool {
 /// The name of a member that a module imports, as its class has it.
 pub fn member_in_errors(variable: &str) -> &str {
     match variable.split_once('.') {
-        Some((module, member)) if module.bytes().all(|it| it.is_ascii_digit()) => member,
+        Some((module, member))
+            if !module.is_empty() && module.bytes().all(|it| it.is_ascii_digit()) =>
+        {
+            member
+        }
         _ => variable,
     }
 }

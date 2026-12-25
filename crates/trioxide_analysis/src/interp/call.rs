@@ -167,6 +167,10 @@ impl<'a> Cx<'_, '_, 'a> {
             let args = args(self);
             let mut value = Val::never();
             for (receiver, function) in per_site.iter().zip(&functions) {
+                // Private methods can't be replaced.
+                if !key_name(&key).is_some_and(|name| name.starts_with('#')) {
+                    self.require_callable(function);
+                }
                 let result =
                     self.call_value(site, function, Some(receiver), &args.values, args.spread);
                 value = value.join(&result);
@@ -178,11 +182,21 @@ impl<'a> Cx<'_, '_, 'a> {
         }
         let function = self.expr(whole);
         let args = args(self);
+        self.require_callable(&function);
         let mut value = self.call_value(site, &function, None, &args.values, args.spread);
         if optional && function.ty.may_be_nullish() {
             value = value.join(&Val::proven(Type::Undefined));
         }
         value
+    }
+
+    /// Notes that calling `function` throws if it may be a primitive that replaced a method.
+    /// `undefined` is left out, as it often only means that the analysis lost track of a property.
+    fn require_callable(&mut self, function: &Val) {
+        let ty = function.ty.non_nullish();
+        if ty.members().iter().any(crate::value::is_primitive) {
+            self.always(EffectKind::Throws);
+        }
     }
 
     /// Calls whatever `function` may be with `this` (if a method call) and `args`.
