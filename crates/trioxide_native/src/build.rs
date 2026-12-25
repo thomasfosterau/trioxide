@@ -413,6 +413,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("child.rs", include_str!("../../trioxide_host/src/child.rs")),
     ("codec.rs", include_str!("../../trioxide_host/src/codec.rs")),
     (
+        "credentials.rs",
+        include_str!("../../trioxide_host/src/credentials.rs"),
+    ),
+    (
         "crypto.rs",
         include_str!("../../trioxide_host/src/crypto.rs"),
     ),
@@ -563,6 +567,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ("url.rs", include_str!("../../trioxide_host/src/url.rs")),
     ("tty.rs", include_str!("../../trioxide_host/src/tty.rs")),
     ("udp.rs", include_str!("../../trioxide_host/src/udp.rs")),
+    ("usage.rs", include_str!("../../trioxide_host/src/usage.rs")),
     ("util.rs", include_str!("../../trioxide_host/src/util.rs")),
     ("watch.rs", include_str!("../../trioxide_host/src/watch.rs")),
 ];

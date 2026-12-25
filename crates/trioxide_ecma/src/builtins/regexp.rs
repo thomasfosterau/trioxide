@@ -124,9 +124,12 @@ impl RegExp {
                 problem.text
             ))
         })?;
+        // As they are shown, whatever order they came in.
+        let mut shown: Vec<char> = text.chars().collect();
+        shown.sort_unstable();
         Ok(Rc::new(Self {
             source: source.clone(),
-            flags: flags.clone(),
+            flags: String::from_iter(shown).into(),
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
             simple: Simple::new(source, &text),

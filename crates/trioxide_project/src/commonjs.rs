@@ -166,7 +166,8 @@ pub(crate) fn find(
     Some(scan(&parsed.program, require, true))
 }
 
-/// What an ES module requires with functions that `createRequire` made for it.
+/// What an ES module requires with functions that `createRequire` made for it, or takes from
+/// `process.getBuiltinModule`.
 pub(crate) fn find_created(source: &str, source_type: SourceType) -> Vec<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -431,6 +432,13 @@ impl<'a> Visit<'a> for Scanner {
             self.found.requires.push(specifier);
         }
         match callee_name(it) {
+            Some("getBuiltinModule")
+                if let Some(specifier) = constant(it.arguments.first())
+                    && built_in(&specifier).is_some()
+                    && !self.found.requires.contains(&specifier) =>
+            {
+                self.found.requires.push(specifier);
+            }
             Some("__exportStar" | "__export")
                 if let Some(first) = it.arguments.first().and_then(Argument::as_expression)
                     && let Some(specifier) = self.required(first) =>
@@ -580,7 +588,7 @@ pub(crate) fn facade(wrapped: &str, names: &[String], is_entry: bool) -> String 
     out
 }
 
-/// An ES module that requires with `createRequire`, with what it does.
+/// An ES module that requires without being `CommonJS`, with what it does.
 pub(crate) fn link(source: &str, required: &[(String, Required)]) -> (String, u32) {
     let (imports, links) = links(required);
     let start = format!(

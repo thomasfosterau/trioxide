@@ -654,7 +654,10 @@ impl ModuleGraph {
             is_entry && !is_wrapped,
         );
         let Some(found) = found else {
-            if source.contains("createRequire") {
+            if ["createRequire", "getBuiltinModule"]
+                .iter()
+                .any(|name| source.contains(name))
+            {
                 let requires = commonjs::find_created(source, source_type);
                 if !requires.is_empty() {
                     let required = self.required(path, requires, diagnostics);

@@ -9,7 +9,11 @@ use std::cell::RefCell;
 
 use crate::{Value, call, function::closure};
 
-thread_local!(static CURRENT: RefCell<Value> = const { RefCell::new(Value::Undefined) });
+thread_local! {
+    static CURRENT: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    /// The context that the last function of [`bind_async_context`] threw in, if it had one.
+    static THREW_IN: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+}
 
 /// The current context, or `undefined`.
 pub fn async_context() -> Value {
@@ -29,9 +33,23 @@ pub(crate) fn clear() {
     }
 }
 
+/// Goes back to the context that an error nothing caught comes from.
+pub(crate) fn enter_thrower() {
+    let context = THREW_IN.take();
+    if !context.is_undefined() {
+        drop(set_async_context(context));
+    }
+}
+
 #[inline]
 fn has_context() -> bool {
     CURRENT.with_borrow(|context| !context.is_undefined())
+}
+
+/// Forgets where an error came from that something did catch.
+#[inline]
+pub(crate) fn forget_thrower() {
+    drop(THREW_IN.take());
 }
 
 /// Runs code in a context.
@@ -50,7 +68,13 @@ pub fn bind_async_context(function: Value) -> Value {
     }
     let context = async_context();
     closure(0, move |it| {
-        run_in(context.clone(), || call(&function, it.this, it.arguments))
+        run_in(context.clone(), || {
+            let result = call(&function, it.this, it.arguments);
+            if result.is_err() {
+                THREW_IN.set(async_context());
+            }
+            result
+        })
     })
     .into()
 }

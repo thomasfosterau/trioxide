@@ -3,14 +3,13 @@
 // decides the order.
 
 import { checkString, codedError, invalidArgumentValue } from 'internal/errors';
+import { builtInModules as builtIn } from 'internal/optional';
 import { dirname, isAbsolute, resolve } from 'path';
 
 /** The files of the program by their paths: the code of each, or the exports of an ES module */
 const files = new Map();
 /** What each file requires with constant specifiers */
 const links = new Map();
-/** The modules of Node's that are in the program */
-const builtIn = new Map();
 
 const PUBLIC = [
   '_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing', '_http_server',
