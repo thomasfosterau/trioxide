@@ -33,10 +33,16 @@ is a build with `trioxide native --train`.
 | `/api/products` | 2,067 | 3,097 | 8,841 | 2,236 |
 
 Without its optimising compilers (`node --no-maglev --no-opt`), Node is about as fast as the trained
-binary on most paths. So what is missing is what those compilers do with what they saw at run time:
-inline functions that are passed around as values, and then drop the objects and closures that no
-longer leave the function. SvelteKit's build is JavaScript without types, so static analysis seldom
-proves which function a call reaches or what an object holds.
+binary on most paths. What those compilers add is mostly not
+inlining: with `--no-turbo-inlining --no-maglev-inlining`, Node still served about 80% as many
+requests for `/products` as with it, and 60 to 95% for the others, which is about twice what the
+trained binary serves. The rest is code for the types they saw, which reads properties, calls
+functions and makes objects several times faster than the runtime here does.
+
+Inlining from training was tried, and is not worth building. On `/products`, 70% of the calls reach
+built-ins and not functions of the program. Half of the others are in the serialiser of the page's
+data. Inlining its functions by hand saved 3% of its instructions and about 10% of its time, which
+is a few percent of the request.
 
 The time is spread out. Of the instructions of a request for `/about`, about 66% are for SvelteKit's,
 Svelte's and the adapter's code, 22% for Node's modules (`node:http`, streams, `fetch`), and 12% for
