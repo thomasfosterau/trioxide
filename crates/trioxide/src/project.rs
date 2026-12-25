@@ -444,10 +444,12 @@ impl Project {
             project.analyse();
             let outputs: Vec<ModuleOutput> = (0..project.graph.modules().len())
                 // The passes only know strict code.
-                .filter(|index| !is_sloppy(&project.graph.modules()[*index].source))
-                .map(|index| {
+                .filter_map(|index| {
+                    if is_sloppy(&project.graph.modules()[index].source) {
+                        return None;
+                    }
                     let id = ModuleId::new(u32::try_from(index).expect("module count fits u32"));
-                    project.compile(id)
+                    Some(project.compile(id))
                 })
                 .collect();
             let mut changed = false;
