@@ -373,8 +373,14 @@ function decrypt(socket, data) {
     if (socket[kPlain] !== null) socket[kPlain](chunk);
     else if (!socket.push(chunk)) stopReading(socket);
   }
-  if (hasEnded && !socket.destroyed) {
-    socket.push(null);
-    socket.read(0);
-  }
+  if (!hasEnded) return;
+  // As in Node, what waits for the data runs before anything knows of the end.
+  if (plain === undefined) finish(socket);
+  else setImmediate(finish, socket);
+}
+
+function finish(socket) {
+  if (socket.destroyed) return;
+  socket.push(null);
+  socket.read(0);
 }
