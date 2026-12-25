@@ -1053,6 +1053,16 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 .push(Assigned::Anything);
             self.hoisted_in_same_frame.push(symbol);
         }
+        if hoisted.is_none()
+            && let Some(name) = it.id.as_ref().and_then(|id| id.symbol_id.get())
+            && self.scoping.symbol_is_mutated(name)
+        {
+            // Assignments to its own name throw or, in sloppy code, do nothing.
+            self.assigned
+                .entry(name)
+                .or_default()
+                .push(Assigned::Anything);
+        }
         let is_top_level = self.current == PROGRAM && self.scopes.len() == 1;
         self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
             this.note_strictness(it.scope_id.get());
