@@ -171,11 +171,17 @@ pub(crate) fn array_create(length: f64, prototype: Option<Object>) -> Completion
     if length > f64::from(u32::MAX) {
         return Err(error::range_error("Invalid array length"));
     }
+    let holes = crate::number_to_index(length);
+    let is_dense = holes <= MAX_HOLES;
     let array = with_elements(
-        Vec::new(),
+        if is_dense {
+            vec![None; holes]
+        } else {
+            Vec::new()
+        },
         prototype.unwrap_or_else(|| intrinsics().array_prototype.clone()),
     );
-    if length > 0.0 {
+    if !is_dense {
         crate::set(&array, &crate::key!("length"), length.into())?;
     }
     Ok(array)

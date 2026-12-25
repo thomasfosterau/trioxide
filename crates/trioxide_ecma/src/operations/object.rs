@@ -227,6 +227,11 @@ pub fn create_data_property_or_throw(
         object.store(key, Property::data(value, Attributes::ALL));
         return Ok(());
     }
+    if let PropertyKey::Index(index) = key
+        && object.store_element(*index, &value)
+    {
+        return Ok(());
+    }
     define_property_or_throw(
         object,
         key,

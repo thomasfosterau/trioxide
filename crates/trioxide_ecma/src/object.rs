@@ -474,6 +474,28 @@ impl Object {
             && self.0.properties.borrow().slot(key).is_none()
     }
 
+    /// Gives an array an element with the attributes that assignment gives, if that comes down to
+    /// storing it.
+    #[inline]
+    pub(crate) fn store_element(&self, index: u32, value: &Value) -> bool {
+        let Slots::Array(array) = self.slots() else {
+            return false;
+        };
+        if !self.0.extensible.get() || !array.length_writable.get() {
+            return false;
+        }
+        self.will_hold(value);
+        array.store(index, value.clone())
+    }
+
+    /// The names of the enumerable properties of an ordinary object, if none is an array index.
+    pub(crate) fn plain_names(&self) -> Option<Vec<Option<Value>>> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        self.0.properties.borrow().enumerable_names()
+    }
+
     /// Stores a property without any checks.
     pub(crate) fn store(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
@@ -1175,12 +1197,32 @@ impl Object {
 
     /// `[[Get]]` where `site` expects the property, or finds it now. `None` if it can't be
     /// found so.
+    #[inline]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
         if !self.is_plain(site) {
             return None;
         }
         // SAFETY: neither looking for a property nor cloning a value changes any, and a getter
         // runs after this was last used.
+        let properties = unsafe { self.properties() };
+        // Most are methods of one class.
+        if let Some((holder, position)) = site.first_inherited(properties.layout(), || self.chain())
+        {
+            // SAFETY: the chain is as it was, so it still holds the object.
+            let holder = unsafe { &*holder };
+            // SAFETY: as above.
+            let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+            if let Slot::Data(value) = properties.slot_at(position)? {
+                return Some(Ok(value.clone()));
+            }
+        }
+        self.get_at_place(site, receiver)
+    }
+
+    /// The rest of [`get_at`](Self::get_at).
+    #[inline(never)]
+    fn get_at_place(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        // SAFETY: as in `get_at`.
         let properties = unsafe { self.properties() };
         let place = match site.find(properties.layout(), || self.chain()) {
             Some(place) => place,
