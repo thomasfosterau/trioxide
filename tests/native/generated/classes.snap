@@ -119,7 +119,7 @@ pub fn evaluate() -> js::Completion<()> {
                         };
                         js::require_object_coercible(&source, "", "unit")?;
                         let unit = js::OptionalString::declared({
-                            let value = js::get_v(&source, &js::key!("unit"))?;
+                            let value = js::get_v_at(&source, js::site!("unit"))?;
                             if value.is_undefined() { js::string!("cm") } else { value }
                         })?;
                         let rest = js::rest_object(&source, &[js::key!("unit")])?;

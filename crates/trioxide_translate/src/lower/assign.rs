@@ -829,7 +829,7 @@ impl<'a> Lowerer<'_, 'a> {
         } else if has_rest {
             keys.push(key.clone());
         }
-        Ex::value(format!("js::get_v({source}, &{key})?"))
+        taken(source, &key)
     }
 
     /// Assigns to a target that may be a pattern: `DestructuringAssignmentEvaluation`.
@@ -888,7 +888,7 @@ impl<'a> Lowerer<'_, 'a> {
                             if has_rest {
                                 keys.push(key.clone());
                             }
-                            let mut value = Ex::value(format!("js::get_v({source}, &{key})?"));
+                            let mut value = taken(&source, &key);
                             if let Some(default) = &property.init {
                                 value = self.with_default(&value, default, &key);
                             }
@@ -951,6 +951,24 @@ impl<'a> Lowerer<'_, 'a> {
             target => self.assign_target(target.to_assignment_target(), value, out),
         }
     }
+}
+
+/// The value that a pattern takes from `source`. An access to a fixed name remembers where the
+/// property was, but those to elements can't.
+fn taken(source: &str, key: &str) -> Ex {
+    let name = key
+        .strip_prefix("js::key!(")
+        .and_then(|name| name.strip_suffix(')'));
+    Ex::value(match name {
+        Some(name)
+            if !name
+                .trim_start_matches('"')
+                .starts_with(|it: char| it.is_ascii_digit()) =>
+        {
+            format!("js::get_v_at({source}, js::site!({name}))?")
+        }
+        _ => format!("js::get_v({source}, &{key})?"),
+    })
 }
 
 fn rest_value(source: &str, keys: &[String]) -> Ex {

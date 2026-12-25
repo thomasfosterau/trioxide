@@ -25,6 +25,21 @@ export function main() {
   for (const { length } of ["a", "bcd"]) console.log(length);
   const f = ({ a, b: { c } = { c: 2 } }: any, [d, e = d] = [1]) => [a, c, d, e];
   console.log(f({ a: 1 }), f({ a: 1, b: { c: 3 } }, [4, 5]));
+  // The same patterns on objects of different kinds, which their accesses remember.
+  const inherited = Object.create({ name: "from a prototype" });
+  const sources: any[] = [
+    { name: "own", 0: "zero" }, { 0: "zero", name: "later" }, inherited, [1, 2], "text", 7,
+    { get name() { return "from a getter"; } }, Object.assign(() => {}, { 0: "function" }), new Proxy({}, { get: (_, key) => `proxied ${String(key)}` }),
+  ];
+  for (let round = 0; round < 2; round++) {
+    for (const source of sources) {
+      const { name, 0: first, "1": second = "none", length: size, ...others } = source;
+      let assigned: any, zeroth: any;
+      ({ name: assigned, 0: zeroth = "nothing" } = source);
+      console.log(name, first, second, size, others, assigned, zeroth);
+    }
+    inherited.name = "own now";
+  }
   const { length, [0]: head } = "héllo";
   console.log(length, head);
   const [h, i, j] = "a😀b";
