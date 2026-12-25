@@ -26,9 +26,11 @@ mod intrinsics;
 mod library;
 mod lower;
 mod module;
+mod named_callbacks;
 mod names;
 mod patterns;
 mod stack;
+mod statics;
 mod strings;
 mod structs;
 
@@ -36,6 +38,7 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
+use oxc_str::Ident;
 use oxc_transformer::TransformOptions;
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
@@ -47,7 +50,8 @@ use crate::{
     features::Features,
     intrinsics::Changes,
     library::Library,
-    module::{Graph, Module, Parsed},
+    module::{ExportEntry, Graph, Module, Parsed},
+    statics::Statics,
 };
 pub use crate::{
     declared::typed_name,
@@ -159,6 +163,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let paths: Vec<&Path> = order.iter().map(|id| parsed[id].module.path).collect();
     let mut graph = Graph(Vec::new());
     let mut known = Vec::new();
+    let mut sources = Vec::new();
     let mut features = Features::default();
     let mut has_commonjs = false;
     for (id, name) in order.iter().zip(module::module_names(&paths)) {
@@ -170,6 +175,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             _ => Known::default(),
         });
         let requests = requests(&parsed, &library);
+        let syntax = (parsed.required.clone(), parsed.has_export_assignment);
+        sources.push((parsed.module, syntax));
         features = features.union(Features::of(&parsed.nodes));
         has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
         graph.0.push(Module {
@@ -202,7 +209,55 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         return Err(diagnostics);
     }
     graph.resolve_required();
-    let links = graph.links(&cyclic);
+    let mut links = graph.links(&cyclic);
+    let statics = Statics::find(&graph, &links);
+    let mut changed = Vec::new();
+    for place in statics.modules() {
+        let (program, imports) = statics.moved(&allocator, &graph, &links, place);
+        let (source, syntax) = &sources[place];
+        let syntax = module::Syntax {
+            program,
+            required: syntax.0.clone(),
+            has_export_assignment: syntax.1,
+            has_swaps: false,
+            is_moved: true,
+        };
+        let exports = statics.exports(&graph, place);
+        let parsed = module::analyse(*source, syntax, &mut diagnostics);
+        let Some(parsed) = parsed else {
+            return Err(diagnostics);
+        };
+        changed.push((place, parsed, imports, exports));
+    }
+    let ids: Vec<ModuleId> = graph.0.iter().map(|it| it.id).collect();
+    let has_changed = !changed.is_empty();
+    for (place, parsed, imports, exports) in changed {
+        if let Some(facts) = input.facts {
+            known[place] = Known::new(facts, &parsed.module, &parsed.nodes);
+        }
+        let module = &mut graph.0[place];
+        let imports = imports.into_iter();
+        module
+            .requests
+            .extend(imports.map(|(specifier, from)| (specifier, ids[from])));
+        module.program = parsed.program;
+        module.exports = parsed.exports;
+        for (export, name) in exports {
+            let symbol = parsed.scoping.get_root_binding(Ident::from(name.as_str()));
+            module
+                .exports
+                .extend(symbol.map(|it| (export, ExportEntry::Local(it))));
+        }
+        module.scoping = parsed.scoping;
+        module.nodes = parsed.nodes;
+        module.imports = parsed.imports;
+        module.helpers = parsed.helpers;
+        module.block_assignments = parsed.block_assignments;
+    }
+    if has_changed {
+        graph.resolve_required();
+        links = graph.links(&cyclic);
+    }
     let analyses = analysis::analyse(&graph, &links, known, changes);
     for (module, analysis) in graph.0.iter_mut().zip(analyses) {
         module.is_async = analysis.suspending.contains(&module.program.node_id.get());

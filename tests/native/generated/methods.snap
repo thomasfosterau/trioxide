@@ -36,6 +36,7 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
+const VECTOR_ORIGIN: f64 = 0.0;
 fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     js::put_number_at(this, js::site!("x"), x)?;
@@ -199,9 +200,6 @@ pub fn evaluate() -> js::Completion<()> {
             )?;
         }
         js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
-        js::FieldDefinition::new(js::key!("origin"), None)
-            .constant(js::Value::number(0.0))
-            .define(&constructor)?;
         js::Value::Object(constructor)
     };
     let vectors = self::list_new([

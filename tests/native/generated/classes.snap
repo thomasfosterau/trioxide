@@ -19,241 +19,139 @@ fn main() -> ::std::process::ExitCode {
 use trioxide_ecma as js;
 use js::ModuleBinding as _;
 js::module_environment! {
-    MADE, SHAPE, NAMESPACE
+    SHAPE_MADE, NAMESPACE
 }
-fn square_area_direct(this: &js::Value) -> js::Completion<f64> {
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn shape_made_direct() -> js::Completion<f64> {
+    return Ok(SHAPE_MADE.number());
+}
+struct Shape {
+    class: u32,
+    name: js::Field<js::OptionalString>,
+    tags: js::Field<js::Value>,
+    side: ::std::cell::Cell<f64>,
+}
+fn shape_constructor_direct(
+    this: &js::Instance<Shape>,
+    default0: &js::JsString,
+) -> js::Completion {
+    let name = default0.clone();
+    (this).name.set(js::OptionalString::from(name.clone()));
+    SHAPE_MADE.set_number(SHAPE_MADE.number() + 1.0);
+    Ok(js::Value::Undefined)
+}
+fn shape_describe_direct(
+    this: &js::Instance<Shape>,
+    default0: &js::Value,
+) -> js::Completion<js::Instance<List>> {
+    let _depth = js::Depth::enter()?;
+    let source = if default0.is_undefined() {
+        js::Value::Object(js::Object::new())
+    } else {
+        default0.clone()
+    };
+    js::require_object_coercible(&source, "(intermediate value)", "unit")?;
+    let unit = js::OptionalString::declared({
+        let value = js::get_v_at(&source, js::site!("unit"))?;
+        if value.is_undefined() { js::string!("cm") } else { value }
+    })?;
+    let rest = js::rest_object(&source, &[js::key!("unit")])?;
+    let mut iterator = js::iterate(&this.tags.get(), "")?;
+    let first = js::OptionalString::declared(iterator.next_or_undefined()?)?;
+    let others = iterator.rest()?;
+    return Ok(
+        self::list_new([
+            js::Value::String(this.name.get().known_string()),
+            js::Value::number(self::square_area_direct(this)?),
+            unit.clone().value(),
+            rest.clone(),
+            first.clone().value(),
+            others.clone(),
+        ]),
+    );
+}
+fn shape_init(
+    this: &js::Instance<Shape>,
+    argument_0: &js::JsString,
+) -> js::Completion<()> {
+    this.tags.set(js::Value::Object(js::create_array_from_list([])));
+    self::shape_constructor_direct(this, argument_0)?;
+    Ok(())
+}
+fn square_constructor_direct(this: &js::Instance<Shape>, side: f64) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let _ = {
+        self::shape_init(this, &js::text!("square"))?;
+        js::Value::Undefined
+    };
+    (this).side.set(side);
+    Ok(js::Value::Undefined)
+}
+fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    return Ok(js::number_exponentiate(this.side.get(), 2.0));
+}
+fn square_describe_direct(
+    this: &js::Instance<Shape>,
+    options: &js::Value,
+) -> js::Completion<js::Instance<List>> {
     let _depth = js::Depth::enter()?;
     return Ok(
-        js::number_exponentiate(
-            js::number_operand(&js::get_v_at(this, js::site!("side"))?)?,
-            2.0,
-        ),
+        self::shape_describe_direct(this, options)?
+            .concat([js::ListPart::Element(js::string!("!"))])?,
     );
+}
+fn square_init(this: &js::Instance<Shape>, argument_0: f64) -> js::Completion<()> {
+    self::square_constructor_direct(this, argument_0)?;
+    Ok(())
+}
+fn square_new_2(argument_0: f64) -> js::Completion<js::Instance<Shape>> {
+    let this = js::Instance::new(Shape {
+        class: 1,
+        name: ::std::default::Default::default(),
+        tags: ::std::default::Default::default(),
+        side: ::std::default::Default::default(),
+    });
+    self::square_init(&this, argument_0)?;
+    Ok(this)
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    let _ = {
-        MADE.initialize(js::PrivateName::new("#made").to_value());
-        let (constructor, prototype) = js::class_create(
-            &js::key!("Shape"),
-            None,
-            0,
-            [],
-            |call| {
-                let name = {
-                    let value = call.argument(0);
-                    if value.is_undefined() { js::string!("shape") } else { value }
-                };
-                js::put_value_at(call.this, js::site!("name"), name.clone())?;
-                {
-                    let object = SHAPE.value();
-                    js::private_set(
-                        &object,
-                        &MADE.private_name(),
-                        js::increment(&js::private_get(&object, &MADE.private_name())?)?,
-                    )?;
-                };
-                Ok(js::Value::Undefined)
-            },
-        )?;
-        let mut fields = ::std::vec::Vec::new();
-        fields.push(js::FieldDefinition::new(js::key!("name"), None));
-        fields
-            .push(
-                js::FieldDefinition::new(
-                    js::key!("tags"),
-                    Some({
-                        let initializer = js::function_create(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            0,
-                            [],
-                            |call| {
-                                Ok(js::Value::Object(js::create_array_from_list([])))
-                            },
-                        );
-                        js::make_method(&initializer, &prototype);
-                        initializer
-                    }),
-                ),
-            );
-        {
-            let key = js::key!("made");
-            js::define_getter(
-                &constructor,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key.prefixed("get"),
-                    0,
-                    [],
-                    |call| {
-                        return Ok(
-                            js::private_get(&SHAPE.value(), &MADE.private_name())?,
-                        );
-                    },
-                ),
-                false,
-            )?;
-        }
-        {
-            let key = js::key!("describe");
-            js::define_method(
-                &prototype,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key,
-                    0,
-                    [],
-                    |call| {
-                        let source = {
-                            let value = call.argument(0);
-                            if value.is_undefined() {
-                                js::Value::Object(js::Object::new())
-                            } else {
-                                value
-                            }
-                        };
-                        js::require_object_coercible(&source, "", "unit")?;
-                        let unit = js::OptionalString::declared({
-                            let value = js::get_v_at(&source, js::site!("unit"))?;
-                            if value.is_undefined() { js::string!("cm") } else { value }
-                        })?;
-                        let rest = js::rest_object(&source, &[js::key!("unit")])?;
-                        let mut iterator = js::iterate(
-                            &js::get_v_at(call.this, js::site!("tags"))?,
-                            "",
-                        )?;
-                        let first = js::OptionalString::declared(
-                            iterator.next_or_undefined()?,
-                        )?;
-                        let others = iterator.rest()?;
-                        return Ok(
-                            js::Value::Object(
-                                js::create_array_from_list([
-                                    js::get_v_at(call.this, js::site!("name"))?,
-                                    js::Method::member(call.this, js::site!("area"))?
-                                        .call(&[], "this.area")?,
-                                    unit.clone().value(),
-                                    rest.clone(),
-                                    first.clone().value(),
-                                    others.clone(),
-                                ]),
-                            ),
-                        );
-                    },
-                ),
-                false,
-            )?;
-        }
-        js::set_class_elements(&constructor, fields, ::std::vec::Vec::new());
-        SHAPE.initialize((&constructor).into());
-        js::FieldDefinition::private(&MADE.private_name(), None)
-            .constant(js::Value::number(0.0))
-            .define(&constructor)?;
-        js::Value::Object(constructor)
-    };
-    let square = {
-        let (constructor_2, prototype_2) = js::class_create(
-            &js::key!("Square"),
-            Some(SHAPE.value()),
-            1,
-            [],
-            |call| {
-                let this = js::Binding::uninitialized();
-                let side = call.argument(0);
-                js::evaluate_super_call(
-                    &call.function.into(),
-                    &[js::string!("square")],
-                    &call.new_target(),
-                    &this,
-                )?;
-                {
-                    let object = this.this()?;
-                    js::put_value_at(&object, js::site!("side"), side.clone())?;
-                }
-                js::derived_constructor_result(js::Value::Undefined, &this)
-            },
-        )?;
-        let mut fields_2 = ::std::vec::Vec::new();
-        fields_2.push(js::FieldDefinition::new(js::key!("side"), None));
-        {
-            let key = js::key!("area");
-            js::define_method(
-                &prototype_2,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key,
-                    0,
-                    [],
-                    |call| Ok(
-                        js::Value::number(
-                            js::Depth::replace(|| self::square_area_direct(call.this))?,
-                        ),
-                    ),
-                ),
-                false,
-            )?;
-        }
-        {
-            let key = js::key!("describe");
-            js::define_method(
-                &prototype_2,
-                &key,
-                &js::function_create(
-                    js::FunctionKind::Method,
-                    &key,
-                    1,
-                    [],
-                    |call| {
-                        let options = call.argument(0);
-                        return Ok(
-                            js::Method::member(
-                                    &js::evaluate_call(
-                                        &js::Callee {
-                                            function: js::get_super(
-                                                &js::super_base(&call.home_object())?,
-                                                &js::key!("describe"),
-                                                call.this,
-                                            )?,
-                                            this: call.this.clone(),
-                                        },
-                                        js::only(&options),
-                                        "(intermediate value).describe",
-                                    )?,
-                                    js::site!("concat"),
-                                )?
-                                .call(
-                                    &[js::string!("!")],
-                                    "(intermediate value).describe(...).concat",
-                                )?,
-                        );
-                    },
-                ),
-                false,
-            )?;
-        }
-        js::set_class_elements(&constructor_2, fields_2, ::std::vec::Vec::new());
-        js::Value::Object(constructor_2)
-    };
+    SHAPE_MADE.set_number(0.0);
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                js::Method::member(
-                        &js::evaluate_new(
-                            &square.clone(),
-                            &[js::Value::number(3.0)],
-                            "Square",
-                        )?,
-                        js::site!("describe"),
-                    )?
-                    .call(&[], "(intermediate value).describe")?,
-                js::get_v_at(&SHAPE.value(), js::site!("made"))?,
-            ],
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                self::square_describe_direct(
+                                    &self::square_new_2(3.0)?,
+                                    &js::Value::Undefined,
+                                )?,
+                            ),
+                        ),
+                    js::Value::number(self::shape_made_direct()?),
+                ];
+                copies.finish(values)
+            },
             "console.log",
         )?;
     Ok(())

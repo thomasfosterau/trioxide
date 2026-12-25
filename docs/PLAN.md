@@ -973,7 +973,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   those of closures and the top level included, in parameters and results of functions that are
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that has static or computed
+  recognised included, keeps the class's objects. So does a class that has computed
   members or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
@@ -992,6 +992,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   properties. The analysis starts again when it finds two that meet. Methods dispatch on the class
   as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
   `undefined` for those without the method, and `"name" in object` compares the class.
+- Static members are functions and variables of the module (`trioxide_translate::statics`), if the
+  program uses the class for nothing but `new`, `extends`, `instanceof` and those members.
+  `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
+  is `C`. Other modules import the functions, and read a field through a function that returns it.
+  Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
+  whose type says otherwise throws.
+- A parameter's default value moves into the body (`x = 1` becomes `x = .default === undefined ? 1
+  : .default`), if no later parameter is mentioned in it, and the function can then
+  be called directly. Its `length` still leaves the parameter out.
+- `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
+  `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
+- An inlined method reads its receiver's name first, for the error if that isn't initialised, and
+  then uses the name again instead of a temporary.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.

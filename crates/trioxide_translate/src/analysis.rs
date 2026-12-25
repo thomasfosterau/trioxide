@@ -41,6 +41,7 @@ use crate::{
     module::{Graph, Links, Module},
     names::Names,
     stack,
+    statics::is_member,
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
@@ -429,6 +430,8 @@ pub(crate) struct Collector<'s, 'a> {
     private_names: Vec<PrivateNameInfo>,
     class_private_names: FxHashMap<NodeId, Vec<usize>>,
     private_scopes: Vec<FxHashMap<String, usize>>,
+    /// The private names of the classes at the top level, as moved static members have them.
+    private_members: FxHashMap<String, usize>,
     private_references: FxHashMap<NodeId, usize>,
     private_uses: Vec<(usize, FrameId)>,
     math_is_intrinsic: bool,
@@ -763,7 +766,8 @@ impl<'a> Collector<'_, 'a> {
             .private_scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(&*id.name));
+            .find_map(|scope| scope.get(&*id.name))
+            .or_else(|| self.private_members.get(&*id.name));
         if let Some(&name) = name {
             self.private_references.insert(id.node_id.get(), name);
             self.private_uses.push((name, self.current));
@@ -1211,6 +1215,11 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             }
         }
         self.class_private_names.insert(it.node_id.get(), declared);
+        if is_top_level && let Some(class) = &it.id {
+            let members = names.iter();
+            let members = members.map(|(name, id)| (format!("{}.{name}", class.name), *id));
+            self.private_members.extend(members);
+        }
         self.private_scopes.push(names);
         let first_frame = self.frames.len();
         walk::walk_class(self, it);
@@ -1662,6 +1671,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_names: Vec::new(),
         class_private_names: FxHashMap::default(),
         private_scopes: Vec::new(),
+        private_members: FxHashMap::default(),
         private_references: FxHashMap::default(),
         private_uses: Vec::new(),
         math_is_intrinsic: true,
@@ -2437,7 +2447,11 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => !variable.is_checked,
-                Storage::Static => !variable.is_checked && !exported.contains(&symbol),
+                // The variable of a static member says itself if it has no instance yet.
+                Storage::Static => {
+                    (!variable.is_checked || is_member(scoping.symbol_name(symbol)))
+                        && !exported.contains(&symbol)
+                }
                 Storage::Constant => false,
             })
             && !early.contains(&symbol)
@@ -3412,7 +3426,13 @@ impl Analysis {
                 LogicalOperator::And => ty(&it.left).join(ty(&it.right)),
                 _ => ty(&it.left).defined().join(ty(&it.right)),
             },
-            Expression::ConditionalExpression(it) => ty(&it.consequent).join(ty(&it.alternate)),
+            Expression::ConditionalExpression(it) => {
+                let ty = |part| match ty(part) {
+                    ty if structs::is_defined_part(it, part) => ty.defined(),
+                    ty => ty,
+                };
+                ty(&it.consequent).join(ty(&it.alternate))
+            }
             Expression::SequenceExpression(it) => it.expressions.last().map_or(Type::Any, ty),
             Expression::AssignmentExpression(it) => self.type_of_assignment(scoping, it),
             Expression::UpdateExpression(it) => match &it.argument {

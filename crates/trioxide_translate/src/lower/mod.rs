@@ -34,6 +34,7 @@ use crate::{
     declared::untyped_name,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
+    statics::{function_name, is_member},
 };
 
 const HEADER: &str = "//! Compiled from TypeScript by trioxide. Do not edit.\n";
@@ -899,7 +900,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.read_instance(&name, self.js_name(symbol), variable.storage, ty)
             }
-            Storage::Shared | Storage::Static if variable.is_checked => {
+            Storage::Shared | Storage::Static
+                if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>
+            {
                 Ex::value(format!("{name}.get({})?", quote(self.js_name(symbol))))
             }
             Storage::Shared | Storage::Static if variable.ty == Type::Number => Ex {
@@ -1376,7 +1379,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 format!("{}.{}", self.describe(&it.object), it.property.name)
             }
             Expression::PrivateFieldExpression(it) => {
-                format!("{}.#{}", self.describe(&it.object), it.field.name)
+                format!(
+                    "{}.#{}",
+                    self.describe(&it.object),
+                    function_name(&it.field.name)
+                )
             }
             Expression::ComputedMemberExpression(it) => {
                 let property = match &it.expression {

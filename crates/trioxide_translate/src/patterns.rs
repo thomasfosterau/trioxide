@@ -4,6 +4,8 @@
 //! `({ a }) => …` becomes `(it) => { const { a } = it; … }`, so that only declarations take
 //! objects apart. This is only done where nothing can tell the difference.
 //!
+//! `(a, b = 1) => …` likewise becomes `(a, it) => { let b = it === void 0 ? 1 : it; … }`.
+//!
 //! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`,
 //! and `Array.from({ length: 3 }, (_, i) => i)` becomes `new Array(3).fill(0).map((_, i) => i)`.
 
@@ -12,9 +14,9 @@ use oxc_ast::{
     ast::{
         Argument, ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
         ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget,
-        BindingIdentifier, BindingPattern, Class, Expression, ForOfStatement, ForStatementLeft,
+        BindingIdentifier, BindingPattern, Expression, ForOfStatement, ForStatementLeft,
         FormalParameter, FormalParameters, Function, FunctionBody, IdentifierName,
-        IdentifierReference, MethodDefinition, ObjectPropertyKind, Program, PropertyKey, Statement,
+        IdentifierReference, ObjectPropertyKind, Program, PropertyKey, Statement,
         VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
@@ -23,12 +25,12 @@ use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::SPAN;
 use oxc_str::Ident;
 use oxc_syntax::{
-    operator::{AssignmentOperator, LogicalOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator},
     scope::ScopeFlags,
 };
 use rustc_hash::FxHashSet;
 
-use crate::declared::untyped_name;
+use crate::{declared::untyped_name, statics::member_in_errors};
 
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
 const ELEMENT: &str = ".for";
@@ -36,21 +38,30 @@ const ELEMENT: &str = ".for";
 /// The start of the names of parameters that had patterns, which V8 has no name for either.
 const PARAMETER: &str = ".parameter";
 
+/// The start of the names of parameters that had default values, which the function's `length`
+/// leaves out.
+const DEFAULT: &str = ".default";
+
 /// The start of the names of variables for the elements of an array that is taken apart at once.
 const SWAPPED: &str = ".element";
 
 /// How errors refer to a variable, if this made it.
 pub fn name_in_errors(variable: &str) -> &str {
-    if variable.starts_with(PARAMETER) {
+    if variable.starts_with(PARAMETER) || variable.starts_with(DEFAULT) {
         ""
     } else {
-        untyped_name(variable)
+        member_in_errors(untyped_name(variable))
     }
 }
 
 /// Whether this is a variable for an element of an array that is taken apart at once.
 pub fn is_swapped(it: &BindingPattern<'_>) -> bool {
     matches!(it, BindingPattern::BindingIdentifier(id) if id.name.starts_with(SWAPPED))
+}
+
+/// Whether this is a parameter that had a default value.
+pub fn had_default(it: &BindingPattern<'_>) -> bool {
+    matches!(it, BindingPattern::BindingIdentifier(id) if id.name.starts_with(DEFAULT))
 }
 
 /// Moves the patterns of a program into declarations. With `can_swap`, for programs that don't
@@ -61,7 +72,6 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, can_swap: 
     own.visit_program(program);
     let mut lowering = Lowering {
         ast: AstBuilder::from_program(allocator, program),
-        is_derived: false,
         can_swap,
         can_fill: can_swap && !own.0,
         has_swapped: false,
@@ -72,8 +82,6 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, can_swap: 
 
 struct Lowering<'a> {
     ast: AstBuilder<'a>,
-    /// Whether the class around has a superclass.
-    is_derived: bool,
     can_swap: bool,
     /// Whether `Array` is the global one too.
     can_fill: bool,
@@ -204,18 +212,38 @@ impl<'a> Lowering<'a> {
         Ident::from_str_in(name, &self.ast)
     }
 
-    /// Replaces the patterns of parameters by variables, and returns the declarations that take
+    /// `name === void 0 ? value : name`
+    fn or_default(&self, name: Ident<'a>, value: Expression<'a>) -> Expression<'a> {
+        let ast = &self.ast;
+        let zero = Expression::new_numeric_literal(SPAN, 0.0, None, ast);
+        let undefined = Expression::new_unary_expression(SPAN, UnaryOperator::Void, zero, ast);
+        let read = || Expression::new_identifier(SPAN, name, ast);
+        let equality = BinaryOperator::StrictEquality;
+        let test = Expression::new_binary_expression(SPAN, read(), equality, undefined, ast);
+        Expression::new_conditional_expression(SPAN, test, value, read(), ast)
+    }
+
+    /// Replaces the patterns and default values of parameters by variables, and returns the declarations that take
     /// their values apart.
     fn parameters(&self, it: &mut FormalParameters<'a>) -> Vec<Statement<'a>> {
         let mut declarations = Vec::new();
         for (index, item) in it.items.iter_mut().enumerate() {
-            if !is_pattern(&item.pattern) {
+            let default = item.initializer.take();
+            if default.is_none() && !is_pattern(&item.pattern) {
                 continue;
             }
-            let name = self.name(&format!("{PARAMETER}{index}"));
+            let start = if default.is_some() {
+                DEFAULT
+            } else {
+                PARAMETER
+            };
+            let name = self.name(&format!("{start}{index}"));
             let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
             let pattern = std::mem::replace(&mut item.pattern, variable);
-            let value = Expression::new_identifier(SPAN, name, &self.ast);
+            let value = match default {
+                Some(default) => self.or_default(name, default.unbox()),
+                None => Expression::new_identifier(SPAN, name, &self.ast),
+            };
             declarations.push(self.declaration(VariableDeclarationKind::Let, pattern, value));
         }
         declarations
@@ -235,31 +263,43 @@ fn is_pattern(it: &BindingPattern<'_>) -> bool {
     )
 }
 
-/// Whether the patterns among the parameters can be moved. All others have to be plain, and
-/// what a pattern evaluates can only see parameters that are initialised by then.
+/// Whether the patterns and default values among the parameters can be moved: they can't
+/// mention later parameters, which aren't initialised by then.
 fn can_move(it: &FormalParameters<'_>) -> bool {
-    let last = it.items.len().saturating_sub(1);
-    let mut items = it.items.iter().enumerate();
-    it.items.iter().any(|item| is_pattern(&item.pattern))
-        && it.rest.is_none()
-        && items.all(|(index, item)| {
-            let is_plain = matches!(item.pattern, BindingPattern::BindingIdentifier(_));
-            let is_simple = is_pattern(&item.pattern)
-                && (index == last || {
-                    let mut finder = Evaluates(false);
-                    finder.visit_binding_pattern(&item.pattern);
-                    !finder.0
-                });
-            item.initializer.is_none() && item.decorators.is_empty() && (is_plain || is_simple)
-        })
+    let has_any = it
+        .items
+        .iter()
+        .any(|item| item.initializer.is_some() || is_pattern(&item.pattern));
+    if !has_any || it.rest.is_some() || it.items.iter().any(|it| !it.decorators.is_empty()) {
+        return false;
+    }
+    let mut later = FxHashSet::default();
+    it.items.iter().rev().all(|item| {
+        let ids = item.pattern.get_binding_identifiers();
+        // A pattern's default values can use the variables before them in it.
+        if item.initializer.is_some() {
+            later.extend(ids.iter().map(|id| id.name.as_str()));
+        }
+        let mut mentions = Mentions {
+            names: &later,
+            found: false,
+        };
+        mentions.visit_formal_parameter(item);
+        let found = mentions.found;
+        later.extend(ids.iter().map(|id| id.name.as_str()));
+        !found
+    })
 }
 
-/// Finds out whether a pattern has code of the program: computed names or default values.
-struct Evaluates(bool);
+/// Finds out whether code mentions one of some variables.
+struct Mentions<'n> {
+    names: &'n FxHashSet<&'n str>,
+    found: bool,
+}
 
-impl<'a> Visit<'a> for Evaluates {
-    fn visit_expression(&mut self, it: &Expression<'a>) {
-        self.0 |= !it.is_literal();
+impl<'a> Visit<'a> for Mentions<'_> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.found |= self.names.contains(it.name.as_str());
     }
 }
 
@@ -308,7 +348,7 @@ fn is_hidden_from(it: &FormalParameters<'_>, visit: impl FnOnce(&mut Body<'_>)) 
         found: false,
     };
     for item in &it.items {
-        body.visit_binding_pattern(&item.pattern);
+        body.visit_formal_parameter(item);
     }
     visit(&mut body);
     !body.found
@@ -425,21 +465,6 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
         let declaration = self.declaration(kind, pattern, value);
         let body = it.body.take_in(&self.ast);
         it.body = Statement::new_block_statement(SPAN, [declaration, body], &self.ast);
-    }
-
-    fn visit_class(&mut self, it: &mut Class<'a>) {
-        let outer = std::mem::replace(&mut self.is_derived, it.heritage.is_some());
-        walk_mut::walk_class(self, it);
-        self.is_derived = outer;
-    }
-
-    fn visit_method_definition(&mut self, it: &mut MethodDefinition<'a>) {
-        if it.kind.is_constructor() && self.is_derived {
-            // It has to start with the `super(…)`.
-            walk_mut::walk_function(self, &mut it.value, ScopeFlags::Function);
-            return;
-        }
-        walk_mut::walk_method_definition(self, it);
     }
 
     fn visit_function(&mut self, it: &mut Function<'a>, flags: ScopeFlags) {

@@ -1,0 +1,41 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/passes/inline-fn/replaced-methods
+input_file: tests/fixtures/passes/inline-fn/replaced-methods/input.ts
+---
+//- input.ts
+// Methods that the program replaces on an instance, which only a cast allows.
+class Counter {
+	value() {
+		return 1;
+	}
+	twice() {
+		return this.value() * 2;
+	}
+}
+export function main() {
+	console.log(1);
+	const replaced = new Counter();
+	replaced.value = 3;
+	const run = (0, () => replaced.value());
+	try {
+		console.log(run());
+	} catch (error) {
+		console.log(error.name);
+	}
+	const run_1 = (0, () => {
+		replaced.value();
+		return "called";
+	});
+	try {
+		console.log(run_1());
+	} catch (error_1) {
+		console.log(error_1.name);
+	}
+	const run_2 = (0, () => (replaced, replaced.value() * 2));
+	try {
+		console.log(run_2());
+	} catch (error_2) {
+		console.log(error_2.name);
+	}
+}
