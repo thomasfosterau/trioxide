@@ -5,12 +5,7 @@ import {
   toByteString, toSequence,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
-
-const TOKEN = /^[!#$%&'*+\-.^_`|~A-Za-z0-9]+$/;
-
-export function isToken(text) {
-  return TOKEN.test(text);
-}
+import { find_wide_unit, has_line_end, is_token as isToken, normalize_header_value } from 'native:http';
 
 /** A header list. Headers whose names only differ in case are combined. */
 export class HeaderList {
@@ -148,7 +143,7 @@ export class Headers {
     const headers = headersOf(this);
     requireArguments(arguments.length, 2, 'Headers.set');
     const ownName = toByteString(name, 'Headers.set', 'name');
-    const ownValue = normalized(toByteString(value, 'Headers.set', 'value'));
+    const ownValue = normalize_header_value(toByteString(value, 'Headers.set', 'value'));
     checkHeader(ownName, ownValue, 'Headers.set');
     checkGuard(headers);
     headers.list.set(ownName, ownValue);
@@ -180,13 +175,10 @@ function checkedName(length, value, prefix) {
   return name;
 }
 
-function normalized(value) {
-  return value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
-}
-
+/** Checks what `normalize_header_value` returned. */
 function checkHeader(name, value, prefix) {
   if (!isToken(name)) throw failure(prefix, `"${name}" is an invalid header name.`);
-  if (/[\n\r\0]/.test(value)) throw failure(prefix, `"${value}" is an invalid header value.`);
+  if (has_line_end(value)) throw failure(prefix, `"${value}" is an invalid header value.`);
 }
 
 function checkGuard({ guard }) {
@@ -194,7 +186,7 @@ function checkGuard({ guard }) {
 }
 
 function append(headers, name, value) {
-  const own = normalized(value);
+  const own = normalize_header_value(value);
   checkHeader(name, own, 'Headers.append');
   checkGuard(headers);
   headers.list.append(name, own);
@@ -202,10 +194,6 @@ function append(headers, name, value) {
 
 /** Appends what `toHeadersInit` returned. */
 export function fill(headers, init) {
-  if (!Array.isArray(init)) {
-    for (const name of Object.keys(init)) append(headers, name, init[name]);
-    return;
-  }
   for (const header of init) {
     if (header.length !== 2) {
       const message = `expected name/value pair to be length 2, found ${header.length}.`;
@@ -216,8 +204,24 @@ export function fill(headers, init) {
 }
 
 const toPairs = toSequence(toSequence(toByteString));
+const toPair = toSequence(toByteString);
 
-/** Pairs, or an object of the headers. */
+const isByteString = (value) => typeof value === 'string' && find_wide_unit(value) === -1;
+
+/** `toPairs` of an array, which is likely to have what it should. */
+function fromArray(list, prefix, argument) {
+  const pairs = [];
+  for (const pair of list) {
+    if (Array.isArray(pair) && pair.length === 2 && isByteString(pair[0]) && isByteString(pair[1])) {
+      pairs.push([pair[0], pair[1]]);
+    } else {
+      pairs.push(toPair(pair, prefix, `${argument}[${pairs.length}]`));
+    }
+  }
+  return pairs;
+}
+
+/** The pairs of names and values. */
 export function toHeadersInit(value, prefix, argument) {
   if (!isObject(value)) {
     throw notConvertible('Headers constructor', 'Argument 1', [
@@ -228,11 +232,11 @@ export function toHeadersInit(value, prefix, argument) {
   const iterator = value[Symbol.iterator];
   if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toList();
   if (typeof iterator === 'function') {
+    if (Array.isArray(value)) return fromArray(value, prefix, argument);
     return toPairs(value, prefix, argument, () => Reflect.apply(iterator, value, []));
   }
-  const record = {};
-  for (const key of Reflect.ownKeys(value)) {
-    record[toByteString(key, prefix, argument)] = toByteString(value[key], prefix, argument);
-  }
-  return record;
+  return Reflect.ownKeys(value).map((key) => [
+    toByteString(key, prefix, argument),
+    toByteString(value[key], prefix, argument),
+  ]);
 }

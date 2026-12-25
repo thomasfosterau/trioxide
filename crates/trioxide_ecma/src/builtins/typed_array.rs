@@ -15,10 +15,10 @@ use crate::{
     call, error,
     function::{get_prototype_from_constructor, named_closure},
     get_iterator_from_method, get_v, get_v_at, key, length_of_array_like, number_to_uint32,
-    operations::get_method_at,
+    operations::{Method, get_method_at},
     realm::{Intrinsics, intrinsics},
     relative_index, site,
-    site::symbol_site,
+    site::{Site, symbol_site},
     species_constructor, string_to_number, to_bigint, to_boolean, to_index, to_integer_or_infinity,
     to_number, to_object,
     trace::{Trace, Tracer},
@@ -203,6 +203,7 @@ impl Element {
         }
     }
 
+    #[inline]
     pub(super) fn size(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 | Self::Uint8Clamped => 1,
@@ -217,6 +218,7 @@ impl Element {
     }
 
     /// `RawBytesToNumeric`, from little-endian bytes.
+    #[inline]
     pub(super) fn read(self, bytes: &[u8]) -> Value {
         fn array<const N: usize>(bytes: &[u8]) -> [u8; N] {
             bytes.try_into().expect("as many bytes as the element has")
@@ -1440,9 +1442,31 @@ fn view<'v>(call: &Call<'v>) -> Completion<&'v View> {
 
 fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
     let view = view(call)?;
-    let index = view_index(call)?;
-    let little_endian = to_boolean(call.borrowed(1));
-    let start = position(view, index, element)?;
+    let index = view_index(call.borrowed(0))?;
+    read_at(view, index, to_boolean(call.borrowed(1)), element)
+}
+
+/// `GetViewValue`, of an index that is a Number.
+#[inline]
+fn read_view(view: &View, index: f64, little_endian: bool, element: Element) -> Completion {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checks that the cast is exact"
+    )]
+    let exact = index as u32;
+    #[expect(clippy::float_cmp, reason = "as above")]
+    let index = if f64::from(exact) == index {
+        exact as usize
+    } else {
+        view_index(&index.into())?
+    };
+    read_at(view, index, little_endian, element)
+}
+
+#[inline]
+fn read_at(view: &View, index: usize, little_endian: bool, element: Element) -> Completion {
+    let start = position(view, index, element, "get")?;
     let mut value = buffer(&view.buffer)
         .element(start, element.size())
         .expect("not detached, as its length is known");
@@ -1454,11 +1478,16 @@ fn get_view_value(call: &Call<'_>, element: Element) -> Completion {
 }
 
 fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
-    let view = view(call)?;
-    let index = view_index(call)?;
-    let mut value = element.to_bytes(call.borrowed(1))?;
-    let little_endian = to_boolean(call.borrowed(2));
-    let start = position(view, index, element)?;
+    write_view(view(call)?, call.arguments, element)
+}
+
+/// `SetViewValue`.
+fn write_view(view: &View, arguments: &[Value], element: Element) -> Completion {
+    let argument = |index| arguments.get(index).unwrap_or(&Value::Undefined);
+    let index = view_index(argument(0))?;
+    let mut value = element.to_bytes(argument(1))?;
+    let little_endian = to_boolean(argument(2));
+    let start = position(view, index, element, "set")?;
     let bytes = &mut value[..element.size()];
     if !little_endian {
         bytes.reverse();
@@ -1467,21 +1496,96 @@ fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
     Ok(Value::Undefined)
 }
 
-fn view_index(call: &Call<'_>) -> Completion<usize> {
-    to_index(call.borrowed(0))
-        .map_err(|_| error::range_error("Offset is outside the bounds of the DataView"))
+/// The function of a call that reads or writes a `DataView`, such as `view.getInt32(…)`.
+#[derive(Debug)]
+pub enum ViewMethod<'v> {
+    /// The built-in method of a `DataView`, as nothing changed those.
+    BuiltIn(ViewReference<'v>),
+    /// Any other function.
+    Other(Method<'v>),
 }
 
-fn position(view: &View, index: usize, element: Element) -> Completion<usize> {
+/// A `DataView`.
+#[derive(Debug)]
+pub struct ViewReference<'v>(&'v View);
+
+impl<'v> ViewMethod<'v> {
+    /// `value.key`, where `site` is the access to one of `DataView`'s methods.
+    #[inline]
+    pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {
+        if let Value::Object(object) = value
+            && let Slots::DataView(view) = object.slots()
+            && object.has_only_inherited(&intrinsics().data_view_prototype)
+        {
+            return Ok(Self::BuiltIn(ViewReference(view)));
+        }
+        Method::member(value, site).map(Self::Other)
+    }
+}
+
+macro_rules! view_methods {
+    ($($get:ident $set:ident $element:ident)*) => {
+        impl ViewMethod<'_> {
+            $(
+                /// Calls the method that reads elements of this type.
+                #[inline]
+                pub fn $get(&self, arguments: &[Value], source: &str) -> Completion {
+                    match (self, arguments) {
+                        (Self::BuiltIn(view), [Value::Number(index), rest @ ..]) => {
+                            let little_endian = rest.first().is_some_and(to_boolean);
+                            read_view(view.0, *index, little_endian, Element::$element)
+                        }
+                        (Self::BuiltIn(view), _) => {
+                            let index = view_index(arguments.first().unwrap_or(&Value::Undefined))?;
+                            let little_endian = arguments.get(1).is_some_and(to_boolean);
+                            read_at(view.0, index, little_endian, Element::$element)
+                        }
+                        (Self::Other(method), _) => method.call(arguments, source),
+                    }
+                }
+
+                /// Calls the method that writes elements of this type.
+                #[inline]
+                pub fn $set(&self, arguments: &[Value], source: &str) -> Completion {
+                    match self {
+                        Self::BuiltIn(view) => write_view(view.0, arguments, Element::$element),
+                        Self::Other(method) => method.call(arguments, source),
+                    }
+                }
+            )*
+        }
+    };
+}
+view_methods! {
+    get_int8 set_int8 Int8
+    get_uint8 set_uint8 Uint8
+    get_int16 set_int16 Int16
+    get_uint16 set_uint16 Uint16
+    get_int32 set_int32 Int32
+    get_uint32 set_uint32 Uint32
+    get_float32 set_float32 Float32
+    get_float64 set_float64 Float64
+}
+
+fn view_index(value: &Value) -> Completion<usize> {
+    let index = to_number(value)?;
+    to_index(&index.into()).map_err(|_| outside_view())
+}
+
+#[inline]
+fn position(view: &View, index: usize, element: Element, verb: &str) -> Completion<usize> {
     let length = view
         .byte_length()
-        .ok_or_else(|| detached("DataView.prototype method"))?;
+        .ok_or_else(|| detached(&format!("DataView.prototype.{verb}{element:?}")))?;
     if index.saturating_add(element.size()) > length {
-        return Err(error::range_error(
-            "Offset is outside the bounds of the DataView",
-        ));
+        return Err(outside_view());
     }
     Ok(view.offset + index)
+}
+
+#[cold]
+fn outside_view() -> crate::Throw {
+    error::range_error("Offset is outside the bounds of the DataView")
 }
 
 #[cfg(test)]

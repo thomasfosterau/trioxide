@@ -539,6 +539,14 @@ impl Object {
         self.0.prototype.borrow().as_ref() == Some(prototype)
     }
 
+    /// Whether all its properties are those that `prototype`, a built-in object, started with.
+    #[inline]
+    pub(crate) fn has_only_inherited(&self, prototype: &Self) -> bool {
+        self.0.properties.borrow().is_empty()
+            && self.inherits_from(prototype)
+            && prototype.is_as_set_up()
+    }
+
     /// The shape of an ordinary object, if it shares its keys and none is an array index.
     pub(crate) fn plain_shape(&self) -> Option<&'static Shape> {
         if !matches!(self.slots(), Slots::Ordinary) {

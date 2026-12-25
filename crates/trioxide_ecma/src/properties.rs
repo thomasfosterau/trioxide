@@ -351,6 +351,11 @@ impl Properties {
         matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
     }
 
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     /// Makes these the properties that [`is_changed`](Self::is_changed) compares with.
     pub(crate) fn settle(&mut self) {
         self.is_changed = false;

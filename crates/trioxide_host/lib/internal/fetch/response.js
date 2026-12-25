@@ -5,8 +5,8 @@ import {
 } from 'internal/fetch/body';
 import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import {
-  failure, illegalInvocation, requireArguments, toByteString, toDictionary, toUSVString,
-  toUnsignedShort,
+  failure, illegalInvocation, requireArguments, requireDictionary, toByteString,
+  toUSVString, toUnsignedShort,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { readableOf } from 'internal/streams/readable';
@@ -14,11 +14,20 @@ import { readableOf } from 'internal/streams/readable';
 const NULL_BODY = [101, 204, 205, 304];
 export const REDIRECTS = [301, 302, 303, 307, 308];
 
-const toResponseInit = toDictionary([
-  ['headers', [toHeadersInit]],
-  ['status', [toUnsignedShort, undefined, 200]],
-  ['statusText', [toByteString, undefined, '']],
-]);
+const NO_OPTIONS = { headers: undefined, status: 200, statusText: '' };
+
+/** Web IDL's `ResponseInit`. */
+function toResponseInit(init) {
+  if (init == null) return NO_OPTIONS;
+  requireDictionary(init);
+  let { headers } = init;
+  if (headers !== undefined) headers = toHeadersInit(headers, undefined, 'undefined.headers');
+  let { status } = init;
+  status = status === undefined ? 200 : toUnsignedShort(status);
+  let { statusText } = init;
+  statusText = statusText === undefined ? '' : toByteString(statusText, undefined, 'undefined.statusText');
+  return { headers, status, statusText };
+}
 
 let stateOf;
 let publicHeadersOf;
@@ -142,8 +151,10 @@ defineInterface(Response, [
 defineClone(Response, null);
 for (const name of ['json', 'redirect', 'error']) Object.defineProperty(Response, name, { enumerable: true });
 
-export function createState(own = {}) {
-  return { type: 'default', status: 200, statusText: '', headers: new HeaderList(), urls: [], body: null, ...own };
+export function createState({
+  type = 'default', status = 200, statusText = '', headers = new HeaderList(), urls = [], body = null,
+} = {}) {
+  return { type, status, statusText, headers, urls, body };
 }
 
 /** The public object of a response. */
@@ -169,7 +180,7 @@ function initialize(response, init, body, type) {
   if (status < 200 || status > 599) {
     throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');
   }
-  if (!/^[\t\u0020-\u007e\u0080-\u00ff]*$/.test(statusText)) throw new TypeError('Invalid statusText');
+  if (statusText !== '' && !/^[\t\u0020-\u007e\u0080-\u00ff]*$/.test(statusText)) throw new TypeError('Invalid statusText');
   state.status = status;
   state.statusText = statusText;
   if (headers !== undefined) fill(headersOf(publicHeadersOf(response)), headers);

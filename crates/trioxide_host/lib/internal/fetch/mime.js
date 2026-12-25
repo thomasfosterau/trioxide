@@ -1,6 +1,6 @@
 // MIME types (https://mimesniff.spec.whatwg.org).
 
-import { isToken } from 'internal/fetch/headers';
+import { is_token as isToken } from 'native:http';
 
 const QUOTABLE = /^[\t\u0020-\u007e\u0080-\u00ff]*$/;
 

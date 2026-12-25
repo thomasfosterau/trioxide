@@ -66,7 +66,9 @@ pub use self::{
         message::{Message, pack},
         regexp::{RegExp, regexp_create, regexp_literal},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
-        typed_array::{from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut},
+        typed_array::{
+            ViewMethod, from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut,
+        },
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
