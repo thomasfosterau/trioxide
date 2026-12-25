@@ -1084,6 +1084,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A `Part` of a concatenation borrows its text, so `a + b.slice(i, j) + 'c'` makes one string. `text += …` appends in
   place if nothing else holds the string (`trioxide_ecma::text`). `toFixed` works on integers where the exact
   result fits (`builtins/number.rs`).
+- A String literal of ASCII characters is a pointer to a static with its text and hash (`js::text!`), told apart from
+  a counted string by the lowest bit, so copying, comparing and dropping one touches no counter.
+  So are the empty string and those of one code unit up to U+00FF.
+- A reference to an instance that can be `null` or `undefined` (`js::Nullable`) is as large as a pointer,
+  with two addresses for those that no instance has.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values
