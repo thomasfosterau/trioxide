@@ -12,7 +12,7 @@ use oxc_resolver::{
 };
 use oxc_span::{SourceType, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{Diagnostic, ModuleId, relative_path};
+use trioxide_common::{Diagnostic, ModuleId, relative_path, sloppy::is_sloppy};
 
 use crate::{
     ContentHash, ProjectError,
@@ -587,7 +587,9 @@ impl ModuleGraph {
             let is_made = self.packages.is_some() && source_type.is_commonjs();
             return Loaded {
                 source: Arc::clone(source),
-                source_type: if is_made {
+                source_type: if is_sloppy(source) {
+                    source_type.with_commonjs(true)
+                } else if is_made {
                     source_type.with_module(true)
                 } else {
                     source_type
@@ -619,10 +621,11 @@ impl ModuleGraph {
         } else {
             self.lower(from, &source, file.is_some(), diagnostics)
         };
-        let source_type = if made.is_some() {
-            source_type_of(from).with_module(true)
-        } else {
-            source_type
+        let source_type = match &made {
+            Some(made) => source_type_of(from)
+                .with_module(true)
+                .with_commonjs(is_sloppy(made)),
+            None => source_type,
         };
         Loaded {
             origin: made.is_some().then(|| (from.to_path_buf(), start)),
@@ -646,7 +649,10 @@ impl ModuleGraph {
         let wrapped = wrapped.to_string_lossy();
         if is_json(path) {
             return if is_wrapped {
-                (Some(commonjs::wrap(&commonjs::json(source), &[]).0), 0)
+                (
+                    Some(commonjs::wrap(&commonjs::json(source), &[], false).0),
+                    0,
+                )
             } else {
                 (Some(commonjs::facade(&wrapped, &[], is_entry)), 0)
             };
@@ -673,7 +679,7 @@ impl ModuleGraph {
         };
         if is_wrapped {
             let required = self.required(path, found.requires, diagnostics);
-            let (source, start) = commonjs::wrap(source, &required);
+            let (source, start) = commonjs::wrap(source, &required, found.is_sloppy);
             return (Some(source), start);
         }
         let mut names = Vec::new();

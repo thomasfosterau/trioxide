@@ -384,7 +384,7 @@ pub fn object_kind(value: &Value) -> Option<&'static str> {
         return None;
     };
     Some(match object.slots() {
-        Slots::Arguments => "Arguments",
+        Slots::Arguments(_) => "Arguments",
         Slots::Array(_) => "Array",
         Slots::ArrayBuffer(buffer) if buffer.is_shared() => "SharedArrayBuffer",
         Slots::ArrayBuffer(_) => "ArrayBuffer",
@@ -913,7 +913,7 @@ impl Inspector {
                             return self.stylize(parts.base, Style::Special);
                         }
                     }
-                    Slots::Arguments => {
+                    Slots::Arguments(_) => {
                         parts.open = "[Arguments] {".into();
                         if is_empty {
                             return "[Arguments] {}".into();

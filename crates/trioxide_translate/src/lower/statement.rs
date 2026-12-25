@@ -197,6 +197,8 @@ impl<'a> Lowerer<'_, 'a> {
         if let Statement::BlockStatement(it) = statement {
             self.block(it, out);
         } else {
+            // Sloppy code can have a function there.
+            self.hoist_block(std::slice::from_ref(statement), out, None);
             self.statement(statement, out);
         }
     }

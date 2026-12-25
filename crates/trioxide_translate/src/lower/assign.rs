@@ -56,6 +56,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.module.nodes.kind(scoping.symbol_declaration(symbol)),
                 AstKind::Function(function) if function.is_expression()
             );
+        if is_own_name && self.is_sloppy() {
+            return format!("let _ = {};", value.owned());
+        }
         if flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Import) || is_own_name {
             return format!(
                 "let _ = {}; js::assign_to_constant::<()>()?;",
@@ -273,18 +276,23 @@ impl<'a> Lowerer<'_, 'a> {
             return element.set(object, value);
         }
         let owned = value.owned();
+        let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
-            Place::Global(name) => format!("js::put_global(&js::key!({}), {owned})?;", quote(name)),
-            Place::Property(object, site) if value.ty == Type::Number && value.boxed.is_none() => {
-                format!("js::put_number_at({object}, {site}, {})?;", value.code)
+            Place::Global(name) => {
+                format!("{js}::put_global(&js::key!({}), {owned})?;", quote(name))
             }
-            Place::Property(object, key) => format!("js::put_value_at({object}, {key}, {owned})?;"),
+            Place::Property(object, site) if value.ty == Type::Number && value.boxed.is_none() => {
+                format!("{js}::put_number_at({object}, {site}, {})?;", value.code)
+            }
+            Place::Property(object, key) => {
+                format!("{js}::put_value_at({object}, {key}, {owned})?;")
+            }
             Place::Element(object, property) => {
-                format!("js::put_element({object}, {property}, {owned})?;")
+                format!("{js}::put_element({object}, {property}, {owned})?;")
             }
             Place::Super(base, key, this) => {
-                format!("js::put_super({base}, {key}, {owned}, {this})?;")
+                format!("{js}::put_super({base}, {key}, {owned}, {this})?;")
             }
             Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
             Place::Field(..) | Place::ListElement(..) | Place::Unsupported => String::new(),

@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 
 use trioxide_analysis::{Analysis, AnalysisOptions, Facts};
-use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog};
+use trioxide_common::{Diagnostic, ModuleId, log::ModuleLog, sloppy::is_sloppy};
 use trioxide_js::{EmitOptions, PassOptions, transform_options};
 use trioxide_native::{NativeProgram, Runtime};
 use trioxide_partition::{
@@ -443,6 +443,8 @@ impl Project {
         for _ in 0..NATIVE_ROUNDS {
             project.analyse();
             let outputs: Vec<ModuleOutput> = (0..project.graph.modules().len())
+                // The passes only know strict code.
+                .filter(|index| !is_sloppy(&project.graph.modules()[*index].source))
                 .map(|index| {
                     let id = ModuleId::new(u32::try_from(index).expect("module count fits u32"));
                     project.compile(id)

@@ -75,6 +75,12 @@ impl Call<'_> {
         .expect("compiled code knows what it captured")
     }
 
+    /// The call with another `this`.
+    #[must_use]
+    pub fn with_this<'c>(&'c self, this: &'c Value) -> Call<'c> {
+        Call { this, ..*self }
+    }
+
     /// A copy that outlives the call, for a body that can suspend.
     pub fn to_owned(&self) -> OwnedCall {
         OwnedCall {

@@ -13,6 +13,7 @@ mod ids;
 pub mod log;
 mod path;
 mod serde_span;
+pub mod sloppy;
 
 pub use diagnostic::{Diagnostic, Label, Severity};
 pub use ids::{ModuleId, NodeRef, SymbolRef};

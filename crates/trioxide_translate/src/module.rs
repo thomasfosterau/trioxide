@@ -17,7 +17,7 @@ use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::symbol::SymbolId;
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{Diagnostic, ModuleId};
+use trioxide_common::{Diagnostic, ModuleId, sloppy::is_own_error};
 
 use crate::{CODE, SourceModule, analysis::Analysis, commonjs, names::Names};
 
@@ -169,6 +169,7 @@ pub fn parse<'a>(
         &mut parsed
             .diagnostics
             .iter()
+            .filter(|error| is_own_error(module.source, error))
             .map(|error| Diagnostic::from_oxc(error, path.clone())),
     ) {
         return None;
@@ -205,6 +206,7 @@ pub fn parse<'a>(
         &mut built
             .diagnostics
             .iter()
+            .filter(|error| is_own_error(module.source, error))
             .map(|error| Diagnostic::from_oxc(error, path.clone())),
     ) {
         return None;

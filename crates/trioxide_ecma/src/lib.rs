@@ -118,7 +118,9 @@ pub use self::{
         has_process_module, import_call, import_meta, import_module, process_module,
         require_async_module, require_module,
     },
-    object::{Object, PropertyDescriptor, create_arguments_object, module_namespace_create},
+    object::{
+        Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
+    },
     operations::*,
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
