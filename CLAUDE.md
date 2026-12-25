@@ -32,6 +32,7 @@ Also useful:
   `pnpm --filter trioxide-example-http-server test` compares such binaries with Node.
 - `trioxide native main.ts -o main` compiles any other program by translating it one to one to
   Rust that calls ECMA-262's abstract operations (`trioxide_translate`, `trioxide_ecma`).
+  `--train <command>` builds it again for what a command ran (needs `llvm-tools`).
   `pnpm --filter trioxide-native-tests test` compares such binaries with Node;
   `FIXTURE=generators` picks fixtures. Programs with threads are in `tests/native/workers`, and what programs do with their
   standard streams, in a terminal too, in `tests/native/stdio`. Those that start
