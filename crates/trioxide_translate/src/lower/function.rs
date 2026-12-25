@@ -15,8 +15,9 @@ use super::{Body, Destructured, Ex, Jump, Lowerer, quote};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
-        Variable, is_block_function,
+        Variable,
     },
+    block_functions::is_block_function,
     names::Names,
 };
 

@@ -193,6 +193,47 @@ function chooses(first) {
   return chosen();
 }
 console.log(chooses(true), chooses(false));
+// Each block's function stays its own, and the last one that was reached is also the variable.
+function replaces(own, taken) {
+  var kept = [];
+  var variable = 'before';
+  function declared() { return 'outer'; }
+  let lexical = 'lexical';
+  kept.push(variable, declared());
+  {
+    function variable() { return 1; }
+    function declared() { return 'inner'; }
+    function lexical() { return 'never'; }
+    function taken() { return 'never'; }
+    kept.push(() => variable(), typeof taken);
+    {
+      function nested() { return 'outer block'; }
+      kept.push(() => nested());
+      {
+        function nested() { return 'inner block'; }
+      }
+    }
+  }
+  {
+    function variable() { return 2; }
+    kept.push(() => variable());
+  }
+  try {
+    throw 'caught';
+  } catch (error) {
+    { function error() { return 'after'; } }
+  }
+  kept.push(variable(), declared(), lexical, taken, nested(), error());
+  return kept.map((it) => (typeof it === 'function' ? it() : it));
+}
+console.log(replaces(1, 'parameter'));
+function after() {
+  { function later() { return 'block'; } }
+  var seen = later();
+  function later() { return 'function'; }
+  return [seen, later()];
+}
+console.log(after());
 switch (1) {
   case 1:
     function inSwitch() { return 'switch'; }

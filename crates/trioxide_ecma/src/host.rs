@@ -446,7 +446,7 @@ fn elapsed() -> u64 {
 }
 
 /// Has `process.nextTick` callbacks of the program's start run before its jobs. They do in Node if
-/// the program is a CommonJS module, while ES modules are themselves run by a job.
+/// the program is a `CommonJS` module, while ES modules are themselves run by a job.
 pub fn begin_with_ticks() {
     BEGINS_WITH_TICKS.set(true);
 }

@@ -33,6 +33,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    block_functions::is_block_function,
     facts::Known,
     intrinsics::Changes,
     module::{Graph, Links, Module},
@@ -118,30 +119,6 @@ pub struct Frame {
     pub names: FxHashMap<Capture, String>,
     /// The names in use in it.
     pub used: Names,
-}
-
-/// Whether a function declaration in a block or the like is a variable of the function around it,
-/// which is so in sloppy code (ECMA-262 §B.3.2).
-pub fn is_block_function(scoping: &Scoping, nodes: &AstNodes<'_>, function: &Function<'_>) -> bool {
-    let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) else {
-        return false;
-    };
-    let mut parents = nodes.ancestor_kinds(function.node_id.get());
-    let parent = parents.find(|it| !matches!(it, AstKind::LabeledStatement(_)));
-    function.is_declaration()
-        && !matches!(
-            parent,
-            Some(
-                AstKind::FunctionBody(_)
-                    | AstKind::Program(_)
-                    | AstKind::StaticBlock(_)
-                    | AstKind::ExportDeclaration(_)
-                    | AstKind::ExportDefaultDeclaration(_)
-            )
-        )
-        && scoping
-            .scope_flags(scoping.symbol_scope_id(symbol))
-            .is_var()
 }
 
 /// The frame whose Rust function the code of a frame is in.
@@ -416,6 +393,10 @@ struct Collector<'s, 'a> {
     math_is_intrinsic: bool,
     /// Functions in blocks of sloppy code, and whether nothing else declares their variable.
     block_functions: FxHashMap<SymbolId, bool>,
+    /// The variables that functions in blocks of sloppy code assign.
+    has_block_function: FxHashSet<SymbolId>,
+    /// The variables that the declarations of other functions in blocks assign.
+    block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     nodes_open: Vec<(NodeId, FrameId)>,
@@ -1046,6 +1027,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         if let Some(symbol) = hoisted {
             let is_only = self.block_functions.entry(symbol).or_insert(true);
             *is_only &= is_block_function;
+            self.has_block_function
+                .extend(is_block_function.then_some(symbol));
             self.declared.insert(symbol, 0);
             self.assigned
                 .entry(symbol)
@@ -1069,6 +1052,12 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             walk::walk_function(this, it, flags);
             this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
+        if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
+            self.has_block_function.insert(*variable);
+            let assigned = self.assigned.entry(*variable).or_default();
+            assigned.push(Assigned::Anything);
+            return;
+        }
         if is_block_function {
             return;
         }
@@ -1587,6 +1576,8 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_uses: Vec::new(),
         math_is_intrinsic: true,
         block_functions: FxHashMap::default(),
+        has_block_function: FxHashSet::default(),
+        block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
         nodes_open: Vec::new(),
@@ -2044,10 +2035,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
         // These are changed without an assignment to them.
         let mapped = frames.iter().flat_map(|frame| &frame.mapped).flatten();
-        let block_functions = collector.block_functions.iter();
-        let block_functions =
-            block_functions.filter_map(|(symbol, is_only)| is_only.then_some(symbol));
-        for symbol in mapped.chain(block_functions) {
+        for symbol in mapped.chain(&collector.has_block_function) {
             if let Some(variable) = variables.get_mut(symbol) {
                 variable.storage = Storage::Shared;
             }

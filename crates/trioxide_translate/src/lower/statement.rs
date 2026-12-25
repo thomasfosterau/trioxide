@@ -207,7 +207,15 @@ impl<'a> Lowerer<'_, 'a> {
         match declaration {
             Declaration::VariableDeclaration(it) => self.variable_declaration(it, out),
             // Hoisted.
-            Declaration::FunctionDeclaration(_) => {}
+            Declaration::FunctionDeclaration(it) => {
+                if let Some(variable) = self.module.block_assignments.get(&it.node_id.get())
+                    && let Some(own) = it.id.as_ref().and_then(|id| id.symbol_id.get())
+                {
+                    let value = self.read(own).owned();
+                    let name = self.name(Capture::Symbol(*variable));
+                    let _ = writeln!(out, "{name}.initialize({value});");
+                }
+            }
             Declaration::ClassDeclaration(it) => self.class_declaration(it, out),
             other => {
                 self.unsupported(

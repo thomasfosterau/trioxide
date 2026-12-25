@@ -14,12 +14,15 @@ use oxc_ast::{
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan as _, Span};
-use oxc_syntax::symbol::SymbolId;
+use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{Diagnostic, ModuleId, sloppy::is_own_error};
+use trioxide_common::{
+    Diagnostic, ModuleId,
+    sloppy::{is_own_error, is_sloppy},
+};
 
-use crate::{CODE, SourceModule, analysis::Analysis, commonjs, names::Names};
+use crate::{CODE, SourceModule, analysis::Analysis, block_functions, commonjs, names::Names};
 
 /// What a name of a module refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +78,8 @@ pub struct Module<'a> {
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
     /// Imports that are functions of the runtime.
     pub helpers: FxHashMap<SymbolId, &'static str>,
+    /// The variables that functions in blocks of sloppy code assign, by the functions.
+    pub block_assignments: FxHashMap<NodeId, SymbolId>,
     pub exports: Vec<(String, ExportEntry)>,
     /// `export * from`.
     pub stars: Vec<String>,
@@ -131,6 +136,8 @@ pub struct Parsed<'a> {
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
     /// Imports that are functions of the runtime.
     pub helpers: FxHashMap<SymbolId, &'static str>,
+    /// The variables that functions in blocks of sloppy code assign, by the functions.
+    pub block_assignments: FxHashMap<NodeId, SymbolId>,
     pub exports: Vec<(String, ExportEntry)>,
     pub stars: Vec<String>,
     /// Every specifier, in source order.
@@ -211,7 +218,12 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    let (scoping, nodes) = built.semantic.into_scoping_and_nodes();
+    let (mut scoping, nodes) = built.semantic.into_scoping_and_nodes();
+    let block_assignments = if is_sloppy(module.source) {
+        block_functions::find(&mut scoping, &nodes)
+    } else {
+        FxHashMap::default()
+    };
     let mut parsed = Parsed {
         module,
         is_library: false,
@@ -220,6 +232,7 @@ pub fn parse<'a>(
         nodes,
         imports: FxHashMap::default(),
         helpers: FxHashMap::default(),
+        block_assignments,
         exports: Vec::new(),
         stars: Vec::new(),
         specifiers: Vec::new(),
