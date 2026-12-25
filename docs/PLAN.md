@@ -991,7 +991,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a
-  deque of them (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
+  vector of them that can also shrink and grow at the front (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
@@ -1000,6 +1000,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
   `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
+- What is in a field or a list is looked at where it is stored if only a part of it is needed, as
+  in `rows[i][j]`, `node.left.key` or `names[i].length` (`Stored` in `trioxide_translate`'s
+  `lower/mod.rs`). That saves a copy and counting a reference. Nothing that runs in between may
+  be code of the program, which could change what is stored.
+- `[a[i], a[j]] = [a[j], a[i]]` assigns through constants and makes no array
+  (`trioxide_translate`'s `patterns.rs`), if the program can't change how arrays are iterated.
+- A variable that only ever holds integers is an `i64`, such as a counter, an index or a sum of
+  lengths (`trioxide_translate`'s `integers.rs`). The analysis gives the range of a value up to
+  2^53. Beyond that the translation follows sums itself, and code whose result can get that
+  large rounds it as a Number would be. `-0` is no integer, so a variable that could be `-0`
+  stays an `f64`.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
