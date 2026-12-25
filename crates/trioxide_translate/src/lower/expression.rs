@@ -36,9 +36,13 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::BigIntLiteral(it) => {
                 Ex::value(format!("js::bigint!({})", quote(&it.value))).pure()
             }
-            Expression::StringLiteral(it) => Ex {
-                text: it.value.as_str().filter(|it| it.is_ascii()).map(quote),
-                ..Ex::value(js_string(it.value)).pure()
+            Expression::StringLiteral(it) => match it.value.as_str() {
+                Some(text) => Ex {
+                    text: text.is_ascii().then(|| quote(text)),
+                    ..Ex::string(format!("js::text!({})", quote(text))).pure()
+                }
+                .boxed(Ex::value(js_string(it.value)).pure()),
+                None => Ex::value(js_string(it.value)).pure(),
             },
             Expression::RegExpLiteral(it) => {
                 let source = quote(&it.regex.pattern.text);
@@ -117,6 +121,13 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
+                if it.property.name == "length"
+                    && !it.optional
+                    && self.type_of(&it.object) == Type::String
+                {
+                    let text = self.expression(&it.object);
+                    return Ex::number(format!("{}.length()", text.operand())).simple();
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
                 Ex::property(&object, &site, self.type_of(expression))
@@ -127,6 +138,9 @@ impl<'a> Lowerer<'_, 'a> {
                     return self.super_property(&format!("js::to_property_key({property})?"));
                 }
                 if let Some(element) = self.list_element(it) {
+                    return element;
+                }
+                if let Some(element) = self.string_element(it) {
                     return element;
                 }
                 let mut object = self.object_of(&it.object, it.optional);
@@ -435,6 +449,13 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
+                if it.property.name == "length"
+                    && !it.optional
+                    && self.type_of(&it.object) == Type::String
+                {
+                    let text = self.expression(&it.object);
+                    return Ex::number(format!("{}.length()", text.operand())).simple();
+                }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::value(format!(
                     "js::get_v_at({object}, {})?",
@@ -443,6 +464,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if let Some(element) = self.list_element(it) {
+                    return element;
+                }
+                if let Some(element) = self.string_element(it) {
                     return element;
                 }
                 let mut object = self.object_of(&it.object, it.optional);
@@ -578,6 +602,9 @@ impl<'a> Lowerer<'_, 'a> {
             return call;
         }
         if let Some(call) = self.list_call(it) {
+            return call;
+        }
+        if let Some(call) = self.string_call(it) {
             return call;
         }
         let source = quote(&self.describe(&it.callee));
@@ -1053,29 +1080,7 @@ impl<'a> Lowerer<'_, 'a> {
             let text = it.quasis.first().and_then(|quasi| quasi.value.cooked);
             return text.map_or_else(Ex::undefined, |text| Ex::value(js_string(text)).pure());
         }
-        let text = self.temporary("text");
-        let mut code = format!("{{ let mut {text} = js::StringBuilder::default();");
-        for (index, quasi) in it.quasis.iter().enumerate() {
-            if let Some(cooked) = quasi.value.cooked
-                && !cooked.is_empty()
-            {
-                let _ = match cooked.as_str() {
-                    Some(part) => write!(code, "{text}.push_str({});", quote(part)),
-                    None => write!(code, "{text}.push(&{});", super::units(cooked)),
-                };
-            }
-            if let Some(expression) = it.expressions.get(index) {
-                let value = self.expression(expression);
-                let _ = match value.ty {
-                    Type::Number => {
-                        write!(code, "{text}.push(&js::number_to_string({}));", value.code)
-                    }
-                    _ => write!(code, "{text}.push(&js::to_string({})?);", value.by_ref()),
-                };
-            }
-        }
-        let _ = write!(code, "js::Value::String({text}.finish()) }}");
-        Ex::value(code)
+        self.template_parts(it)
     }
 
     fn tagged_template(&mut self, it: &TaggedTemplateExpression<'a>) -> Ex {
@@ -1346,12 +1351,16 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
         }
+        let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
         let compare = |symbol: &str, name: &str| {
             if both_numbers {
                 Ex::boolean(native(symbol))
+            } else if both_strings {
+                let (left, right) = (left.string_place(), right.string_place());
+                Ex::boolean(format!("{left} {symbol} {right}"))
             } else {
                 Ex::boolean(runtime(name)).simple()
             }
@@ -1364,10 +1373,23 @@ impl<'a> Lowerer<'_, 'a> {
             Op::StrictEquality | Op::StrictInequality | Op::Equality | Op::Inequality => {
                 let is_strict = matches!(operator, Op::StrictEquality | Op::StrictInequality);
                 let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+                let not = if is_negated { "!" } else { "" };
+                if both_strings {
+                    let literal = match (&left.text, &right.text) {
+                        (_, Some(text)) => Some((left, text)),
+                        (Some(text), _) => Some((right, text)),
+                        _ => None,
+                    };
+                    return Ex::boolean(if let Some((value, text)) = literal {
+                        format!("{not}{}.is({text})", value.operand())
+                    } else {
+                        let symbol = if is_negated { "!=" } else { "==" };
+                        format!("{} {symbol} {}", left.string_place(), right.string_place())
+                    });
+                }
                 if left.ty == right.ty && left.ty != Type::Any {
                     return Ex::boolean(native(if is_negated { "!=" } else { "==" }));
                 }
-                let not = if is_negated { "!" } else { "" };
                 if is_strict
                     && let Some((value, text)) = right
                         .text
@@ -1399,6 +1421,9 @@ impl<'a> Lowerer<'_, 'a> {
             _ => {}
         }
         let ty = binary_type(operator, left.ty, right.ty);
+        if ty == Type::String {
+            return self.added(left, right);
+        }
         let name = match operator {
             Op::Addition => "add",
             Op::Subtraction => "subtract",
@@ -1668,6 +1693,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::OptionalNumber => Ex::optional_number(code),
+        Type::String => Ex::string(code),
         Type::OptionalBoolean | Type::OptionalString => {
             Ex::value(format!("{}.value()", Ex::value(code).operand()))
         }

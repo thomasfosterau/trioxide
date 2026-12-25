@@ -675,6 +675,8 @@ impl<'a> Lowerer<'_, 'a> {
         let bound = returned(stored_element(element), value.clone()).pure();
         let bound = if element == Type::Number {
             bound.defined()
+        } else if element == Type::String {
+            Ex::string(format!("{value}.known_string()")).pure()
         } else {
             bound
         };
@@ -964,7 +966,9 @@ impl<'a> Lowerer<'_, 'a> {
             };
             // A boundary keeps a `js::Value`.
             let result = match self.body.returns {
-                Type::Number | Type::OptionalNumber | Type::Boolean if !self.is_in_boundary() => {
+                Type::Number | Type::OptionalNumber | Type::Boolean | Type::String
+                    if !self.is_in_boundary() =>
+                {
                     result.represented_as(self.body.returns)
                 }
                 _ => result.code,

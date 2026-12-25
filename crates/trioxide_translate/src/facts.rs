@@ -19,14 +19,13 @@ use trioxide_types::Type as ValueType;
 
 use crate::{SourceModule, analysis::Type, structs::Primitive};
 
-/// The values of a module that are proven to always be Numbers, or always Booleans.
+/// The values of a module that are proven to always be Numbers, Booleans or Strings.
 #[derive(Debug, Default)]
 pub struct Known {
     nodes: FxHashMap<NodeId, Type>,
     symbols: FxHashMap<SymbolId, Type>,
     functions: FxHashMap<NodeId, NodeId>,
     objects: FxHashSet<NodeId>,
-    strings: FxHashSet<NodeId>,
     /// The class of the module that each `new` makes an instance of.
     constructed: FxHashMap<NodeId, NodeId>,
 }
@@ -70,9 +69,6 @@ impl Known {
             }
             if fact.trust == Trust::Proven {
                 match fact.value {
-                    ValueType::String => {
-                        known.strings.insert(id);
-                    }
                     ValueType::Function(_, Some(callee)) => {
                         if let Some(function) = same(*callee) {
                             known.functions.insert(id, function);
@@ -108,6 +104,13 @@ impl Known {
         known
     }
 
+    /// Forgets what is a String, for programs that change the methods of Strings: the facts take
+    /// those to be the language's.
+    pub fn forget_strings(&mut self) {
+        self.nodes.retain(|_, ty| *ty != Type::String);
+        self.symbols.retain(|_, ty| *ty != Type::String);
+    }
+
     /// The type of what a node evaluates to. For the target of a compound assignment or an
     /// update, that is the value it has before.
     pub fn node(&self, node: NodeId) -> Type {
@@ -119,7 +122,8 @@ impl Known {
         match self.node(node) {
             Type::Number => Some(Primitive::Number),
             Type::Boolean => Some(Primitive::Boolean),
-            _ => self.strings.contains(&node).then_some(Primitive::String),
+            Type::String => Some(Primitive::String),
+            _ => None,
         }
     }
 
@@ -168,6 +172,7 @@ fn proven(fact: &Fact<&ValueType>) -> Option<Type> {
     match fact.value {
         ValueType::Number(_) => Some(Type::Number),
         ValueType::Boolean => Some(Type::Boolean),
+        ValueType::String => Some(Type::String),
         _ => None,
     }
 }

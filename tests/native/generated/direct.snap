@@ -27,11 +27,9 @@ fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
         if b == 0.0 { a } else { self::gcd_direct(b, js::number_remainder(a, b))? },
     );
 }
-fn is_short_direct(text: &js::Value) -> js::Completion<bool> {
+fn is_short_direct(text: &js::JsString) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
-    return Ok(
-        js::get_number_at(text, js::site!("length"))? < self::gcd_direct(12.0, 18.0)?,
-    );
+    return Ok(text.length() < self::gcd_direct(12.0, 18.0)?);
 }
 fn half_direct(n: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
@@ -59,7 +57,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::boolean(self::is_short_direct(&js::string!("four"))?),
+                js::Value::boolean(self::is_short_direct(&js::text!("four"))?),
                 js::Value::number(self::half_direct(3.0)?),
                 js::Method::member(
                         &js::Value::Object(

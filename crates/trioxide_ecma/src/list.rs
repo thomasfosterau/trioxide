@@ -274,6 +274,12 @@ impl OptionalString {
     /// `undefined`.
     pub const UNDEFINED: Self = Self(None);
 
+    /// The String that the compiler knows this is.
+    #[inline]
+    pub fn known_string(self) -> JsString {
+        self.0.unwrap_or_else(|| crate::operations::disproved())
+    }
+
     /// As any value.
     #[inline]
     pub fn value(self) -> Value {
@@ -298,6 +304,13 @@ impl OptionalString {
             Some(text) => Ok(text.len() as f64),
             None => get_v(&Value::Undefined, &"length".into()).map(|_| f64::NAN),
         }
+    }
+}
+
+impl From<JsString> for OptionalString {
+    #[inline]
+    fn from(text: JsString) -> Self {
+        Self(Some(text))
     }
 }
 

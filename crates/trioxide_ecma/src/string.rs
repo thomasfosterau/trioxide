@@ -490,7 +490,13 @@ impl StringBuilder {
 
     /// Appends a string.
     pub fn push(&mut self, text: &JsString) {
-        match (text.units(), &mut self.utf16) {
+        self.push_units(text.units());
+    }
+
+    /// Appends code units.
+    #[inline]
+    pub(crate) fn push_units(&mut self, units: Units<'_>) {
+        match (units, &mut self.utf16) {
             (Units::Latin1(units), None) => self.latin1.extend_from_slice(units),
             (Units::Latin1(units), Some(utf16)) => {
                 utf16.extend(units.iter().map(|&unit| u16::from(unit)));

@@ -1592,7 +1592,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 (Some(Primitive::Number), true) => Type::OptionalNumber,
                 (Some(Primitive::Boolean), false) => Type::Boolean,
                 (Some(Primitive::Boolean), true) => Type::OptionalBoolean,
-                (Some(Primitive::String), _) => Type::OptionalString,
+                (Some(Primitive::String), false) => Type::String,
+                (Some(Primitive::String), true) => Type::OptionalString,
                 (None, _) => Type::Any,
             };
             vec![field("elements", slot, others)]
@@ -3285,6 +3286,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::OptionalNumber
         | Type::Boolean
         | Type::OptionalBoolean
+        | Type::String
         | Type::OptionalString => None,
     };
     let captured = structs.iter().enumerate();

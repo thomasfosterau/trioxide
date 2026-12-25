@@ -240,7 +240,7 @@ pub fn known_boolean(value: &Value) -> bool {
 
 #[cold]
 #[inline(never)]
-fn disproved() -> ! {
+pub(crate) fn disproved() -> ! {
     panic!("a value doesn't have the type that the compiler proved")
 }
 

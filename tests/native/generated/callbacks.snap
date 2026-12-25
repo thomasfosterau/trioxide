@@ -207,11 +207,7 @@ pub fn evaluate() -> js::Completion<()> {
                             _: f64,
                         | -> js::Completion<js::Value> {
                             let it = argument_0.number();
-                            Ok({
-                                let mut text = js::StringBuilder::default();
-                                text.push(&js::number_to_string(it));
-                                js::Value::String(text.finish())
-                            })
+                            Ok(js::Value::String(js::concat(&[js::Part::number(it)])?))
                         })?
                 },
             ],

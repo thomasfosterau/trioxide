@@ -36,12 +36,12 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn account_constructor_direct(this: &js::Value, owner: &js::Value) -> js::Completion {
+fn account_constructor_direct(this: &js::Value, owner: &js::JsString) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    js::put_value_at(this, js::site!("owner"), owner.clone())?;
+    js::put_value_at(this, js::site!("owner"), js::Value::String(owner.clone()))?;
     Ok(js::Value::Undefined)
 }
-fn account_new(class: &js::Value, argument_0: &js::Value) -> js::Completion {
+fn account_new(class: &js::Value, argument_0: &js::JsString) -> js::Completion {
     js::construct_with(class, |this| self::account_constructor_direct(this, argument_0))
 }
 fn account_deposit_direct(this: &js::Value, amount: f64) -> js::Completion<f64> {
@@ -87,7 +87,7 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| js::Depth::replace(|| self::account_constructor_direct(
                 call.this,
-                &call.argument(0),
+                js::known_string(&call.argument(0)),
             )),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -147,8 +147,8 @@ pub fn evaluate() -> js::Completion<()> {
         js::Value::Object(constructor)
     };
     let accounts = self::list_new([
-        self::account_new(&account, &js::string!("a"))?,
-        self::account_new(&account, &js::string!("b"))?,
+        self::account_new(&account, &js::text!("a"))?,
+        self::account_new(&account, &js::text!("b"))?,
     ]);
     {
         let mut iterator = accounts.clone().iterate();

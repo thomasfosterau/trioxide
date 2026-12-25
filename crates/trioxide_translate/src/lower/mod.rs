@@ -6,6 +6,7 @@ mod class;
 mod expression;
 mod function;
 mod statement;
+mod strings;
 mod structs;
 
 use std::{cell::RefCell, fmt::Write as _};
@@ -47,6 +48,8 @@ struct Ex {
     text: Option<String>,
     /// The 32-bit integer that a Number is made of, which needs no parentheses.
     integer: Option<Integer>,
+    /// The code for the `js::Part`s that a String is the concatenation of.
+    parts: Option<Vec<String>>,
 }
 
 /// A Rust expression for an integer.
@@ -82,6 +85,7 @@ impl Ex {
             boxed: None,
             text: None,
             integer: None,
+            parts: None,
         }
     }
 
@@ -179,6 +183,14 @@ impl Ex {
 
     /// The same value, which is proven to always be of type `ty`.
     fn known(self, ty: Type) -> Self {
+        if (self.ty, ty) == (Type::Any, Type::String) {
+            return Self {
+                ty,
+                is_pure: self.is_pure,
+                ..Self::reference(format!("js::known_string({})", self.by_ref()))
+            }
+            .boxed(self);
+        }
         let function = match (self.ty, ty) {
             (Type::Any, Type::Number) => "known_number",
             (Type::Any, Type::Boolean) => "known_boolean",
@@ -219,6 +231,8 @@ impl Ex {
             (Type::Number, _) => format!("js::Value::number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::boolean({})", self.code),
             (Type::OptionalNumber, _) => format!("{}.value()", self.operand()),
+            (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
+            (Type::OptionalString, _) => format!("{}.value()", self.string_owned()),
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
         }
@@ -252,6 +266,7 @@ impl Ex {
             Type::Boolean => self.code.clone(),
             Type::Number => format!("js::number_to_boolean({})", self.code),
             Type::OptionalNumber => format!("js::number_to_boolean({})", self.to_number()),
+            Type::String => format!("!{}.is_empty()", self.operand()),
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
@@ -275,7 +290,8 @@ impl Ex {
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::Instance(ty), _) => self.as_instance(ty),
-            (Type::OptionalNumber, Type::OptionalNumber) => self.code.clone(),
+            (Type::OptionalNumber, Type::OptionalNumber)
+            | (Type::OptionalString, Type::OptionalString) => self.code.clone(),
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
@@ -287,6 +303,11 @@ impl Ex {
                 format!("js::OptionalBoolean::from({})", self.code)
             }
             (Type::OptionalBoolean, _) => format!("js::OptionalBoolean::known({})", self.by_ref()),
+            (Type::OptionalString, Type::String) => {
+                format!("js::OptionalString::from({})", self.string_owned())
+            }
+            (Type::String, Type::String) => self.string_owned(),
+            (Type::String, _) => format!("js::into_string({})", self.owned()),
             (Type::OptionalString, _) => format!("js::OptionalString::known({})", self.owned()),
             _ => self.owned(),
         }
@@ -735,6 +756,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 boxed: None,
                 text: None,
                 integer: None,
+                parts: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
@@ -896,27 +918,40 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Copies a variable's value if evaluating `later` could change it.
     fn keep(&self, operand: &mut Ex, later: &[&Expression<'a>]) {
+        if operand.parts.is_some() && later.iter().any(|it| self.assigns(it, None)) {
+            operand.parts = None;
+        }
+        if let Some(value) = &mut operand.boxed
+            && operand.ty == Type::String
+        {
+            self.keep(value, later);
+            if value.kind == Kind::Owned && operand.text.is_none() {
+                *operand = value.as_ref().clone().known(Type::String);
+            }
+            return;
+        }
         if let Kind::Variable(Some(symbol)) = operand.kind
-            && matches!(operand.ty, Type::Any | Type::Instance(_))
+            && matches!(operand.ty, Type::Any | Type::String | Type::Instance(_))
             && self.module.scoping.symbol_is_mutated(symbol)
             && later
                 .iter()
-                .any(|expression| self.assigns(expression, symbol))
+                .any(|expression| self.assigns(expression, Some(symbol)))
         {
             operand.code = format!("{}.clone()", operand.code);
             operand.kind = Kind::Owned;
         }
     }
 
-    /// Whether evaluating an expression can assign a stack variable.
-    fn assigns(&self, expression: &Expression<'a>, symbol: SymbolId) -> bool {
-        struct Finder<'l, 'g, 'a>(&'l Lowerer<'g, 'a>, SymbolId, bool);
+    /// Whether evaluating an expression can assign a stack variable, or any at all.
+    fn assigns(&self, expression: &Expression<'a>, symbol: Option<SymbolId>) -> bool {
+        struct Finder<'l, 'g, 'a>(&'l Lowerer<'g, 'a>, Option<SymbolId>, bool);
         impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
             fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
                 let scoping = &self.0.module.scoping;
                 if let Some(reference) = it.reference_id.get() {
                     let reference = scoping.get_reference(reference);
-                    self.2 |= reference.is_write() && reference.symbol_id() == Some(self.1);
+                    self.2 |= reference.is_write()
+                        && (self.1.is_none() || reference.symbol_id() == self.1);
                 }
             }
             fn visit_expression(&mut self, it: &Expression<'a>) {

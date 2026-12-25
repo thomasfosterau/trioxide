@@ -37,6 +37,7 @@ use crate::{
     intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
+    strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, InstanceType, ListMethod, Primitive, Results,
         Struct, Structs,
@@ -179,6 +180,7 @@ pub enum Type {
     Unknown,
     Number,
     Boolean,
+    String,
     /// A Number or `undefined`, like an element of a list of Numbers.
     OptionalNumber,
     /// A Boolean or `undefined`. Only lists have this type and the next one: what is read from
@@ -314,6 +316,8 @@ pub struct Analysis {
     pub items: Names,
     /// Whether `Math.x` can't have been changed by the program.
     pub math_is_intrinsic: bool,
+    /// Whether the methods of Strings can't have been changed by the program.
+    strings_are_intrinsic: bool,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
@@ -1583,9 +1587,12 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
 pub fn analyse(
     graph: &Graph<'_>,
     links: &[Links],
-    known: Vec<Known>,
+    mut known: Vec<Known>,
     changes: Changes,
 ) -> Vec<Analysis> {
+    if changes.strings {
+        known.iter_mut().for_each(Known::forget_strings);
+    }
     let mut drafts: Vec<Draft<'_, '_>> = graph
         .0
         .iter()
@@ -1620,7 +1627,8 @@ pub fn analyse(
     let mut parts = Vec::new();
     let mut analyses = Vec::new();
     for (draft, (structs, values)) in drafts.into_iter().zip(found) {
-        let (analysis, rest) = draft.analysis(structs, values);
+        let (mut analysis, rest) = draft.analysis(structs, values);
+        analysis.strings_are_intrinsic = !changes.strings;
         analyses.push(analysis);
         parts.push(rest);
     }
@@ -2071,6 +2079,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             statics: FxHashMap::default(),
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
+            strings_are_intrinsic: false,
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             known: self.known,
@@ -2104,8 +2113,10 @@ impl Analysis {
         }
         let functions = self.direct.values().filter(|it| it.callback.is_none());
         for symbol in functions.flat_map(|direct| &direct.parameters) {
-            if matches!(self.variables[symbol].ty, Type::Any | Type::Instance(_))
-                && !scoping.symbol_is_mutated(*symbol)
+            if matches!(
+                self.variables[symbol].ty,
+                Type::Any | Type::String | Type::Instance(_)
+            ) && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
                 self.by_reference.insert(*symbol);
@@ -2228,9 +2239,7 @@ fn find_structs<'a>(
                 {
                     return Some(Primitive::Number);
                 }
-                // The facts take the methods of strings to be those of the language.
-                let known = (!changes.strings).then(|| draft.known.primitive(expression.node_id()));
-                known.flatten()
+                draft.known.primitive(expression.node_id())
             }),
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
@@ -3017,7 +3026,11 @@ impl Analysis {
             (ListMethod::Find | ListMethod::FindIndex, 0) if element == Type::Number => {
                 Type::OptionalNumber
             }
-            (ListMethod::Find | ListMethod::FindIndex, 0) if element == Type::Boolean => Type::Any,
+            (ListMethod::Find | ListMethod::FindIndex, 0)
+                if matches!(element, Type::Boolean | Type::String) =>
+            {
+                Type::Any
+            }
             (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element.taken(),
             _ => Type::Number,
         }
@@ -3105,6 +3118,7 @@ impl Analysis {
                 Type::Number
             }
             Expression::NumericLiteral(_) => Type::Number,
+            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Type::String,
             Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => Type::Boolean,
             Expression::Identifier(id) => self.type_of_reference(scoping, id),
             Expression::ParenthesizedExpression(it) => ty(&it.expression),
@@ -3169,6 +3183,17 @@ impl Analysis {
                 let results = targets.iter().map(|(_, it)| it.returns);
                 results.fold(Type::Unknown, Type::join)
             }
+            Expression::CallExpression(it)
+                if let Some((object, method)) = self.string_call(scoping, it)
+                    && matches!(ty(object), Type::String | Type::Unknown) =>
+            {
+                let arguments = it.arguments.iter();
+                let arguments = arguments.map(|it| it.as_expression().map_or(Type::Any, ty));
+                match ty(object) {
+                    Type::Unknown => Type::Unknown,
+                    _ => method.returns(&arguments.collect::<Vec<_>>()),
+                }
+            }
             Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
                 Some(function) => function.returns,
                 None => self
@@ -3189,6 +3214,16 @@ impl Analysis {
             Expression::StaticMemberExpression(it) if self.string_length(it).is_some() => {
                 Type::Number
             }
+            Expression::StaticMemberExpression(it)
+                if it.property.name == "length"
+                    && !it.optional
+                    && matches!(ty(&it.object), Type::String | Type::Unknown) =>
+            {
+                match ty(&it.object) {
+                    Type::Unknown => Type::Unknown,
+                    _ => Type::Number,
+                }
+            }
             Expression::StaticMemberExpression(it) => self
                 .struct_field(&it.object, &it.property.name)
                 .map_or(Type::Any, |(_, field)| field.ty),
@@ -3197,6 +3232,27 @@ impl Analysis {
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// The receiver and the method of a call that calls one of `String.prototype` if the
+    /// receiver is a String.
+    pub fn string_call<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, StringMethod)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let is_plain = self.strings_are_intrinsic
+            && !it.optional
+            && !member.optional
+            && !matches!(member.object, Expression::Super(_))
+            && !self.direct_calls.contains_key(&it.node_id.get())
+            && !self.imported_calls.contains_key(&it.node_id.get());
+        let method = StringMethod::named(&member.property.name).filter(|_| is_plain)?;
+        let ty = self.type_of(scoping, &member.object);
+        matches!(ty, Type::String | Type::Unknown).then_some((&member.object, method))
     }
 
     /// The element of a list of Strings whose `length` a member expression reads.
@@ -3209,7 +3265,7 @@ impl Analysis {
         };
         let is_length = it.property.name == "length" && !it.optional && !element.optional;
         let (_, ty) = self.list(&element.object).filter(|_| is_length)?;
-        (ty == Type::OptionalString).then_some(element)
+        matches!(ty, Type::String | Type::OptionalString).then_some(element)
     }
 
     /// The type of `list[index]` for a list of Numbers. Others have one of their own.
@@ -3406,6 +3462,7 @@ pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
     match operator {
         BinaryOperator::Addition => match (left.defined(), right.defined()) {
             (Type::Number, Type::Number) => Type::Number,
+            (Type::String, _) | (_, Type::String) => Type::String,
             (Type::Unknown | Type::Number, Type::Unknown | Type::Number) => Type::Unknown,
             _ => Type::Any,
         },
