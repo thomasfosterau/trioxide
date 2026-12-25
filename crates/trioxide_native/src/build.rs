@@ -563,6 +563,14 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "reactor.rs",
         include_str!("../../trioxide_host/src/reactor.rs"),
     ),
+    (
+        "sqlite.rs",
+        include_str!("../../trioxide_host/src/sqlite.rs"),
+    ),
+    (
+        "sqlite/functions.rs",
+        include_str!("../../trioxide_host/src/sqlite/functions.rs"),
+    ),
     ("tcp.rs", include_str!("../../trioxide_host/src/tcp.rs")),
     (
         "tcp/connection.rs",

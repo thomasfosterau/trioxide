@@ -221,7 +221,9 @@ fn diagnostics(dir: &Path, diagnostics: Vec<Diagnostic>) {
 fn no_dependency_needs_a_c_compiler() {
     const BUILDERS: [&str; 6] = ["bindgen", "cc", "cmake", "nasm-rs", "pkg-config", "vcpkg"];
     // The cryptography of HTTPS, until one in Rust is mature.
-    const KNOWN: [&str; 1] = ["ring"];
+    const RING: &str = "ring";
+    // It has C too, but doesn't compile it with this feature.
+    const AEGIS: (&str, &str) = ("aegis", "pure-rust");
     // The lock file isn't enough: it also names optional crates that no feature turns on.
     let output = Command::new(env!("CARGO"))
         .args(["tree", "--locked", "--workspace", "--all-features"])
@@ -229,7 +231,7 @@ fn no_dependency_needs_a_c_compiler() {
             "--target=all",
             "--edges=normal,build,dev",
             "--prefix=depth",
-            "--format= {p}",
+            "--format= {p} {f}",
         ])
         .current_dir(repo())
         .output()
@@ -244,11 +246,14 @@ fn no_dependency_needs_a_c_compiler() {
             continue;
         };
         path.truncate(depth.parse().unwrap());
+        if name == AEGIS.0 {
+            assert!(line.contains(AEGIS.1), "aegis compiles C: {line}");
+        }
         if BUILDERS.contains(&name) {
             users.extend(path.last());
         }
         path.push(name);
     }
-    users.retain(|name| !KNOWN.contains(name));
+    users.retain(|name| ![RING, AEGIS.0].contains(name));
     assert!(users.is_empty(), "these crates build C: {users:?}");
 }

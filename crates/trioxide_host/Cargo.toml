@@ -62,6 +62,9 @@ structured-zstd = { version = "=0.5.0", default-features = false, features = ["h
 subtle = { version = "=2.6.1", default-features = false, optional = true }
 tokio = { version = "=1.55.0", features = ["rt", "time"], optional = true }
 trioxide_ecma.workspace = true
+turso_core = { version = "=0.8.4", default-features = false, features = ["autovacuum", "conn_raw_api", "fs", "json", "percentile", "pure-rust-crypto", "series", "time", "uuid"], optional = true }
+turso_ext = { version = "=0.8.4", default-features = false, optional = true }
+turso_parser = { version = "=0.8.4", default-features = false, optional = true }
 url = { version = "=2.5.9", optional = true }
 webpki-root-certs = { version = "=1.0.12", optional = true }
 webpki-roots = { version = "=1.0.12", optional = true }
@@ -70,7 +73,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "primes", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "child", "credentials", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "held", "histogram", "http", "http2", "mailbox", "messaging", "os", "performance", "primes", "process", "roots", "sqlite", "tcp", "threads", "tls", "tty", "udp", "url", "usage", "util", "watch", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:dsa", "dep:ed25519-dalek", "dep:ed448-goldilocks", "dep:k256", "dep:p256",
@@ -108,6 +111,7 @@ primes = ["crypto", "dep:crypto-bigint", "dep:crypto-primes"]
 process = ["dep:rustix", "reactor", "rustix/process", "tokio/signal"]
 reactor = ["dep:tokio"]
 roots = ["dep:webpki-root-certs", "tls"]
+sqlite = ["dep:turso_core", "dep:turso_ext", "dep:turso_parser"]
 tcp = ["dep:rustix", "dep:socket2", "held", "reactor", "rustix/event", "rustix/net", "tokio/net", "tokio/sync"]
 threads = ["mailbox"]
 tls = ["dep:getrandom", "dep:rustls", "dep:webpki-roots"]
