@@ -1,8 +1,10 @@
 //! Lowering: Rust source text for each module.
 
 mod assign;
+mod awaits;
 mod callbacks;
 mod class;
+mod closures;
 mod collections;
 mod expression;
 mod function;
@@ -29,6 +31,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use crate::{
     CODE, Program,
     analysis::{Capture, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable},
+    declared::untyped_name,
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
 };
@@ -395,11 +398,15 @@ impl Ex {
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
-            (Type::OptionalNumber, _) => format!("js::OptionalNumber::known({})", self.by_ref()),
+            (Type::OptionalNumber, _) => {
+                format!("js::OptionalNumber::declared({})?", self.by_ref())
+            }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
             }
-            (Type::OptionalBoolean, _) => format!("js::OptionalBoolean::known({})", self.by_ref()),
+            (Type::OptionalBoolean, _) => {
+                format!("js::OptionalBoolean::declared({})?", self.by_ref())
+            }
             (Type::OptionalString, Type::String) => {
                 format!("js::OptionalString::from({})", self.string_owned())
             }
@@ -407,7 +414,9 @@ impl Ex {
                 self.string_owned()
             }
             (Type::String, _) => format!("js::into_string({})", self.owned()),
-            (Type::OptionalString, _) => format!("js::OptionalString::known({})", self.owned()),
+            (Type::OptionalString, _) => {
+                format!("js::OptionalString::declared({})?", self.owned())
+            }
             _ => self.owned(),
         }
     }
@@ -512,6 +521,8 @@ struct ProgramNames {
     direct: Vec<FxHashMap<NodeId, String>>,
     /// Those that other modules call.
     shared: FxHashSet<FunctionPlace>,
+    /// The async functions that can await a call of themselves.
+    recursive: FxHashSet<FunctionPlace>,
     structs: Vec<structs::StructNames>,
 }
 
@@ -532,6 +543,8 @@ struct Lowerer<'g, 'a> {
     chains: Vec<Chain>,
     /// The lists of resources `using` declarations add to.
     disposables: Vec<String>,
+    /// The calls that an `await` is of, which are lowered as a part of that.
+    awaited: FxHashSet<NodeId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -673,6 +686,7 @@ pub fn program(
     let mut names = ProgramNames {
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
+        recursive: awaits::recursive(graph),
         structs: Vec::new(),
     };
     // Each module's items, and its functions that make instances for objects.
@@ -712,6 +726,7 @@ pub fn program(
             jumps: Vec::new(),
             chains: Vec::new(),
             disposables: Vec::new(),
+            awaited: FxHashSet::default(),
             next_id: 0,
             items: String::new(),
             item_names,
@@ -797,7 +812,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     fn js_name(&self, symbol: SymbolId) -> &'g str {
-        self.module.scoping.symbol_name(symbol)
+        untyped_name(self.module.scoping.symbol_name(symbol))
     }
 
     /// A temporary's name. Later temporaries can shadow it.
@@ -976,8 +991,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// `function` with those of its captures that are values.
     fn with_values(&self, function: String, captures: &[Capture]) -> String {
+        let values = self.captured_values(captures);
+        if values.is_empty() {
+            return function;
+        }
+        format!("js::with_values({function}, [{}])", values.join(", "))
+    }
+
+    /// The `&js::Value`s that a function made here captures.
+    fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
-        let values: Vec<String> = captures
+        captures
             .map(|capture| {
                 let name = self.captured_name(*capture);
                 let is_reference = match capture {
@@ -995,11 +1019,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     format!("&{name}")
                 }
             })
-            .collect();
-        if values.is_empty() {
-            return function;
-        }
-        format!("js::with_values({function}, [{}])", values.join(", "))
+            .collect()
     }
 
     /// The `&js::Binding`s a function made here captures.

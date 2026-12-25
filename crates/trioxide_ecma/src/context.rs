@@ -33,6 +33,14 @@ pub(crate) fn clear() {
     }
 }
 
+/// Goes back to a context that code was in before.
+#[inline]
+pub(crate) fn restore(context: Value) {
+    if has_context() || !context.is_undefined() {
+        drop(set_async_context(context));
+    }
+}
+
 /// Goes back to the context that an error nothing caught comes from.
 pub(crate) fn enter_thrower() {
     let context = THREW_IN.take();

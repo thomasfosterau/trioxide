@@ -266,6 +266,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// Declares the kinds of lists and of objects that literals make.
     pub(super) fn literal_structs(&self) -> String {
         let mut out = self.object_structs();
+        out.push_str(&self.function_structs());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
             if list.module == self.place && list.entry().is_some() {
@@ -1511,7 +1512,14 @@ impl<'a> Lowerer<'_, 'a> {
                 ..Ex::value(argument)
             });
         }
-        let results = targets.iter().map(|(_, target)| target.returns);
+        let is_awaited = self.awaited.contains(&call);
+        let results = targets.iter().map(|(_, target)| {
+            if target.is_async && !is_awaited {
+                Type::Any
+            } else {
+                target.returns
+            }
+        });
         let ty = match analysis.structs.types.get(&call) {
             Some(ty) => Type::Instance(*ty),
             None => results.fold(Type::Unknown, Type::join),
@@ -1530,8 +1538,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let path = &self.names.direct[target.module][&target.function];
             let path = self.item(target.module, path);
-            let call = format!("{path}({})?", arguments.join(", "));
-            let result = returned(function.returns, call).represented_as(ty);
+            let place = (target.module, target.function);
+            let result = self.called_result(call, place, function, &path, &arguments);
+            let result = result.represented_as(ty);
             let _ = write!(code, "{} => {result},", numbers(classes));
         }
         // Those without the method, and those that nothing makes instances of.
@@ -1720,7 +1729,7 @@ fn is_plain(it: &Expression<'_>) -> bool {
 }
 
 /// The visibility of a struct and its fields.
-fn public(structure: &Struct) -> &'static str {
+pub(super) fn public(structure: &Struct) -> &'static str {
     if structure.is_shared { "pub " } else { "" }
 }
 

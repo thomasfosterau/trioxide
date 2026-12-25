@@ -22,7 +22,7 @@ use crate::{
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
     operations::{
-        check_length, get_v, has_property, is_strictly_equal, iterate, known_integer, known_number,
+        check_length, get_v, has_property, is_strictly_equal, iterate, known_integer,
         number_to_string, to_string,
     },
     string::{JsString, StringBuilder},
@@ -133,15 +133,30 @@ pub struct OptionalNumber(f64);
 /// The bits of the NaN that stands for `undefined`.
 const UNDEFINED: u64 = 0x7ff8_0000_756e_6465;
 
+/// The error for a value that isn't of the type which the program declares it to be.
+#[cold]
+#[inline(never)]
+fn wrong_type(value: &Value, ty: &str) -> Throw {
+    let found = match value {
+        Value::Object(_) => "an object".to_owned(),
+        value => error::describe(value),
+    };
+    error::type_error(&format!(
+        "Found {found}, where the program's types say a {ty}"
+    ))
+}
+
 impl OptionalNumber {
     /// `undefined`.
     pub const UNDEFINED: Self = Self(f64::from_bits(UNDEFINED));
 
-    /// One in a value that the compiler proved to be a Number or `undefined`.
-    pub fn known(value: &Value) -> Self {
+    /// One in a value that the program declares to be a Number or `undefined`.
+    #[inline]
+    pub fn declared(value: &Value) -> Completion<Self> {
         match value {
-            Value::Undefined => Self::UNDEFINED,
-            value => known_number(value).into(),
+            Value::Undefined => Ok(Self::UNDEFINED),
+            Value::Number(number) => Ok(number.get().into()),
+            value => Err(wrong_type(value, "number")),
         }
     }
 
@@ -258,12 +273,13 @@ impl OptionalBoolean {
         }
     }
 
-    /// One in a value that the compiler proved to be a Boolean or `undefined`.
-    pub fn known(value: &Value) -> Self {
+    /// One in a value that the program declares to be a Boolean or `undefined`.
+    #[inline]
+    pub fn declared(value: &Value) -> Completion<Self> {
         match value {
-            Value::Undefined => Self::Undefined,
-            Value::Boolean(value) => value.get().into(),
-            _ => unreachable!("the compiler proved that this is a Boolean or undefined"),
+            Value::Undefined => Ok(Self::Undefined),
+            Value::Boolean(value) => Ok(value.get().into()),
+            value => Err(wrong_type(value, "boolean")),
         }
     }
 }
@@ -355,13 +371,13 @@ impl OptionalString {
         self.0.map_or(Value::Undefined, Value::String)
     }
 
-    /// One in a value that the compiler proved to be a String or `undefined`.
+    /// One in a value that the program declares to be a String or `undefined`.
     #[inline]
-    pub fn known(value: Value) -> Self {
+    pub fn declared(value: Value) -> Completion<Self> {
         match value {
-            Value::Undefined => Self(None),
-            Value::String(text) => Self(Some(text)),
-            _ => unreachable!("the compiler proved that this is a String or undefined"),
+            Value::Undefined => Ok(Self(None)),
+            Value::String(text) => Ok(Self(Some(text))),
+            value => Err(wrong_type(&value, "string")),
         }
     }
 

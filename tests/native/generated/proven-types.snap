@@ -71,7 +71,7 @@ fn account_visit_direct(this: &js::Value) -> js::Completion {
     js::put_number_at(
         this,
         js::site!("count"),
-        js::OptionalNumber::known(&js::get_v_at(this, js::site!("count"))?).number()
+        js::OptionalNumber::declared(&js::get_v_at(this, js::site!("count"))?)?.number()
             + 1.0,
     )?;
     Ok(js::Value::Undefined)

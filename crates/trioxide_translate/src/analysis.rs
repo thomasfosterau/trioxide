@@ -33,6 +33,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    declared::declared_primitive,
     facts::Known,
     globals::{self, Pattern},
     integers::Range,
@@ -279,7 +280,7 @@ pub struct PrivateNameInfo {
 /// A top-level function, or a method or the constructor of a top-level class, that Rust code can
 /// call directly, instead of through its object. Or one that is passed to a list's method, which
 /// is a closure.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Direct {
     /// What to name it after.
     pub name: String,
@@ -297,6 +298,9 @@ pub struct Direct {
     pub is_constructor: bool,
     /// The method that calls it, if it is a closure, and the call of that.
     callback: Option<(ListMethod, NodeId)>,
+    /// Whether it is a value without an object, which calls find in variables, fields and so on.
+    is_value: bool,
+    is_async: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -309,6 +313,7 @@ pub struct ImportedFunction {
     pub module: usize,
     pub function: NodeId,
     pub returns: Type,
+    pub is_async: bool,
 }
 
 /// The results for one module.
@@ -323,6 +328,8 @@ pub struct Analysis {
     pub direct: FxHashMap<NodeId, Direct>,
     /// The calls of them that do.
     direct_calls: FxHashMap<NodeId, NodeId>,
+    /// The calls that `await` gets the result of, with the frame that awaits it.
+    pub awaited: FxHashMap<NodeId, FrameId>,
     /// Parameters of them that are passed as a `&js::Value`.
     pub by_reference: FxHashSet<SymbolId>,
     pub frames: Vec<Frame>,
@@ -370,6 +377,8 @@ pub(crate) enum Assigned {
     Arguments(usize, Vec<NodeId>),
     /// The parameter at this index of a closure.
     Callback(usize, NodeId),
+    /// The same for a function that is a value without an object.
+    Passed(usize, NodeId),
     /// A declaration without a value.
     Undefined,
     /// The `let` or `const` of this `for`-`of` loop, which is given what it goes through.
@@ -424,6 +433,7 @@ pub(crate) struct Collector<'s, 'a> {
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
+    awaited: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
     parameters: FxHashSet<SymbolId>,
@@ -433,6 +443,8 @@ pub(crate) struct Collector<'s, 'a> {
     callbacks: FxHashMap<NodeId, (FrameId, Direct)>,
     /// The functions inside others, and those in constants, that could be called directly.
     locals: FxHashMap<NodeId, (FrameId, Direct)>,
+    /// The function expressions that could be values without objects.
+    functions: FxHashMap<NodeId, Direct>,
     /// What code uses of the function it is in, with its frame.
     own_uses: Vec<(Capture, FrameId)>,
     /// The constructors of classes that have one.
@@ -1315,6 +1327,16 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         }
     }
 
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        walk::walk_expression(self, it);
+        if matches!(
+            it,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        ) {
+            self.may_be_value(it);
+        }
+    }
+
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         self.calls.push(Call {
             node: it.node_id.get(),
@@ -1326,6 +1348,9 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
 
     fn visit_await_expression(&mut self, it: &AwaitExpression<'a>) {
         self.suspend();
+        if let Expression::CallExpression(call) = it.argument.get_inner_expression() {
+            self.awaited.insert(call.node_id.get(), self.current);
+        }
         walk::walk_await_expression(self, it);
     }
 
@@ -1369,7 +1394,7 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        if it.r#async || it.generator {
+        if it.generator {
             return;
         }
         let (Some(parameters), Some(body)) = (plain_parameters(&it.params), &it.body) else {
@@ -1393,6 +1418,8 @@ impl<'a> Collector<'_, 'a> {
             can_complete,
             is_constructor: false,
             callback: None,
+            is_value: false,
+            is_async: it.r#async,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1430,14 +1457,14 @@ impl<'a> Collector<'_, 'a> {
 
     /// What is known of a function with these parameters and statements.
     fn describe(
-        &mut self,
+        &self,
         function: NodeId,
         params: &FormalParameters<'a>,
         body: Option<&[Statement<'a>]>,
     ) -> Option<(FrameId, Direct)> {
         let parameters = plain_parameters(params)?;
         let frame = self.frame_of[&function];
-        let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
+        let mut return_statements = self.frames[frame.0].returns.clone();
         return_statements.sort_unstable();
         if body.is_none() {
             // The value of an arrow function.
@@ -1458,6 +1485,8 @@ impl<'a> Collector<'_, 'a> {
             can_complete,
             is_constructor: false,
             callback: None,
+            is_value: false,
+            is_async: false,
         };
         Some((frame, direct))
     }
@@ -1536,6 +1565,24 @@ impl<'a> Collector<'_, 'a> {
             ..direct
         };
         self.callbacks.insert(id, (frame, direct));
+    }
+
+    /// Notes a function that could be a value without an object.
+    fn may_be_value(&mut self, function: &Expression<'a>) {
+        let id = function.node_id();
+        let Some((params, body)) = self.code_of(function) else {
+            return;
+        };
+        if let Some((frame, direct)) = self.describe(id, params, body)
+            && !self.frames[frame.0].uses_argument_count
+        {
+            let direct = Direct {
+                name: "function".to_owned(),
+                is_value: true,
+                ..direct
+            };
+            self.functions.insert(id, direct);
+        }
     }
 
     /// Notes a constructor that could be called directly. It must not return another object.
@@ -1618,6 +1665,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
+        awaited: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
         parameters: FxHashSet::default(),
@@ -1625,6 +1673,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         direct: FxHashMap::default(),
         callbacks: FxHashMap::default(),
         locals: FxHashMap::default(),
+        functions: FxHashMap::default(),
         own_uses: Vec::new(),
         constructors: FxHashMap::default(),
         only_for_structs: Vec::new(),
@@ -1664,6 +1713,7 @@ pub fn analyse(
             while draft.drop_early_locals() {
                 draft.find_variables();
             }
+            draft.add_values();
         }
         let (structs, found) = find_structs(graph, &drafts, changes);
         // Those that something else than a list's method calls need objects after all.
@@ -1675,6 +1725,12 @@ pub fn analyse(
             break (structs, found);
         }
     };
+    for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
+        let functions = &structs.functions;
+        draft
+            .direct
+            .retain(|function, it| !it.is_value || functions.contains(function));
+    }
     use_structs(&mut drafts, &found);
     let mut parts = Vec::new();
     let mut analyses = Vec::new();
@@ -1841,6 +1897,16 @@ impl<'s, 'a> Draft<'s, 'a> {
             if !has_variables.contains(&frame) {
                 collector.frames[frame.0].is_inlined = true;
                 self.direct.insert(function, direct);
+            }
+        }
+    }
+
+    /// Has the function expressions that nothing else is known of be values without objects, until
+    /// the structs are known.
+    fn add_values(&mut self) {
+        for (function, it) in &self.collector.functions {
+            if !self.direct.contains_key(function) {
+                self.direct.insert(*function, it.clone());
             }
         }
     }
@@ -2100,6 +2166,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 module,
                 function,
                 returns: Type::Unknown,
+                is_async: false,
             };
             (call, function)
         });
@@ -2111,6 +2178,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     module,
                     function,
                     returns: Type::Unknown,
+                    is_async: false,
                 };
                 (classes, function)
             });
@@ -2136,6 +2204,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             patterns: FxHashMap::default(),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
+            awaited: std::mem::take(&mut collector.awaited),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -2413,6 +2482,10 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
                 let assigned = &mut draft.collector.assigned;
                 direct.note_first(assigned, |index| Assigned::Callback(index, *function));
             }
+            if direct.is_value {
+                let assigned = &mut draft.collector.assigned;
+                direct.note_first(assigned, |index| Assigned::Passed(index, *function));
+            }
         }
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
@@ -2624,7 +2697,12 @@ fn always_leaves(statements: &[Statement<'_>]) -> bool {
 impl Direct {
     /// Whether it is a method or constructor, which takes the value of `this` first.
     pub fn is_method(&self) -> bool {
-        self.symbol.is_none() && self.callback.is_none()
+        self.symbol.is_none() && self.callback.is_none() && !self.is_value
+    }
+
+    /// Whether it is a value without an object.
+    pub fn is_value(&self) -> bool {
+        self.is_value
     }
 
     /// What its caller does with what it returns.
@@ -2636,6 +2714,11 @@ impl Direct {
     /// Whether it is a closure, which has no name.
     pub fn is_callback(&self) -> bool {
         self.callback.is_some()
+    }
+
+    /// Whether it is an async function. What it returns is then what its promise is for.
+    pub fn is_async(&self) -> bool {
+        self.is_async
     }
 
     /// The class of a method.
@@ -2671,6 +2754,15 @@ impl Direct {
             }
         }
     }
+}
+
+/// The type of a variable that the program declares to be a primitive value or `undefined`.
+fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
+    Some(match declared_primitive(scoping.symbol_name(symbol))? {
+        Primitive::Number => Type::OptionalNumber,
+        Primitive::Boolean => Type::OptionalBoolean,
+        Primitive::String => Type::OptionalString,
+    })
 }
 
 /// Finds the variables, results and fields that only ever hold Numbers, or only Booleans.
@@ -2740,7 +2832,9 @@ fn update_results(analyses: &mut [Analysis], place: usize) -> bool {
     let mut dispatches = std::mem::take(&mut analyses[place].dispatches);
     let targets = dispatches.values_mut().flatten().map(|(_, it)| it);
     for it in calls.values_mut().chain(targets) {
-        let returns = analyses[it.module].direct[&it.function].returns;
+        let function = &analyses[it.module].direct[&it.function];
+        let returns = function.returns;
+        it.is_async = function.is_async;
         has_changed |= it.returns != returns;
         it.returns = returns;
     }
@@ -2902,6 +2996,7 @@ impl Analysis {
                     matches!(variable.storage, Storage::Local | Storage::Cell)
                         && !matches!(variable.ty, Type::Instance(_))
                 }) && (self.known.symbol(**symbol) != Type::Any
+                    || declared_type(scoping, **symbol).is_some()
                     || !assignments
                         .iter()
                         .any(|how| matches!(how, Assigned::Anything)))
@@ -2962,6 +3057,7 @@ impl Analysis {
                         Assigned::Callback(index, function) => {
                             self.type_of_given(nodes, *function, *index)
                         }
+                        Assigned::Passed(index, function) => self.type_of_passed(*function, *index),
                         Assigned::Declarator(node) => match nodes.kind(*node) {
                             AstKind::VariableDeclarator(declarator) => declarator
                                 .init
@@ -3006,6 +3102,10 @@ impl Analysis {
                         Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
+                let ty = match ty {
+                    Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    ty => ty,
+                };
                 if ty != current {
                     changed = true;
                     if let Some(variable) = self.variables.get_mut(symbol) {
@@ -3064,6 +3164,10 @@ impl Analysis {
                         .struct_field(object, name)
                         .map_or(Type::Any, |(_, field)| field.ty),
                     structs::Assigned::Known(ty) => ty,
+                    structs::Assigned::Result(function) => self
+                        .direct
+                        .get(&function)
+                        .map_or(Type::Any, |it| it.returns),
                     structs::Assigned::Undefined => Type::Undefined,
                 });
                 if ty != current {
@@ -3119,6 +3223,22 @@ impl Analysis {
             (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element,
             _ => Type::Number,
         }
+    }
+
+    /// The type of what calls pass to a parameter of a function that is a value.
+    fn type_of_passed(&self, function: NodeId, index: usize) -> Type {
+        let kind = self.structs.types.get(&function);
+        kind.map_or(Type::Any, |kind| {
+            let fields = &self.structs.all[kind.of.0].fields;
+            fields[structs::parameter_field(index)].ty
+        })
+    }
+
+    /// The type of what a call of a function without an object that is a value returns.
+    pub fn called_value(&self, it: &CallExpression<'_>) -> Option<(InstanceType, Type)> {
+        let kind = *self.structs.types.get(&it.callee.node_id())?;
+        let function = &self.structs.all[kind.of.0];
+        (function.form == Form::Function).then(|| (kind, function.fields[0].ty))
     }
 
     /// The type of the keys of the `Map` or `Set` whose `forEach` calls a closure.
@@ -3217,6 +3337,37 @@ impl Analysis {
         }
     }
 
+    /// The call that an `await` is of, if that calls an async function directly.
+    pub fn awaited_call<'e, 'a>(
+        &self,
+        it: &'e AwaitExpression<'a>,
+    ) -> Option<&'e CallExpression<'a>> {
+        let Expression::CallExpression(call) = it.argument.get_inner_expression() else {
+            return None;
+        };
+        self.is_async_call(call.node_id.get()).then_some(call)
+    }
+
+    /// Whether a call calls an async function directly.
+    fn is_async_call(&self, call: NodeId) -> bool {
+        self.called_function(call)
+            .is_some_and(|(_, is_async)| is_async)
+    }
+
+    /// What the functions return that a call or getter calls directly, and whether they are async.
+    fn called_function(&self, call: NodeId) -> Option<(Type, bool)> {
+        if let Some(targets) = self.dispatches.get(&call) {
+            let results = targets.iter().map(|(_, it)| it.returns);
+            let is_async = targets.iter().any(|(_, it)| it.is_async);
+            return Some((results.fold(Type::Unknown, Type::join), is_async));
+        }
+        if let Some(function) = self.imported_calls.get(&call) {
+            return Some((function.returns, function.is_async));
+        }
+        let function = self.direct.get(self.direct_calls.get(&call)?)?;
+        Some((function.returns, function.is_async))
+    }
+
     fn type_of_syntax(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
         let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
         match expression {
@@ -3266,6 +3417,19 @@ impl Analysis {
                 }
                 target => self.known.node(target.node_id()),
             },
+            Expression::AwaitExpression(it) => match self.awaited_call(it) {
+                Some(call) => {
+                    let function = self.called_function(call.node_id.get());
+                    function.map_or(Type::Any, |(returns, _)| returns)
+                }
+                // Awaiting a primitive value gives that.
+                None => match ty(&it.argument) {
+                    Type::Instance(_) => Type::Any,
+                    ty => ty,
+                },
+            },
+            // That makes a promise.
+            Expression::CallExpression(it) if self.is_async_call(it.node_id.get()) => Type::Any,
             Expression::CallExpression(it)
                 if self.math_call(scoping, it).is_some()
                     || self.math_spread(scoping, it).is_some() =>
@@ -3346,9 +3510,12 @@ impl Analysis {
             }
             Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
                 Some(function) => function.returns,
-                None => self
-                    .direct_call(it)
-                    .map_or(Type::Any, |(_, function)| function.returns),
+                None => match self.direct_call(it) {
+                    Some((_, function)) => function.returns,
+                    None => self
+                        .called_value(it)
+                        .map_or(Type::Any, |(_, returns)| returns),
+                },
             },
             Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
                 if let Some(returns) = self.getter_result(expression.node_id()) =>

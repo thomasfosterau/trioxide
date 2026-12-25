@@ -20,7 +20,7 @@ use crate::{
     BuildOutput, Environment, Error, ExplainQuery, GlueMode, Invalidation, Mode, ModuleOutput,
     Options, OverrideTarget, Report, Result, World,
     analysis::{self, FactRefresher, analysis_inputs},
-    islands, json_types,
+    declared_names, islands, json_types,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
 };
@@ -441,7 +441,7 @@ impl Project {
         let entry = workers.remove(0);
         project.built_from_entries = true;
         project.analyse();
-        if project.describe_parsed() {
+        if project.describe_types() {
             project.analyse();
         }
         for round in 0..NATIVE_ROUNDS {
@@ -478,25 +478,35 @@ impl Project {
         Some((project, entry, workers))
     }
 
-    /// Writes the types that calls of `JSON.parse` are declared to return into their modules, and
-    /// returns whether there are any.
-    fn describe_parsed(&mut self) -> bool {
+    /// Writes the types of variables, and those that calls of `JSON.parse` are declared to return,
+    /// into their modules. Returns whether there are any.
+    fn describe_types(&mut self) -> bool {
         // Otherwise a declaration doesn't say what can be `null`.
         if !self.settings.strict_null_checks {
             return false;
         }
-        let oracle = &mut *self.oracle;
-        let modules = self.graph.modules().iter();
-        let described: Vec<_> = modules
-            .filter_map(|it| {
-                let source =
-                    json_types::describe_parsed(oracle, it.id, &it.source, it.source_type)?;
-                Some((it.path.clone(), source))
-            })
-            .collect();
-        let has_any = !described.is_empty();
-        for (path, source) in described {
-            self.graph.set_source(&path, Some(source));
+        let mut has_any = false;
+        let describe = [
+            json_types::describe_parsed,
+            declared_names::describe_variables,
+        ];
+        for (index, describe) in describe.into_iter().enumerate() {
+            let oracle = &mut *self.oracle;
+            let modules = self.graph.modules().iter();
+            let described: Vec<_> = modules
+                .filter_map(|it| {
+                    let source = describe(oracle, it.id, &it.source, it.source_type)?;
+                    Some((it.path.clone(), source))
+                })
+                .collect();
+            let is_changed = !described.is_empty();
+            for (path, source) in described {
+                self.graph.set_source(&path, Some(source));
+            }
+            has_any |= is_changed;
+            if is_changed && index == 0 {
+                self.analyse();
+            }
         }
         has_any
     }

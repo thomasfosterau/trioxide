@@ -5,13 +5,13 @@ const prototype = String.prototype as unknown as Record<string | symbol, unknown
 export function main(): void {
   const iterator = String.prototype[Symbol.iterator];
   prototype[Symbol.iterator] = function* () { yield true; yield 1; };
-  const letters = ["a"];
-  for (const letter of "text") letters.push(letter);
+  const letters: unknown[] = ["a"];
+  for (const letter of "text" as Iterable<unknown>) letters.push(letter);
   prototype[Symbol.iterator] = iterator;
 
   const upper = String.prototype.toUpperCase;
   prototype.toUpperCase = () => 7;
-  const words = ["a"];
+  const words: unknown[] = ["a"];
   words.push("b".toUpperCase());
   prototype.toUpperCase = upper;
 

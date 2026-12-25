@@ -71,6 +71,12 @@ class Spot {
 		this.v = v;
 	}
 }
+class Holder {
+	v;
+	constructor(v) {
+		this.v = v;
+	}
+}
 // Read before the class is declared: `new` throws, and must keep throwing.
 function early() {
 	try {
@@ -123,7 +129,7 @@ export function main() {
 	const sp_v = note("first") + note("second");
 	out.push(sp_v);
 	// An anonymous function argument keeps its empty name.
-	const f = new Spot((() => 1));
+	const f = new Holder(() => 1);
 	out.push(f.v.name.length);
 	// Compared and passed: the object itself is used.
 	const c = new Seen(10);

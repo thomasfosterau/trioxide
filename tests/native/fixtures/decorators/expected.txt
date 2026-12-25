@@ -64,7 +64,7 @@ field #count true true has,get,set true false 9 false
 field field false false has,get,set true false 1 false
 field #private false true has,get,set true false 2 false
 field Symbol(symbol) false false has,get,set true false 10 false
-set [ 41, 7, 90, 20 ]
+11 [ 41, 7, 90, 20 ]
 access,addInitializer,kind,metadata,name,private,static
 true true
 Wrapped [ 'value', 'wrapped' ] true true

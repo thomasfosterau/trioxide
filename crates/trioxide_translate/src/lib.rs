@@ -40,7 +40,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::Facts;
 use trioxide_common::{Diagnostic, ModuleId};
 
-pub use crate::environment::{CustomEnvironment, Environment, EnvironmentPreset};
 use crate::{
     analysis::Analysis,
     facts::Known,
@@ -48,6 +47,10 @@ use crate::{
     intrinsics::Changes,
     library::Library,
     module::{Graph, Module, Parsed},
+};
+pub use crate::{
+    declared::typed_name,
+    environment::{CustomEnvironment, Environment, EnvironmentPreset},
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
