@@ -357,6 +357,21 @@ impl Properties {
         Some(self.entries()[position].1.enumerable)
     }
 
+    /// The enumerable keys that are Strings, in the order of `Reflect.ownKeys`, as elements of an
+    /// array. `None` if any is an array index, as those come first.
+    pub(crate) fn enumerable_names(&self) -> Option<Vec<Option<Value>>> {
+        let entries = self.entries();
+        let mut names = Vec::with_capacity(entries.len());
+        for (key, attributes) in entries {
+            match key {
+                PropertyKey::Index(_) => return None,
+                PropertyKey::String(_) if attributes.enumerable => names.push(Some(key.to_value())),
+                PropertyKey::String(_) | PropertyKey::Symbol(_) => {}
+            }
+        }
+        Some(names)
+    }
+
     /// Whether a property is enumerable and has a String as its key.
     pub(crate) fn has_enumerable(&self) -> bool {
         let mut entries = self.entries().iter();
@@ -366,7 +381,7 @@ impl Properties {
     /// The Number that the first property holds, which isn't an accessor's.
     pub(crate) fn first_number(&self) -> Option<f64> {
         match self.slots.first() {
-            Some(Slot::Data(Value::Number(number))) => Some(*number),
+            Some(Slot::Data(Value::Number(number))) => Some(number.get()),
             _ => None,
         }
     }

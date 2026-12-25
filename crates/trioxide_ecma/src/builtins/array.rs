@@ -30,12 +30,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
         if let [length] = call.arguments
             && let Value::Number(number) = length
         {
-            let length = crate::number_to_uint32(*number);
+            let length = crate::number_to_uint32(number.get());
             #[expect(clippy::float_cmp, reason = "the specification compares exactly")]
-            if f64::from(length) != *number {
+            if f64::from(length) != number.get() {
                 return Err(error::range_error("Invalid array length"));
             }
-            return Ok(array_create(*number, Some(prototype))?.into());
+            return Ok(array_create(number.get(), Some(prototype))?.into());
         }
         let array = create_array_from_list(call.arguments.iter().cloned());
         array.set_prototype_of(Some(prototype))?;

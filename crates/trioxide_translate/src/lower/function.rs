@@ -755,8 +755,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.join(", ")
         );
         match function.returns {
-            Type::Number => format!("Ok(js::Value::Number({call}?))"),
-            Type::Boolean => format!("Ok(js::Value::Boolean({call}?))"),
+            Type::Number => format!("Ok(js::Value::number({call}?))"),
+            Type::Boolean => format!("Ok(js::Value::boolean({call}?))"),
             Type::OptionalNumber => format!("Ok({call}?.value())"),
             _ => call,
         }

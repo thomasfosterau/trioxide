@@ -91,7 +91,7 @@ fn increment_direct() -> js::Completion<f64> {
                         |call| {
                             let [own] = call.captures();
                             Ok(
-                                js::Value::Number({
+                                js::Value::number({
                                     let object = own.known_instance::<Counter>("own")?;
                                     let old = (&object).count.get();
                                     (&object).count.set(old + 1.0);
@@ -263,7 +263,7 @@ fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
                 |call| {
                     let [this] = call.captures();
                     Ok(
-                        js::Value::Number({
+                        js::Value::number({
                             let object = this.known_instance::<Counter>("this")?;
                             let old = (&object).count.get();
                             (&object).count.set(old + 1.0);
@@ -348,7 +348,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Number(self::increment_direct()?),
+                js::Value::number(self::increment_direct()?),
                 self::counter_later_direct(&COUNTER_2.with(|it| it.known("counter"))?)?,
             ],
             "console.log",
@@ -364,7 +364,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::Boolean((&three) == (&root.left.get())),
+                js::Value::boolean((&three) == (&root.left.get())),
                 'chain1: {
                     self::tree_label_direct(
                         &{
@@ -376,10 +376,10 @@ pub fn evaluate() -> js::Completion<()> {
                         },
                     )?
                 },
-                js::Value::Boolean(self::find_direct(&root, 4.0)?.is_null()),
+                js::Value::boolean(self::find_direct(&root, 4.0)?.is_null()),
                 js::Value::Object(
                     js::create_array_from_list([
-                        self::listed_new(&listed, &js::Value::Number(1.0))?,
+                        self::listed_new(&listed, &js::Value::number(1.0))?,
                     ]),
                 ),
             ],
@@ -400,7 +400,7 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 self::names_direct(&js::Nullable::Object(trunk.clone()))?,
-                js::Value::Number(trunk.branches.get().known().length()),
+                js::Value::number(trunk.branches.get().known().length()),
                 trunk.branches.get().known().at(0.0).reading("name")?.name.get(),
             ],
             "console.log",

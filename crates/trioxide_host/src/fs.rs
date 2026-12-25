@@ -139,7 +139,7 @@ impl Names {
 )]
 fn position(call: &Call<'_>, index: usize) -> Option<u64> {
     match call.argument(index) {
-        Value::Number(position) => Some(position as u64),
+        Value::Number(position) => Some(position.get() as u64),
         _ => None,
     }
 }

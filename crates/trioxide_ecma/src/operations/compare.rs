@@ -9,7 +9,7 @@ use crate::{BigInt, Completion, Object, Value, builtins::Slots, error, site::sym
 pub fn same_value(x: &Value, y: &Value) -> bool {
     match (x, y) {
         (Value::Number(x), Value::Number(y)) => {
-            x.is_nan() && y.is_nan() || x.to_bits() == y.to_bits()
+            x.get().is_nan() && y.get().is_nan() || x.get().to_bits() == y.get().to_bits()
         }
         _ => is_strictly_equal(x, y),
     }
@@ -18,7 +18,7 @@ pub fn same_value(x: &Value, y: &Value) -> bool {
 /// `SameValueZero`.
 pub fn same_value_zero(x: &Value, y: &Value) -> bool {
     is_strictly_equal(x, y)
-        || matches!((x, y), (Value::Number(x), Value::Number(y)) if x.is_nan() && y.is_nan())
+        || matches!((x, y), (Value::Number(x), Value::Number(y)) if x.get().is_nan() && y.get().is_nan())
 }
 
 /// `IsStrictlyEqual`: `===`.
@@ -26,7 +26,7 @@ pub fn same_value_zero(x: &Value, y: &Value) -> bool {
 pub fn is_strictly_equal(x: &Value, y: &Value) -> bool {
     match (x, y) {
         #[expect(clippy::float_cmp, reason = "`===` compares exactly")]
-        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x.get() == y.get(),
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Boolean(x), Value::Boolean(y)) => x == y,
         (Value::String(x), Value::String(y)) => x == y,
@@ -70,7 +70,7 @@ pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
         (Value::Number(number), Value::String(text))
         | (Value::String(text), Value::Number(number)) => {
             #[expect(clippy::float_cmp, reason = "`==` compares exactly")]
-            let equal = string_to_number(text) == *number;
+            let equal = string_to_number(text) == number.get();
             equal
         }
         (Value::BigInt(value), Value::String(text))
@@ -79,7 +79,7 @@ pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
         }
         (Value::BigInt(big), Value::Number(number))
         | (Value::Number(number), Value::BigInt(big)) => {
-            compare_bigint(big, *number) == Some(std::cmp::Ordering::Equal)
+            compare_bigint(big, number.get()) == Some(std::cmp::Ordering::Equal)
         }
         (Value::Boolean(a), Value::Boolean(b)) => a == b,
         (Value::Boolean(_), _) => is_loosely_equal(&to_number(x)?.into(), y)?,
@@ -128,11 +128,11 @@ fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
     let x = super::to_numeric(&x)?;
     let y = super::to_numeric(&y)?;
     Ok(match (&x, &y) {
-        (Value::Number(x), Value::Number(y)) => x.partial_cmp(y),
+        (Value::Number(x), Value::Number(y)) => x.get().partial_cmp(&y.get()),
         (Value::BigInt(x), Value::BigInt(y)) => Some(x.cmp(y)),
-        (Value::BigInt(x), Value::Number(y)) => compare_bigint(x, *y),
+        (Value::BigInt(x), Value::Number(y)) => compare_bigint(x, y.get()),
         (Value::Number(x), Value::BigInt(y)) => {
-            compare_bigint(y, *x).map(std::cmp::Ordering::reverse)
+            compare_bigint(y, x.get()).map(std::cmp::Ordering::reverse)
         }
         _ => None,
     })
@@ -142,7 +142,7 @@ fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
 #[inline]
 pub fn is_less_than(x: &Value, y: &Value) -> Completion<bool> {
     if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x < y);
+        return Ok(x.get() < y.get());
     }
     Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_lt))
 }
@@ -151,7 +151,7 @@ pub fn is_less_than(x: &Value, y: &Value) -> Completion<bool> {
 #[inline]
 pub fn is_greater_than(x: &Value, y: &Value) -> Completion<bool> {
     if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x > y);
+        return Ok(x.get() > y.get());
     }
     Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_gt))
 }
@@ -160,7 +160,7 @@ pub fn is_greater_than(x: &Value, y: &Value) -> Completion<bool> {
 #[inline]
 pub fn is_less_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
     if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x <= y);
+        return Ok(x.get() <= y.get());
     }
     Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_le))
 }
@@ -169,7 +169,7 @@ pub fn is_less_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
 #[inline]
 pub fn is_greater_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
     if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x >= y);
+        return Ok(x.get() >= y.get());
     }
     Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_ge))
 }
@@ -193,7 +193,7 @@ pub fn is_array(value: &Value) -> Completion<bool> {
 
 /// Whether a Number is an integer (`IsIntegralNumber`).
 pub(crate) fn is_integral_number(value: &Value) -> bool {
-    matches!(value, Value::Number(number) if number.is_finite() && number.fract() == 0.0)
+    matches!(value, Value::Number(number) if number.get().is_finite() && number.get().fract() == 0.0)
 }
 
 /// `IsRegExp`.

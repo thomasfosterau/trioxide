@@ -777,7 +777,7 @@ pub fn find_wide_unit(call: &Call<'_>) -> Completion {
         return Ok((-1.0).into());
     }
     let index = text.to_units().into_iter().position(|unit| unit > 255);
-    Ok(index.map_or(Value::Number(-1.0), Value::from))
+    Ok(index.map_or(Value::number(-1.0), Value::from))
 }
 
 /// `normalize_header_value(text)`: the value without the spaces and line ends around it.
