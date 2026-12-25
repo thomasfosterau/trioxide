@@ -335,7 +335,7 @@ impl JsString {
         }
     }
 
-    fn content_hash(&self) -> u32 {
+    pub(crate) fn content_hash(&self) -> u32 {
         let cached = self.0.hash.get();
         if cached != 0 {
             return cached;

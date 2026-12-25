@@ -201,6 +201,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if !is_left {
                         run.push_str("Ok(js::Nullable::Undefined)");
                     }
+                } else if self.body.returns.is_optional() {
+                    if !is_left {
+                        let _ = write!(run, "Ok({})", super::undefined(self.body.returns));
+                    }
                 } else if self.body.returns != Type::Any {
                     // Types say that this can't be reached, but Rust may not see that.
                     if !is_left {
@@ -441,8 +445,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
-                (Storage::Local, Type::OptionalNumber) => {
-                    writeln!(out, "let mut {name} = js::OptionalNumber::UNDEFINED;")
+                (Storage::Local, ty) if ty.is_optional() => {
+                    writeln!(out, "let mut {name} = {};", super::undefined(ty))
                 }
                 (Storage::Local, Type::String) => {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
@@ -584,7 +588,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     let value = self.read(*symbol);
                     if value.ty.is_copied() {
                         value.code
-                    } else if value.ty == Type::String {
+                    } else if matches!(value.ty, Type::String | Type::OptionalString) {
                         value.string_ref()
                     } else {
                         value.by_ref()
@@ -615,8 +619,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
-                (Type::Instance(_), _) => format!("&{}", argument.represented_as(ty)),
-                (Type::String, Type::String) => argument.string_ref(),
+                (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
+                    argument.string_ref()
+                }
+                (Type::Instance(_) | Type::OptionalString, _) => {
+                    format!("&{}", argument.represented_as(ty))
+                }
                 (Type::String, _) => format!("js::known_string({})", argument.by_ref()),
                 _ => argument.by_ref(),
             }
@@ -790,7 +798,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         match function.returns {
             Type::Number => format!("Ok(js::Value::number({call}?))"),
             Type::Boolean => format!("Ok(js::Value::boolean({call}?))"),
-            Type::OptionalNumber => format!("Ok({call}?.value())"),
+            ty if ty.is_optional() => format!("Ok({call}?.value())"),
             Type::String => format!("Ok(js::Value::String({call}?))"),
             _ => call,
         }

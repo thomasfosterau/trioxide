@@ -325,6 +325,23 @@ impl std::fmt::Debug for dyn Cyclic {
 pub struct Links<'a, 't>(&'a mut Tracer<'t>);
 
 impl Links<'_, '_> {
+    /// Whether this reports what the instance refers to, and doesn't clear it.
+    pub(crate) fn is_visiting(&self) -> bool {
+        matches!(self.0, Tracer::Visit(_))
+    }
+
+    /// Reports an instance that a table refers to.
+    pub fn instance<T: Cyclic>(&mut self, value: &Nullable<T>) {
+        if let (Tracer::Visit(visit), Nullable::Object(instance)) = (&mut *self.0, value) {
+            visit(Reference::Instance(&instance.0));
+        }
+    }
+
+    /// Reports a value that a table refers to.
+    pub fn any(&mut self, value: &Value) {
+        value.trace(self.0);
+    }
+
     /// Reports what a field refers to, or clears it.
     pub fn link<T: Cyclic>(&mut self, link: &Link<T>) {
         let value = link.0.take();

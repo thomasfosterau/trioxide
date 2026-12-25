@@ -84,7 +84,7 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
         let mut i = 2.0;
         while i <= limit {
             'next2: {
-                if js::number_to_boolean(composite.at(i).number()) {
+                if composite.at(i).is_true() {
                     break 'next2;
                 }
                 primes.push(js::OptionalNumber::from(i))?;
@@ -112,18 +112,21 @@ fn sieve_direct(limit: f64) -> js::Completion<js::Instance<List_3>> {
     }
     return Ok(primes.clone());
 }
-fn find_direct(numbers: &js::Instance<List_3>, wanted: f64) -> js::Completion {
+fn find_direct(
+    numbers: &js::Instance<List_3>,
+    wanted: f64,
+) -> js::Completion<js::OptionalNumber> {
     let _depth = js::Depth::enter()?;
     {
         let mut iterator = numbers.clone().iterate();
         while let Some(value) = iterator.next() {
             let number = value.number();
             if number >= wanted {
-                return Ok(js::Value::number(number));
+                return Ok(js::OptionalNumber::from(number));
             }
         }
     }
-    return Ok(js::Value::Undefined);
+    return Ok(js::OptionalNumber::UNDEFINED);
 }
 fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
@@ -158,8 +161,8 @@ pub fn evaluate() -> js::Completion<()> {
         js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
             .call(
                 &[
-                    found.clone(),
-                    js::Value::number(js::number_operand(&found)? * 2.0),
+                    found.value(),
+                    js::Value::number(found.number() * 2.0),
                     primes.at(99.0).value(),
                 ],
                 "console.log",

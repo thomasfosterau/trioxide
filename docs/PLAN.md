@@ -974,7 +974,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
   recognised included, keeps the class's objects. So does a class that has static or computed
-  members, accessors or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
+  members or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
@@ -1020,17 +1020,31 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   once. A text of more than 128 code units at the start is kept apart from what is added to it.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
-  each (`OptionalBoolean`), and only Strings 8 (`OptionalString`), which become any value once
-  read by index. One of a list of other
-  values is a `Value`, of 16 bytes. All array literals
+  each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
+  values is a `Value`, of 16 bytes. Variables, parameters, results and fields that are always a
+  Number, Boolean or String, or `undefined`, have those types too, so `T | undefined` from
+  TypeScript is as cheap as an `Option`. `??`, `?.`, comparisons with `undefined` and conditions
+  are Rust `if`s over them. `T | null` is a `Value`. All array literals
   that can end up in one place are one kind of list. A program that can get hold of `Array.prototype` or
   `Object.prototype` to change it has no lists (`trioxide_translate::intrinsics`).
 - An object literal makes a struct too if all its properties are `name: value`, and the module
   only reads and assigns those of the object. All literals that can end up in one place are one
   struct, with the properties of all of them. A declaration can take an instance or such an
-  object apart, if its pattern gives properties to variables. Printing an object, spreading it,
-  other patterns, computed keys, and passing it to a function that isn't called directly keep it an object. So
-  does any way for the program to change `Object.prototype`.
+  object apart, if its pattern gives properties to variables, also with default values. A literal
+  can spread such an object, which copies the fields. If some objects of the kind lack a property,
+  which isn't the same as `undefined` there, and the literal had one of that name before, it stays
+  an object. Printing an object, other patterns, computed keys, and passing it to a function that
+  isn't called directly keep it an object. So does any way for the program to change
+  `Object.prototype`.
+- Reading a property that is a getter of such a class is a direct call, or a `match` on the class
+  as for methods. A class of which something assigns a property with a setter has objects.
+- What `new Map` and `new Set` make is a table with Rust types for its keys and values
+  (`trioxide_ecma::table`), if the program only calls `get`, `has`, `set`, `add`, `delete`, `clear`
+  and `forEach`, reads `size`, goes through it, its `keys()`, `values()` or `entries()` with
+  `for`-`of`, a spread, `Array.from`, `new Map` or `new Set`, and takes the first key with
+  `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
+  an index of 4 bytes an entry once there are more than 8. It can change while something goes
+  through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

@@ -112,6 +112,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
                     return export;
                 }
+                let node = it.node_id.get();
+                if let Some(value) =
+                    self.getter_call(node, &it.object, it.optional, &it.property.name)
+                {
+                    return value;
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
@@ -121,12 +127,11 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
-                if it.property.name == "length"
-                    && !it.optional
-                    && self.type_of(&it.object) == Type::String
-                {
-                    let text = self.expression(&it.object);
-                    return Ex::number(format!("{}.length()", text.operand())).simple();
+                if let Some(size) = self.collection_size(it) {
+                    return size;
+                }
+                if let Some(length) = self.string_length(it) {
+                    return length;
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
@@ -149,6 +154,11 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             Expression::PrivateFieldExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) = self.getter_call(node, &it.object, it.optional, &it.field.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
                     return self.field_of(&it.object, it.optional, field);
                 }
@@ -165,6 +175,7 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NewExpression(it) => self.new_expression(it),
             Expression::ChainExpression(it) => match self.type_of(expression) {
                 ty @ Type::Instance(_) => self.chain(it, ty, "js::Nullable::Undefined"),
+                ty if ty.is_optional() => self.chain(it, ty, super::undefined(ty)),
                 _ => self.chain(it, Type::Any, "js::Value::Undefined"),
             },
             Expression::AwaitExpression(it) => {
@@ -415,13 +426,15 @@ impl<'a> Lowerer<'_, 'a> {
     fn chain(&mut self, it: &ChainExpression<'a>, ty: Type, otherwise: &'static str) -> Ex {
         let chain = self.in_chain(otherwise, |this| match &it.expression {
             ChainElement::CallExpression(call) => this.call(call).represented_as(ty),
-            ChainElement::TSNonNullExpression(it) => this.expression(&it.expression).owned(),
+            ChainElement::TSNonNullExpression(it) => {
+                this.expression(&it.expression).represented_as(ty)
+            }
             element => match element.as_member_expression() {
                 Some(member) => {
                     let member = this.member(member);
                     member.represented_as(ty)
                 }
-                None => Ex::undefined().code,
+                None => Ex::undefined().represented_as(ty),
             },
         });
         Ex { ty, ..chain }
@@ -443,18 +456,23 @@ impl<'a> Lowerer<'_, 'a> {
         use oxc_ast::ast::MemberExpression;
         match member {
             MemberExpression::StaticMemberExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) =
+                    self.getter_call(node, &it.object, it.optional, &it.property.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return self.field_of(&it.object, it.optional, field);
                 }
                 if let Some(length) = self.list_length(it) {
                     return length;
                 }
-                if it.property.name == "length"
-                    && !it.optional
-                    && self.type_of(&it.object) == Type::String
-                {
-                    let text = self.expression(&it.object);
-                    return Ex::number(format!("{}.length()", text.operand())).simple();
+                if let Some(size) = self.collection_size(it) {
+                    return size;
+                }
+                if let Some(length) = self.string_length(it) {
+                    return length;
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::value(format!(
@@ -475,6 +493,11 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
             }
             MemberExpression::PrivateFieldExpression(it) => {
+                let node = it.node_id.get();
+                if let Some(value) = self.getter_call(node, &it.object, it.optional, &it.field.name)
+                {
+                    return value;
+                }
                 if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
                     return self.field_of(&it.object, it.optional, field);
                 }
@@ -603,6 +626,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(call) = self.list_call(it) {
             return call;
+        }
+        if let Some(call) = self.map_call(it) {
+            return call;
+        }
+        if let Some(first) = self.first_item(it) {
+            return first;
+        }
+        if let Some(list) = self.list_from(it) {
+            return list;
         }
         if let Some(call) = self.string_call(it) {
             return call;
@@ -912,6 +944,9 @@ impl<'a> Lowerer<'_, 'a> {
             let ty = *ty;
             if let Some(list) = self.new_list(it) {
                 return list;
+            }
+            if let Some(collection) = self.new_collection(it) {
+                return collection;
             }
             return self.new_instance(it, ty);
         }
@@ -1311,14 +1346,12 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let right_is_undefined = is_undefined(self, &it.right);
         let ty = self.type_of(&it.left);
-        if !right_is_undefined && !is_null(&it.right)
-            || !matches!(ty, Type::Any | Type::OptionalNumber)
-        {
+        if !right_is_undefined && !is_null(&it.right) || ty != Type::Any && !ty.is_optional() {
             return None;
         }
         let left = self.expression(&it.left);
         let not = if is_negated { "!" } else { "" };
-        if left.ty == Type::OptionalNumber && (right_is_undefined || !is_strict) {
+        if left.ty.is_optional() && (right_is_undefined || !is_strict) {
             return Some(Ex::boolean(format!(
                 "{not}{}.is_undefined()",
                 left.operand()
@@ -1474,29 +1507,37 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
-    /// An operator of which an operand is a Number or `undefined`. Most use `ToNumber`.
+    /// An operator of which an operand is a primitive value of one type, or `undefined`.
     fn optional_operator(&mut self, operator: BinaryOperator, left: &Ex, right: &Ex) -> Option<Ex> {
         use BinaryOperator as Op;
-        let is_number = |it: &Ex| matches!(it.ty, Type::Number | Type::OptionalNumber);
-        if left.ty != Type::OptionalNumber && right.ty != Type::OptionalNumber {
+        if !left.ty.is_optional() && !right.ty.is_optional() {
             return None;
         }
-        let are_numbers = is_number(left) && is_number(right);
-        let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+        let has_same = left.ty.defined() == right.ty.defined();
+        let are_numbers = has_same && left.ty.defined() == Type::Number;
         match operator {
             Op::StrictEquality | Op::StrictInequality | Op::Equality | Op::Inequality
-                if are_numbers =>
+                if has_same =>
             {
-                let not = if is_negated { "!" } else { "" };
-                if left.ty != right.ty {
-                    // Neither a Number nor a NaN is `undefined`.
-                    let operator = if is_negated { "!=" } else { "==" };
-                    let (left, right) = (left.defined(), right.defined());
-                    let code = format!("{} {operator} {}", left.operand(), right.operand());
-                    return Some(Ex::boolean(code));
+                let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+                let literal = match (&left.text, &right.text) {
+                    (_, Some(text)) => Some((left, text)),
+                    (Some(text), _) => Some((right, text)),
+                    _ => None,
+                };
+                if let Some((value, text)) = literal {
+                    let not = if is_negated { "!" } else { "" };
+                    return Some(Ex::boolean(format!("{not}{}.is({text})", value.operand())));
                 }
-                let code = format!("{not}{}.is({})", left.operand(), right.code);
-                Some(Ex::boolean(code))
+                // Only an optional type can be compared with the other.
+                let (left, right) = if left.ty.is_optional() {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                let symbol = if is_negated { "!=" } else { "==" };
+                let (left, right) = (left.string_place(), right.string_place());
+                Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
             Op::StrictEquality
             | Op::StrictInequality
@@ -1504,7 +1545,7 @@ impl<'a> Lowerer<'_, 'a> {
             | Op::Inequality
             | Op::In
             | Op::Instanceof => None,
-            Op::Addition if !are_numbers => None,
+            _ if !are_numbers => None,
             _ => Some(self.binary_operator(operator, &left.defined(), &right.defined())),
         }
     }
@@ -1523,7 +1564,7 @@ impl<'a> Lowerer<'_, 'a> {
             };
             return Ex::boolean(format!("{} {operator} {}", left.operand(), right.operand()));
         }
-        let ty = if left.ty == right.ty || left.ty == Type::OptionalNumber {
+        let ty = if left.ty.defined() == right.ty.defined() || left.ty.is_optional() {
             whole
         } else {
             Type::Any
@@ -1544,7 +1585,7 @@ impl<'a> Lowerer<'_, 'a> {
         let test = match it.operator {
             LogicalOperator::And => bound.condition(),
             LogicalOperator::Or => format!("!{}", bound.condition()),
-            LogicalOperator::Coalesce if left.ty == Type::OptionalNumber => {
+            LogicalOperator::Coalesce if left.ty.is_optional() => {
                 format!("{name}.is_undefined()")
             }
             LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
@@ -1692,11 +1733,10 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
-        Type::OptionalNumber => Ex::optional_number(code),
-        Type::String => Ex::string(code),
-        Type::OptionalBoolean | Type::OptionalString => {
-            Ex::value(format!("{}.value()", Ex::value(code).operand()))
+        Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
+            Ex::optional(ty, code)
         }
+        Type::String => Ex::string(code),
         Type::Instance(ty) => Ex::instance(code, ty),
         _ => Ex::value(code),
     }

@@ -1,0 +1,641 @@
+//! The entries of a `Map` or `Set`, in insertion order.
+//!
+//! `Map` and `Set` objects keep any values in one. For those that the compiler follows everywhere
+//! it makes a struct like it does for lists (`list.rs`), whose keys and values have Rust types.
+
+use std::{
+    cell::{Cell, RefCell},
+    mem,
+};
+
+use crate::{
+    Completion, Value, heap,
+    instance::{Instance, Links, Nullable},
+    list::{ListElement, OptionalBoolean, OptionalNumber, OptionalString},
+    operations::iterate,
+    same_value_zero,
+    trace::{Trace, Tracer},
+    value::length_to_number,
+};
+
+/// With no more entries than this, a key is searched among them all.
+const MAX_SEARCH: usize = 8;
+
+/// What tables can find entries by.
+pub trait TableKey: ListElement {
+    /// The same for keys that are equal by `SameValueZero`.
+    fn hash(&self) -> u32;
+
+    /// `SameValueZero`.
+    fn is_same_key(&self, other: &Self) -> bool;
+
+    /// The key that a table stores: +0 for -0.
+    #[must_use]
+    fn stored(self) -> Self {
+        self
+    }
+}
+
+/// What tables can store for a key.
+pub trait TableValue: Clone + 'static {
+    /// See [`ListElement::free_later`].
+    fn free_later(self) {}
+}
+
+impl TableValue for () {}
+
+impl<T: ListElement> TableValue for T {
+    fn free_later(self) {
+        ListElement::free_later(self);
+    }
+}
+
+/// Mixes the bits of a hash, as the lowest ones choose the place.
+#[inline]
+fn mix(bits: u64) -> u32 {
+    (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
+}
+
+fn number_hash(number: f64) -> u32 {
+    if number.is_nan() {
+        return 4;
+    }
+    // -0 and +0 are the same key.
+    mix((number + 0.0).to_bits())
+}
+
+impl TableKey for Value {
+    fn hash(&self) -> u32 {
+        match self {
+            Self::Undefined => 0,
+            Self::Null => 1,
+            Self::Boolean(value) => 2 + u32::from(value.get()),
+            Self::Number(value) => number_hash(value.get()),
+            Self::String(value) => value.content_hash(),
+            Self::Object(value) => mix(value.address() as u64),
+            Self::Symbol(value) => std_hash(value),
+            Self::BigInt(value) => std_hash(value),
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        same_value_zero(self, other)
+    }
+
+    #[inline]
+    fn stored(self) -> Self {
+        match self {
+            Self::Number(number) => Self::number(number.get() + 0.0),
+            key => key,
+        }
+    }
+}
+
+fn std_hash(value: &impl std::hash::Hash) -> u32 {
+    use std::hash::Hasher as _;
+
+    let mut hasher = rustc_hash::FxHasher::default();
+    value.hash(&mut hasher);
+    mix(hasher.finish())
+}
+
+impl TableKey for OptionalNumber {
+    #[inline]
+    fn hash(&self) -> u32 {
+        if self.is_undefined() {
+            0
+        } else {
+            number_hash(self.number())
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        self == other || self.is_nan() && other.is_nan()
+    }
+
+    #[inline]
+    fn stored(self) -> Self {
+        if self.is_undefined() {
+            self
+        } else {
+            (self.number() + 0.0).into()
+        }
+    }
+}
+
+impl TableKey for OptionalBoolean {
+    #[inline]
+    fn hash(&self) -> u32 {
+        *self as u32
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl TableKey for OptionalString {
+    #[inline]
+    fn hash(&self) -> u32 {
+        if self.is_undefined() {
+            0
+        } else {
+            self.known_text().content_hash()
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl<T: 'static> TableKey for Nullable<T> {
+    #[inline]
+    fn hash(&self) -> u32 {
+        match self {
+            Self::Undefined => 0,
+            Self::Null => 1,
+            Self::Object(instance) => mix(std::ptr::from_ref::<T>(instance).addr() as u64),
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// What a table stores for each key.
+#[derive(Debug)]
+struct Entry<K, V> {
+    hash: u32,
+    key: K,
+    value: V,
+}
+
+#[derive(Debug)]
+pub(crate) struct Entries<K, V> {
+    /// In insertion order. Deleted entries stay as `None` until there are many.
+    list: Vec<Option<Entry<K, V>>>,
+    /// How many of them aren't deleted.
+    count: usize,
+    /// How many deleted ones `list` starts with, at least.
+    first: usize,
+    /// Once `list` is too long to search, a hash table of its indexes, each plus 1, with 0 where
+    /// there is none. It has room for more than `list` has, and for a power of 2.
+    index: Vec<u32>,
+    /// The deleted entries that were dropped each time, so that iterators can find their place.
+    compactions: Vec<Vec<usize>>,
+}
+
+impl<K, V> Default for Entries<K, V> {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            count: 0,
+            first: 0,
+            index: Vec::new(),
+            compactions: Vec::new(),
+        }
+    }
+}
+
+impl<K: TableKey, V> Entries<K, V> {
+    /// The place of a key's entry.
+    #[inline]
+    fn find(&self, hash: u32, key: &K) -> Option<usize> {
+        let is_found = |entry: &Option<Entry<K, V>>| {
+            entry
+                .as_ref()
+                .is_some_and(|it| it.hash == hash && it.key.is_same_key(key))
+        };
+        if self.index.is_empty() {
+            return self.list.iter().position(is_found);
+        }
+        let last = self.index.len() - 1;
+        let mut slot = hash as usize & last;
+        loop {
+            let place = (self.index[slot] as usize).checked_sub(1)?;
+            if is_found(&self.list[place]) {
+                return Some(place);
+            }
+            slot = (slot + 1) & last;
+        }
+    }
+
+    /// Adds an entry for a key that has none.
+    fn push(&mut self, entry: Entry<K, V>) {
+        let hash = entry.hash;
+        self.list.push(Some(entry));
+        self.count += 1;
+        let length = self.list.len();
+        if length <= MAX_SEARCH {
+            return;
+        }
+        if self.index.len() * 3 < length * 4 {
+            self.build_index();
+        } else {
+            add_to_index(&mut self.index, hash, length - 1);
+        }
+    }
+
+    /// Makes the index anew, if one is needed.
+    fn build_index(&mut self) {
+        self.index.clear();
+        let length = self.list.len();
+        if length <= MAX_SEARCH {
+            return;
+        }
+        self.index.resize((length * 2).next_power_of_two(), 0);
+        for (place, entry) in self.list.iter().enumerate() {
+            if let Some(entry) = entry {
+                add_to_index(&mut self.index, entry.hash, place);
+            }
+        }
+    }
+
+    /// Takes a key's entry out.
+    fn remove(&mut self, key: &K, is_iterated: bool) -> Option<Entry<K, V>> {
+        let place = self.find(key.hash(), key)?;
+        let entry = self.list[place].take();
+        self.count -= 1;
+        while self.first < self.list.len() && self.list[self.first].is_none() {
+            self.first += 1;
+        }
+        if self.list.len() > 32 && self.count * 2 < self.list.len() {
+            self.compact(is_iterated);
+        }
+        entry
+    }
+
+    /// Drops the deleted entries. `is_iterated` is whether iterators have to know which.
+    fn compact(&mut self, is_iterated: bool) {
+        if is_iterated {
+            let deleted = self.list.iter().enumerate();
+            let deleted = deleted.filter(|(_, entry)| entry.is_none());
+            self.compactions
+                .push(deleted.map(|(place, _)| place).collect());
+        } else {
+            self.compactions.clear();
+        }
+        self.list.retain(Option::is_some);
+        self.first = 0;
+        self.build_index();
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a table with that many entries doesn't fit in memory"
+)]
+fn add_to_index(index: &mut [u32], hash: u32, place: usize) {
+    let last = index.len() - 1;
+    let mut slot = hash as usize & last;
+    while index[slot] != 0 {
+        slot = (slot + 1) & last;
+    }
+    index[slot] = place as u32 + 1;
+}
+
+/// `[[MapData]]`, or `[[SetData]]` with `()` as values.
+#[derive(Debug)]
+pub struct Table<K: TableKey, V: TableValue> {
+    pub(crate) entries: RefCell<Entries<K, V>>,
+    /// Iterators in progress.
+    iterators: Cell<usize>,
+}
+
+impl<K: TableKey, V: TableValue> Default for Table<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: RefCell::default(),
+            iterators: Cell::new(0),
+        }
+    }
+}
+
+impl<K: TableKey, V: TableValue> Drop for Table<K, V> {
+    #[inline]
+    fn drop(&mut self) {
+        // Long chains of them would overflow the stack.
+        if (mem::needs_drop::<K>() || mem::needs_drop::<V>()) && heap::is_stack_deep() {
+            for it in mem::take(&mut self.entries.get_mut().list)
+                .into_iter()
+                .flatten()
+            {
+                ListElement::free_later(it.key);
+                TableValue::free_later(it.value);
+            }
+        }
+    }
+}
+
+/// How far an iterator is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Position {
+    next: usize,
+    compaction: usize,
+}
+
+impl<K: TableKey, V: TableValue> Table<K, V> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.borrow().count
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, key: &K) -> Option<V> {
+        let entries = self.entries.borrow();
+        let place = entries.find(key.hash(), key)?;
+        entries.list[place].as_ref().map(|it| it.value.clone())
+    }
+
+    #[inline]
+    pub(crate) fn has(&self, key: &K) -> bool {
+        self.entries.borrow().find(key.hash(), key).is_some()
+    }
+
+    #[inline]
+    pub(crate) fn set(&self, key: K, value: V) {
+        let hash = key.hash();
+        let mut entries = self.entries.borrow_mut();
+        let place = entries.find(hash, &key);
+        if let Some(entry) = place.and_then(|place| entries.list[place].as_mut()) {
+            let old = mem::replace(&mut entry.value, value);
+            // Dropped once the table can be used again.
+            drop(entries);
+            drop(old);
+            return;
+        }
+        let key = key.stored();
+        entries.push(Entry { hash, key, value });
+    }
+
+    #[inline]
+    pub(crate) fn delete(&self, key: &K) -> bool {
+        let is_iterated = self.iterators.get() > 0;
+        let old = self.entries.borrow_mut().remove(key, is_iterated);
+        old.is_some()
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut entries = self.entries.borrow_mut();
+        let empty = entries.list.iter().map(|_| None).collect();
+        let old = mem::replace(&mut entries.list, empty);
+        entries.count = 0;
+        entries.compact(self.iterators.get() > 0);
+        drop(entries);
+        drop(old);
+    }
+
+    /// Where an iterator starts, which has to end with [`Table::stop`].
+    #[inline]
+    pub(crate) fn start(&self) -> Position {
+        let position = Position {
+            next: 0,
+            compaction: self.entries.borrow().compactions.len(),
+        };
+        self.fork(position)
+    }
+
+    /// The same for one that starts where another one is.
+    pub(crate) fn fork(&self, position: Position) -> Position {
+        self.iterators.set(self.iterators.get() + 1);
+        position
+    }
+
+    #[inline]
+    pub(crate) fn stop(&self) {
+        self.iterators.set(self.iterators.get() - 1);
+    }
+
+    /// The next entry, which can be one that was added meanwhile.
+    #[inline]
+    pub(crate) fn step<T>(
+        &self,
+        position: &mut Position,
+        read: impl FnOnce(&K, &V) -> T,
+    ) -> Option<T> {
+        let entries = self.entries.borrow();
+        for deleted in entries.compactions.iter().skip(position.compaction) {
+            position.next -= deleted.partition_point(|&place| place < position.next);
+        }
+        position.compaction = entries.compactions.len();
+        position.next = position.next.max(entries.first);
+        while let Some(entry) = entries.list.get(position.next) {
+            position.next += 1;
+            if let Some(it) = entry {
+                return Some(read(&it.key, &it.value));
+            }
+        }
+        None
+    }
+
+    /// The entries as they are now.
+    pub(crate) fn entries(&self) -> Vec<(K, V)> {
+        let entries = self.entries.borrow();
+        let entries = entries.list.iter().flatten();
+        entries
+            .map(|it| (it.key.clone(), it.value.clone()))
+            .collect()
+    }
+}
+
+impl Trace for Entries<Value, Value> {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for it in self.list.iter().flatten() {
+            it.key.trace(tracer);
+            it.value.trace(tracer);
+        }
+    }
+}
+
+impl Links<'_, '_> {
+    /// Reports what a table refers to, or clears it. `entry` reports a key and a value.
+    pub fn table<K: TableKey, V: TableValue>(
+        &mut self,
+        table: &Table<K, V>,
+        mut entry: impl FnMut(&mut Self, &K, &V),
+    ) {
+        if self.is_visiting() {
+            for it in table.entries.borrow().list.iter().flatten() {
+                entry(self, &it.key, &it.value);
+            }
+        } else {
+            // Dropped once the table can be used again.
+            let _entries = table.entries.take();
+        }
+    }
+}
+
+/// A struct that the compiler makes for a kind of `Map` or `Set`.
+pub trait Collection: Sized + 'static {
+    /// The type of the keys.
+    type Key: TableKey;
+
+    /// That of the values, or `()` for a `Set`.
+    type Value: TableValue;
+
+    /// One with these entries.
+    fn holding(table: Table<Self::Key, Self::Value>) -> Self;
+
+    /// Its entries.
+    fn table(&self) -> &Table<Self::Key, Self::Value>;
+
+    /// Called once `collection` has another entry, for the collector.
+    #[inline]
+    fn has_added(_collection: &Instance<Self>, _is_newer: bool) {}
+
+    /// Whether `key` or `value` was made after the collection, for the collector.
+    #[inline]
+    fn is_older_than(&self, _key: &Self::Key, _value: &Self::Value) -> bool {
+        false
+    }
+}
+
+/// What the module does with a `Map` or `Set`. The names differ from those of lists' methods, as
+/// Rust can't tell that nothing is both.
+impl<C: Collection> Instance<C> {
+    /// One with these entries, of which the last with a key counts.
+    pub fn with_entries(entries: impl IntoIterator<Item = (C::Key, C::Value)>) -> Self {
+        let table = Table::default();
+        for (key, value) in entries {
+            table.set(key, value);
+        }
+        Self::new(C::holding(table))
+    }
+
+    /// `map.size`.
+    #[inline]
+    pub fn size(&self) -> f64 {
+        length_to_number(self.table().len())
+    }
+
+    /// `map.has(key)`.
+    #[inline]
+    pub fn holds(&self, key: &C::Key) -> bool {
+        self.table().has(key)
+    }
+
+    /// `map.set(key, value)`.
+    #[inline]
+    #[expect(clippy::return_self_not_must_use, reason = "programs can ignore it")]
+    pub fn store(&self, key: C::Key, value: C::Value) -> Self {
+        let is_newer = self.is_older_than(&key, &value);
+        self.table().set(key, value);
+        C::has_added(self, is_newer);
+        self.clone()
+    }
+
+    /// `map.delete(key)`.
+    #[inline]
+    pub fn remove(&self, key: &C::Key) -> bool {
+        self.table().delete(key)
+    }
+
+    /// `map.clear()`.
+    pub fn remove_all(&self) {
+        self.table().clear();
+    }
+
+    /// Goes through the entries. `read` takes what is needed of each.
+    #[inline]
+    pub fn entries<T, F: Fn(&C::Key, &C::Value) -> T>(self, read: F) -> TableIteration<C, F> {
+        let position = self.table().start();
+        TableIteration {
+            collection: Some(self),
+            position,
+            read,
+        }
+    }
+
+    /// `map.forEach(callback)`.
+    #[inline]
+    pub fn visit_entries<R>(
+        &self,
+        mut callback: impl FnMut(C::Value, C::Key) -> Completion<R>,
+    ) -> Completion<()> {
+        for (value, key) in self
+            .clone()
+            .entries(|key, value| (value.clone(), key.clone()))
+        {
+            callback(value, key)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the module does with a `Set`.
+impl<C: Collection<Value = ()>> Instance<C> {
+    /// `set.forEach(callback)`.
+    #[inline]
+    pub fn visit_elements<R>(
+        &self,
+        mut callback: impl FnMut(C::Key, C::Key) -> Completion<R>,
+    ) -> Completion<()> {
+        for key in self.clone().entries(|key, ()| key.clone()) {
+            callback(key.clone(), key)?;
+        }
+        Ok(())
+    }
+}
+
+/// What the module does with a `Map` or `Set` that can be `null` or `undefined`.
+impl<C: Collection> Nullable<C> {
+    /// The collection, for going through it with a `for`-`of` loop or a spread of the expression
+    /// `name`.
+    #[inline]
+    pub fn iterated(self, name: &str) -> Completion<Instance<C>> {
+        match self {
+            Self::Object(collection) => Ok(collection),
+            nullish => match iterate(&nullish.nullish(), name) {
+                Err(error) => Err(error),
+                Ok(_) => unreachable!("null and undefined aren't iterable"),
+            },
+        }
+    }
+}
+
+impl<C: Collection<Value: ListElement>> Instance<C> {
+    /// `map.get(key)`.
+    #[inline]
+    pub fn look_up(&self, key: &C::Key) -> C::Value {
+        self.table().get(key).unwrap_or_default()
+    }
+}
+
+/// An iterator over a `Map` or `Set`.
+pub struct TableIteration<C: Collection, F> {
+    /// Nothing once it is done.
+    collection: Option<Instance<C>>,
+    position: Position,
+    read: F,
+}
+
+impl<C: Collection, T, F: Fn(&C::Key, &C::Value) -> T> Iterator for TableIteration<C, F> {
+    type Item = T;
+
+    #[inline]
+    fn next(&mut self) -> Option<T> {
+        let collection = self.collection.as_ref()?;
+        let next = collection.table().step(&mut self.position, &self.read);
+        if next.is_none() {
+            collection.table().stop();
+            self.collection = None;
+        }
+        next
+    }
+}
+
+impl<C: Collection, F> Drop for TableIteration<C, F> {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(collection) = &self.collection {
+            collection.table().stop();
+        }
+    }
+}

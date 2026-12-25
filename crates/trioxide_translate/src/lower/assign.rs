@@ -236,7 +236,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut value = self.expression(expression);
         self.keep(&mut value, later);
         if matches!(value.ty, Type::Any | Type::Instance(_)) && value.kind != Kind::Owned
-            || matches!(value.ty, Type::Number | Type::OptionalNumber) && value.is_pure
+            || value.ty.is_copied() && value.is_pure
         {
             return value.by_ref();
         }

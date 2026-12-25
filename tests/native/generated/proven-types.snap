@@ -68,10 +68,11 @@ fn account_deposit_direct(this: &js::Value, amount: f64) -> js::Completion<f64> 
 }
 fn account_visit_direct(this: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    js::put_value_at(
+    js::put_number_at(
         this,
         js::site!("count"),
-        js::increment(&js::get_v_at(this, js::site!("count"))?)?,
+        js::OptionalNumber::known(&js::get_v_at(this, js::site!("count"))?).number()
+            + 1.0,
     )?;
     Ok(js::Value::Undefined)
 }

@@ -39,8 +39,8 @@ use crate::{
     names::Names,
     strings::StringMethod,
     structs::{
-        self, Callback, Candidate, FieldValues, InstanceType, ListMethod, Primitive, Results,
-        Struct, Structs,
+        self, Callback, Candidate, FieldValues, InstanceType, Items, ListMethod, LoopVariables,
+        MapMethod, Primitive, Results, Struct, Structs,
     },
 };
 
@@ -137,7 +137,10 @@ fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
 impl Type {
     /// Whether values of this type are passed as copies.
     pub fn is_copied(self) -> bool {
-        matches!(self, Self::Number | Self::Boolean | Self::OptionalNumber)
+        matches!(
+            self,
+            Self::Number | Self::Boolean | Self::OptionalNumber | Self::OptionalBoolean
+        )
     }
 }
 
@@ -181,10 +184,11 @@ pub enum Type {
     Number,
     Boolean,
     String,
+    /// Only `undefined`, while types are inferred. In the end, that is any value.
+    Undefined,
     /// A Number or `undefined`, like an element of a list of Numbers.
     OptionalNumber,
-    /// A Boolean or `undefined`. Only lists have this type and the next one: what is read from
-    /// them becomes any value.
+    /// A Boolean or `undefined`.
     OptionalBoolean,
     /// A String or `undefined`.
     OptionalString,
@@ -199,25 +203,39 @@ impl Type {
         match (self, other) {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
-            (Self::Number, Self::OptionalNumber) | (Self::OptionalNumber, Self::Number) => {
-                Self::OptionalNumber
-            }
+            (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
+            (a, b) if a.is_optional() && a == b.or_undefined() => a,
+            (a, b) if b.is_optional() && b == a.or_undefined() => b,
             _ => Self::Any,
         }
     }
 
-    /// The type of a variable that holds an element of a list of these.
-    fn taken(self) -> Self {
+    /// The type of one of these or `undefined`.
+    pub fn or_undefined(self) -> Self {
         match self {
-            Self::OptionalBoolean | Self::OptionalString => Self::Any,
-            ty => ty,
+            Self::Unknown | Self::Undefined => Self::Undefined,
+            Self::Number | Self::OptionalNumber => Self::OptionalNumber,
+            Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
+            Self::String | Self::OptionalString => Self::OptionalString,
+            Self::Instance(_) | Self::Any => Self::Any,
         }
     }
 
+    /// Whether it is a primitive value of one type, or `undefined`.
+    pub fn is_optional(self) -> bool {
+        matches!(
+            self,
+            Self::OptionalNumber | Self::OptionalBoolean | Self::OptionalString
+        )
+    }
+
     /// The type of one that isn't `undefined`.
-    fn defined(self) -> Self {
+    pub fn defined(self) -> Self {
         match self {
             Self::OptionalNumber => Self::Number,
+            Self::OptionalBoolean => Self::Boolean,
+            Self::OptionalString => Self::String,
+            Self::Undefined => Self::Unknown,
             ty => ty,
         }
     }
@@ -348,8 +366,10 @@ enum Assigned {
     Callback(usize, NodeId),
     /// A declaration without a value.
     Undefined,
-    /// The `let` or `const` of this `for`-`of` loop, which is given the elements.
+    /// The `let` or `const` of this `for`-`of` loop, which is given what it goes through.
     Element(NodeId),
+    /// Of an entry in that, the key or else the value.
+    Entry(NodeId, bool),
     /// A property of what this declarator takes apart.
     Property(NodeId),
     Anything,
@@ -899,6 +919,20 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 self.assigned.entry(taken.symbol).or_default().push(how);
             }
         } else {
+            let of = self.element_loop(it.node_id.get());
+            let variables = of.and_then(|of| match self.nodes.kind(of) {
+                AstKind::ForOfStatement(it) => Some((of, LoopVariables::of(it)?)),
+                _ => None,
+            });
+            if let Some((of, variables)) = variables {
+                for (symbol, is_key) in variables.symbols().zip([true, false]) {
+                    if let Some(symbol) = symbol {
+                        let how = Assigned::Entry(of, is_key);
+                        self.assigned.entry(symbol).or_default().push(how);
+                    }
+                }
+                return;
+            }
             for id in it.id.get_binding_identifiers() {
                 if let Some(symbol) = id.symbol_id.get() {
                     self.assigned
@@ -1173,7 +1207,10 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     }
                     _ => None,
                 };
-                if method.kind.is_method()
+                if method.kind.is_get() {
+                    self.only_for_structs.push(method.value.node_id.get());
+                }
+                if (method.kind.is_method() || method.kind.is_get())
                     && let Some(name) = name
                 {
                     let name = format!("{class} {name}");
@@ -1331,8 +1368,7 @@ impl<'a> Collector<'_, 'a> {
             parameters,
             needs_object: symbol.is_none(),
             returns: if can_complete {
-                // It can return `undefined`.
-                Type::Any
+                Type::Undefined
             } else {
                 Type::Unknown
             },
@@ -1397,8 +1433,7 @@ impl<'a> Collector<'_, 'a> {
             parameters,
             needs_object: false,
             returns: if can_complete {
-                // It can return `undefined`.
-                Type::Any
+                Type::Undefined
             } else {
                 Type::Unknown
             },
@@ -2115,7 +2150,7 @@ impl Analysis {
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(
                 self.variables[symbol].ty,
-                Type::Any | Type::String | Type::Instance(_)
+                Type::Any | Type::String | Type::OptionalString | Type::Instance(_)
             ) && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
@@ -2613,7 +2648,7 @@ impl Direct {
 /// Finds the variables, results and fields that only ever hold Numbers, or only Booleans.
 fn infer_types(analyses: &mut [Analysis], structs: Vec<Struct>, parts: &[Parts<'_, '_>]) {
     let settle = |ty: &mut Type| {
-        if *ty == Type::Unknown {
+        if matches!(ty, Type::Unknown | Type::Undefined) {
             *ty = Type::Any;
         }
     };
@@ -2922,12 +2957,21 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
-                            AstKind::ForOfStatement(of) => self
-                                .list(&of.right)
-                                .map_or(Type::Any, |(_, element)| element.taken()),
+                            AstKind::ForOfStatement(of) => {
+                                self.type_of_items(&of.right).unwrap_or(Type::Any)
+                            }
                             _ => Type::Any,
                         },
-                        Assigned::Update | Assigned::Undefined | Assigned::Anything => Type::Any,
+                        Assigned::Entry(node, is_key) => match nodes.kind(*node) {
+                            AstKind::ForOfStatement(of)
+                                if let Some((_, _, Items::Entries)) = self.iterated(&of.right) =>
+                            {
+                                self.type_of_entry(&of.right, *is_key)
+                            }
+                            _ => Type::Any,
+                        },
+                        Assigned::Undefined => Type::Undefined,
+                        Assigned::Update | Assigned::Anything => Type::Any,
                     })
                 });
                 if ty != current {
@@ -2946,7 +2990,7 @@ impl Analysis {
                         AstKind::ReturnStatement(statement) => statement
                             .argument
                             .as_ref()
-                            .map_or(Type::Any, |it| self.type_of(scoping, it)),
+                            .map_or(Type::Undefined, |it| self.type_of(scoping, it)),
                         AstKind::ArrowFunctionExpression(it) => {
                             let value = it.body.as_expression();
                             value.map_or(Type::Any, |it| self.type_of(scoping, it))
@@ -2984,7 +3028,11 @@ impl Analysis {
                         Type::Number | Type::Unknown => current,
                         _ => Type::Any,
                     },
-                    structs::Assigned::Undefined => Type::Any,
+                    structs::Assigned::Property(object, name) => self
+                        .struct_field(object, name)
+                        .map_or(Type::Any, |(_, field)| field.ty),
+                    structs::Assigned::Known(ty) => ty,
+                    structs::Assigned::Undefined => Type::Undefined,
                 });
                 if ty != current {
                     changed = true;
@@ -3011,7 +3059,10 @@ impl Analysis {
         let Expression::StaticMemberExpression(member) = &call.callee else {
             return None;
         };
-        let (_, element) = self.list(&member.object)?;
+        let element = match self.list(&member.object) {
+            Some((_, element)) => element,
+            None => self.type_of_entry(&member.object, false),
+        };
         Some((method, element, Callback::of(call)?.initial))
     }
 
@@ -3022,25 +3073,39 @@ impl Analysis {
             return Type::Any;
         };
         match (method, index) {
+            (ListMethod::ForEach, 1) if let Some(key) = self.key_of_callback(nodes, function) => {
+                key
+            }
             (ListMethod::Reduce, 0) => function.returns,
-            (ListMethod::Find | ListMethod::FindIndex, 0) if element == Type::Number => {
-                Type::OptionalNumber
-            }
+            // They go through holes too.
             (ListMethod::Find | ListMethod::FindIndex, 0)
-                if matches!(element, Type::Boolean | Type::String) =>
+                if element.or_undefined() != Type::Any =>
             {
-                Type::Any
+                element.or_undefined()
             }
-            (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element.taken(),
+
+            (ListMethod::Reduce | ListMethod::Sort, 1) | (_, 0) => element,
             _ => Type::Number,
         }
+    }
+
+    /// The type of the keys of the `Map` or `Set` whose `forEach` calls a closure.
+    fn key_of_callback(&self, nodes: &AstNodes<'_>, function: &Direct) -> Option<Type> {
+        let AstKind::CallExpression(call) = nodes.kind(function.callback?.1) else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        let (_, key, _) = self.collection(&member.object)?;
+        Some(key)
     }
 
     /// The type of what the first call of a closure for `reduce` is given as the last result.
     fn type_of_first(&self, scoping: &Scoping, nodes: &AstNodes<'_>, function: &Direct) -> Type {
         match self.callback(nodes, function) {
             Some((ListMethod::Reduce, element, initial)) => {
-                initial.map_or(element.taken(), |it| self.type_of(scoping, it))
+                initial.map_or(element, |it| self.type_of(scoping, it))
             }
             _ => Type::Unknown,
         }
@@ -3059,6 +3124,9 @@ impl Analysis {
             AstKind::NewExpression(new) => &new.arguments[..],
             _ => &[],
         };
+        if index >= arguments.len() && !arguments.iter().any(Argument::is_spread) {
+            return Type::Undefined;
+        }
         let argument = arguments.get(index).and_then(Argument::as_expression);
         argument.map_or(Type::Any, |it| self.type_of(scoping, it))
     }
@@ -3094,6 +3162,7 @@ impl Analysis {
                 .get(&symbol)
                 .map_or(Type::Any, |variable| variable.ty),
             None if matches!(&*id.name, "NaN" | "Infinity") => Type::Number,
+            None if id.name == "undefined" => Type::Undefined,
             None => Type::Any,
         }
     }
@@ -3105,6 +3174,10 @@ impl Analysis {
         }
         match self.type_of_syntax(scoping, expression) {
             Type::Any => self.known.node(expression.node_id()),
+            // The program may have found out that it isn't `undefined`.
+            ty if ty.is_optional() && self.known.node(expression.node_id()) == ty.defined() => {
+                ty.defined()
+            }
             ty => ty,
         }
     }
@@ -3128,7 +3201,8 @@ impl Analysis {
                     numeric_type(ty(&it.argument), ty(&it.argument))
                 }
                 UnaryOperator::LogicalNot | UnaryOperator::Delete => Type::Boolean,
-                UnaryOperator::Typeof | UnaryOperator::Void => Type::Any,
+                UnaryOperator::Typeof => Type::Any,
+                UnaryOperator::Void => Type::Undefined,
             },
             Expression::BinaryExpression(it) => self.type_of_binary(scoping, it),
             Expression::LogicalExpression(it) => match it.operator {
@@ -3170,22 +3244,41 @@ impl Analysis {
                         .and_then(|it| self.direct.get(&it.function.node_id()))
                         .map_or(Type::Any, |function| function.returns),
                     // Instances and lists have a type of their own.
-                    _ => match self.structs.all[list.of.0].element() {
-                        Some(Type::Number | Type::OptionalNumber) => Type::OptionalNumber,
-                        _ => Type::Any,
-                    },
+                    _ => self.structs.all[list.of.0]
+                        .element()
+                        .map_or(Type::Any, Type::or_undefined),
+                }
+            }
+            Expression::CallExpression(it) if let Some((map, method)) = self.map_call(it) => {
+                match method {
+                    MapMethod::Get => map.1.or_undefined(),
+                    MapMethod::Has | MapMethod::Delete => Type::Boolean,
+                    // The others return it, which has a type of its own.
+                    _ => Type::Any,
+                }
+            }
+            Expression::ComputedMemberExpression(it)
+                if !it.optional && matches!(ty(&it.object), Type::String | Type::Unknown) =>
+            {
+                match (ty(&it.object), ty(&it.expression)) {
+                    (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
+                    (_, Type::Number) => Type::OptionalString,
+                    _ => Type::Any,
                 }
             }
             Expression::ComputedMemberExpression(it) => self.type_of_element(it),
-            Expression::CallExpression(it)
-                if let Some(targets) = self.dispatches.get(&it.node_id.get()) =>
+            // The members are getters.
+            Expression::CallExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+                if let Some(targets) = self.dispatches.get(&expression.node_id()) =>
             {
                 let results = targets.iter().map(|(_, it)| it.returns);
                 results.fold(Type::Unknown, Type::join)
             }
             Expression::CallExpression(it)
                 if let Some((object, method)) = self.string_call(scoping, it)
-                    && matches!(ty(object), Type::String | Type::Unknown) =>
+                    && has_string_methods(ty(object)) =>
             {
                 let arguments = it.arguments.iter();
                 let arguments = arguments.map(|it| it.as_expression().map_or(Type::Any, ty));
@@ -3200,6 +3293,11 @@ impl Analysis {
                     .direct_call(it)
                     .map_or(Type::Any, |(_, function)| function.returns),
             },
+            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
+                if let Some(returns) = self.getter_result(expression.node_id()) =>
+            {
+                returns
+            }
             Expression::StaticMemberExpression(it)
                 if self.is_math(scoping, &it.object)
                     && math_constant(&it.property.name).is_some() =>
@@ -3215,9 +3313,14 @@ impl Analysis {
                 Type::Number
             }
             Expression::StaticMemberExpression(it)
+                if it.property.name == "size" && self.collection(&it.object).is_some() =>
+            {
+                Type::Number
+            }
+            Expression::StaticMemberExpression(it)
                 if it.property.name == "length"
                     && !it.optional
-                    && matches!(ty(&it.object), Type::String | Type::Unknown) =>
+                    && has_string_methods(ty(&it.object)) =>
             {
                 match ty(&it.object) {
                     Type::Unknown => Type::Unknown,
@@ -3232,6 +3335,15 @@ impl Analysis {
                 .map_or(Type::Any, |(_, field)| field.ty),
             _ => Type::Any,
         }
+    }
+
+    /// What the getter returns that a member expression calls directly.
+    fn getter_result(&self, member: NodeId) -> Option<Type> {
+        if let Some(function) = self.imported_calls.get(&member) {
+            return Some(function.returns);
+        }
+        let function = self.direct_calls.get(&member)?;
+        Some(self.direct.get(function)?.returns)
     }
 
     /// The receiver and the method of a call that calls one of `String.prototype` if the
@@ -3252,7 +3364,7 @@ impl Analysis {
             && !self.imported_calls.contains_key(&it.node_id.get());
         let method = StringMethod::named(&member.property.name).filter(|_| is_plain)?;
         let ty = self.type_of(scoping, &member.object);
-        matches!(ty, Type::String | Type::Unknown).then_some((&member.object, method))
+        has_string_methods(ty).then_some((&member.object, method))
     }
 
     /// The element of a list of Strings whose `length` a member expression reads.
@@ -3268,11 +3380,11 @@ impl Analysis {
         matches!(ty, Type::String | Type::OptionalString).then_some(element)
     }
 
-    /// The type of `list[index]` for a list of Numbers. Others have one of their own.
+    /// The type of `list[index]` for a list of primitive values. Others have one of their own.
     fn type_of_element(&self, it: &ComputedMemberExpression<'_>) -> Type {
         match self.list(&it.object) {
-            Some((_, Type::Number | Type::OptionalNumber)) => Type::OptionalNumber,
-            _ => Type::Any,
+            Some((_, element)) => element.or_undefined(),
+            None => Type::Any,
         }
     }
 
@@ -3280,6 +3392,67 @@ impl Analysis {
     pub fn list(&self, expression: &Expression<'_>) -> Option<(InstanceType, Type)> {
         let list = *self.structs.types.get(&expression.node_id())?;
         Some((list, self.structs.all[list.of.0].element()?))
+    }
+
+    /// The type of an expression that evaluates to a `Map` or `Set`, that of its keys, and that of
+    /// its values, for a `Map`.
+    pub fn collection(
+        &self,
+        expression: &Expression<'_>,
+    ) -> Option<(InstanceType, Type, Option<Type>)> {
+        let ty = *self.structs.types.get(&expression.node_id())?;
+        let (key, value) = self.structs.all[ty.of.0].entry()?;
+        Some((ty, key, value))
+    }
+
+    /// The types of the keys and values of the `Map` or `Set` whose method a call calls, and that
+    /// method.
+    pub fn map_call(&self, it: &CallExpression<'_>) -> Option<((Type, Type), MapMethod)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (ty, key, value) = self.collection(&member.object)?;
+        let form = self.structs.all[ty.of.0].form;
+        let method = MapMethod::named(&member.property.name, form)?;
+        Some(((key, value.unwrap_or(key)), method))
+    }
+
+    /// The list or collection that an expression makes an iterator for, or is itself, and what
+    /// going through it gives.
+    pub fn iterated<'e, 'a>(
+        &self,
+        it: &'e Expression<'a>,
+    ) -> Option<(InstanceType, &'e Expression<'a>, Items)> {
+        let form = |ty: InstanceType| self.structs.all[ty.of.0].form;
+        if let Some(ty) = self.structs.types.get(&it.node_id()) {
+            return Some((*ty, it, Items::of(form(*ty))?));
+        }
+        let (object, name) = structs::iterator_call(it)?;
+        let (ty, ..) = self.collection(object)?;
+        Some((ty, object, Items::named(name, form(ty))?))
+    }
+
+    /// The type of the items that an expression gives, unless they are arrays with a key and a
+    /// value.
+    pub fn type_of_items(&self, it: &Expression<'_>) -> Option<Type> {
+        let (ty, _, items) = self.iterated(it)?;
+        let fields = &self.structs.all[ty.of.0].fields;
+        match items {
+            Items::Elements | Items::Keys => Some(fields[0].ty),
+            Items::Values => Some(fields[1].ty),
+            Items::Entries => None,
+        }
+    }
+
+    /// The type of the keys, or of the values, of the `Map` or `Set` that an expression goes
+    /// through or evaluates to. The values of a `Set` are its keys.
+    fn type_of_entry(&self, it: &Expression<'_>, is_key: bool) -> Type {
+        let ty = self.iterated(it).map(|(ty, ..)| ty);
+        match ty.and_then(|ty| self.structs.all[ty.of.0].entry()) {
+            Some((key, value)) if !is_key => value.unwrap_or(key),
+            Some((key, _)) => key,
+            None => Type::Any,
+        }
     }
 
     /// The list whose method a call calls, and that method.
@@ -3447,6 +3620,11 @@ fn is_always_initialised(
         ),
         _ => false,
     }
+}
+
+/// Whether the methods of a value of this type are those of Strings, or may be.
+fn has_string_methods(ty: Type) -> bool {
+    matches!(ty, Type::String | Type::OptionalString | Type::Unknown)
 }
 
 fn numeric_type(left: Type, right: Type) -> Type {

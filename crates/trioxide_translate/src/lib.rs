@@ -24,6 +24,7 @@ mod library;
 mod lower;
 mod module;
 mod names;
+mod patterns;
 mod strings;
 mod structs;
 

@@ -8,6 +8,7 @@ use oxc_ast::ast::{
     NewExpression, ObjectExpression, PropertyKey, StaticMemberExpression,
 };
 use oxc_syntax::{
+    node::NodeId,
     operator::{BinaryOperator, LogicalOperator},
     symbol::SymbolId,
 };
@@ -17,7 +18,7 @@ use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
     structs::{
-        InstanceTest, InstanceType, ListMethod, Struct, StructClass, StructId, properties,
+        Form, InstanceTest, InstanceType, ListMethod, Part, Struct, StructClass, StructId, parts,
         taken_apart,
     },
 };
@@ -115,7 +116,9 @@ impl FieldAccess {
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
-            Type::OptionalNumber => Ex::optional_number(code),
+            Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
+                Ex::optional(self.ty, code)
+            }
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
@@ -147,7 +150,7 @@ impl FieldAccess {
     }
 
     /// The type of what the field stores. It starts without an instance.
-    fn stored(&self) -> Type {
+    pub(super) fn stored(&self) -> Type {
         stored(self.ty)
     }
 }
@@ -209,6 +212,9 @@ impl<'a> Lowerer<'_, 'a> {
         let mut out = self.object_structs();
         let all = self.module.analysis.structs.all.iter();
         for (list, names) in all.zip(&self.names.structs) {
+            if list.module == self.place && list.entry().is_some() {
+                out.push_str(&self.collection_struct(list, public(list), &names.name));
+            }
             let Some(element) = list.element().filter(|_| list.module == self.place) else {
                 continue;
             };
@@ -308,15 +314,17 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.temporary("values");
         let mut code = format!("{{ let mut {name} = ::std::vec::Vec::new(); ");
         for (value, is_spread) in values {
+            if is_spread
+                && !is_call
+                && let Some(items) = self.iteration_of(value, stored)
+            {
+                let _ = write!(code, "{name}.extend({items}); ");
+                continue;
+            }
             let lowered = self.expression(value);
             let _ = if is_spread {
-                let list = if is_call {
-                    format!("{}.iterate()", self.spread_list(value, &lowered))
-                } else {
-                    let iterate = self.iterate_list(value, &lowered);
-                    format!("{}.{iterate}", Ex::value(lowered.owned()).operand())
-                };
-                write!(code, "{name}.extend({list}); ")
+                let list = self.spread_list(value, &lowered);
+                write!(code, "{name}.extend({list}.iterate()); ")
             } else {
                 write!(code, "{name}.push({}); ", lowered.represented_as(stored))
             };
@@ -720,7 +728,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.structure(list.of).0.element()
     }
 
-    fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
+    pub(super) fn structure(&self, id: StructId) -> (&'_ Struct, &'_ StructNames) {
         (
             &self.module.analysis.structs.all[id.0],
             &self.names.structs[id.0],
@@ -744,7 +752,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
-            Type::Any | Type::Unknown => "js::Value".to_owned(),
+            Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
     }
 
@@ -786,7 +794,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
-                Type::Number | Type::OptionalNumber | Type::Boolean => {
+                ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
                 Type::Instance(ty) if field.is_link => {
@@ -819,8 +827,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn object_structs(&self) -> String {
         let mut out = String::new();
         for (index, structure) in self.module.analysis.structs.all.iter().enumerate() {
-            if structure.module != self.place || !structure.classes.is_empty() || structure.is_list
-            {
+            if structure.module != self.place || structure.form != Form::Object {
                 continue;
             }
             let id = StructId(index);
@@ -835,7 +842,6 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::Instance(ty) => Ex::instance(format!("argument_{index}"), ty),
                     Type::Number => Ex::number(format!("argument_{index}")),
                     Type::Boolean => Ex::boolean(format!("argument_{index}")),
-                    Type::OptionalNumber => Ex::optional_number(format!("argument_{index}")),
                     ty => Ex {
                         ty,
                         ..Ex::value(format!("argument_{index}"))
@@ -856,7 +862,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance that isn't nullish.
-    fn field_access(&self, of: StructId, index: usize) -> FieldAccess {
+    pub(super) fn field_access(&self, of: StructId, index: usize) -> FieldAccess {
         let (structure, names) = self.structure(of);
         let field = &structure.fields[index];
         FieldAccess {
@@ -951,45 +957,98 @@ impl<'a> Lowerer<'_, 'a> {
     /// An object literal whose object is a struct.
     pub(super) fn object_literal(&mut self, it: &ObjectExpression<'a>) -> Option<Ex> {
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
-        let properties = properties(it)?;
-        let fields = self.structure(ty.of).0.fields.iter();
-        let positions: Vec<_> = fields
-            .map(|field| properties.iter().position(|(name, _)| *name == field.name))
-            .collect();
-        let mut values = vec![String::new(); properties.len()];
-        for (field, position) in positions.iter().enumerate() {
-            if let Some(position) = *position {
-                let stored = self.field_access(ty.of, field).stored();
-                let (name, value) = properties[position];
-                let key = format!("js::key!({})", quote(name));
-                values[position] = self.named(value, &key).represented_as(stored);
-            }
-        }
-        let is_in_order = positions
-            .iter()
-            .enumerate()
-            .all(|(field, position)| *position == Some(field));
+        let parts = parts(it)?;
+        let fields = self.field_names(ty.of);
         let new = self.maker(ty.of);
-        if is_in_order {
+        let places: Option<Vec<_>> = parts
+            .iter()
+            .map(|part| match part {
+                Part::Property(name, _) => fields.iter().position(|field| field == name),
+                Part::Spread(_) => None,
+            })
+            .collect();
+        if places.is_some_and(|places| places.into_iter().eq(0..fields.len())) {
+            let mut values = Vec::new();
+            for (field, part) in parts.into_iter().enumerate() {
+                if let Part::Property(name, value) = part {
+                    values.push(self.given_value(ty.of, field, name, value));
+                }
+            }
             return Some(Ex::instance(format!("{new}({})", values.join(", ")), ty));
         }
         // The values are evaluated in the literal's order.
         let mut code = "{ ".to_owned();
-        let mut names = Vec::new();
-        for (index, value) in values.into_iter().enumerate() {
-            let name = self.temporary(&format!("value_{index}"));
-            let _ = write!(code, "let {name} = {value}; ");
-            names.push(name);
+        let mut given = vec![None; fields.len()];
+        // A literal's own property hides what is spread before it.
+        let is_replaced = |field: &String, from: usize| {
+            let mut later = parts[from..].iter();
+            later.any(|part| matches!(part, Part::Property(name, _) if field == name))
+        };
+        for (index, part) in parts.iter().copied().enumerate() {
+            match part {
+                Part::Property(name, value) => {
+                    let Some(field) = fields.iter().position(|field| field == name) else {
+                        continue;
+                    };
+                    let value = self.given_value(ty.of, field, name, value);
+                    let name = self.temporary(&format!("value_{index}"));
+                    let _ = write!(code, "let {name} = {value}; ");
+                    given[field] = Some(name);
+                }
+                Part::Spread(object) => {
+                    let Type::Instance(from) = self.type_of(object) else {
+                        continue;
+                    };
+                    let value = self.expression(object);
+                    let source = self.temporary(&format!("source_{index}"));
+                    let _ = write!(code, "let {source} = {}; ", value.by_ref());
+                    let own = self.field_names(from.of);
+                    for (position, property) in own.iter().enumerate() {
+                        let Some(field) = fields.iter().position(|it| it == property) else {
+                            continue;
+                        };
+                        if is_replaced(property, index) {
+                            continue;
+                        }
+                        let stored = self.field_access(ty.of, field).stored();
+                        let access = self.field_access(from.of, position);
+                        let value = if from.is_nullable {
+                            let value = access.get("it").represented_as(stored);
+                            format!("{source}.object().map(|it| {value}).unwrap_or_default()")
+                        } else {
+                            access.get(&source).represented_as(stored)
+                        };
+                        let name = self.temporary(&format!("value_{index}_{position}"));
+                        let _ = write!(code, "let {name} = {value}; ");
+                        given[field] = Some(name);
+                    }
+                }
+            }
         }
-        let arguments: Vec<_> = positions
-            .iter()
-            .map(|position| match position {
-                Some(position) => &names[*position],
-                None => "::std::default::Default::default()",
-            })
+        let arguments: Vec<_> = given
+            .into_iter()
+            .map(|name| name.unwrap_or_else(|| "::std::default::Default::default()".to_owned()))
             .collect();
         let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
+    }
+
+    pub(super) fn field_names(&self, of: StructId) -> Vec<String> {
+        let fields = self.structure(of).0.fields.iter();
+        fields.map(|field| field.name.clone()).collect()
+    }
+
+    /// The value that a literal gives a field.
+    fn given_value(
+        &mut self,
+        of: StructId,
+        field: usize,
+        name: &str,
+        value: &Expression<'a>,
+    ) -> String {
+        let stored = self.field_access(of, field).stored();
+        let key = format!("js::key!({})", quote(name));
+        self.named(value, &key).represented_as(stored)
     }
 
     /// Lowers a class to a struct with functions for what the program calls of it. Nothing needs
@@ -1201,33 +1260,86 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// A call of a method that classes sharing a struct have several of, or only some have.
     pub(super) fn dispatched_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let analysis = &self.module.analysis;
-        let targets = analysis.dispatches.get(&it.node_id.get())?;
-        let (object, is_optional, name) = match &it.callee {
-            Expression::StaticMemberExpression(member) => (
-                &member.object,
-                member.optional,
-                member.property.name.as_str(),
-            ),
-            Expression::PrivateFieldExpression(member) => {
-                (&member.object, member.optional, member.field.name.as_str())
+        let call = it.node_id.get();
+        self.module.analysis.dispatches.get(&call)?;
+        let expressions = it.arguments.iter();
+        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let error = format!("{} is not a function", self.describe(&it.callee));
+        match &it.callee {
+            Expression::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    name,
+                    &expressions,
+                    &error,
+                )
             }
-            _ => return None,
+            Expression::PrivateFieldExpression(member) => {
+                let name = member.field.name.as_str();
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    name,
+                    &expressions,
+                    &error,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Calls the getter that reading `object.name` runs, if the object is an instance with one.
+    /// `node` is the member expression.
+    pub(super) fn getter_call(
+        &mut self,
+        node: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        name: &str,
+    ) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        if analysis.dispatches.contains_key(&node) {
+            return self.dispatched(node, object, is_optional, name, &[], "");
+        }
+        let (place, function) = self.called(node)?;
+        let instance = if matches!(object, Expression::Super(_)) {
+            self.this()
+        } else {
+            self.object_of(object, is_optional)
         };
+        let receiver = receiver(&instance, name);
+        let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
+        Some(returned(function.returns, format!("{path}({receiver})?")))
+    }
+
+    /// Calls the method of an instance's class. `error` is thrown if it has none.
+    fn dispatched(
+        &mut self,
+        call: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        name: &str,
+        expressions: &[&Expression<'a>],
+        error: &str,
+    ) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let targets = analysis.dispatches.get(&call)?;
         let Type::Instance(of) = self.type_of(object) else {
             return None;
         };
-        let error = quote(&format!("{} is not a function", self.describe(&it.callee)));
-        let expressions = it.arguments.iter();
-        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
+        let error = quote(error);
         let mut object = self.object_of(object, is_optional);
-        self.keep(&mut object, &expressions);
+        self.keep(&mut object, expressions);
         // Temporary values live as long as what is matched.
         let mut values = receiver(&object, name);
         let receiver = self.temporary("receiver");
         let mut names = receiver.clone();
         let mut operands = Vec::new();
-        for (index, operand) in self.operands(&expressions).iter().enumerate() {
+        for (index, operand) in self.operands(expressions).iter().enumerate() {
             let argument = self.temporary(&format!("argument_{index}"));
             let _ = write!(values, ", {}", operand.represented_as(operand.ty));
             let _ = write!(names, ", {argument}");
@@ -1237,7 +1349,7 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         let results = targets.iter().map(|(_, target)| target.returns);
-        let ty = match analysis.structs.types.get(&it.node_id.get()) {
+        let ty = match analysis.structs.types.get(&call) {
             Some(ty) => Type::Instance(*ty),
             None => results.fold(Type::Unknown, Type::join),
         };

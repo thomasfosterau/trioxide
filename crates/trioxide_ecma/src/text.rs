@@ -37,6 +37,16 @@ impl<'t> Part<'t> {
         Self(Content::Ascii(text))
     }
 
+    /// `ToString` of a String or `undefined`.
+    #[inline]
+    pub fn optional(text: &'t OptionalString) -> Self {
+        if text.is_undefined() {
+            Self::ascii("undefined")
+        } else {
+            Self::text(text.known_text())
+        }
+    }
+
     /// `ToString` of a Number.
     #[inline]
     pub fn number(number: f64) -> Self {

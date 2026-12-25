@@ -151,7 +151,7 @@ fn cyclic_direct() -> js::Completion<f64> {
         ),
     );
 }
-fn longest_direct(text: &js::Value) -> js::Completion {
+fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;
     let words = self::list_new_2([js::OptionalString::from(js::text!("a"))]);
     let is_long = self::list_new_3([js::OptionalBoolean::from(false)]);
@@ -167,7 +167,7 @@ fn longest_direct(text: &js::Value) -> js::Completion {
                     js::OptionalString::from(
                         js::concat(
                             &[
-                                js::Part::text(&js::to_text(&words.at(0.0).value())?),
+                                js::Part::optional(&words.at(0.0)),
                                 js::Part::text(&letter),
                             ],
                         )?,
@@ -184,7 +184,7 @@ fn longest_direct(text: &js::Value) -> js::Completion {
     {
         let mut iterator_2 = is_long.clone().iterate();
         while let Some(value_2) = iterator_2.next() {
-            let flag = js::to_boolean(&value_2.value());
+            let flag = value_2.is_true();
             if flag {
                 {
                     let index = 0.0;
@@ -194,20 +194,25 @@ fn longest_direct(text: &js::Value) -> js::Completion {
         }
     }
     return Ok(
-        if js::to_boolean(&is_long.at(3.0).value()) {
-            words.at(0.0).value()
+        if is_long.at(3.0).is_true() {
+            words.at(0.0)
         } else {
-            ({
-                words
-                    .filter(|
-                        argument_0: js::OptionalString,
-                        _: f64,
-                    | -> js::Completion<bool> {
-                        let word = argument_0.value();
-                        Ok(js::is_text(&word, "ab"))
-                    })?
-            })
-                .join(",")?
+            js::OptionalString::from(
+                js::known_string(
+                        &({
+                            words
+                                .filter(|
+                                    argument_0: js::OptionalString,
+                                    _: f64,
+                                | -> js::Completion<bool> {
+                                    let word = argument_0;
+                                    Ok(word.is("ab"))
+                                })?
+                        })
+                            .join(",")?,
+                    )
+                    .clone(),
+            )
         },
     );
 }

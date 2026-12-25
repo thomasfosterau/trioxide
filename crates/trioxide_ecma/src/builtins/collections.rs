@@ -4,10 +4,9 @@
 use std::{
     cell::{Cell, RefCell},
     hash::{Hash, Hasher},
+    ops::Deref,
     rc::Rc,
 };
-
-use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Call, Completion, Object, Symbol, Value,
@@ -15,23 +14,15 @@ use crate::{
     call, create_array_from_list, error, get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
-    same_value_zero, site, to_integer_or_infinity, to_number,
+    same_value_zero, site,
+    table::{self, Position, TableKey},
+    to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
 };
 
 /// A map's key: values equal by `SameValueZero`.
 #[derive(Debug, Clone)]
-#[repr(transparent)]
 struct Key(Value);
-
-impl Key {
-    /// The value as a key, to look for.
-    #[inline]
-    fn of(value: &Value) -> &Self {
-        // SAFETY: a key is laid out as the value it holds.
-        unsafe { &*std::ptr::from_ref(value).cast() }
-    }
-}
 
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
@@ -43,46 +34,13 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match &self.0 {
-            Value::Undefined => state.write_u8(0),
-            Value::Null => state.write_u8(1),
-            Value::Boolean(value) => state.write_u8(2 + u8::from(value.get())),
-            Value::Number(value) if value.get().is_nan() => state.write_u8(4),
-            // -0 and +0 are the same key.
-            Value::Number(value) => state.write_u64((value.get() + 0.0).to_bits()),
-            Value::String(value) => value.hash(state),
-            Value::Symbol(value) => value.hash(state),
-            Value::BigInt(value) => value.hash(state),
-            Value::Object(value) => state.write_usize(value.address()),
-        }
+        state.write_u32(TableKey::hash(&self.0));
     }
 }
 
 /// `[[MapData]]` or `[[SetData]]`. Iterators can outlive the borrow, so it is shared.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Table(Rc<Shared>);
-
-#[derive(Debug, Default)]
-struct Shared {
-    entries: RefCell<Entries>,
-    /// Iterators in progress.
-    iterators: Cell<usize>,
-}
-
-/// With no more entries than this, a key is searched among them all.
-const MAX_SEARCH: usize = 8;
-
-#[derive(Debug, Default)]
-struct Entries {
-    /// In insertion order. Deleted entries stay as `None` until there are many.
-    list: Vec<Option<(Key, Value)>>,
-    /// How many of them aren't deleted.
-    count: usize,
-    /// Where they are, once `list` is too long to search.
-    index: Option<FxHashMap<Key, usize>>,
-    /// How many times deleted entries were dropped, so that iterators can find their place.
-    compactions: Vec<Vec<usize>>,
-}
+pub(crate) struct Table(Rc<table::Table<Value, Value>>);
 
 impl Trace for Table {
     fn trace(&self, tracer: &mut Tracer<'_>) {
@@ -93,176 +51,47 @@ impl Trace for Table {
     }
 }
 
-impl Trace for Entries {
-    fn trace(&self, tracer: &mut Tracer<'_>) {
-        for (Key(key), value) in self.list.iter().flatten() {
-            key.trace(tracer);
-            value.trace(tracer);
-        }
-        for Key(key) in self.index.iter().flat_map(FxHashMap::keys) {
-            key.trace(tracer);
-        }
+impl Deref for Table {
+    type Target = table::Table<Value, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
 impl Table {
-    pub(crate) fn len(&self) -> usize {
-        self.0.entries.borrow().count
-    }
-
-    fn get(&self, key: &Value) -> Option<Value> {
-        let entries = self.0.entries.borrow();
-        let index = entries.find(Key::of(key))?;
-        entries.list[index].as_ref().map(|(_, value)| value.clone())
-    }
-
-    fn has(&self, key: &Value) -> bool {
-        self.0.entries.borrow().find(Key::of(key)).is_some()
-    }
-
-    pub(crate) fn set(&self, key: Value, value: Value) {
-        let key = Key(match key {
-            Value::Number(number) => Value::number(number.get() + 0.0),
-            key => key,
-        });
-        let mut entries = self.0.entries.borrow_mut();
-        let entries = &mut *entries;
-        if let Some(index) = entries.find(&key) {
-            entries.list[index] = Some((key, value));
-            return;
-        }
-        let next = entries.list.len();
-        if let Some(index) = &mut entries.index {
-            index.insert(key.clone(), next);
-        }
-        entries.list.push(Some((key, value)));
-        entries.count += 1;
-        if entries.index.is_none() && entries.list.len() > MAX_SEARCH {
-            entries.index = Some(entries.places());
-        }
-    }
-
-    fn delete(&self, key: &Value) -> bool {
-        let mut entries = self.0.entries.borrow_mut();
-        let Some(place) = entries.find(Key::of(key)) else {
-            return false;
-        };
-        if let Some(index) = &mut entries.index {
-            index.remove(Key::of(key));
-        }
-        entries.list[place] = None;
-        entries.count -= 1;
-        if entries.list.len() > 32 && entries.count * 2 < entries.list.len() {
-            entries.compact(self.0.iterators.get() > 0);
-        }
-        true
-    }
-
-    fn clear(&self) {
-        let mut entries = self.0.entries.borrow_mut();
-        entries.count = 0;
-        entries.list.iter_mut().for_each(|entry| *entry = None);
-        entries.compact(self.0.iterators.get() > 0);
-    }
-
     /// The entries in insertion order, including ones added meanwhile.
     fn cursor(&self) -> Cursor {
-        self.0.iterators.set(self.0.iterators.get() + 1);
         Cursor {
+            position: self.start(),
             table: self.clone(),
-            position: 0,
-            compaction: self.0.entries.borrow().compactions.len(),
-        }
-    }
-
-    /// The entries as they are now.
-    pub(crate) fn entries(&self) -> Vec<(Value, Value)> {
-        let entries = self.0.entries.borrow();
-        let live = entries.list.iter().flatten().cloned();
-        live.map(|(Key(key), value)| (key, value)).collect()
-    }
-}
-
-impl Entries {
-    /// The place of a key's entry.
-    #[inline]
-    fn find(&self, key: &Key) -> Option<usize> {
-        match &self.index {
-            Some(index) => index.get(key).copied(),
-            None => self
-                .list
-                .iter()
-                .position(|entry| entry.as_ref().is_some_and(|(own, _)| own == key)),
-        }
-    }
-
-    /// The place of each entry.
-    #[expect(clippy::mutable_key_type, reason = "a key's hash doesn't change")]
-    fn places(&self) -> FxHashMap<Key, usize> {
-        let entries = self.list.iter().enumerate();
-        entries
-            .filter_map(|(place, entry)| Some((entry.as_ref()?.0.clone(), place)))
-            .collect()
-    }
-
-    /// Drops the deleted entries. `is_iterated` is whether iterators have to know which.
-    fn compact(&mut self, is_iterated: bool) {
-        let mut removed = Vec::new();
-        let mut kept = Vec::with_capacity(self.count);
-        for (index, entry) in std::mem::take(&mut self.list).into_iter().enumerate() {
-            match entry {
-                Some(entry) => kept.push(Some(entry)),
-                None => removed.push(index),
-            }
-        }
-        self.list = kept;
-        self.index = (self.list.len() > MAX_SEARCH).then(|| self.places());
-        if is_iterated {
-            self.compactions.push(removed);
-        } else {
-            self.compactions.clear();
         }
     }
 }
 
 struct Cursor {
     table: Table,
-    position: usize,
-    compaction: usize,
+    position: Position,
 }
 
 impl Cursor {
     /// Another cursor at the same place.
     fn fork(&self) -> Self {
-        let iterators = &self.table.0.iterators;
-        iterators.set(iterators.get() + 1);
         Self {
             table: self.table.clone(),
-            position: self.position,
-            compaction: self.compaction,
+            position: self.table.fork(self.position),
         }
     }
 
     fn next(&mut self) -> Option<(Value, Value)> {
-        let entries = self.table.0.entries.borrow();
-        for removed in entries.compactions.iter().skip(self.compaction) {
-            self.position -= removed.partition_point(|&index| index < self.position);
-        }
-        self.compaction = entries.compactions.len();
-        while let Some(entry) = entries.list.get(self.position) {
-            self.position += 1;
-            if let Some((Key(key), value)) = entry {
-                return Some((key.clone(), value.clone()));
-            }
-        }
-        None
+        let read = |key: &Value, value: &Value| (key.clone(), value.clone());
+        self.table.0.step(&mut self.position, read)
     }
 }
 
 impl Drop for Cursor {
     fn drop(&mut self) {
-        let iterators = &self.table.0.iterators;
-        iterators.set(iterators.get() - 1);
+        self.table.stop();
     }
 }
 

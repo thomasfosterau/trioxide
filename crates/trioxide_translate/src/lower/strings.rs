@@ -1,6 +1,8 @@
 //! Strings whose type is known, which are `js::JsString`s.
 
-use oxc_ast::ast::{CallExpression, ComputedMemberExpression, Expression, TemplateLiteral};
+use oxc_ast::ast::{
+    CallExpression, ComputedMemberExpression, Expression, StaticMemberExpression, TemplateLiteral,
+};
 
 use super::{Ex, Kind, Lowerer, expression::returned, quote};
 use crate::analysis::Type;
@@ -39,7 +41,7 @@ impl Ex {
         }
     }
 
-    /// A String as a place in memory, for comparisons.
+    /// What a reference refers to, or a value as it is, for comparisons.
     pub(super) fn string_place(&self) -> String {
         match self.kind {
             Kind::Reference => format!("*{}", self.operand()),
@@ -60,6 +62,7 @@ impl Ex {
             Type::String => format!("js::Part::text({})", self.string_ref()),
             Type::Number => format!("js::Part::number({})", self.code),
             Type::Boolean => format!("js::Part::boolean({})", self.code),
+            Type::OptionalString => format!("js::Part::optional({})", self.string_ref()),
             _ => format!("js::Part::text(&js::{convert}({})?)", self.by_ref()),
         }]
     }
@@ -68,10 +71,7 @@ impl Ex {
 impl<'a> Lowerer<'_, 'a> {
     /// `left + right`, where one is a String.
     pub(super) fn added(&self, left: &Ex, right: &Ex) -> Ex {
-        let is_primitive = matches!(
-            left.ty,
-            Type::String | Type::Number | Type::Boolean | Type::OptionalNumber
-        );
+        let is_primitive = !matches!(left.ty.defined(), Type::Any | Type::Unknown);
         // Both are evaluated before the left one is converted.
         if !is_primitive && !right.is_pure && !matches!(right.kind, Kind::Variable(_)) {
             let (x, y) = (self.temporary("left"), self.temporary("right"));
@@ -131,11 +131,26 @@ impl<'a> Lowerer<'_, 'a> {
         ))
     }
 
+    /// `text.length`, of a String or one that may be `undefined`.
+    pub(super) fn string_length(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        if it.property.name != "length" || it.optional {
+            return None;
+        }
+        let check = match self.type_of(&it.object) {
+            Type::String => "",
+            Type::OptionalString => ".reading(\"length\")?",
+            _ => return None,
+        };
+        let text = self.expression(&it.object).operand();
+        Some(Ex::number(format!("{text}{check}.length()")).simple())
+    }
+
     /// A call of a method of a String that nothing can have changed.
     pub(super) fn string_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let analysis = &self.module.analysis;
         let (object, method) = analysis.string_call(&self.module.scoping, it)?;
-        if self.type_of(object) != Type::String {
+        let is_optional = self.type_of(object) == Type::OptionalString;
+        if !is_optional && self.type_of(object) != Type::String {
             return None;
         }
         let expressions: Option<Vec<_>> =
@@ -166,12 +181,16 @@ impl<'a> Lowerer<'_, 'a> {
             })
             .collect();
         let check = if method.throws { "?" } else { "" };
-        let code = format!(
-            "{}.{}({}){check}",
-            operands[0].operand(),
-            method.rust,
-            arguments.join(", ")
-        );
+        let text = if is_optional {
+            let name = match &it.callee {
+                Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+                _ => return None,
+            };
+            format!("{}.reading({})?", operands[0].operand(), quote(name))
+        } else {
+            operands[0].operand()
+        };
+        let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
         Some(returned(method.returns(&types), code))
     }
 }

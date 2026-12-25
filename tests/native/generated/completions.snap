@@ -140,40 +140,42 @@ pub fn instantiate() {}
 pub fn evaluate() -> js::Completion<()> {
     {
         let discriminant = 'chain2: {
-            js::get_v_at(
-                &{
-                    let base = self::search_direct(
-                        &self::list_new([
-                            js::Value::Object(
-                                js::create_array_from_list([js::string!("a")]),
-                            ),
-                            js::Value::Object(
-                                js::create_array_from_list([
-                                    js::string!(""),
-                                    js::string!("x"),
-                                ]),
-                            ),
-                            js::Value::Object(
-                                js::create_array_from_list([
-                                    js::string!("b"),
-                                    js::string!("c"),
-                                ]),
-                            ),
-                        ]),
-                        &js::text!("b"),
-                    )?;
-                    if base.is_nullish() {
-                        break 'chain2 js::Value::Undefined;
-                    }
-                    base
-                },
-                js::site!("length"),
-            )?
+            js::OptionalNumber::known(
+                &js::get_v_at(
+                    &{
+                        let base = self::search_direct(
+                            &self::list_new([
+                                js::Value::Object(
+                                    js::create_array_from_list([js::string!("a")]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!(""),
+                                        js::string!("x"),
+                                    ]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!("b"),
+                                        js::string!("c"),
+                                    ]),
+                                ),
+                            ]),
+                            &js::text!("b"),
+                        )?;
+                        if base.is_nullish() {
+                            break 'chain2 js::OptionalNumber::UNDEFINED;
+                        }
+                        base
+                    },
+                    js::site!("length"),
+                )?,
+            )
         };
         's1: {
-            let case = if js::is_strictly_equal(&discriminant, &js::Value::number(1.0)) {
+            let case = if discriminant == 1.0 {
                 0
-            } else if js::is_strictly_equal(&discriminant, &js::Value::number(2.0)) {
+            } else if discriminant == 2.0 {
                 1
             } else {
                 2

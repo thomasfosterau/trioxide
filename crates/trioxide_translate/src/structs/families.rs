@@ -95,11 +95,14 @@ impl<'a> Families<'a> {
             let has_own_fields = own.clone().all(|field| {
                 // One without a value would become `undefined` again.
                 let is_reset = field.is_declared && field.initializer.is_none();
-                ancestor.method(field.key).is_none()
-                    && !(is_reset && ancestor.field(field.key).is_some())
+                !(ancestor.has_code(field.key) || is_reset && ancestor.field(field.key).is_some())
             });
             let mut methods = candidate.methods.iter();
-            has_own_fields && methods.all(|(key, _)| ancestor.field(*key).is_none())
+            has_own_fields
+                && methods.all(|(key, _)| {
+                    let property = key.property();
+                    ancestor.field(property).is_none() && inherits_kind(ancestor, *key)
+                })
         });
         // The struct's fields go by their names.
         let mut own = candidate.fields.iter();
@@ -169,8 +172,8 @@ impl<'a> Families<'a> {
         // Reading a private one that isn't there throws.
         let is_field = !matches!(key, Key::Private(_))
             && self.below(class).any(has_field)
-            && self.line(class).all(|it| all[it].method(key).is_none())
-            && self.below(class).all(|it| all[it].method(key).is_none());
+            && self.line(class).all(|it| !all[it].has_code(key))
+            && self.below(class).all(|it| !all[it].has_code(key));
         is_field.then_some((slot, true))
     }
 
@@ -194,6 +197,16 @@ impl<'a> Families<'a> {
         self.line(class)
             .find_map(|owner| Some((owner, all[owner].constructor?)))
     }
+}
+
+/// Whether what a class calls `key` replaces the same in a class it extends, or nothing. A getter
+/// hides an inherited setter too, and a method both.
+fn inherits_kind(ancestor: &Candidate<'_>, key: Key<'_>) -> bool {
+    let mut methods = ancestor.methods.iter();
+    methods.all(|(other, _)| {
+        other.property() != key.property()
+            || *other == key && !ancestor.has_accessors(key.property())
+    })
 }
 
 /// The `super(…)` that a constructor starts with.

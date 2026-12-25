@@ -22,7 +22,9 @@ use trioxide_common::{
     sloppy::{is_own_error, is_sloppy},
 };
 
-use crate::{CODE, SourceModule, analysis::Analysis, block_functions, commonjs, names::Names};
+use crate::{
+    CODE, SourceModule, analysis::Analysis, block_functions, commonjs, names::Names, patterns,
+};
 
 /// What a name of a module refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +206,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
+    patterns::lower(allocator, program);
     let program: &'a Program<'a> = program;
     let built = SemanticBuilder::new()
         .with_build_nodes(true)
