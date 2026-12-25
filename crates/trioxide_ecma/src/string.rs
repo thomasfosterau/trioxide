@@ -108,6 +108,24 @@ impl JsString {
         Self::new(Flat::Short(length as u8, short))
     }
 
+    /// The string-concatenation of parts with this many code units together, if it needs no
+    /// allocation for those.
+    #[inline]
+    pub(crate) fn short<'u>(length: usize, parts: impl Iterator<Item = Units<'u>>) -> Option<Self> {
+        let mut short = [0; MOST_SHORT];
+        let mut rest = short.get_mut(..length)?;
+        for part in parts {
+            let Units::Latin1(units) = part else {
+                return None;
+            };
+            let place;
+            (place, rest) = rest.split_at_mut_checked(units.len())?;
+            place.copy_from_slice(units);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "it is short")]
+        Some(Self::new(Flat::Short(length as u8, short)))
+    }
+
     /// The string-concatenation of this and text of only ASCII characters.
     pub(crate) fn concat_ascii(&self, text: &[u8]) -> Self {
         match self.units() {

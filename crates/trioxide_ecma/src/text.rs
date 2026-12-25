@@ -93,6 +93,9 @@ fn copied(parts: &[Part<'_>], length: usize) -> JsString {
     if let [Part(Content::Text(text))] = parts {
         return JsString::clone(text);
     }
+    if let Some(text) = JsString::short(length, parts.iter().map(Part::units)) {
+        return text;
+    }
     let mut out = StringBuilder::with_capacity(length);
     for part in parts {
         out.push_units(part.units());

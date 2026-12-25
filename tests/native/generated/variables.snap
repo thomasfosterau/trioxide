@@ -75,8 +75,8 @@ fn counter_direct() -> js::Completion<js::Instance<Function>> {
                 let _depth = js::Depth::enter()?;
                 let [count] = call.captures();
                 Ok({
-                    let assigned = js::known_number(&count.value()) + STEP;
-                    count.initialize(js::Value::number(assigned));
+                    let assigned = count.number() + STEP;
+                    count.set_number(assigned);
                     assigned
                 })
             },

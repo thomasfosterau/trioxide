@@ -12,13 +12,13 @@ use oxc_ast::{
     ast::{
         Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
         AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
-        BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement,
-        ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement, ForOfStatement,
-        FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        PrivateIdentifier, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement,
-        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement,
-        TaggedTemplateExpression, ThisExpression, UnaryExpression, UpdateExpression,
-        VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
+        ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
+        ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
+        PrivateFieldExpression, PrivateIdentifier, PropertyDefinition, ReturnStatement,
+        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
+        SwitchStatement, TaggedTemplateExpression, ThisExpression, UnaryExpression,
+        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -2238,7 +2238,7 @@ impl Analysis {
         for variable in self.variables.values_mut() {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.ty.is_copied(),
-                Storage::Fixed => variable.ty != Type::Any,
+                Storage::Fixed => matches!(variable.ty, Type::Instance(_)),
                 _ => false,
             };
             if is_shared {
@@ -2993,12 +2993,25 @@ impl Analysis {
             parameters,
             ..
         } = collector;
+        // These are changed without an assignment to them.
+        let frames = collector.frames.iter();
+        let mapped: FxHashSet<SymbolId> = frames
+            .flat_map(|frame| frame.mapped.iter().copied().flatten())
+            .collect();
         let mut candidates: Vec<SymbolId> = assigned
             .iter()
             .filter(|(symbol, assignments)| {
                 self.variables.get(*symbol).is_some_and(|variable| {
-                    matches!(variable.storage, Storage::Local | Storage::Cell)
-                        && !matches!(variable.ty, Type::Instance(_))
+                    let can_be_typed = match variable.storage {
+                        Storage::Local | Storage::Cell | Storage::Fixed => true,
+                        Storage::Shared | Storage::Static => {
+                            !variable.is_checked
+                                && !parameters.contains(*symbol)
+                                && !mapped.contains(*symbol)
+                        }
+                        Storage::Constant => false,
+                    };
+                    can_be_typed && !matches!(variable.ty, Type::Instance(_))
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || declared_type(scoping, **symbol).is_some()
                     || !assignments
@@ -3432,25 +3445,49 @@ impl Analysis {
                     ty => ty,
                 },
             },
+            Expression::CallExpression(it) => self.type_of_call(scoping, it),
+            Expression::ComputedMemberExpression(it)
+                if !it.optional && matches!(ty(&it.object), Type::String | Type::Unknown) =>
+            {
+                match (ty(&it.object), ty(&it.expression)) {
+                    (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
+                    (_, Type::Number) => Type::OptionalString,
+                    _ => Type::Any,
+                }
+            }
+            Expression::ComputedMemberExpression(it) => self.type_of_element(it),
+            Expression::StaticMemberExpression(it) => self.type_of_static(scoping, it),
+            Expression::PrivateFieldExpression(it) => self.type_of_private(it),
+            // It is `undefined` if something in the chain is.
+            Expression::ChainExpression(it) => {
+                let element = match &it.expression {
+                    ChainElement::CallExpression(it) => self.type_of_call(scoping, it),
+                    ChainElement::StaticMemberExpression(it) => self.type_of_static(scoping, it),
+                    ChainElement::PrivateFieldExpression(it) => self.type_of_private(it),
+                    _ => Type::Any,
+                };
+                element.join(Type::Undefined)
+            }
+            _ => Type::Any,
+        }
+    }
+
+    /// The type of what a call returns.
+    fn type_of_call(&self, scoping: &Scoping, it: &CallExpression<'_>) -> Type {
+        let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
+        match it {
             // That makes a promise.
-            Expression::CallExpression(it) if self.is_async_call(it.node_id.get()) => Type::Any,
-            Expression::CallExpression(it)
-                if self.math_call(scoping, it).is_some()
-                    || self.math_spread(scoping, it).is_some() =>
+            it if self.is_async_call(it.node_id.get()) => Type::Any,
+            it if self.math_call(scoping, it).is_some()
+                || self.math_spread(scoping, it).is_some() =>
             {
                 Type::Number
             }
-            Expression::CallExpression(it)
-                if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() =>
-            {
+            it if self.pattern_test(scoping, it).is_some() || self.own_test(it).is_some() => {
                 Type::Boolean
             }
-            Expression::CallExpression(it)
-                if let Some(function) = self.global_call(scoping, it) =>
-            {
-                function.returns()
-            }
-            Expression::CallExpression(it) if let Some((list, method)) = self.list_call(it) => {
+            it if let Some(function) = self.global_call(scoping, it) => function.returns(),
+            it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
                     | ListMethod::Unshift
@@ -3467,7 +3504,7 @@ impl Analysis {
                         .map_or(Type::Any, Type::or_undefined),
                 }
             }
-            Expression::CallExpression(it) if let Some((map, method)) = self.map_call(it) => {
+            it if let Some((map, method)) = self.map_call(it) => {
                 match method {
                     MapMethod::Get => map.1.or_undefined(),
                     MapMethod::Has | MapMethod::Delete => Type::Boolean,
@@ -3475,28 +3512,12 @@ impl Analysis {
                     _ => Type::Any,
                 }
             }
-            Expression::ComputedMemberExpression(it)
-                if !it.optional && matches!(ty(&it.object), Type::String | Type::Unknown) =>
-            {
-                match (ty(&it.object), ty(&it.expression)) {
-                    (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
-                    (_, Type::Number) => Type::OptionalString,
-                    _ => Type::Any,
-                }
-            }
-            Expression::ComputedMemberExpression(it) => self.type_of_element(it),
-            // The members are getters.
-            Expression::CallExpression(_)
-            | Expression::StaticMemberExpression(_)
-            | Expression::PrivateFieldExpression(_)
-                if let Some(targets) = self.dispatches.get(&expression.node_id()) =>
-            {
+            it if let Some(targets) = self.dispatches.get(&it.node_id.get()) => {
                 let results = targets.iter().map(|(_, it)| it.returns);
                 results.fold(Type::Unknown, Type::join)
             }
-            Expression::CallExpression(it)
-                if let Some((object, method)) = self.string_call(scoping, it)
-                    && has_string_methods(ty(object)) =>
+            it if let Some((object, method)) = self.string_call(scoping, it)
+                && has_string_methods(ty(object)) =>
             {
                 let arguments = it.arguments.iter();
                 let arguments = arguments.map(|it| it.as_expression().map_or(Type::Any, ty));
@@ -3505,14 +3526,14 @@ impl Analysis {
                     _ => method.returns(&arguments.collect::<Vec<_>>()),
                 }
             }
-            Expression::CallExpression(it) if let Some(value) = self.stringified(it) => {
+            it if let Some(value) = self.stringified(it) => {
                 if value.is_nullable {
                     Type::OptionalString
                 } else {
                     Type::String
                 }
             }
-            Expression::CallExpression(it) => match self.imported_calls.get(&it.node_id.get()) {
+            it => match self.imported_calls.get(&it.node_id.get()) {
                 Some(function) => function.returns,
                 None => match self.direct_call(it) {
                     Some((_, function)) => function.returns,
@@ -3521,49 +3542,57 @@ impl Analysis {
                         .map_or(Type::Any, |(_, returns)| returns),
                 },
             },
-            Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_)
-                if let Some(returns) = self.getter_result(expression.node_id()) =>
-            {
-                returns
-            }
-            Expression::StaticMemberExpression(it)
-                if self.is_math(scoping, &it.object)
-                    && math_constant(&it.property.name).is_some() =>
-            {
-                Type::Number
-            }
-            Expression::StaticMemberExpression(it)
-                if it.property.name == "length" && self.list(&it.object).is_some() =>
-            {
-                Type::Number
-            }
-            Expression::StaticMemberExpression(it) if self.string_length(it).is_some() => {
-                Type::Number
-            }
-            Expression::StaticMemberExpression(it)
-                if it.property.name == "size" && self.collection(&it.object).is_some() =>
+        }
+    }
+
+    /// The type of `object.name`.
+    fn type_of_static(&self, scoping: &Scoping, it: &StaticMemberExpression<'_>) -> Type {
+        if let Some(targets) = self.dispatches.get(&it.node_id.get()) {
+            let results = targets.iter().map(|(_, it)| it.returns);
+            return results.fold(Type::Unknown, Type::join);
+        }
+        if let Some(returns) = self.getter_result(it.node_id.get()) {
+            return returns;
+        }
+        let ty = |expression: &Expression<'_>| self.type_of(scoping, expression);
+        match it {
+            it if self.is_math(scoping, &it.object)
+                && math_constant(&it.property.name).is_some() =>
             {
                 Type::Number
             }
-            Expression::StaticMemberExpression(it)
-                if it.property.name == "length"
-                    && !it.optional
-                    && has_string_methods(ty(&it.object)) =>
+            it if it.property.name == "length" && self.list(&it.object).is_some() => Type::Number,
+            it if self.string_length(it).is_some() => Type::Number,
+            it if it.property.name == "size" && self.collection(&it.object).is_some() => {
+                Type::Number
+            }
+            it if it.property.name == "length"
+                && !it.optional
+                && has_string_methods(ty(&it.object)) =>
             {
                 match ty(&it.object) {
                     Type::Unknown => Type::Unknown,
                     _ => Type::Number,
                 }
             }
-            Expression::StaticMemberExpression(it) if let Some(ty) = self.type_of_named(it) => ty,
-            Expression::StaticMemberExpression(it) => self
+            it if let Some(ty) = self.type_of_named(it) => ty,
+            it => self
                 .struct_field(&it.object, &it.property.name)
                 .map_or(Type::Any, |(_, field)| field.ty),
-            Expression::PrivateFieldExpression(it) => self
-                .struct_field(&it.object, &format!("#{}", it.field.name))
-                .map_or(Type::Any, |(_, field)| field.ty),
-            _ => Type::Any,
         }
+    }
+
+    /// The type of `object.#name`.
+    fn type_of_private(&self, it: &PrivateFieldExpression<'_>) -> Type {
+        if let Some(targets) = self.dispatches.get(&it.node_id.get()) {
+            let results = targets.iter().map(|(_, it)| it.returns);
+            return results.fold(Type::Unknown, Type::join);
+        }
+        if let Some(returns) = self.getter_result(it.node_id.get()) {
+            return returns;
+        }
+        self.struct_field(&it.object, &format!("#{}", it.field.name))
+            .map_or(Type::Any, |(_, field)| field.ty)
     }
 
     /// The type of what a call of `JSON.stringify` writes, if that is an instance.

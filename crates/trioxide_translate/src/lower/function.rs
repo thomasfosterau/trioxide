@@ -287,6 +287,25 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let _ = writeln!(list, "let [{}] = call.{method}();", names.join(", "));
             }
         }
+        for capture in captures {
+            if let Capture::Symbol(symbol) = capture
+                && let Some(variable) = self.variable(*symbol)
+                && variable.storage == Storage::Fixed
+                && variable.ty != Type::Any
+            {
+                let name = self.captured_name(*capture);
+                let value = match variable.ty {
+                    Type::Number => format!("js::known_number({name})"),
+                    Type::Boolean => format!("js::known_boolean({name})"),
+                    Type::String => format!("js::known_string({name})"),
+                    ty @ Type::OptionalString => {
+                        format!("&{}", Ex::reference(name.clone()).represented_as(ty))
+                    }
+                    ty => Ex::reference(name.clone()).represented_as(ty),
+                };
+                let _ = writeln!(list, "let {name} = {value};");
+            }
+        }
         list
     }
 

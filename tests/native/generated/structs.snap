@@ -223,14 +223,14 @@ fn tree_insert_direct(
         },
     );
 }
-fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion {
+fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion<js::JsString> {
     return Ok({
         let left = 'chain1: {
-            js::Value::String(
+            js::OptionalString::from(
                 ({
                     let base = this.leaf.get();
                     if base.is_nullish() {
-                        break 'chain1 js::Value::Undefined;
+                        break 'chain1 js::OptionalString::UNDEFINED;
                     }
                     base.known()
                 })
@@ -239,7 +239,7 @@ fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion {
                     .known_string(),
             )
         };
-        if left.is_nullish() { js::string!("none") } else { left }
+        if left.is_undefined() { js::text!("none") } else { left.known_string() }
     });
 }
 fn tree_new_2(argument_0: f64) -> js::Completion<js::Instance<Tree>> {
@@ -396,16 +396,19 @@ pub fn evaluate() -> js::Completion<()> {
                 let values = [
                     js::Value::boolean((&three) == (&root.left.get())),
                     'chain1: {
-                        self::tree_label_direct(
-                            &{
-                                let base = three.clone();
-                                if base.is_nullish() {
-                                    break 'chain1 js::Value::Undefined;
-                                }
-                                base.known()
-                            },
-                        )?
-                    },
+                        js::OptionalString::from(
+                            self::tree_label_direct(
+                                &{
+                                    let base = three.clone();
+                                    if base.is_nullish() {
+                                        break 'chain1 js::OptionalString::UNDEFINED;
+                                    }
+                                    base.known()
+                                },
+                            )?,
+                        )
+                    }
+                        .value(),
                     js::Value::boolean(self::find_direct(&root, 4.0)?.is_null()),
                     copies
                         .copy(

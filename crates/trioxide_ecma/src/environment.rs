@@ -15,6 +15,7 @@ use crate::{
     Completion, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
+    operations::disproved,
     trace::{Reference, Trace, Tracer},
 };
 
@@ -210,6 +211,22 @@ impl Binding {
         }
     }
 
+    /// The Number that the compiler knows it holds.
+    #[inline]
+    pub fn number(&self) -> f64 {
+        // SAFETY: copying a Number doesn't change any binding.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Value(Value::Number(number)))) => number.get(),
+            _ => disproved(),
+        }
+    }
+
+    /// Initialises or assigns a binding that only ever holds Numbers.
+    #[inline]
+    pub fn set_number(&self, number: f64) {
+        *self.0.value.borrow_mut() = Some(Held::Value(Value::number(number)));
+    }
+
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
     pub fn set(&self, name: &str, value: Value) -> Completion<()> {
         self.will_hold(&value);
@@ -285,6 +302,10 @@ pub trait ModuleBinding {
     fn get(&'static self, name: &str) -> Completion;
     /// See [`Binding::value`].
     fn value(&'static self) -> Value;
+    /// See [`Binding::number`].
+    fn number(&'static self) -> f64;
+    /// See [`Binding::set_number`].
+    fn set_number(&'static self, number: f64);
     /// See [`Binding::set`].
     fn set(&'static self, name: &str, value: Value) -> Completion<()>;
     /// See [`Binding::private_name`].
@@ -308,6 +329,14 @@ impl ModuleBinding for LocalKey<Binding> {
 
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
         self.with(|binding| binding.set(name, value))
+    }
+
+    fn number(&'static self) -> f64 {
+        self.with(Binding::number)
+    }
+
+    fn set_number(&'static self, number: f64) {
+        self.with(|binding| binding.set_number(number));
     }
 
     fn private_name(&'static self) -> PrivateName {

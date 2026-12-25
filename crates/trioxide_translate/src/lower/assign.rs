@@ -46,6 +46,26 @@ pub(super) enum Place {
     Unsupported,
 }
 
+/// `value` as a value, after making sure that it has the type of its variable.
+fn held_as(ty: Type, value: &Ex) -> String {
+    if ty == Type::Any {
+        return value.owned();
+    }
+    let value = Ex {
+        ty,
+        ..Ex::value(value.represented_as(ty))
+    };
+    value.owned()
+}
+
+/// Has a shared binding hold `value`.
+fn initialize(name: &str, ty: Type, value: &Ex) -> String {
+    if ty == Type::Number {
+        return format!("{name}.set_number({});", value.represented_as(ty));
+    }
+    format!("{name}.initialize({});", held_as(ty, value))
+}
+
 impl<'a> Lowerer<'_, 'a> {
     /// Assigns a variable: `PutValue` of an environment reference.
     pub(super) fn write(&mut self, symbol: SymbolId, value: &Ex) -> String {
@@ -82,7 +102,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
             }
-            _ => format!("{name}.initialize({});", value.owned()),
+            _ => initialize(&name, variable.ty, value),
         }
     }
 
@@ -139,14 +159,18 @@ impl<'a> Lowerer<'_, 'a> {
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
             }
             Storage::Shared if !variable.is_early && !self.is_hoisted(symbol) => {
-                writeln!(out, "let {name} = js::Binding::new({});", value.owned())
+                writeln!(
+                    out,
+                    "let {name} = js::Binding::new({});",
+                    held_as(variable.ty, value)
+                )
             }
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 let write = self.write_instance(&name, variable.storage, ty, value);
                 writeln!(out, "{write}")
             }
             Storage::Shared | Storage::Static => {
-                writeln!(out, "{name}.initialize({});", value.owned())
+                writeln!(out, "{}", initialize(&name, variable.ty, value))
             }
         };
     }
