@@ -212,6 +212,33 @@ export function createWriteStream(path, options) {
   return new Class(path, options);
 }
 
+const later = (part, name) =>
+  ({
+    [name](...args) {
+      return (provided(part) ?? required(part, `\`fs.${name}\``))[name](...args);
+    },
+  })[name];
+
+export const globSync = later('glob', 'globSync');
+export const watch = later('watch', 'watch');
+export const watchFile = later('watch', 'watchFile');
+export const unwatchFile = later('watch', 'unwatchFile');
+
+export function glob(pattern, options, callback = options) {
+  checkFunction(callback, 'cb');
+  const { glob: find } = provided('glob') ?? required('glob', '`fs.glob`');
+  const collect = async () => {
+    const found = [];
+    for await (const own of find(pattern, options === callback ? undefined : options)) found.push(own);
+    return found;
+  };
+  // Out of the promise, so that what the callback throws isn't a rejection.
+  collect().then(
+    (found) => process.nextTick(callback, null, found),
+    (error) => process.nextTick(callback, error),
+  );
+}
+
 export const { F_OK, R_OK, W_OK, X_OK } = constants;
 export { Dir, Dirent, Stats, constants };
 export { toUnixTimestamp as _toUnixTimestamp } from 'internal/fs/operations';
@@ -249,6 +276,8 @@ const fs = {
   ftruncateSync,
   futimes,
   futimesSync,
+  glob,
+  globSync,
   lchown,
   lchownSync,
   lchmod: undefined,
@@ -291,10 +320,13 @@ const fs = {
   symlinkSync,
   truncate,
   truncateSync,
+  unwatchFile,
   unlink,
   unlinkSync,
   utimes,
   utimesSync,
+  watch,
+  watchFile,
   writeFile,
   writeFileSync,
   write,

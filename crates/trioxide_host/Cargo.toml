@@ -65,7 +65,7 @@ x25519-dalek = { version = "=3.0.0", optional = true, default-features = false, 
 zlib-rs = { version = "=0.6.10", default-features = false, features = ["std"], optional = true }
 
 [features]
-default = ["async_context", "asymmetric", "brotli", "buffer", "child", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "util", "websocket", "x509", "zlib", "zstd"]
+default = ["async_context", "asymmetric", "brotli", "buffer", "child", "crypto", "decode", "deflate", "digest", "dns", "fs", "global", "histogram", "http", "mailbox", "messaging", "os", "performance", "process", "roots", "tcp", "threads", "tls", "tty", "udp", "url", "util", "watch", "websocket", "x509", "zlib", "zstd"]
 async_context = []
 asymmetric = [
     "crypto", "dep:ed25519-dalek", "dep:k256", "dep:p256", "dep:p384", "dep:p521", "dep:pkcs1",
@@ -105,6 +105,7 @@ tty = ["dep:rustix", "rustix/termios"]
 udp = ["dep:rustix", "dep:socket2", "reactor", "rustix/net", "socket2/all", "tokio/net"]
 url = ["dep:url"]
 util = []
+watch = ["fs", "tokio/net"]
 websocket = ["dep:getrandom", "dep:sha1", "zlib"]
 x509 = ["dep:sha1", "dep:sha2"]
 zlib = ["dep:flate2"]

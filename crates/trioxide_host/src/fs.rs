@@ -76,6 +76,13 @@ impl Failure {
     }
 }
 
+/// What the program gets for an error of a system call.
+#[cfg(all(feature = "watch", any(target_os = "linux", target_os = "android")))]
+pub(crate) fn failure(error: io::Error, call: &'static str) -> Value {
+    let path = None;
+    Failure { error, call, path }.into_value()
+}
+
 /// Does the work here, or on another thread if the argument at `done` is a function.
 fn run<T: Send + 'static>(
     call: &Call<'_>,
@@ -93,7 +100,7 @@ fn nothing((): ()) -> Value {
 }
 
 /// A path, which is a string or bytes.
-fn path(call: &Call<'_>, index: usize) -> PathBuf {
+pub(crate) fn path(call: &Call<'_>, index: usize) -> PathBuf {
     let path = call.argument(index);
     match &path {
         Value::String(text) => text.to_string().into(),

@@ -76,3 +76,14 @@ for (const [name, [, type]] of Object.entries(kinds)) {
   };
   Object.defineProperty(Dirent.prototype, name, { value: own[name], writable: true, configurable: true });
 }
+
+/** What `fs.watchFile` says of a file that doesn't exist. */
+export function emptyStats(isBigint) {
+  if (!isBigint) return new Stats(...Array(14).fill(0));
+  const stats = new BigIntStats();
+  const names = ['dev', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'ino', 'size', 'blocks'];
+  const times = ['atime', 'mtime', 'ctime', 'birthtime'];
+  names.push(...times.map((name) => `${name}Ms`), ...times.map((name) => `${name}Ns`));
+  for (const name of names) stats[name] = 0n;
+  return stats;
+}

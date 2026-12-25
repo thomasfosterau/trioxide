@@ -68,6 +68,8 @@ pub mod udp;
 pub mod url;
 #[cfg(feature = "util")]
 pub mod util;
+#[cfg(feature = "watch")]
+pub mod watch;
 #[cfg(feature = "websocket")]
 pub mod websocket;
 #[cfg(feature = "x509")]
