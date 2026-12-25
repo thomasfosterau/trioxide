@@ -787,7 +787,7 @@ fn clear(timer: &Value) {
 
 fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
     let callback = function_argument(call)?;
-    let delay = to_number(&call.argument(1))?;
+    let delay = to_number(call.borrowed(1))?;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -894,7 +894,7 @@ pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
 
 #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
 fn clear_timer(call: &Call<'_>) -> Completion {
-    clear(&call.argument(0));
+    clear(call.borrowed(0));
     Ok(Value::Undefined)
 }
 
@@ -959,11 +959,11 @@ fn set_up_process(realm: &Intrinsics) {
     process.define("hrtime", time.into(), Attributes::HIDDEN);
     let write: [(&str, crate::Code); 2] = [
         ("stdout", |call| {
-            write_output(&to_string(&call.argument(0))?.to_string());
+            write_output(&to_string(call.borrowed(0))?.to_string());
             Ok(true.into())
         }),
         ("stderr", |call| {
-            write_error_bytes(to_string(&call.argument(0))?.to_string().as_bytes());
+            write_error_bytes(to_string(call.borrowed(0))?.to_string().as_bytes());
             Ok(true.into())
         }),
     ];

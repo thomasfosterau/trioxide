@@ -620,8 +620,8 @@ pub(super) fn set_up(intl: &Object) {
         let new_target = call.new_target.unwrap_or(call.function);
         let prototype = get_prototype_from_constructor(new_target, &prototypes().date_time)?;
         let format = create(
-            &call.argument(0),
-            &call.argument(1),
+            call.borrowed(0),
+            call.borrowed(1),
             Fields::Any,
             Fields::Date,
         )?;
@@ -638,7 +638,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("formatToParts", 1, |call| {
             let own = this_format(call, "Intl.DateTimeFormat.prototype.formatToParts")?;
-            let time = time(&call.argument(0))?;
+            let time = time(call.borrowed(0))?;
             Ok(to_parts(own.formatter.parts(time)))
         }),
         ("formatRange", 2, |call| {
@@ -671,7 +671,7 @@ pub(super) fn set_up(intl: &Object) {
         let formatter = own.formatter.clone();
         let format = own.format.get_or_init(|| {
             closure(1, move |call| {
-                Ok(text(&formatter, time(&call.argument(0))?).into())
+                Ok(text(&formatter, time(call.borrowed(0))?).into())
             })
         });
         Ok(format.into())

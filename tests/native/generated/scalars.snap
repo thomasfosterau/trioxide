@@ -43,10 +43,7 @@ pub fn evaluate() -> js::Completion<()> {
             i += 1.0;
         }
     }
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[js::Value::Number(sum)],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(&[js::Value::Number(sum)], "console.log")?;
     Ok(())
 }

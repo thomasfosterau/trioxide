@@ -17,7 +17,7 @@ use crate::{
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.promise_prototype;
     let constructor = realm.constructor("Promise", 1, prototype, |call| {
-        promise::construct(&call.argument(0), call.new_target)
+        promise::construct(call.borrowed(0), call.new_target)
     });
     realm.set_function(IntrinsicFunction::promise, constructor.clone());
     constructor.getter(promise::species_key(), |call| Ok(call.this.clone()));
@@ -72,13 +72,13 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(capability.promise)
         }),
         ("resolve", 1, |call| match call.this {
-            Value::Object(constructor) => promise_resolve(constructor, &call.argument(0)),
+            Value::Object(constructor) => promise_resolve(constructor, call.borrowed(0)),
             _ => Err(error::type_error("PromiseResolve called on non-object")),
         }),
         ("try", 1, |call| {
             let capability = new_promise_capability(call.this)?;
             let arguments = call.arguments.get(1..).unwrap_or(&[]);
-            match self::call(&call.argument(0), &Value::Undefined, arguments) {
+            match self::call(call.borrowed(0), &Value::Undefined, arguments) {
                 Ok(value) => self::call(&capability.resolve, &Value::Undefined, &[value])?,
                 Err(Throw(reason)) => self::call(&capability.reject, &Value::Undefined, &[reason])?,
             };
@@ -236,7 +236,7 @@ fn combine(
                 "Promise resolve or reject function is not callable",
             ));
         }
-        let mut iterator = get_iterator(&call.argument(0), "")?;
+        let mut iterator = get_iterator(call.borrowed(0), "")?;
         while let Some(value) = iterator.step_value()? {
             let started = || -> Completion<()> {
                 let promise = self::call(&resolve, call.this, &[value])?;

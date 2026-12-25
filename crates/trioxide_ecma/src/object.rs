@@ -1354,6 +1354,28 @@ impl Object {
         Ok(keys)
     }
 
+    /// `EvaluateCall`. `source` is the callee's source text, for the error if it isn't callable.
+    #[inline]
+    pub(crate) fn evaluate_call(
+        &self,
+        this: &Value,
+        arguments: &[Value],
+        source: &str,
+    ) -> Completion {
+        if let Slots::Function(function) = self.slots() {
+            return function.call(&Call {
+                function: self,
+                this,
+                arguments,
+                new_target: None,
+            });
+        }
+        if !self.is_callable() {
+            return Err(crate::operations::not_a_function(source));
+        }
+        self.call(this, arguments)
+    }
+
     /// `[[Call]]`.
     pub fn call(&self, this: &Value, arguments: &[Value]) -> Completion {
         match self.slots() {

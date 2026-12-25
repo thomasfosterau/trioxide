@@ -37,6 +37,31 @@ pub fn is_strictly_equal(x: &Value, y: &Value) -> bool {
     }
 }
 
+/// `value === text`, for a literal of only ASCII characters.
+#[inline]
+pub fn is_text(value: &Value, text: &'static str) -> bool {
+    matches!(value, Value::String(own) if own.is_ascii_text(text.as_bytes()))
+}
+
+/// `typeof value === name`, for a literal.
+#[inline]
+pub fn is_type(value: &Value, name: &'static str) -> bool {
+    match value {
+        Value::Undefined => name == "undefined",
+        Value::Null => name == "object",
+        Value::Boolean(_) => name == "boolean",
+        Value::Number(_) => name == "number",
+        Value::String(_) => name == "string",
+        Value::Symbol(_) => name == "symbol",
+        Value::BigInt(_) => name == "bigint",
+        Value::Object(object) => match name {
+            "function" => object.is_callable(),
+            "object" => !object.is_callable(),
+            _ => false,
+        },
+    }
+}
+
 /// `IsLooselyEqual`: `==`.
 pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
     Ok(match (x, y) {

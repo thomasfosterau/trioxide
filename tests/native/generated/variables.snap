@@ -116,10 +116,7 @@ pub fn evaluate() -> js::Completion<()> {
         + js::known_number(
             &js::call_function(&self::counter_direct()?, &[], "counter(...)")?,
         )) + self::early_direct()?;
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[js::Value::Number(total)],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(&[js::Value::Number(total)], "console.log")?;
     Ok(())
 }

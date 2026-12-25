@@ -133,11 +133,8 @@ pub fn evaluate() -> js::Completion<()> {
                             js::Value::Object(
                                 js::create_array_from_list([
                                     js::get_v_at(call.this, js::site!("name"))?,
-                                    js::evaluate_call(
-                                        &js::Callee::member(call.this.clone(), js::site!("area"))?,
-                                        &[],
-                                        "this.area",
-                                    )?,
+                                    js::Method::member(call.this, js::site!("area"))?
+                                        .call(&[], "this.area")?,
                                     unit.clone(),
                                     rest.clone(),
                                     first.clone(),
@@ -213,9 +210,8 @@ pub fn evaluate() -> js::Completion<()> {
                     |call| {
                         let options = call.argument(0);
                         return Ok(
-                            js::evaluate_call(
-                                &js::Callee::member(
-                                    js::evaluate_call(
+                            js::Method::member(
+                                    &js::evaluate_call(
                                         &js::Callee {
                                             function: js::get_super(
                                                 &js::super_base(&call.home_object())?,
@@ -224,14 +220,15 @@ pub fn evaluate() -> js::Completion<()> {
                                             )?,
                                             this: call.this.clone(),
                                         },
-                                        &[options.clone()],
+                                        js::only(&options),
                                         "(intermediate value).describe",
                                     )?,
                                     js::site!("concat"),
+                                )?
+                                .call(
+                                    &[js::string!("!")],
+                                    "(intermediate value).describe(...).concat",
                                 )?,
-                                &[js::string!("!")],
-                                "(intermediate value).describe(...).concat",
-                            )?,
                         );
                     },
                 ),
@@ -241,24 +238,21 @@ pub fn evaluate() -> js::Completion<()> {
         js::set_class_elements(&constructor_2, fields_2, ::std::vec::Vec::new());
         js::Value::Object(constructor_2)
     };
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::evaluate_call(
-                &js::Callee::member(
-                    js::evaluate_new(
-                        &square.clone(),
-                        &[js::Value::Number(3.0)],
-                        "Square",
-                    )?,
-                    js::site!("describe"),
-                )?,
-                &[],
-                "(intermediate value).describe",
-            )?,
-            js::get_v_at(&SHAPE.value(), js::site!("made"))?,
-        ],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Method::member(
+                        &js::evaluate_new(
+                            &square.clone(),
+                            &[js::Value::Number(3.0)],
+                            "Square",
+                        )?,
+                        js::site!("describe"),
+                    )?
+                    .call(&[], "(intermediate value).describe")?,
+                js::get_v_at(&SHAPE.value(), js::site!("made"))?,
+            ],
+            "console.log",
+        )?;
     Ok(())
 }

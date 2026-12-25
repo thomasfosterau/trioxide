@@ -49,7 +49,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     }
     constructor.methods(&[
         ("for", 1, |call| {
-            Ok(symbol_for(&to_string(&call.argument(0))?).into())
+            Ok(symbol_for(&to_string(call.borrowed(0))?).into())
         }),
         ("keyFor", 1, |call| match call.argument(0) {
             Value::Symbol(symbol) => Ok(key_for(&symbol).into()),

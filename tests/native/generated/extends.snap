@@ -159,10 +159,7 @@ fn tile_new(argument_0: f64, argument_1: f64) -> js::Completion<js::Instance<Sha
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[js::Value::Number(self::run_direct(10.0)?)],
-        "console.log",
-    )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(&[js::Value::Number(self::run_direct(10.0)?)], "console.log")?;
     Ok(())
 }

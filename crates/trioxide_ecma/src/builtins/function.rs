@@ -34,8 +34,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("apply", 2, |call| {
             let function = this_function(call.this, "apply")?;
             match call.argument(1) {
-                Value::Undefined | Value::Null => function.call(&call.argument(0), &[]),
-                list => function.call(&call.argument(0), &create_list_from_array_like(&list)?),
+                Value::Undefined | Value::Null => function.call(call.borrowed(0), &[]),
+                list => function.call(call.borrowed(0), &create_list_from_array_like(&list)?),
             }
         }),
         ("bind", 1, |call| {
@@ -70,7 +70,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("call", 1, |call| {
             let function = this_function(call.this, "call")?;
-            function.call(&call.argument(0), call.arguments.get(1..).unwrap_or(&[]))
+            function.call(call.borrowed(0), call.arguments.get(1..).unwrap_or(&[]))
         }),
         ("toString", 0, |call| {
             let function = call.this.as_callable().ok_or_else(|| {
@@ -80,7 +80,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
     ]);
     let has_instance = crate::function::builtin(Symbol::has_instance(), 1, |call| {
-        Ok(ordinary_has_instance(call.this, &call.argument(0))?.into())
+        Ok(ordinary_has_instance(call.this, call.borrowed(0))?.into())
     });
     prototype.define(
         Symbol::has_instance(),

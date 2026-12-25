@@ -289,8 +289,24 @@ impl JsString {
 
     /// Whether `other` occurs at `index`.
     pub fn has_at(&self, other: &Self, index: usize) -> bool {
-        index + other.len() <= self.len()
-            && (0..other.len()).all(|i| self.code_unit_at(index + i) == other.code_unit_at(i))
+        let end = index + other.len();
+        end <= self.len()
+            && match (self.units(), other.units()) {
+                (Units::Latin1(a), Units::Latin1(b)) => &a[index..end] == b,
+                (Units::Utf16(a), Units::Utf16(b)) => &a[index..end] == b,
+                (Units::Utf16(a), Units::Latin1(b)) => is_widened(b, &a[index..end]),
+                (Units::Latin1(a), Units::Utf16(b)) => is_widened(&a[index..end], b),
+            }
+    }
+
+    /// Whether its characters are these, all ASCII ones.
+    #[inline]
+    pub(crate) fn is_ascii_text(&self, text: &[u8]) -> bool {
+        self.len() == text.len()
+            && match self.units() {
+                Units::Latin1(units) => units == text,
+                Units::Utf16(units) => is_widened(text, units),
+            }
     }
 
     /// The string's bytes, if every code unit is ASCII.
@@ -374,6 +390,11 @@ impl From<String> for JsString {
     }
 }
 
+/// Whether as many code units are the same.
+fn is_widened(narrow: &[u8], wide: &[u16]) -> bool {
+    narrow.iter().zip(wide).all(|(&a, &b)| u16::from(a) == b)
+}
+
 impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
@@ -383,7 +404,7 @@ impl PartialEq for JsString {
                     (Units::Utf16(a), Units::Utf16(b)) => a == b,
                     // Constructors use Latin-1 whenever they can, but joining keeps UTF-16.
                     (Units::Latin1(a), Units::Utf16(b)) | (Units::Utf16(b), Units::Latin1(a)) => {
-                        a.iter().zip(b).all(|(&a, &b)| u16::from(a) == b)
+                        is_widened(a, b)
                     }
                 }
     }

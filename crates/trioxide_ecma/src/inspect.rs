@@ -724,8 +724,8 @@ impl Inspector {
         let own = INSPECT.with(|inspect| inspect.borrow().clone());
         let inspector = own.unwrap_or_else(|| {
             crate::function::builtin("inspect", 2, |call| {
-                let options = Options::from_object(&call.argument(1))?;
-                Ok(inspect_with(&call.argument(0), options).into())
+                let options = Options::from_object(call.borrowed(1))?;
+                Ok(inspect_with(call.borrowed(0), options).into())
             })
         });
         let shown = crate::call(

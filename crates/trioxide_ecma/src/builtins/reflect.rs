@@ -24,9 +24,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
     reflect.methods(&[
         ("apply", 3, |call| {
             crate::call(
-                &call.argument(0),
-                &call.argument(1),
-                &create_list_from_array_like(&call.argument(2))?,
+                call.borrowed(0),
+                call.borrowed(1),
+                &create_list_from_array_like(call.borrowed(2))?,
             )
         }),
         ("construct", 2, |call| {
@@ -40,7 +40,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     )));
                 }
             }
-            let arguments = create_list_from_array_like(&call.argument(1))?;
+            let arguments = create_list_from_array_like(call.borrowed(1))?;
             match (target.as_constructor(), new_target.as_constructor()) {
                 (Some(target), Some(new_target)) => {
                     Ok(target.construct(&arguments, new_target)?.into())
@@ -50,23 +50,23 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("defineProperty", 3, |call| {
             let object = target(call, "defineProperty")?;
-            let key = to_property_key(&call.argument(1))?;
-            let descriptor = to_property_descriptor(&call.argument(2))?;
+            let key = to_property_key(call.borrowed(1))?;
+            let descriptor = to_property_descriptor(call.borrowed(2))?;
             Ok(object.define_own_property(&key, descriptor)?.into())
         }),
         ("deleteProperty", 2, |call| {
             let object = target(call, "deleteProperty")?;
-            Ok(object.delete(&to_property_key(&call.argument(1))?)?.into())
+            Ok(object.delete(&to_property_key(call.borrowed(1))?)?.into())
         }),
         ("get", 2, |call| {
             let object = target(call, "get")?;
-            let key = to_property_key(&call.argument(1))?;
+            let key = to_property_key(call.borrowed(1))?;
             let own = call.argument(0);
             object.get(&key, call.arguments.get(2).unwrap_or(&own))
         }),
         ("getOwnPropertyDescriptor", 2, |call| {
             let object = target(call, "getOwnPropertyDescriptor")?;
-            let property = object.get_own_property(&to_property_key(&call.argument(1))?)?;
+            let property = object.get_own_property(&to_property_key(call.borrowed(1))?)?;
             Ok(property
                 .map(|property| from_property_descriptor(&property.into()))
                 .into())
@@ -78,7 +78,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("has", 2, |call| {
             let object = target(call, "has")?;
             Ok(object
-                .has_property(&to_property_key(&call.argument(1))?)?
+                .has_property(&to_property_key(call.borrowed(1))?)?
                 .into())
         }),
         ("isExtensible", 1, |call| {
@@ -95,7 +95,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("set", 3, |call| {
             let object = target(call, "set")?;
-            let key = to_property_key(&call.argument(1))?;
+            let key = to_property_key(call.borrowed(1))?;
             let own = call.argument(0);
             let receiver = call.arguments.get(3).unwrap_or(&own);
             Ok(object.set(&key, call.argument(2), receiver)?.into())
@@ -122,10 +122,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
         if call.new_target.is_none() {
             return Err(error::type_error("Constructor Proxy requires 'new'"));
         }
-        Ok(proxy_create(&call.argument(0), &call.argument(1))?.into())
+        Ok(proxy_create(call.borrowed(0), call.borrowed(1))?.into())
     });
     proxy.methods(&[("revocable", 2, |call| {
-        let proxy = proxy_create(&call.argument(0), &call.argument(1))?;
+        let proxy = proxy_create(call.borrowed(0), call.borrowed(1))?;
         let result = Object::new();
         result.define("proxy", (&proxy).into(), Attributes::ALL);
         let revoke = closure(0, move |_| {

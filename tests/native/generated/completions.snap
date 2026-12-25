@@ -47,13 +47,13 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
                 while let Some(cell) = iterator_2.step_value()? {
                     let completion = (|| -> js::StatementCompletion {
                         match (|| -> js::StatementCompletion {
-                            if js::is_strictly_equal(&cell, &js::string!("")) {
+                            if js::is_text(&cell, "") {
                                 return Err(js::Abrupt::Continue(1));
                             }
                             if js::is_strictly_equal(&cell, wanted) {
                                 return Err(js::Abrupt::Return(row.clone()));
                             }
-                            if js::is_strictly_equal(&cell, &js::string!("stop")) {
+                            if js::is_text(&cell, "stop") {
                                 return Err(js::Abrupt::Break(1));
                             }
                             Ok(())
@@ -64,7 +64,7 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
                                 return Err(
                                     js::Throw(
                                             js::evaluate_new(
-                                                &js::get_global(&js::key!("Error"))?,
+                                                &js::global_at(js::site!("Error"))?,
                                                 &[
                                                     {
                                                         let mut text = js::StringBuilder::default();
@@ -99,14 +99,11 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::Value) -> js::Completio
                         Ok(())
                     })();
                     {
-                        js::evaluate_call(
-                            &js::Callee::member(
-                                js::get_global(&js::key!("console"))?,
+                        js::Method::member(
+                                &js::global_at(js::site!("console"))?,
                                 js::site!("log"),
-                            )?,
-                            &[cell.clone()],
-                            "console.log",
-                        )?;
+                            )?
+                            .call(js::only(&cell), "console.log")?;
                     }
                     match completion {
                         Ok(()) => {}
@@ -179,35 +176,26 @@ pub fn evaluate() -> js::Completion<()> {
                 2
             };
             if case <= 0 {
-                js::evaluate_call(
-                    &js::Callee::member(
-                        js::get_global(&js::key!("console"))?,
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
                         js::site!("log"),
-                    )?,
-                    &[js::string!("one")],
-                    "console.log",
-                )?;
+                    )?
+                    .call(&[js::string!("one")], "console.log")?;
             }
             if case <= 1 {
-                js::evaluate_call(
-                    &js::Callee::member(
-                        js::get_global(&js::key!("console"))?,
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
                         js::site!("log"),
-                    )?,
-                    &[js::string!("two")],
-                    "console.log",
-                )?;
+                    )?
+                    .call(&[js::string!("two")], "console.log")?;
                 break 's1;
             }
             if case <= 2 {
-                js::evaluate_call(
-                    &js::Callee::member(
-                        js::get_global(&js::key!("console"))?,
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
                         js::site!("log"),
-                    )?,
-                    &[js::string!("none")],
-                    "console.log",
-                )?;
+                    )?
+                    .call(&[js::string!("none")], "console.log")?;
             }
         }
     }

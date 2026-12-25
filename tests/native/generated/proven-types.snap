@@ -166,21 +166,21 @@ pub fn evaluate() -> js::Completion<()> {
             self::account_visit_direct(&account_2)?;
         }
     }
-    let lied = js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("JSON"))?, js::site!("parse"))?,
-        &[js::string!("\"1\"")],
-        "JSON.parse",
-    )?;
-    js::evaluate_call(
-        &js::Callee::member(js::get_global(&js::key!("console"))?, js::site!("log"))?,
-        &[
-            js::Value::Number(
-                js::get_number_at(&accounts.at(0.0), js::site!("balance"))? + 1.0,
-            ),
-            js::add(&lied, &js::Value::Number(1.0))?,
-            js::get_v_at(&accounts.at(0.0), js::site!("count"))?,
-        ],
-        "console.log",
-    )?;
+    let lied = js::Method::member(
+            &js::global_at(js::site!("JSON"))?,
+            js::site!("parse"),
+        )?
+        .call(&[js::string!("\"1\"")], "JSON.parse")?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::Number(
+                    js::get_number_at(&accounts.at(0.0), js::site!("balance"))? + 1.0,
+                ),
+                js::add(&lied, &js::Value::Number(1.0))?,
+                js::get_v_at(&accounts.at(0.0), js::site!("count"))?,
+            ],
+            "console.log",
+        )?;
     Ok(())
 }

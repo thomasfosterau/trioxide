@@ -79,14 +79,14 @@ pub(crate) fn set_up(realm: &Intrinsics) {
             Ok(Value::Undefined)
         }),
         ("dir", 0, |call| {
-            let options = Options::from_object(&call.argument(1))?;
-            write_output(&grouped(&inspect_with(&call.argument(0), options)));
+            let options = Options::from_object(call.borrowed(1))?;
+            write_output(&grouped(&inspect_with(call.borrowed(0), options)));
             Ok(Value::Undefined)
         }),
         ("dirxml", 0, log),
         ("table", 1, table),
         ("assert", 0, |call| {
-            if !crate::to_boolean(&call.argument(0)) {
+            if !crate::to_boolean(call.borrowed(0)) {
                 let rest = call.arguments.get(1..).unwrap_or(&[]);
                 write_error(&if rest.is_empty() {
                     "Assertion failed".into()

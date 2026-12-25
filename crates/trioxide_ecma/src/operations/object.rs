@@ -319,6 +319,53 @@ impl Callee {
     }
 }
 
+/// The function of a method call whose object stays where it is.
+#[derive(Debug)]
+pub struct Method<'v> {
+    function: Value,
+    this: &'v Value,
+}
+
+impl<'v> Method<'v> {
+    /// `value.key`.
+    #[inline]
+    pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {
+        Ok(Self {
+            function: get_v_at(value, site)?,
+            this: value,
+        })
+    }
+
+    /// `value[property]`.
+    #[inline]
+    pub fn element(value: &'v Value, property: &Value) -> Completion<Self> {
+        Ok(Self {
+            function: get_element(value, property)?,
+            this: value,
+        })
+    }
+
+    /// `EvaluateCall`, as [`evaluate_call`].
+    #[inline]
+    pub fn call(&self, arguments: &[Value], source: &str) -> Completion {
+        match &self.function {
+            Value::Object(object) => object.evaluate_call(self.this, arguments, source),
+            _ => Err(not_a_function(source)),
+        }
+    }
+}
+
+#[cold]
+pub(crate) fn not_a_function(source: &str) -> crate::Throw {
+    error::type_error(&format!("{source} is not a function"))
+}
+
+/// The only argument of a call, which needn't be copied.
+#[inline]
+pub fn only(argument: &Value) -> &[Value] {
+    std::slice::from_ref(argument)
+}
+
 /// The object of a method call whose function is known: checks that it can have properties, as
 /// reading the method would. `site` is that access.
 #[inline]
@@ -332,16 +379,16 @@ pub fn receiver<'v>(value: &'v Value, site: &'static Site) -> Completion<&'v Val
 /// `EvaluateCall`. `source` is the callee's source text, for the error if it isn't callable.
 pub fn evaluate_call(callee: &Callee, arguments: &[Value], source: &str) -> Completion {
     match &callee.function {
-        Value::Object(object) if object.is_callable() => object.call(&callee.this, arguments),
-        _ => Err(error::type_error(&format!("{source} is not a function"))),
+        Value::Object(object) => object.evaluate_call(&callee.this, arguments, source),
+        _ => Err(not_a_function(source)),
     }
 }
 
 /// `EvaluateCall` of a function that isn't a property, so its `this` is `undefined`.
 pub fn call_function(function: &Value, arguments: &[Value], source: &str) -> Completion {
     match function {
-        Value::Object(object) if object.is_callable() => object.call(&Value::Undefined, arguments),
-        _ => Err(error::type_error(&format!("{source} is not a function"))),
+        Value::Object(object) => object.evaluate_call(&Value::Undefined, arguments, source),
+        _ => Err(not_a_function(source)),
     }
 }
 
@@ -527,9 +574,40 @@ pub fn get_global(key: &PropertyKey) -> Completion {
     get_global_of(&intrinsics().global, key)
 }
 
-/// A global variable that a module of the library uses.
-pub fn get_host_global(key: &PropertyKey) -> Completion {
-    get_global_of(intrinsics().host_global(), key)
+/// [`get_global`] where the property of the global object is usually in the same place.
+#[inline]
+pub fn global_at(site: &'static Site) -> Completion {
+    let global = &intrinsics().global;
+    match global.own_at(site) {
+        Some(value) => Ok(value),
+        None => find_global_at(global, site),
+    }
+}
+
+/// As [`global_at`], for a global variable that a module of the library uses.
+#[inline]
+pub fn host_global_at(site: &'static Site) -> Completion {
+    let global = intrinsics().host_global();
+    match global.own_at(site) {
+        Some(value) => Ok(value),
+        None => find_global_at(global, site),
+    }
+}
+
+/// Lets `site` find a global variable, and reads it.
+fn find_global_at(global: &Object, site: &'static Site) -> Completion {
+    let Some(value) = global.get_at(site, &global.into()) else {
+        return get_global_of(global, &site.key);
+    };
+    let value = value?;
+    if value.is_undefined() && !global.has_property(&site.key)? {
+        return Err(not_defined(&site.key));
+    }
+    Ok(value)
+}
+
+fn not_defined(key: &PropertyKey) -> crate::Throw {
+    error::reference_error(&format!("{} is not defined", key.to_js_string()))
 }
 
 fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
@@ -539,10 +617,7 @@ fn get_global_of(global: &Object, key: &PropertyKey) -> Completion {
     if global.has_property(key)? {
         return global.get(key, &global.into());
     }
-    Err(error::reference_error(&format!(
-        "{} is not defined",
-        key.to_js_string()
-    )))
+    Err(not_defined(key))
 }
 
 /// `typeof` of a global variable, which may not exist.
@@ -557,10 +632,7 @@ pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
     if global.has_property(key)? {
         return set(global, key, value);
     }
-    Err(error::reference_error(&format!(
-        "{} is not defined",
-        key.to_js_string()
-    )))
+    Err(not_defined(key))
 }
 
 /// The property key of `value[property]` where it is both read and assigned: `ToPropertyKey`

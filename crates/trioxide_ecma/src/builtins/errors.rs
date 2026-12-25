@@ -116,7 +116,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         &realm.aggregate_error_prototype,
         |call| {
             let error = create(call, &intrinsics().aggregate_error_prototype, 1, 2)?;
-            let errors = create_array_from_list(iterable_to_list(&call.argument(0), "")?);
+            let errors = create_array_from_list(iterable_to_list(call.borrowed(0), "")?);
             error.define(key!("errors"), errors.into(), Attributes::HIDDEN);
             Ok(error.into())
         },

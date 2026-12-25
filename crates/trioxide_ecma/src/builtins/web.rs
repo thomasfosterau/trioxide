@@ -68,7 +68,7 @@ fn encode(text: &JsString) -> Vec<u8> {
 
 /// `encodeInto`: as many whole characters as fit.
 fn encode_into(call: &Call<'_>) -> Completion {
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let target = call.argument(1);
     let Some(Slots::TypedArray(array)) = target.as_object().map(Object::slots) else {
         return Err(error::type_error(
@@ -200,7 +200,7 @@ fn decode_utf8(mut input: &[u8], is_stream: bool, is_fatal: bool) -> Option<(JsS
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn btoa(call: &Call<'_>) -> Completion {
-    let text = to_string(&call.argument(0))?;
+    let text = to_string(call.borrowed(0))?;
     let bytes: Option<Vec<u8>> = text
         .to_units()
         .iter()
@@ -225,7 +225,7 @@ fn btoa(call: &Call<'_>) -> Completion {
 
 fn atob(call: &Call<'_>) -> Completion {
     let error = |message| dom_exception::throw("InvalidCharacterError", message);
-    let text = to_string(&call.argument(0))?.to_string();
+    let text = to_string(call.borrowed(0))?.to_string();
     let text: Vec<u8> = text
         .bytes()
         .filter(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r'))

@@ -10,7 +10,7 @@ use crate::{
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.boolean_prototype;
     realm.constructor("Boolean", 1, prototype, |call| {
-        let value = to_boolean(&call.argument(0));
+        let value = to_boolean(call.borrowed(0));
         if call.new_target.is_none() {
             return Ok(value.into());
         }

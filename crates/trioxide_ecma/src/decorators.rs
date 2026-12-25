@@ -482,8 +482,8 @@ fn access_object(kind: ElementKind, name: &ElementName) -> Object {
     });
     if kind.is_readable() {
         define(key!("get"), 1, |call, name| match name {
-            ElementName::Property(key) => crate::get_v(&call.argument(0), key),
-            ElementName::Private(name) => private_get(&call.argument(0), name),
+            ElementName::Property(key) => crate::get_v(call.borrowed(0), key),
+            ElementName::Private(name) => private_get(call.borrowed(0), name),
         });
     }
     if kind.is_writable() {
