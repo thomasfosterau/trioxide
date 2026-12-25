@@ -2034,7 +2034,10 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
         // These are changed without an assignment to them.
         let mapped = frames.iter().flat_map(|frame| &frame.mapped).flatten();
-        for symbol in mapped.chain(collector.block_functions.keys()) {
+        let block_functions = collector.block_functions.iter();
+        let block_functions =
+            block_functions.filter_map(|(symbol, is_only)| is_only.then_some(symbol));
+        for symbol in mapped.chain(block_functions) {
             if let Some(variable) = variables.get_mut(symbol) {
                 variable.storage = Storage::Shared;
             }
