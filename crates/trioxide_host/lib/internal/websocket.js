@@ -485,7 +485,7 @@ export class WebSocket extends EventTarget {
 
   constructor(url, protocols = []) {
     super();
-    requireArguments(arguments, 1, 'WebSocket constructor');
+    requireArguments(arguments.length, 1, 'WebSocket constructor');
     const isInit = isObject(protocols) && !(Symbol.iterator in protocols);
     const own = isInit ? toInit(protocols) : { protocols: toProtocols(protocols) };
     const address = checkedUrl(toUSVString(url));
@@ -509,7 +509,7 @@ export class WebSocket extends EventTarget {
 
   send(data) {
     const connection = connectionOf(this);
-    requireArguments(arguments, 1, 'WebSocket.send');
+    requireArguments(arguments.length, 1, 'WebSocket.send');
     const isBinary = data instanceof Blob || data instanceof ArrayBuffer || ArrayBuffer.isView(data);
     connection.send(isBinary ? data : toUSVString(data));
   }

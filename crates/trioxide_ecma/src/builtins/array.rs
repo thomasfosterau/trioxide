@@ -9,11 +9,14 @@ use crate::{
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
     function::get_prototype_from_constructor,
-    get_element, get_iterator_from_method, get_method, get_v, invoke, is_array, is_strictly_equal,
-    key, length_of_array_like, push_dense,
+    get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
+    length_of_array_like,
+    operations::get_method_at,
+    push_dense,
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
-    relative_index, same_value_zero, set, to_boolean, to_integer_or_infinity, to_number, to_object,
-    to_string,
+    relative_index, same_value_zero, set, site,
+    site::symbol_site,
+    to_boolean, to_integer_or_infinity, to_number, to_object, to_string,
     value::length_to_number,
 };
 
@@ -364,7 +367,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("toString", 0, |call| {
             let object = Value::from(to_object(call.this)?);
-            let join = get_v(&object, &key!("join"))?;
+            let join = get_v_at(&object, site!("join"))?;
             if join.as_callable().is_some() {
                 self::call(&join, &object, &[])
             } else {
@@ -566,12 +569,12 @@ fn array_species_create(original: &Object, length: usize) -> Completion<Object> 
     if !is_array(&original.into())? {
         return array_create(length_to_number(length), None);
     }
-    let mut constructor = original.get(&key!("constructor"), &original.into())?;
+    let mut constructor = original.read(site!("constructor"))?;
     if constructor == intrinsics.array() {
         return array_create(length_to_number(length), None);
     }
     if matches!(constructor, Value::Object(_)) {
-        constructor = get_v(&constructor, &Symbol::species().into())?;
+        constructor = get_v_at(&constructor, symbol_site!(species))?;
     }
     if constructor.is_nullish() {
         return array_create(length_to_number(length), None);
@@ -611,7 +614,7 @@ fn from(call: &Call<'_>) -> Completion {
         Some(mapper) => self::call(mapper, call.borrowed(2), &[value, index.into()]),
         None => Ok(value),
     };
-    let method = get_method(&items, &Symbol::iterator().into())?;
+    let method = get_method_at(&items, symbol_site!(iterator))?;
     if !method.is_undefined() {
         let array = construct_or_create(call.this, None)?;
         let mut iterator = get_iterator_from_method(&items, &method)?;
@@ -643,8 +646,8 @@ fn from_async(call: &Call<'_>) -> Completion {
     };
     crate::async_function_start(|coroutine| async move {
         let mapper = mapper?;
-        let is_iterable = !get_method(&items, &Symbol::async_iterator().into())?.is_undefined()
-            || !get_method(&items, &Symbol::iterator().into())?.is_undefined();
+        let is_iterable = !get_method_at(&items, symbol_site!(async_iterator))?.is_undefined()
+            || !get_method_at(&items, symbol_site!(iterator))?.is_undefined();
         if !is_iterable {
             let source = to_object(&items)?;
             let length = length_of_array_like(&source)?;
@@ -929,7 +932,7 @@ pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>
 /// `IsConcatSpreadable`.
 fn is_concat_spreadable(item: &Value) -> Completion<bool> {
     Ok(match item {
-        Value::Object(_) => match get_v(item, &Symbol::is_concat_spreadable().into())? {
+        Value::Object(_) => match get_v_at(item, symbol_site!(is_concat_spreadable))? {
             Value::Undefined => is_array(item)?,
             spreadable => to_boolean(&spreadable),
         },

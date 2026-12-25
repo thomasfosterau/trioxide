@@ -12,10 +12,10 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Object, Symbol, Value,
     builtins::{Slots, callback, create_from_constructor, iterator, object::group_by},
-    call, create_array_from_list, error, get_iterator, get_v, key,
+    call, create_array_from_list, error, get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
-    same_value_zero, to_integer_or_infinity, to_number,
+    same_value_zero, site, to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
 };
 
@@ -398,7 +398,7 @@ fn get_set_record(value: &Value) -> Completion<SetRecord> {
             error::describe(value)
         )));
     }
-    let size = to_number(&get_v(value, &key!("size"))?)?;
+    let size = to_number(&get_v_at(value, site!("size"))?)?;
     if size.is_nan() {
         return Err(error::type_error("The 'size' property must be a number"));
     }

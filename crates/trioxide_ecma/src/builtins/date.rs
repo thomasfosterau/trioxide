@@ -382,7 +382,7 @@ fn locale_string(call: &Call<'_>, has_date: bool, has_time: bool) -> Completion 
     let zone = if options.is_undefined() {
         Value::Undefined
     } else {
-        crate::get_v(&options, &key!("timeZone"))?
+        crate::get_v_at(&options, crate::site!("timeZone"))?
     };
     if zone.is_undefined() {
         t = local_time(t);

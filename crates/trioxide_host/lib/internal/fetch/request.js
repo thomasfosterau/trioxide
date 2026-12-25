@@ -54,12 +54,12 @@ export class Request {
 
   constructor(input, init = {}) {
     if (input === INTERNAL) {
-      const [, state, guard] = arguments;
+      const { state, guard } = init;
       this.#state = state;
       this.#headers = createHeaders(state.headers, guard);
       return;
     }
-    requireArguments(arguments, 1, 'Request constructor');
+    requireArguments(arguments.length, 1, 'Request constructor');
     const other = input !== null && typeof input === 'object' && #state in input ? input.#state : undefined;
     const text = other === undefined ? toUSVString(input) : undefined;
     const options = toRequestInit(init, 'Request constructor', 'init');
@@ -205,7 +205,7 @@ export class Request {
     const controller = new AbortController();
     follow(controller, state.signal);
     copy.signal = controller.signal;
-    return new Request(INTERNAL, copy, headersOf(this.#headers).guard);
+    return new Request(INTERNAL, { state: copy, guard: headersOf(this.#headers).guard });
   }
 
   [custom](depth, options, inspect) {

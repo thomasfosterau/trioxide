@@ -7,12 +7,11 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Call, Completion, Object, PropertyKey, Value,
     builtins::Slots,
-    error, get_v,
+    error, get_v_at,
     host::{write_error, write_output},
     inspect::{Options, enumerable_keys, format, inspect_with, width},
-    key,
     realm::Intrinsics,
-    to_string,
+    site, to_string,
 };
 
 thread_local! {
@@ -132,7 +131,7 @@ pub(crate) fn set_up(realm: &Intrinsics) {
         ("timeEnd", 0, |call| clock(call, true)),
         ("timeLog", 0, |call| clock(call, false)),
     ]);
-    let grouped = get_v(&(&console).into(), &key!("group")).expect("just defined");
+    let grouped = get_v_at(&(&console).into(), site!("group")).expect("just defined");
     console.define("groupCollapsed", grouped, Attributes::HIDDEN);
     console.to_string_tag("console");
     realm.define_global("console", console.into());
