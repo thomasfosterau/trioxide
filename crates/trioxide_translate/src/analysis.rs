@@ -156,6 +156,8 @@ pub enum Storage {
     Local,
     /// On the stack, in a `Cell`: a Number or Boolean that functions which are only called change.
     Cell,
+    /// On the stack, and closures hold its value too, which stays the first one.
+    Fixed,
     /// In a counted binding closures share.
     Shared,
     /// In a static: a top-level variable that functions or other modules use.
@@ -224,6 +226,13 @@ pub struct Variable {
     /// uses it is made earlier.
     pub is_early: bool,
     declared: u32,
+}
+
+impl Variable {
+    /// Whether it is a Rust variable that holds the value itself.
+    pub fn is_held(self) -> bool {
+        matches!(self.storage, Storage::Local | Storage::Fixed)
+    }
 }
 
 /// A `#name` of a class.
@@ -1853,11 +1862,27 @@ impl<'s, 'a> Draft<'s, 'a> {
                 variable.is_early = true;
             }
         }
-        for variable in variables.values_mut() {
+        for (symbol, variable) in &mut variables {
             if variable.is_checked && variable.storage == Storage::Local
                 || variable.is_early && variable.storage == Storage::Cell
             {
                 variable.storage = Storage::Shared;
+            }
+            let flags = scoping.symbol_flags(*symbol);
+            // `var`s start as `undefined`, and functions and classes can use themselves.
+            let is_declared_once = !flags.is_function()
+                && !flags.intersects(SymbolFlags::Class)
+                && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+                    || flags.intersects(SymbolFlags::CatchVariable)
+                    || collector.parameters.contains(symbol));
+            if variable.storage == Storage::Shared
+                && !variable.is_checked
+                && !variable.is_early
+                && is_declared_once
+                && !scoping.symbol_is_mutated(*symbol)
+                && scoping.symbol_redeclarations(*symbol).is_empty()
+            {
+                variable.storage = Storage::Fixed;
             }
         }
 
@@ -1931,7 +1956,12 @@ impl Analysis {
         let collector = parts.collector;
         let scoping = collector.scoping;
         for variable in self.variables.values_mut() {
-            if variable.storage == Storage::Cell && !variable.ty.is_copied() {
+            let is_shared = match variable.storage {
+                Storage::Cell => !variable.ty.is_copied(),
+                Storage::Fixed => variable.ty != Type::Any,
+                _ => false,
+            };
+            if is_shared {
                 variable.storage = Storage::Shared;
             }
         }
@@ -1963,7 +1993,7 @@ impl Analysis {
                     .get(&reference.symbol)
                     .is_some_and(|variable| match variable.storage {
                         Storage::Shared => true,
-                        Storage::Local | Storage::Cell => {
+                        Storage::Local | Storage::Cell | Storage::Fixed => {
                             variable.frame != home(&frames, reference.frame)
                         }
                         Storage::Static | Storage::Constant => false,
@@ -2048,7 +2078,10 @@ fn find_structs<'a>(
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
             is_shared: Box::new(|symbol| {
-                matches!(variables[&symbol].storage, Storage::Shared | Storage::Cell)
+                matches!(
+                    variables[&symbol].storage,
+                    Storage::Shared | Storage::Cell | Storage::Fixed
+                )
             }),
             shares_this: Box::new(move |node| frame(node).shared.contains(&Capture::This)),
             primitive: Box::new(|expression| {
@@ -2119,7 +2152,7 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         variables
             .get(&symbol)
             .is_some_and(|variable| match variable.storage {
-                Storage::Local | Storage::Cell => true,
+                Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => !variable.is_checked,
                 Storage::Static => !variable.is_checked && !exported.contains(&symbol),
                 Storage::Constant => false,

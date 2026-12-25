@@ -1,7 +1,7 @@
 //! ECMAScript and built-in function objects (ECMA-262 §10.2-10.4).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     fmt,
     rc::Rc,
     sync::Arc,
@@ -58,6 +58,18 @@ impl Call<'_> {
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
             Slots::Function(function) => (&*function.captures).try_into().ok(),
+            _ => None,
+        }
+        .expect("compiled code knows what it captured")
+    }
+
+    /// The values the function captured, in the order that [`with_values`] got them.
+    #[inline]
+    pub fn values<const N: usize>(&self) -> &[Value; N] {
+        match self.function.slots() {
+            Slots::Function(function) => {
+                function.values.get().and_then(|it| (&**it).try_into().ok())
+            }
             _ => None,
         }
         .expect("compiled code knows what it captured")
@@ -157,6 +169,8 @@ impl fmt::Debug for SharedCode {
 pub(crate) struct Function {
     behaviour: Behaviour,
     captures: Box<[Binding]>,
+    /// The captured variables that keep the value they had when the function was made.
+    values: OnceCell<Box<[Value]>>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
@@ -174,6 +188,9 @@ impl Trace for Function {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // What a `Behaviour::Closure` captured can't be looked into.
         self.captures.trace(tracer);
+        if let Some(values) = self.values.get() {
+            values.trace(tracer);
+        }
         tracer.cell(&self.home_object);
         tracer.cell(&self.class);
     }
@@ -221,6 +238,7 @@ impl Function {
         Self {
             behaviour,
             captures: Box::default(),
+            values: OnceCell::new(),
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
@@ -370,6 +388,15 @@ pub fn function_create<const N: usize>(
     let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
     function.captures = captures.into_iter().cloned().collect();
     Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
+}
+
+/// Gives a function that was just made the variables it captures whose values don't change.
+pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Object {
+    if let Slots::Function(slots) = function.slots() {
+        let values = values.into_iter().cloned().collect();
+        let _ = slots.values.set(values);
+    }
+    function
 }
 
 /// `CreateBuiltinFunction`.

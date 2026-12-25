@@ -119,24 +119,25 @@ fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
 }
 fn cyclic_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let list = js::Binding::new(
-        js::Value::Object(
-            js::create_array_from_list([js::Value::Number(1.0), js::Value::Null]),
-        ),
+    let list = js::Value::Object(
+        js::create_array_from_list([js::Value::Number(1.0), js::Value::Null]),
     );
-    js::Method::member(&list.value(), js::site!("push"))?
+    js::Method::member(&list, js::site!("push"))?
         .call(
             &[
                 js::Value::Object(
-                    js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        0,
+                    js::with_values(
+                        js::function_create(
+                            js::FunctionKind::Method,
+                            &js::key!(""),
+                            0,
+                            [],
+                            |call| {
+                                let [list] = call.values();
+                                Ok(js::get_v_at(list, js::site!("length"))?)
+                            },
+                        ),
                         [&list],
-                        |call| {
-                            let [list] = call.captures();
-                            Ok(js::get_v_at(&list.value(), js::site!("length"))?)
-                        },
                     ),
                 ),
             ],
@@ -144,8 +145,7 @@ fn cyclic_direct() -> js::Completion<f64> {
         )?;
     return Ok(
         js::known_number(
-            &js::Method::element(&list.value(), &js::Value::Number(2.0))?
-                .call(&[], "list[2]")?,
+            &js::Method::element(&list, &js::Value::Number(2.0))?.call(&[], "list[2]")?,
         ),
     );
 }

@@ -13,7 +13,7 @@ use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 use super::{
-    Chain, Ex, Kind, Lowerer, js_string, number_literal, quote,
+    Chain, Ex, Integer, Kind, Lowerer, js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess},
 };
 use crate::analysis::{
@@ -32,7 +32,7 @@ impl<'a> Lowerer<'_, 'a> {
         match expression {
             Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
-            Expression::NumericLiteral(it) => Ex::number(number_literal(it.value)).simple().pure(),
+            Expression::NumericLiteral(it) => Ex::integer(Integer::Literal(it.value)).pure(),
             Expression::BigIntLiteral(it) => {
                 Ex::value(format!("js::bigint!({})", quote(&it.value))).pure()
             }
@@ -313,7 +313,7 @@ impl<'a> Lowerer<'_, 'a> {
         if self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
-                None => Ex::value("this.value()"),
+                None => Ex::reference("this"),
             };
         }
         match self.body.receiver {
@@ -594,6 +594,20 @@ impl<'a> Lowerer<'_, 'a> {
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
+            if let Some(view_method) = view_method(it)
+                && view_method.starts_with("get")
+                && let [index, little_endian] = it.arguments.as_slice()
+            {
+                let expressions = [index, little_endian].map(argument_expression);
+                let types = expressions.map(|expression| self.type_of(expression));
+                if types == [Type::Number, Type::Boolean] {
+                    let operands = self.operands(&expressions);
+                    let (index, little_endian) = (operands[0].to_number(), operands[1].condition());
+                    return Ex::value(format!(
+                        "{method}.{view_method}_at({index}, {little_endian}, {source})?"
+                    ));
+                }
+            }
             let arguments = self.arguments(&it.arguments);
             let call = view_method(it).unwrap_or("call");
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
@@ -745,34 +759,44 @@ impl<'a> Lowerer<'_, 'a> {
         let operands = self.operands(&expressions);
         // Arguments are all evaluated before the first is converted.
         let mut code = String::new();
-        let arguments: Vec<String> = if all_numbers || operands.len() == 1 {
-            operands.iter().map(Ex::to_number).collect()
+        let numbers: Vec<Ex> = if all_numbers || operands.len() == 1 {
+            let numbers = operands.into_iter().map(|operand| match operand.ty {
+                Type::Number => operand,
+                _ => Ex::number(operand.to_number()),
+            });
+            numbers.collect()
         } else {
             code.push_str("{ ");
             let names: Vec<String> = (0..operands.len())
                 .map(|index| self.temporary(&format!("argument_{index}")))
                 .collect();
-            let named = names.iter().zip(&operands);
+            let named = names.iter().zip(operands);
             named
                 .map(|(name, operand)| {
+                    if matches!(operand.integer, Some(Integer::Literal(_))) {
+                        return operand;
+                    }
                     if operand.ty == Type::Number {
-                        let _ = write!(code, "let {name} = {};", operand.to_number());
-                        return name.clone();
+                        let _ = write!(code, "let {name} = {};", operand.code);
+                        return Ex::number(name.clone());
                     }
                     let _ = write!(code, "let {name} = {};", operand.owned());
-                    format!("js::to_number(&{name})?")
+                    Ex::number(format!("js::to_number(&{name})?"))
                 })
                 .collect()
         };
+        let arguments: Vec<&str> = numbers.iter().map(|it| it.code.as_str()).collect();
         let result = match function {
             MathFunction::Function("clz32") => {
-                format!(
-                    "f64::from(js::number_to_uint32({}).leading_zeros())",
-                    arguments[0]
-                )
+                format!("f64::from({}.leading_zeros())", numbers[0].to_uint32())
             }
             MathFunction::Function2("imul") => {
-                format!("js::number_imul({})", arguments.join(", "))
+                let (a, b) = (numbers[0].to_int32(), numbers[1].to_int32());
+                let product = Ex::integer(Integer::Signed(format!("{a}.wrapping_mul({b})")));
+                if code.is_empty() {
+                    return product;
+                }
+                product.code
             }
             MathFunction::Function2("pow") => {
                 format!("js::number_exponentiate({})", arguments.join(", "))
@@ -1107,10 +1131,7 @@ impl<'a> Lowerer<'_, 'a> {
             UnaryOperator::BitwiseNot => {
                 let value = self.expression(&it.argument).defined();
                 match value.ty {
-                    Type::Number => {
-                        Ex::number(format!("f64::from(!js::number_to_int32({}))", value.code))
-                            .simple()
-                    }
+                    Type::Number => Ex::integer(Integer::Signed(format!("!{}", value.to_int32()))),
                     _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
                 }
             }
@@ -1582,8 +1603,14 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
     let is_pure = left.is_pure && right.is_pure;
     let native =
         |symbol: &str| Ex::number(format!("{} {symbol} {}", left.operand(), right.operand()));
-    let int32 = |operand: &Ex| format!("js::number_to_int32({})", operand.code);
-    let count = format!("(js::number_to_uint32({}) & 31)", right.code);
+    let signed = |symbol: &str| {
+        let (left, right) = (left.to_int32(), right.to_int32());
+        Ex::integer(Integer::Signed(format!("{left} {symbol} {right}")))
+    };
+    let count = match right.integer {
+        Some(Integer::Literal(value)) => (literal_to_uint32(value) & 31).to_string(),
+        _ => format!("({} & 31)", right.to_uint32()),
+    };
     let result = match operator {
         Op::Addition => native("+"),
         Op::Subtraction => native("-"),
@@ -1599,20 +1626,15 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
             left.code, right.code
         ))
         .simple(),
-        Op::ShiftLeft => Ex::number(format!("f64::from({} << {count})", int32(left))).simple(),
-        Op::ShiftRight => Ex::number(format!("f64::from({} >> {count})", int32(left))).simple(),
-        Op::ShiftRightZeroFill => Ex::number(format!(
-            "f64::from(js::number_to_uint32({}) >> {count})",
-            left.code
-        ))
-        .simple(),
-        Op::BitwiseAnd => {
-            Ex::number(format!("f64::from({} & {})", int32(left), int32(right))).simple()
-        }
-        Op::BitwiseOR => {
-            Ex::number(format!("f64::from({} | {})", int32(left), int32(right))).simple()
-        }
-        _ => Ex::number(format!("f64::from({} ^ {})", int32(left), int32(right))).simple(),
+        Op::ShiftLeft => Ex::integer(Integer::Signed(format!("{} << {count}", left.to_int32()))),
+        Op::ShiftRight => Ex::integer(Integer::Signed(format!("{} >> {count}", left.to_int32()))),
+        Op::ShiftRightZeroFill => Ex::integer(Integer::Unsigned(format!(
+            "{} >> {count}",
+            left.to_uint32()
+        ))),
+        Op::BitwiseAnd => signed("&"),
+        Op::BitwiseOR => signed("|"),
+        _ => signed("^"),
     };
     if is_pure { result.pure() } else { result }
 }

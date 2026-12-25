@@ -184,6 +184,8 @@ function views() {
   view.setInt16('4', '-2');
   view.setFloat32(5, 1.5);
   console.log(read(view), view.getInt8({ valueOf: () => 1 }), view.getUint8(null, 1), view.setUint8(1.9, 300, true), view.getUint8(1));
+  console.log(view.getInt16(1, false), view.getInt16(-0, true), view.getFloat32(5, false), view.getFloat64(1, true), view.getUint32(NaN, false));
+  console.log(new DataView(new SharedArrayBuffer(4)).getInt32(0, true), attempt(() => view.getInt32(6, true)), attempt(() => view.getInt8(0.5 - 2, true)));
   console.log(attempt(() => view.getInt8(9)), attempt(() => view.getInt32(-1)), attempt(() => view.getInt16(2 ** 40)));
   console.log(attempt(() => view.getInt32({ valueOf() { throw new SyntaxError('mine'); } })), attempt(() => view.getInt32(Symbol())));
   console.log(attempt(() => (null as any).getInt32(0)), attempt(() => ({} as any).getInt32(0)), attempt(() => view.setFloat64(1)));

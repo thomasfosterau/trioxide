@@ -926,8 +926,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Memory is reference counted, so what isn't part of a cycle is freed at once, without pauses.
   Static analysis keeps variables off the heap (`trioxide_translate::analysis`): a variable no
   closure shares is a Rust local, one that is always a number or a boolean is an unboxed `f64` or
-  `bool`, and only a variable that closures share is a counted `Binding`. The check for use
-  before initialisation is emitted only where it can fail.
+  `bool`, and closures hold a copy of a variable that never changes. Only one that changes and
+  that closures share is a counted `Binding`. The check for use before initialisation is emitted
+  only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
 - An object that doesn't escape is never allocated. The JS passes run over the program before it
   is translated, up to three times, with `inline-fn` and `scalar` on: inlining shows that an
   object stays in one function, and scalar replacement turns its properties into variables, which

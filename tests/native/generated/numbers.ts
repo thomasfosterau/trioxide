@@ -20,7 +20,14 @@ function first(rows: number[][]): number {
   return rows[0][0] ?? -1;
 }
 
+// Integers between bitwise operations are integers of Rust.
+function mix(hash: number, word: number): number {
+  const scrambled = Math.imul((word << 15) | (word >>> 17), 0x1b873593);
+  return Math.imul(~(hash ^ scrambled) >>> 0, 5) | 0;
+}
+
 const primes = sieve(50);
 const found = find(primes, 24);
 if (found !== undefined) console.log(found, found * 2, primes[99]);
 console.log(first([primes, []]));
+console.log(mix(mix(0, 1), 2));

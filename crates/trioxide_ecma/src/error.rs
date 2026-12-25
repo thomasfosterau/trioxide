@@ -37,26 +37,31 @@ pub(crate) fn header_of(error: &Object, message: &str) -> String {
 }
 
 /// Throws an `Error`.
+#[cold]
 pub(crate) fn error(message: &str) -> Throw {
     Throw(create(&intrinsics().error_prototype, message).into())
 }
 
 /// Throws a `TypeError`.
+#[cold]
 pub fn type_error(message: &str) -> Throw {
     Throw(create(&intrinsics().type_error_prototype, message).into())
 }
 
 /// Throws a `RangeError`.
+#[cold]
 pub fn range_error(message: &str) -> Throw {
     Throw(create(&intrinsics().range_error_prototype, message).into())
 }
 
 /// Throws a `ReferenceError`.
+#[cold]
 pub fn reference_error(message: &str) -> Throw {
     Throw(create(&intrinsics().reference_error_prototype, message).into())
 }
 
 /// Throws a `SyntaxError`.
+#[cold]
 pub fn syntax_error(message: &str) -> Throw {
     Throw(create(&intrinsics().syntax_error_prototype, message).into())
 }

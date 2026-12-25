@@ -132,6 +132,22 @@ fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
         if left.is_undefined() { -1.0 } else { left.number() }
     });
 }
+fn mix_direct(hash: f64, word: f64) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let scrambled = f64::from(
+        ((js::number_to_int32(word) << 15)
+            | (js::number_to_uint32(word) >> 17).cast_signed())
+            .wrapping_mul((461845907_i32)),
+    );
+    return Ok(
+        f64::from(
+            (((!(js::number_to_int32(hash) ^ js::number_to_int32(scrambled)))
+                .cast_unsigned() >> 0)
+                .cast_signed()
+                .wrapping_mul((5_i32))) | (0_i32),
+        ),
+    );
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -161,6 +177,11 @@ pub fn evaluate() -> js::Completion<()> {
                     )?,
                 ),
             ],
+            "console.log",
+        )?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[js::Value::Number(self::mix_direct(self::mix_direct(0.0, 1.0)?, 2.0)?)],
             "console.log",
         )?;
     Ok(())
