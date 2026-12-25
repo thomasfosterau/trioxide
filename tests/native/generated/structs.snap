@@ -438,11 +438,10 @@ pub fn evaluate() -> js::Completion<()> {
                         .branches
                         .get()
                         .known()
-                        .at(0.0)
-                        .reading("name")?
-                        .name
-                        .get()
-                        .known_string(),
+                        .read_at(
+                            0.0,
+                            |it| Ok(it.reading("name")?.name.get().known_string()),
+                        )?,
                 ),
             ],
             "console.log",

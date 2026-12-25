@@ -421,6 +421,14 @@ impl<'a> Lowerer<'_, 'a> {
         is_optional: bool,
         mut field: FieldAccess,
     ) -> Ex {
+        if !is_optional
+            && let Expression::ComputedMemberExpression(element) = object.without_parentheses()
+            && let Some((list, element)) = self.element_access(element)
+        {
+            // What is in the list can be a hole.
+            field.object.is_nullable = true;
+            return element.read_with(&list.operand(), field.get("it"));
+        }
         let object = self.object_of(object, is_optional);
         field.object.is_nullable &= !is_optional;
         field.get(&object.operand())

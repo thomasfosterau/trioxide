@@ -131,7 +131,7 @@ fn find_direct(
 fn first_direct(rows: &js::Instance<List_2>) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     return Ok({
-        let left = rows.at(0.0).at(0.0)?;
+        let left = rows.read_at(0.0, |it| Ok(it.at(0.0)?))?;
         if left.is_undefined() { -1.0 } else { left.number() }
     });
 }

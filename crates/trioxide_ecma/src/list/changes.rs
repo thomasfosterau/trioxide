@@ -1,7 +1,5 @@
 //! `splice`, `unshift`, `concat` and spread of lists.
 
-use std::collections::VecDeque;
-
 use super::{Contents, Elements, List, ListElement, OptionalNumber, relative_index};
 use crate::{
     Completion, error,
@@ -24,22 +22,8 @@ impl<T: ListElement> Contents<T> {
     fn splice(&mut self, start: u32, count: u32, items: Vec<T>, length: u32) -> Self {
         let (first, removed) = (start as usize, count as usize);
         if self.sparse.is_none() {
-            let dense = self.dense.drain(first..first + removed).collect();
-            if first == 0 {
-                for item in items.into_iter().rev() {
-                    self.dense.push_front(item);
-                }
-            } else if items.len() <= 1 {
-                for item in items {
-                    self.dense.insert(first, item);
-                }
-            } else {
-                let mut rest = self.dense.split_off(first);
-                self.dense.extend(items);
-                self.dense.append(&mut rest);
-            }
             return Self {
-                dense,
+                dense: self.dense.splice(first..first + removed, items),
                 sparse: None,
             };
         }
@@ -176,20 +160,20 @@ impl<L: List> Instance<L> {
         }
         let parts = std::iter::once(first).chain(parts);
         let contents = if is_dense {
-            let mut dense = VecDeque::with_capacity(length as usize);
+            let mut dense = Vec::with_capacity(length as usize);
             for part in parts {
                 match part {
-                    ListPart::Element(value) => dense.push_back(value),
+                    ListPart::Element(value) => dense.push(value),
                     ListPart::Elements(elements, _) => {
                         dense.extend(elements.into_iter().map(|(_, value)| value));
                     }
                     ListPart::List(list) => {
-                        dense.extend(list.elements().0.borrow().dense.iter().cloned());
+                        dense.extend_from_slice(&list.elements().0.borrow().dense);
                     }
                 }
             }
             Contents {
-                dense,
+                dense: dense.into(),
                 sparse: None,
             }
         } else {

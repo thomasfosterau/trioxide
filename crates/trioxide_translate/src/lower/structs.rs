@@ -197,6 +197,16 @@ impl ElementAccess {
         format!("{list}.at({index}){check}")
     }
 
+    /// What `inner` reads of the element, which it calls `it`.
+    pub fn read_with(&self, list: &str, inner: Ex) -> Ex {
+        let index = &self.index;
+        Ex {
+            code: format!("{list}.read_at({index}, |it| Ok({}))?", inner.code),
+            boxed: None,
+            ..inner
+        }
+    }
+
     /// Assigns the element, as a statement.
     pub fn set(&self, list: &str, value: &Ex) -> String {
         let index = &self.index;
@@ -408,12 +418,40 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `list[index]`.
     pub(super) fn list_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        if let Some(value) = self.nested_element(it) {
+            return Some(value);
+        }
         let (object, access) = self.element_access(it)?;
         Some(access.get(&object.operand()))
     }
 
+    /// `rows[row][index]`, if neither index does more than to read variables.
+    fn nested_element(&mut self, it: &ComputedMemberExpression<'a>) -> Option<Ex> {
+        let Expression::ComputedMemberExpression(row) = it.object.without_parentheses() else {
+            return None;
+        };
+        if it.optional || !is_plain(&it.expression) {
+            return None;
+        }
+        self.module.analysis.list(&row.object)?;
+        let (mut list, element) = self.module.analysis.list(&it.object)?;
+        // What is in the list can be a hole.
+        list.is_nullable = true;
+        let index = self.list_index(&it.expression);
+        let inner = ElementAccess {
+            list,
+            element,
+            index,
+        };
+        let (rows, row) = self.element_access(row)?;
+        Some(row.read_with(&rows.operand(), inner.get("it")))
+    }
+
     /// The list and how to read the element of `list[index]`.
-    fn element_access(&mut self, it: &ComputedMemberExpression<'a>) -> Option<(Ex, ElementAccess)> {
+    pub(super) fn element_access(
+        &mut self,
+        it: &ComputedMemberExpression<'a>,
+    ) -> Option<(Ex, ElementAccess)> {
         let (mut list, element) = self.module.analysis.list(&it.object)?;
         list.is_nullable &= !it.optional;
         let mut object = self.object_of(&it.object, it.optional);
@@ -1548,6 +1586,17 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             Ex::boolean(format!("{not}({left}).is_loosely_equal({right})"))
         })
+    }
+}
+
+/// Whether this only reads variables and calculates.
+fn is_plain(it: &Expression<'_>) -> bool {
+    match it.without_parentheses() {
+        Expression::Identifier(_) | Expression::NumericLiteral(_) => true,
+        Expression::BinaryExpression(it) => {
+            it.operator.is_arithmetic() && is_plain(&it.left) && is_plain(&it.right)
+        }
+        _ => false,
     }
 }
 
