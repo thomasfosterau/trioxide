@@ -9,7 +9,7 @@ import { LcovReporter } from 'internal/test/reporters/lcov';
 import { SpecReporter } from 'internal/test/reporters/spec';
 import { tap } from 'internal/test/reporters/tap';
 import process from 'process';
-import { Readable } from 'stream';
+import { PassThrough, Readable } from 'stream';
 
 const REPORTERS = {
   __proto__: null,
@@ -62,9 +62,13 @@ function destinationOf(name) {
   return new WriteStream(name, { flush: true });
 }
 
-/** `stream.compose`, as far as reporters need it. */
+/**
+ * `stream.compose`, as far as reporters need it. Each function gets a stream of its own, as one that is
+ * read twice gives each reader only some of the events.
+ */
 function through(source, reporter) {
-  return typeof reporter === 'function' ? Readable.from(reporter(source)) : source.pipe(reporter);
+  if (typeof reporter !== 'function') return source.pipe(reporter);
+  return Readable.from(reporter(source.pipe(new PassThrough({ objectMode: true }))));
 }
 
 export function readOptions() {
