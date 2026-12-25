@@ -50,7 +50,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> Ex {
         let arguments = arguments.join(", ");
         if !function.is_async() {
-            return returned(function.returns, format!("{path}({arguments})?"));
+            return returned(function.result(), format!("{path}({arguments})?"));
         }
         if !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
@@ -64,7 +64,7 @@ impl<'a> Lowerer<'_, 'a> {
             _ => "call",
         };
         returned(
-            function.returns,
+            function.result(),
             format!("coroutine.{method}({body}).await?"),
         )
     }

@@ -21,17 +21,17 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
-fn run_direct(count: f64) -> js::Completion<f64> {
+fn run_direct(count: i64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
     let mut last: js::Nullable<Shape> = js::Nullable::NULL;
     {
         let mut index = 0_i64;
-        while (index as f64) < count {
+        while index < count {
             {
                 let shape = if ((index % 2_i64) != 0) {
-                    self::square_new_2((index as f64), 2.0)?
+                    self::square_new_2(index, 2_i64)?
                 } else {
-                    self::tile_new((index as f64), 3.0)?
+                    self::tile_new(index, 3_i64)?
                 };
                 (&shape).link(|it| &it.next, last.clone());
                 last = js::Nullable::of(shape.clone());
@@ -48,14 +48,16 @@ fn run_direct(count: f64) -> js::Completion<f64> {
                     += (match (shape_2.reading("area")?) {
                         (receiver) => {
                             match receiver.class {
-                                1 => self::square_area_direct(receiver)?,
-                                2 => self::tile_area_direct(receiver)?,
+                                1 => (self::square_area_direct(receiver)? as f64),
+                                2 => (self::tile_area_direct(receiver)? as f64),
                                 _ => unreachable!(),
                             }
                         }
-                    }) + self::shape_move_direct(shape_2.reading("move")?, 1.0)?;
+                    })
+                        + (self::shape_move_direct(shape_2.reading("move")?, 1_i64)?
+                            as f64);
                 if shape_2.object().is_some_and(|it| matches!(it.class, 2)) {
-                    total += shape_2.reading("side")?.side.get();
+                    total += (shape_2.reading("side")?.side.get() as f64);
                 }
             }
             shape_2 = shape_2.reading("next")?.next.get();
@@ -66,9 +68,9 @@ fn run_direct(count: f64) -> js::Completion<f64> {
 struct Shape {
     header: js::Header,
     class: u32,
-    x: ::std::cell::Cell<f64>,
+    x: ::std::cell::Cell<i64>,
     next: js::Link<Shape>,
-    side: ::std::cell::Cell<f64>,
+    side: ::std::cell::Cell<i64>,
 }
 impl js::Cyclic for Shape {
     fn header(&self) -> &js::Header {
@@ -78,23 +80,23 @@ impl js::Cyclic for Shape {
         links.link(&self.next);
     }
 }
-fn shape_constructor_direct(this: &js::Instance<Shape>, x: f64) -> js::Completion {
+fn shape_constructor_direct(this: &js::Instance<Shape>, x: i64) -> js::Completion {
     (this).x.set(x);
     Ok(js::Value::Undefined)
 }
-fn shape_move_direct(this: &js::Instance<Shape>, by: f64) -> js::Completion<f64> {
-    (this).x.set((this).x.get() + by);
+fn shape_move_direct(this: &js::Instance<Shape>, by: i64) -> js::Completion<i64> {
+    (this).x.set(js::rounded_integer((this).x.get() + by));
     return Ok(this.x.get());
 }
-fn shape_init(this: &js::Instance<Shape>, argument_0: f64) -> js::Completion<()> {
+fn shape_init(this: &js::Instance<Shape>, argument_0: i64) -> js::Completion<()> {
     this.link(|it| &it.next, js::Nullable::NULL);
     self::shape_constructor_direct(this, argument_0)?;
     Ok(())
 }
 fn square_constructor_direct(
     this: &js::Instance<Shape>,
-    x: f64,
-    side: f64,
+    x: i64,
+    side: i64,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let _ = {
@@ -104,20 +106,20 @@ fn square_constructor_direct(
     (this).side.set(side);
     Ok(js::Value::Undefined)
 }
-pub fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
-    return Ok(this.side.get() * this.side.get());
+pub fn square_area_direct(this: &js::Instance<Shape>) -> js::Completion<i64> {
+    return Ok((this.side.get() * this.side.get()));
 }
 fn square_init(
     this: &js::Instance<Shape>,
-    argument_0: f64,
-    argument_1: f64,
+    argument_0: i64,
+    argument_1: i64,
 ) -> js::Completion<()> {
     self::square_constructor_direct(this, argument_0, argument_1)?;
     Ok(())
 }
 fn square_new_2(
-    argument_0: f64,
-    argument_1: f64,
+    argument_0: i64,
+    argument_1: i64,
 ) -> js::Completion<js::Instance<Shape>> {
     let this = js::Instance::new(Shape {
         class: 1,
@@ -129,19 +131,19 @@ fn square_new_2(
     self::square_init(&this, argument_0, argument_1)?;
     Ok(this)
 }
-pub fn tile_area_direct(this: &js::Instance<Shape>) -> js::Completion<f64> {
+pub fn tile_area_direct(this: &js::Instance<Shape>) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
-    return Ok(self::square_area_direct(this)? + 1.0);
+    return Ok((self::square_area_direct(this)? + 1_i64));
 }
 fn tile_init(
     this: &js::Instance<Shape>,
-    argument_0: f64,
-    argument_1: f64,
+    argument_0: i64,
+    argument_1: i64,
 ) -> js::Completion<()> {
     self::square_init(this, argument_0, argument_1)?;
     Ok(())
 }
-fn tile_new(argument_0: f64, argument_1: f64) -> js::Completion<js::Instance<Shape>> {
+fn tile_new(argument_0: i64, argument_1: i64) -> js::Completion<js::Instance<Shape>> {
     let this = js::Instance::new(Shape {
         class: 2,
         header: js::Header::new(),
@@ -157,6 +159,6 @@ pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
-        .call(&[js::Value::number(self::run_direct(10.0)?)], "console.log")?;
+        .call(&[js::Value::number(self::run_direct(10_i64)?)], "console.log")?;
     Ok(())
 }

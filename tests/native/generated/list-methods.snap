@@ -94,8 +94,10 @@ fn heights_direct(points: &js::Instance<List_4>) -> js::Completion<js::Instance<
         let mut iterator = points.clone().iterate();
         while let Some(value) = iterator.next() {
             let point = value;
-            if point.reading("x")?.x.get() > 0.0 {
-                all.push(js::OptionalNumber::from(point.reading("y")?.y.get()))?;
+            if point.reading("x")?.x.get() > 0_i64 {
+                all.push(
+                    js::OptionalNumber::from((point.reading("y")?.y.get() as f64)),
+                )?;
             }
         }
     }
@@ -103,11 +105,11 @@ fn heights_direct(points: &js::Instance<List_4>) -> js::Completion<js::Instance<
 }
 fn counts_direct(
     values: &js::Instance<List_3>,
-    size: f64,
+    size: i64,
 ) -> js::Completion<js::Instance<List_2>> {
     let _depth = js::Depth::enter()?;
     let all = {
-        let length = js::array_length(size)?;
+        let length = js::array_length((size as f64))?;
         js::Instance::<List_2>::filled(length, js::OptionalNumber::from(0.0))
     };
     {
@@ -115,7 +117,7 @@ fn counts_direct(
         while let Some(value_2) = iterator.next() {
             let value = value_2;
             {
-                let index = js::number_remainder(value.number(), size);
+                let index = js::number_remainder(value.number(), (size as f64));
                 (&all)
                     .set_at(
                         index,
@@ -126,12 +128,12 @@ fn counts_direct(
     }
     return Ok(all.clone());
 }
-fn cube_direct(size: f64) -> js::Completion<js::Instance<List_3>> {
+fn cube_direct(size: i64) -> js::Completion<js::Instance<List_3>> {
     let _depth = js::Depth::enter()?;
-    let all = js::Instance::<List_3>::with_length(size)?;
+    let all = js::Instance::<List_3>::with_length((size as f64))?;
     {
         let mut i = 0_i64;
-        while (i as f64) < size {
+        while i < size {
             {
                 {
                     let index = i;
@@ -150,19 +152,19 @@ fn cube_direct(size: f64) -> js::Completion<js::Instance<List_3>> {
     return Ok(all.clone());
 }
 struct Point {
-    x: ::std::cell::Cell<f64>,
-    y: ::std::cell::Cell<f64>,
+    x: ::std::cell::Cell<i64>,
+    y: ::std::cell::Cell<i64>,
 }
 fn point_constructor_direct(
     this: &js::Instance<Point>,
-    x: f64,
-    y: f64,
+    x: i64,
+    y: i64,
 ) -> js::Completion {
     (this).x.set(x);
     (this).y.set(y);
     Ok(js::Value::Undefined)
 }
-fn point_new_2(argument_0: f64, argument_1: f64) -> js::Completion<js::Instance<Point>> {
+fn point_new_2(argument_0: i64, argument_1: i64) -> js::Completion<js::Instance<Point>> {
     let this = js::Instance::new(Point {
         x: ::std::default::Default::default(),
         y: ::std::default::Default::default(),
@@ -175,9 +177,9 @@ pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
     let points = self::list_new_4([
-        js::Nullable::of(self::point_new_2(1.0, 2.0)?),
-        js::Nullable::of(self::point_new_2(-3.0, 4.0)?),
-        js::Nullable::of(self::point_new_2(5.0, 6.0)?),
+        js::Nullable::of(self::point_new_2(1_i64, 2_i64)?),
+        js::Nullable::of(self::point_new_2(-3_i64, 4_i64)?),
+        js::Nullable::of(self::point_new_2(5_i64, 6_i64)?),
     ]);
     let found = self::heights_direct(&points)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
@@ -198,7 +200,7 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::String(
-                    self::counts_direct(&self::cube_direct(9.0)?, 4.0)?
+                    self::counts_direct(&self::cube_direct(9_i64)?, 4_i64)?
                         .reverse()
                         .join(",")?,
                 ),

@@ -626,7 +626,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 {
                     let value = self.read(*symbol);
                     if value.ty.is_copied() {
-                        value.code
+                        let ty = self.variable(*symbol).map_or(value.ty, Variable::stored);
+                        value.represented_as(ty)
                     } else if matches!(value.ty, Type::String | Type::OptionalString) {
                         value.string_ref()
                     } else {
@@ -718,7 +719,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let analysis = &self.module.analysis;
         let frame = analysis.frame_of[&id];
         let body = Body {
-            returns: function.returns,
+            returns: function.result(),
             is_async: function.is_async(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
@@ -739,9 +740,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     _ => None,
                 };
                 let ty = match variable {
-                    Some(it) if it.is_held() => this.parameter_type(it.ty, !it.ty.is_copied()),
+                    Some(it) if it.is_held() => {
+                        this.parameter_type(it.stored(), !it.ty.is_copied())
+                    }
                     Some(it) if it.storage == Storage::Cell => {
-                        format!("&::std::cell::Cell<{}>", this.representation(it.ty))
+                        format!("&::std::cell::Cell<{}>", this.representation(it.stored()))
                     }
                     _ if this.is_fixed(*capture) => "&js::Value".to_owned(),
                     _ => "&js::Binding".to_owned(),
@@ -771,7 +774,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 } else {
                     Ex::value(name.clone())
                 };
-                let value = Ex { ty, ..value };
+                let value = match ty {
+                    Type::Integer => Ex::wide(name.clone()),
+                    _ => Ex { ty, ..value },
+                };
                 this.declare_early(symbol, &mut out);
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));
@@ -780,7 +786,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             out
         });
         let name = self.names.direct[self.place][&id].clone();
-        let returns = match function.returns {
+        let returns = match function.result() {
             Type::Any | Type::Unknown => String::new(),
             ty => format!("<{}>", self.representation(ty)),
         };
@@ -797,7 +803,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> js::Completion{returns} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
-            self.starting_function(&name, public, &types, function.returns, suspends);
+            self.starting_function(&name, public, &types, function.result(), suspends);
             return;
         }
         let depth = if is_leaf(&code) {
@@ -846,7 +852,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
         }
         let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
-        match function.returns {
+        match function.result() {
             Type::Any | Type::Unknown => call,
             ty => format!("Ok({})", returned(ty, format!("{call}?")).owned()),
         }

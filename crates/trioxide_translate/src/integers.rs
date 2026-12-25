@@ -1,36 +1,29 @@
-//! Which variables only hold integers that an `i64` can, and how large those get.
+//! Which expressions only give integers that an `i64` can hold, and how large those get.
 //!
 //! What the whole-program analysis proves about a value comes first. Past 2^53, where its ranges
 //! end, sums are followed here: a Number there is still an integer, only not every one, so the
 //! generated code rounds what may get that large as a Number would be.
 
-use oxc_ast::{
-    AstKind,
-    ast::{
-        AssignmentExpression, BinaryExpression, CallExpression, Expression, SimpleAssignmentTarget,
-        UpdateExpression,
-    },
+use crate::{
+    analysis::{Analysis, MathFunction, Type},
+    structs::StructId,
 };
-use oxc_semantic::{Scoping, SymbolFlags};
+use oxc_ast::ast::{
+    AssignmentExpression, BinaryExpression, CallExpression, Expression, SimpleAssignmentTarget,
+    UpdateExpression,
+};
+use oxc_semantic::Scoping;
 use oxc_syntax::{
+    node::NodeId,
     operator::{BinaryOperator, UnaryOperator, UpdateOperator},
     symbol::SymbolId,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
-
-use crate::analysis::{Analysis, Assigned, Collector, MathFunction, Storage, Type, home};
 
 /// Up to here every integer is a Number of its own.
-const EXACT: i64 = 1 << 53;
+pub const EXACT: i64 = 1 << 53;
 
-/// The largest values followed: the sum of two of them still fits.
-const LARGEST: i64 = 1 << 61;
-
-/// How often the range of a variable can grow before it grows to the next of these at once.
-const STEPS: [usize; 3] = [4, 8, 12];
-
-/// How often what the variables are given is calculated again after that.
-const NARROWINGS: usize = 3;
+/// The largest values followed. It is a Number, and the sum of two of them still fits.
+pub const LARGEST: i64 = (1 << 62) - (1 << 9);
 
 /// What an integer can be, both ends included. It is never `-0`, which no integer in Rust is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +34,7 @@ pub struct Range {
 
 impl Range {
     /// Of code that never runs, or that nothing is known about yet.
-    const EMPTY: Self = Self {
+    pub const EMPTY: Self = Self {
         min: i64::MAX,
         max: i64::MIN,
     };
@@ -54,7 +47,7 @@ impl Range {
         min: 0,
         max: u16::MAX as i64,
     };
-    const U32: Self = Self {
+    pub const U32: Self = Self {
         min: 0,
         max: u32::MAX as i64,
     };
@@ -85,18 +78,18 @@ impl Range {
         Self::literal(value).is_some_and(|it| it.min > 0 && it.min & (it.min - 1) == 0)
     }
 
-    fn is_empty(self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.min > self.max
     }
 
-    fn join(self, other: Self) -> Self {
+    pub fn join(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
             max: self.max.max(other.max),
         }
     }
 
-    fn within(self, other: Option<Self>) -> Self {
+    pub fn within(self, other: Option<Self>) -> Self {
         other.map_or(self, |other| Self {
             min: self.min.max(other.min),
             max: self.max.min(other.max),
@@ -153,7 +146,7 @@ impl Range {
         clippy::cast_precision_loss,
         reason = "this is the rounding"
     )]
-    fn rounded(self) -> Option<Self> {
+    pub fn rounded(self) -> Option<Self> {
         if self.is_empty() {
             return Some(self);
         }
@@ -165,145 +158,17 @@ impl Range {
     }
 }
 
-/// What is known about the variables while their ranges grow.
-struct Ranges<'r, 'a> {
-    analysis: &'r Analysis,
-    scoping: &'r Scoping,
-    candidates: FxHashMap<SymbolId, Range>,
-    assigned: &'r FxHashMap<SymbolId, Vec<Assigned>>,
-    nodes: &'r oxc_semantic::AstNodes<'a>,
+/// Something that keeps a Number, or gives one, of which only the whole program says what it is.
+#[derive(Debug, Clone, Copy)]
+pub enum Source {
+    Variable(SymbolId),
+    Field(StructId, usize),
+    /// What a call or getter gives.
+    Call(NodeId),
 }
 
-impl Ranges<'_, '_> {
-    fn of(&self, expression: &Expression<'_>) -> Option<Range> {
-        self.analysis.range_in(self.scoping, expression, &|symbol| {
-            self.candidates.get(&symbol).copied()
-        })
-    }
-
-    fn or_proven(&self, expression: &Expression<'_>) -> Option<Range> {
-        let known = &self.analysis.known;
-        self.of(expression)
-            .or_else(|| known.range(expression.node_id()))
-    }
-
-    /// The range of everything a variable is given, or nothing if an `i64` can't hold it.
-    fn given(&self, symbol: SymbolId) -> Option<Range> {
-        let current = self.candidates[&symbol];
-        self.assigned[&symbol]
-            .iter()
-            .try_fold(Range::EMPTY, |range, how| {
-                let given = match how {
-                    Assigned::Declarator(node) => match self.nodes.kind(*node) {
-                        AstKind::VariableDeclarator(it) => self.or_proven(it.init.as_ref()?)?,
-                        _ => return None,
-                    },
-                    Assigned::Assignment(node) => match self.nodes.kind(*node) {
-                        AstKind::AssignmentExpression(it) => match it.operator.to_binary_operator()
-                        {
-                            Some(operator) => {
-                                let right = self.or_proven(&it.right)?;
-                                self.analysis
-                                    .compound_range(it, operator, current, right)?
-                                    .1
-                            }
-                            None if it.operator.is_assign() => self.or_proven(&it.right)?,
-                            None => return None,
-                        },
-                        _ => return None,
-                    },
-                    Assigned::Update(node) => match self.nodes.kind(*node) {
-                        AstKind::UpdateExpression(it) => {
-                            self.analysis.update_range(it, current).1.rounded()?
-                        }
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
-                Some(range.join(given))
-            })
-    }
-
-    /// Whether a variable is worth keeping as an integer: it counts, or is given what is one.
-    fn is_natural(&self, symbol: SymbolId) -> bool {
-        self.assigned[&symbol].iter().any(|how| match how {
-            Assigned::Update(_) => true,
-            Assigned::Declarator(node) | Assigned::Assignment(node) => {
-                let value = match self.nodes.kind(*node) {
-                    AstKind::VariableDeclarator(it) => it.init.as_ref(),
-                    AstKind::AssignmentExpression(it) if !it.operator.is_assign() => return true,
-                    AstKind::AssignmentExpression(it) => Some(&it.right),
-                    _ => None,
-                };
-                value.is_some_and(|it| !is_literal(it) && self.of(it).is_some())
-            }
-            _ => false,
-        })
-    }
-
-    /// Lets the ranges grow until they hold everything the variables are given.
-    fn solve(&mut self) {
-        let mut symbols: Vec<SymbolId> = self.candidates.keys().copied().collect();
-        symbols.sort_unstable();
-        'candidates: loop {
-            symbols.retain(|symbol| self.candidates.contains_key(symbol));
-            for symbol in &symbols {
-                self.candidates.insert(*symbol, Range::EMPTY);
-            }
-            for round in 0.. {
-                let mut changed = false;
-                for symbol in &symbols {
-                    let current = self.candidates[symbol];
-                    let next = self
-                        .given(*symbol)
-                        .and_then(|given| grown(current, current.join(given), round));
-                    let Some(next) = next else {
-                        self.candidates.remove(symbol);
-                        continue 'candidates;
-                    };
-                    changed |= next != current;
-                    self.candidates.insert(*symbol, next);
-                }
-                if !changed {
-                    break;
-                }
-            }
-            // They can have grown too far, as what bounds them can come later. What follows from
-            // ranges that hold everything holds everything too.
-            for symbol in symbols.iter().cycle().take(symbols.len() * NARROWINGS) {
-                if let Some(given) = self.given(*symbol) {
-                    let current = self.candidates[symbol];
-                    self.candidates.insert(*symbol, given.within(Some(current)));
-                }
-            }
-            return;
-        }
-    }
-}
-
-/// `next`, further in the directions in which it has grown often.
-fn grown(current: Range, next: Range, round: usize) -> Option<Range> {
-    if next == current || round < STEPS[0] {
-        return Some(next);
-    }
-    let end = match round {
-        _ if round < STEPS[1] => EXACT,
-        _ if round < STEPS[2] => LARGEST,
-        _ => return None,
-    };
-    Some(Range {
-        min: if next.min < current.min {
-            next.min.min(-end)
-        } else {
-            next.min
-        },
-        max: if next.max > current.max {
-            next.max.max(end)
-        } else {
-            next.max
-        },
-    })
-}
+/// The range of each, if it is known.
+pub type Ranges<'r> = &'r dyn Fn(Source) -> Option<Range>;
 
 /// The range of the results of an operator on bits.
 fn bitwise(operator: BinaryOperator) -> Option<Range> {
@@ -318,7 +183,7 @@ fn bitwise(operator: BinaryOperator) -> Option<Range> {
     }
 }
 
-fn is_literal(expression: &Expression<'_>) -> bool {
+pub fn is_literal(expression: &Expression<'_>) -> bool {
     match expression {
         Expression::NumericLiteral(_) => true,
         Expression::UnaryExpression(it) => is_literal(&it.argument),
@@ -328,64 +193,11 @@ fn is_literal(expression: &Expression<'_>) -> bool {
 }
 
 impl Analysis {
-    /// Finds the variables that can be an `i64`.
-    pub(crate) fn find_integers(
-        &mut self,
-        collector: &Collector<'_, '_>,
-        given: &FxHashSet<SymbolId>,
-    ) {
-        let candidates = collector.assigned.keys().filter(|symbol| {
-            let flags = collector.scoping.symbol_flags(**symbol);
-            let variable = self.variables.get(*symbol);
-            variable.is_some_and(|it| {
-                it.storage == Storage::Local && it.ty == Type::Number && !it.is_checked
-            }) && !flags.intersects(SymbolFlags::FunctionScopedVariable)
-                && !given.contains(*symbol)
-        });
-        let mut candidates: FxHashMap<SymbolId, Range> =
-            candidates.map(|symbol| (*symbol, Range::EMPTY)).collect();
-        for reference in &collector.references {
-            if self.variables.get(&reference.symbol).is_some_and(|it| {
-                // Functions are passed the values of others as Numbers.
-                it.frame != home(&collector.frames, reference.frame)
-            }) {
-                candidates.remove(&reference.symbol);
-            }
-        }
-        let mut ranges = Ranges {
-            analysis: self,
-            scoping: collector.scoping,
-            candidates,
-            assigned: &collector.assigned,
-            nodes: collector.nodes,
-        };
-        loop {
-            ranges.solve();
-            // Without one, those that depend on it may no longer be worth it either.
-            let symbols = ranges.candidates.iter();
-            let others: Vec<SymbolId> = symbols
-                .filter(|(symbol, range)| range.is_empty() || !ranges.is_natural(**symbol))
-                .map(|(symbol, _)| *symbol)
-                .collect();
-            if others.is_empty() {
-                break;
-            }
-            for symbol in others {
-                ranges.candidates.remove(&symbol);
-            }
-        }
-        for (symbol, range) in ranges.candidates {
-            if let Some(variable) = self.variables.get_mut(&symbol) {
-                variable.range = Some(range);
-            }
-        }
-    }
-
     /// Whether a call is `text.charCodeAt(index)` with an index that is inside the string.
     pub fn is_code_inside(&self, scoping: &Scoping, it: &CallExpression<'_>) -> bool {
         self.inside.contains(&it.node_id.get())
             && self
-                .code_range(scoping, it, &|symbol| self.variables[&symbol].range)
+                .code_range(scoping, it, &|source| self.source_range(source))
                 .is_some()
     }
 
@@ -394,7 +206,7 @@ impl Analysis {
         &self,
         scoping: &Scoping,
         it: &CallExpression<'_>,
-        variable: &dyn Fn(SymbolId) -> Option<Range>,
+        ranges: Ranges<'_>,
     ) -> Option<Range> {
         let (text, _) = self.string_call(scoping, it)?;
         let index = match it
@@ -415,13 +227,23 @@ impl Analysis {
             .get_reference(index.reference_id.get()?)
             .symbol_id()?;
         self.variables.get(&symbol)?;
-        let is_inside = variable(symbol)?.min >= 0 && self.type_of(scoping, text) == Type::String;
+        let is_inside = ranges(Source::Variable(symbol))?.min >= 0
+            && self.type_of(scoping, text) == Type::String;
         is_inside.then_some(Range::UNIT)
+    }
+
+    /// What reading a property of an instance gives. `node` is the member expression.
+    fn member_source(&self, node: NodeId, object: &Expression<'_>, name: &str) -> Option<Source> {
+        if self.calls_directly(node) {
+            return Some(Source::Call(node));
+        }
+        self.field_place(object, name)
+            .map(|(of, index)| Source::Field(of, index))
     }
 
     /// The range of an expression that is calculated with integers.
     pub fn range(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<Range> {
-        self.range_in(scoping, expression, &|symbol| self.variables[&symbol].range)
+        self.range_in(scoping, expression, &|source| self.source_range(source))
     }
 
     /// The same, or that of one that is only proven to be an integer.
@@ -430,13 +252,13 @@ impl Analysis {
             .or_else(|| self.known.range(expression.node_id()))
     }
 
-    fn range_in(
+    pub(crate) fn range_in(
         &self,
         scoping: &Scoping,
         expression: &Expression<'_>,
-        variable: &dyn Fn(SymbolId) -> Option<Range>,
+        ranges: Ranges<'_>,
     ) -> Option<Range> {
-        let of = |it: &Expression<'_>| self.range_in(scoping, it, variable);
+        let of = |it: &Expression<'_>| self.range_in(scoping, it, ranges);
         let known = |it: &Expression<'_>| self.known.range(it.node_id());
         let or_proven = |it: &Expression<'_>| of(it).or_else(|| known(it));
         let range = match expression {
@@ -445,12 +267,23 @@ impl Analysis {
             Expression::Identifier(it) => {
                 let symbol = scoping.get_reference(it.reference_id.get()?).symbol_id()?;
                 self.variables.get(&symbol)?;
-                variable(symbol)?
+                ranges(Source::Variable(symbol))?
             }
             Expression::StaticMemberExpression(it) if it.property.name == "length" => {
                 let is_length = self.list(&it.object).is_some()
                     || !it.optional && self.type_of(scoping, &it.object) == Type::String;
-                is_length.then_some(Range::U32)?
+                if is_length {
+                    Range::U32
+                } else {
+                    ranges(self.member_source(it.node_id.get(), &it.object, "length")?)?
+                }
+            }
+            Expression::StaticMemberExpression(it) => {
+                ranges(self.member_source(it.node_id.get(), &it.object, &it.property.name)?)?
+            }
+            Expression::PrivateFieldExpression(it) => {
+                let name = self.private_field(&it.field);
+                ranges(self.member_source(it.node_id.get(), &it.object, &name)?)?
             }
             Expression::UnaryExpression(it) => match it.operator {
                 UnaryOperator::BitwiseNot if self.is_number(scoping, &it.argument) => Range::I32,
@@ -463,7 +296,7 @@ impl Analysis {
                 }
                 _ => return None,
             },
-            Expression::BinaryExpression(it) => self.binary_range_in(scoping, it, variable)?,
+            Expression::BinaryExpression(it) => self.binary_range_in(scoping, it, ranges)?,
             Expression::CallExpression(it)
                 if matches!(
                     self.math_call(scoping, it),
@@ -473,7 +306,10 @@ impl Analysis {
                 Range::I32
             }
             Expression::CallExpression(it) if self.inside.contains(&it.node_id.get()) => {
-                self.code_range(scoping, it, variable)?
+                self.code_range(scoping, it, ranges)?
+            }
+            Expression::CallExpression(it) if self.calls_directly(it.node_id.get()) => {
+                ranges(Source::Call(it.node_id.get()))?
             }
             Expression::CallExpression(it) => {
                 let division = self.whole_division(scoping, it)?;
@@ -487,21 +323,21 @@ impl Analysis {
 
     /// The range of what an operator makes of integers.
     pub fn binary_range(&self, scoping: &Scoping, it: &BinaryExpression<'_>) -> Option<Range> {
-        self.binary_range_in(scoping, it, &|symbol| self.variables[&symbol].range)
+        self.binary_range_in(scoping, it, &|source| self.source_range(source))
     }
 
     fn binary_range_in(
         &self,
         scoping: &Scoping,
         it: &BinaryExpression<'_>,
-        variable: &dyn Fn(SymbolId) -> Option<Range>,
+        ranges: Ranges<'_>,
     ) -> Option<Range> {
         let (left, right) = (&it.left, &it.right);
         let range = if let Some(range) = bitwise(it.operator) {
             let are_numbers = self.is_number(scoping, left) && self.is_number(scoping, right);
             are_numbers.then_some(range)?
         } else {
-            let of = |it: &Expression<'_>| self.range_in(scoping, it, variable);
+            let of = |it: &Expression<'_>| self.range_in(scoping, it, ranges);
             let sides = (of(left), of(right));
             // Otherwise calculating with Numbers is as good.
             let is_natural = |range: Option<Range>, it| range.is_some() && !is_literal(it);

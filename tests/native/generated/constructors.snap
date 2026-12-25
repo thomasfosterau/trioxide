@@ -193,11 +193,13 @@ pub fn evaluate() -> js::Completion<()> {
             self::point_new(
                 &POINT.value(),
                 &js::Value::number((x as f64)),
-                &js::Value::number({
-                    let assigned = ((x + 1_i64) as f64);
-                    x = js::known_integer(assigned);
-                    assigned
-                }),
+                &js::Value::number(
+                    (({
+                        let assigned = (x + 1_i64);
+                        x = assigned;
+                        assigned
+                    }) as f64),
+                ),
             )?,
             self::box_new(
                 &BOX.value(),

@@ -113,6 +113,8 @@ enum Integer {
     Unsigned(String),
     /// An `i64` that is a Number too.
     Wide(String),
+    /// An `f64` that is proven to be an integer.
+    Proven(String),
     /// A literal.
     Literal(f64),
 }
@@ -179,6 +181,7 @@ impl Ex {
         let code = match &integer {
             Integer::Signed(code) | Integer::Unsigned(code) => format!("f64::from({code})"),
             Integer::Wide(code) => format!("({code} as f64)"),
+            Integer::Proven(code) => code.clone(),
             Integer::Literal(value) => number_literal(*value),
         };
         Self {
@@ -193,6 +196,7 @@ impl Ex {
             Some(Integer::Signed(code)) => format!("({code})"),
             Some(Integer::Unsigned(code)) => format!("({code}).cast_signed()"),
             Some(Integer::Wide(code)) => format!("({code} as i32)"),
+            Some(Integer::Proven(code)) => format!("(js::known_integer({code}) as i32)"),
             Some(Integer::Literal(value)) => {
                 format!("({}_i32)", literal_to_uint32(*value).cast_signed())
             }
@@ -206,6 +210,7 @@ impl Ex {
             Some(Integer::Signed(code)) => format!("({code}).cast_unsigned()"),
             Some(Integer::Unsigned(code)) => format!("({code})"),
             Some(Integer::Wide(code)) => format!("({code} as u32)"),
+            Some(Integer::Proven(code)) => format!("(js::known_integer({code}) as u32)"),
             Some(Integer::Literal(value)) => {
                 format!("{}_u32", literal_to_uint32(*value))
             }
@@ -402,6 +407,7 @@ impl Ex {
                 let text = self.represented_as(Type::OptionalString);
                 format!("js::Tag::of_string(&crate::TAGS, &{text})")
             }),
+            (Type::Integer, _) => self.to_whole(),
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::String, Type::OptionalString) => match self.kind {
@@ -928,11 +934,26 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         // Its value could change before it is used.
         let is_pure =
             variable.storage == Storage::Constant || !self.module.scoping.symbol_is_mutated(symbol);
-        if variable.range.is_some() {
-            return Ex {
-                kind: Kind::Variable(Some(symbol)),
-                is_pure,
-                ..Ex::integer(Integer::Wide(name))
+        if let Some(range) = variable.range {
+            return match variable.storage {
+                Storage::Local => Ex {
+                    kind: Kind::Variable(Some(symbol)),
+                    is_pure,
+                    ..Ex::integer(Integer::Wide(name))
+                },
+                Storage::Cell => Ex::integer(Integer::Wide(format!("{name}.get()"))),
+                Storage::Constant => Ex {
+                    integer: Some(match i32::try_from(range.min) {
+                        Ok(value) if range.min == range.max => Integer::Literal(value.into()),
+                        _ => Integer::Proven(name.clone()),
+                    }),
+                    ..Ex::number(name).simple().pure()
+                },
+                Storage::Fixed => Ex {
+                    is_pure,
+                    ..Ex::known_whole(name)
+                },
+                Storage::Shared | Storage::Static => Ex::known_whole(format!("{name}.number()")),
             };
         }
         match variable.storage {

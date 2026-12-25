@@ -37,7 +37,7 @@ fn list_new<const N: usize>(elements: [js::Nullable<Account>; N]) -> js::Instanc
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct Account {
-    balance: ::std::cell::Cell<f64>,
+    balance: ::std::cell::Cell<i64>,
     open: ::std::cell::Cell<bool>,
     owner: js::Field<js::OptionalString>,
     count: js::Field<js::Value>,
@@ -51,17 +51,20 @@ fn account_constructor_direct(
 }
 fn account_deposit_direct(
     this: &js::Instance<Account>,
-    amount: f64,
+    amount: i64,
 ) -> js::Completion<f64> {
-    (this).balance.set((this).balance.get() + (amount * 2.0));
-    if this.open.get() && (this.balance.get() > 100.0) {
-        (this).balance.set((this).balance.get() - 1.0);
+    (this).balance.set(js::rounded_integer((this).balance.get() + (amount * 2_i64)));
+    if this.open.get() && (this.balance.get() > 100_i64) {
+        (this).balance.set(js::rounded_integer((this).balance.get() - 1));
     }
-    return Ok({
-        let old = (this).balance.get();
-        (this).balance.set(old + 1.0);
-        old
-    });
+    return Ok(
+        (({
+            let old = (this).balance.get();
+            let updated = js::rounded_integer(old + 1);
+            (this).balance.set(updated);
+            old
+        }) as f64),
+    );
 }
 fn account_visit_direct(this: &js::Instance<Account>) -> js::Completion {
     (this)
@@ -80,7 +83,7 @@ fn account_new_2(argument_0: &js::JsString) -> js::Completion<js::Instance<Accou
         owner: ::std::default::Default::default(),
         count: ::std::default::Default::default(),
     });
-    this.balance.set(0.0);
+    this.balance.set(0_i64);
     this.open.set(true);
     self::account_constructor_direct(&this, argument_0)?;
     Ok(this)
@@ -102,7 +105,7 @@ pub fn evaluate() -> js::Completion<()> {
                 let mut turn = 0_i64;
                 while turn < i64::from(accounts.length()) {
                     {
-                        self::account_deposit_direct(&account_2, (turn as f64))?;
+                        self::account_deposit_direct(&account_2, turn)?;
                     }
                     turn += 1;
                 }
@@ -119,8 +122,11 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::number(
-                    accounts.read_at(0.0, |it| Ok(it.reading("balance")?.balance.get()))?
-                        + 1.0,
+                    (js::rounded_integer(
+                        accounts
+                            .read_at(0.0, |it| Ok(it.reading("balance")?.balance.get()))?
+                            + 1_i64,
+                    ) as f64),
                 ),
                 js::add(&lied, &js::Value::number(1.0))?,
                 accounts.read_at(0.0, |it| Ok(it.reading("count")?.count.get()))?,

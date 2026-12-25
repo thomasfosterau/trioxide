@@ -96,7 +96,7 @@ fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
         )?,
     );
 }
-fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
+fn sieve_direct(count: &js::Value) -> js::Completion<i64> {
     let _depth = js::Depth::enter()?;
     let flags = js::Method::member(
             &js::evaluate_new(
@@ -117,7 +117,7 @@ fn sieve_direct(count: &js::Value) -> js::Completion<f64> {
             }
         }
     }
-    return Ok((total as f64));
+    return Ok(total);
 }
 fn cyclic_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
