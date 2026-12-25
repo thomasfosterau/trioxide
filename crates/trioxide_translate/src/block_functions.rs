@@ -48,10 +48,15 @@ fn assigned_variable(
     let end = around
         .iter()
         .position(|it| scoping.scope_flags(*it).is_var())?;
-    // `var` would be an error next to these.
+    // `var` would be an error next to these. As in V8, other functions in blocks don't count.
     let is_lexical = |it: &ScopeId| {
-        let found = scoping.get_binding(*it, name);
-        found.is_some_and(|it| !scoping.symbol_flags(it).is_catch_variable())
+        let flags = scoping
+            .get_binding(*it, name)
+            .map(|it| scoping.symbol_flags(it));
+        let is_plain = |it: SymbolFlags| {
+            it.is_function() && !it.contains(SymbolFlags::AsyncOrGeneratorFunction)
+        };
+        flags.is_some_and(|it| !it.is_catch_variable() && !is_plain(it))
     };
     if around[..end].iter().any(is_lexical) {
         return None;
@@ -59,15 +64,10 @@ fn assigned_variable(
     let variable = scoping.get_binding(around[end], name)?;
     let flags = scoping.symbol_flags(variable);
     let is_kept = scoping.symbol_declarations(variable).any(|declaration| {
-        match nodes.kind(declaration) {
-            AstKind::FormalParameter(_) | AstKind::BindingRestElement(_) => true,
-            // The function of a block around this one.
-            AstKind::Function(it) => {
-                is_block_function(scoping, nodes, it)
-                    && around[..end].contains(&nodes.get_node(declaration).scope_id())
-            }
-            _ => false,
-        }
+        matches!(
+            nodes.kind(declaration),
+            AstKind::FormalParameter(_) | AstKind::BindingRestElement(_)
+        )
     });
     let is_variable = flags.is_function() || flags.contains(SymbolFlags::FunctionScopedVariable);
     (is_variable && !is_kept).then_some(variable)
