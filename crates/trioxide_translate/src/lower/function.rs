@@ -17,7 +17,6 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable,
     },
-    block_functions::is_block_function,
     names::Names,
 };
 
@@ -414,9 +413,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .variables
             .iter()
             .filter(|(symbol, variable)| {
-                variable.frame == self.frame
-                    && (self.is_hoisted_variable(**symbol)
-                        || self.module.analysis.block_functions.contains(*symbol))
+                variable.frame == self.frame && self.is_hoisted_variable(**symbol)
             })
             .map(|(symbol, _)| *symbol)
             .collect();
@@ -524,7 +521,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Shared)
                 && self.module.analysis.needs_object(symbol)
-                && !is_block_function(&self.module.scoping, &self.module.nodes, function)
             {
                 let name = self.name(Capture::Symbol(symbol));
                 let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");

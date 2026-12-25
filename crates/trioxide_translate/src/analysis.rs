@@ -33,7 +33,6 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    block_functions::is_block_function,
     facts::Known,
     intrinsics::Changes,
     module::{Graph, Links, Module},
@@ -315,8 +314,6 @@ pub struct Analysis {
     pub items: Names,
     /// Whether `Math.x` can't have been changed by the program.
     pub math_is_intrinsic: bool,
-    /// The functions in blocks of sloppy code that are variables of the function around them.
-    pub block_functions: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
@@ -391,11 +388,7 @@ struct Collector<'s, 'a> {
     private_references: FxHashMap<NodeId, usize>,
     private_uses: Vec<(usize, FrameId)>,
     math_is_intrinsic: bool,
-    /// Functions in blocks of sloppy code, and whether nothing else declares their variable.
-    block_functions: FxHashMap<SymbolId, bool>,
-    /// The variables that functions in blocks of sloppy code assign.
-    has_block_function: FxHashSet<SymbolId>,
-    /// The variables that the declarations of other functions in blocks assign.
+    /// The variables that the declarations of functions in blocks assign.
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
@@ -1023,12 +1016,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             .is_declaration()
             .then(|| it.id.as_ref()?.symbol_id.get())
             .flatten();
-        let is_block_function = is_block_function(self.scoping, self.nodes, it);
         if let Some(symbol) = hoisted {
-            let is_only = self.block_functions.entry(symbol).or_insert(true);
-            *is_only &= is_block_function;
-            self.has_block_function
-                .extend(is_block_function.then_some(symbol));
             self.declared.insert(symbol, 0);
             self.assigned
                 .entry(symbol)
@@ -1053,12 +1041,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
         if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
-            self.has_block_function.insert(*variable);
             let assigned = self.assigned.entry(*variable).or_default();
             assigned.push(Assigned::Anything);
-            return;
-        }
-        if is_block_function {
             return;
         }
         if let Some(symbol) = hoisted
@@ -1575,8 +1559,6 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_references: FxHashMap::default(),
         private_uses: Vec::new(),
         math_is_intrinsic: true,
-        block_functions: FxHashMap::default(),
-        has_block_function: FxHashSet::default(),
         block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
         suspending: FxHashSet::default(),
@@ -2035,7 +2017,7 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
         // These are changed without an assignment to them.
         let mapped = frames.iter().flat_map(|frame| &frame.mapped).flatten();
-        for symbol in mapped.chain(&collector.has_block_function) {
+        for symbol in mapped {
             if let Some(variable) = variables.get_mut(symbol) {
                 variable.storage = Storage::Shared;
             }
@@ -2089,10 +2071,6 @@ impl<'s, 'a> Draft<'s, 'a> {
             statics: FxHashMap::default(),
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
-            block_functions: std::mem::take(&mut collector.block_functions)
-                .into_iter()
-                .filter_map(|(symbol, is_only)| is_only.then_some(symbol))
-                .collect(),
             argument_counts: collector.lasting_argument_counts(),
             suspending: std::mem::take(&mut collector.suspending),
             known: self.known,

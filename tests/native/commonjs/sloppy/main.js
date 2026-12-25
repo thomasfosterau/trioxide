@@ -227,6 +227,23 @@ function replaces(own, taken) {
   return kept.map((it) => (typeof it === 'function' ? it() : it));
 }
 console.log(replaces(1, 'parameter'));
+function shares() {
+  var kept = [typeof shared];
+  {
+    kept.push(shared());
+    function shared() { return 1; }
+    kept.push(() => shared());
+  }
+  kept.push(shared());
+  {
+    function shared() { return 2; }
+    shared = 3;
+    kept.push(shared);
+  }
+  kept.push(shared());
+  return kept.map((it) => (typeof it === 'function' ? it() : it));
+}
+console.log(shares());
 function after() {
   { function later() { return 'block'; } }
   var seen = later();

@@ -211,9 +211,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(variable) = self.module.block_assignments.get(&it.node_id.get())
                     && let Some(own) = it.id.as_ref().and_then(|id| id.symbol_id.get())
                 {
-                    let value = self.read(own).owned();
-                    let name = self.name(Capture::Symbol(*variable));
-                    let _ = writeln!(out, "{name}.initialize({value});");
+                    let value = self.read(own);
+                    out.push_str(&self.write(*variable, &value));
+                    out.push('\n');
                 }
             }
             Declaration::ClassDeclaration(it) => self.class_declaration(it, out),
