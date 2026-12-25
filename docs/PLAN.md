@@ -1037,6 +1037,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that are async, take the array itself, or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
+- A property that tells the kinds of a union apart (`{ kind: 'num', … } | { kind: 'op', … }`), or
+  only ever holds a few literals, is a small number (`js::Tag`), found over the whole program by
+  `analysis/tags.rs`. Comparing it with a literal, or a `switch` on it, compares numbers, so rustc
+  makes a jump table; anything else reads its text from a table.
+- A loop that reads code units of a string that stays the same (`text[i]`, `text.charCodeAt(i)`)
+  finds out before it starts how the string keeps them (`lower/views.rs`). `bounds.rs` finds the
+  reads whose index the program compared with `length`, which can't be `undefined` or `NaN`, and a
+  variable that holds one such character (`const c = text[i]`) is a `u16` until something needs a
+  String.
 - A `Value` is two registers: its variant, and 8 bytes that are an integer or a pointer in
   every variant (`js::Number` keeps an `f64` as its bits). With an `f64` or a `bool` in a
   variant, rustc copies values through memory in overlapping pieces, and the processor waits
