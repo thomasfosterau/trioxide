@@ -16,6 +16,7 @@ use std::{
 use crate::{
     Completion, Throw, Value,
     environment::{Binding, uninitialized},
+    error::type_error,
     heap::{self, Freed, Header},
     list::Elements,
     operations::{get_v, put_value},
@@ -164,6 +165,17 @@ impl<T> Nullable<T> {
     #[inline]
     pub fn reading(&self, key: &str) -> Completion<&Instance<T>> {
         self.object().ok_or_else(|| self.no_property(key, false))
+    }
+
+    /// The instance, for looking whether it has a property `key`. Throws as `in` does.
+    #[inline]
+    pub fn searched(&self, key: &str) -> Completion<&Instance<T>> {
+        self.object().ok_or_else(|| {
+            let what = if self.is_null() { "null" } else { "undefined" };
+            type_error(&format!(
+                "Cannot use 'in' operator to search for '{key}' in {what}"
+            ))
+        })
     }
 
     /// The instance, for assigning its property `key`. Throws as `PutValue` does.

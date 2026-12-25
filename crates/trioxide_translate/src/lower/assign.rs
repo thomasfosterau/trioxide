@@ -18,9 +18,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer,
-    expression::private_key,
-    quote,
+    Destructured, Ex, Kind, Lowerer, quote,
     structs::{self, ElementAccess, FieldAccess},
 };
 use crate::{
@@ -272,7 +270,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             SimpleAssignmentTarget::PrivateFieldExpression(it) => {
                 let object = self.part("object", &it.object, later, out);
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return Place::Field(format!("({object})"), field);
                 }
                 let name = self.private_name(it.field.node_id.get());

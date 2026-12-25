@@ -987,6 +987,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   calls. One use that keeps the objects of one of the classes keeps those of all, and so does a
   constructor that doesn't start with `super(…)`, `super` in an arrow function, or a child that
   makes a field of a method. A class that extends anything else, such as `Error`, has objects.
+- Classes that extend nothing in common but meet in a variable, field, list or result, as those
+  that implement one interface do, are one struct too, as if they all extended a class without
+  properties. The analysis starts again when it finds two that meet. Methods dispatch on the class
+  as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
+  `undefined` for those without the method, and `"name" in object` compares the class.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Import cycles and namespace objects
   (`import * as`, `import()`) keep the objects of what they give access to.

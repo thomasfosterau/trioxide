@@ -44,7 +44,7 @@ use crate::{
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
-        LoopVariables, MapMethod, Primitive, Results, Struct, Structs,
+        LoopVariables, MapMethod, Others, Primitive, Results, Struct, Structs,
     },
 };
 
@@ -2381,6 +2381,7 @@ fn find_structs<'a>(
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
             private_id: Box::new(private_id),
+            first_private: first,
         });
     }
     structs::find(structs::Context {
@@ -3374,9 +3375,8 @@ impl Analysis {
     /// What the functions return that a call or getter calls directly, and whether they are async.
     fn called_function(&self, call: NodeId) -> Option<(Type, bool)> {
         if let Some(targets) = self.dispatches.get(&call) {
-            let results = targets.iter().map(|(_, it)| it.returns);
             let is_async = targets.iter().any(|(_, it)| it.is_async);
-            return Some((results.fold(Type::Unknown, Type::join), is_async));
+            return Some((self.type_of_dispatch(call)?, is_async));
         }
         if let Some(function) = self.imported_calls.get(&call) {
             return Some((function.returns, function.is_async));
@@ -3514,10 +3514,7 @@ impl Analysis {
                     _ => Type::Any,
                 }
             }
-            it if let Some(targets) = self.dispatches.get(&it.node_id.get()) => {
-                let results = targets.iter().map(|(_, it)| it.returns);
-                results.fold(Type::Unknown, Type::join)
-            }
+            it if let Some(ty) = self.type_of_dispatch(it.node_id.get()) => ty,
             it if let Some((object, method)) = self.string_call(scoping, it)
                 && has_string_methods(ty(object)) =>
             {
@@ -3549,9 +3546,8 @@ impl Analysis {
 
     /// The type of `object.name`.
     fn type_of_static(&self, scoping: &Scoping, it: &StaticMemberExpression<'_>) -> Type {
-        if let Some(targets) = self.dispatches.get(&it.node_id.get()) {
-            let results = targets.iter().map(|(_, it)| it.returns);
-            return results.fold(Type::Unknown, Type::join);
+        if let Some(ty) = self.type_of_dispatch(it.node_id.get()) {
+            return ty;
         }
         if let Some(returns) = self.getter_result(it.node_id.get()) {
             return returns;
@@ -3584,16 +3580,39 @@ impl Analysis {
         }
     }
 
+    /// The type of a call or property that runs one of several methods or getters.
+    pub fn type_of_dispatch(&self, node: NodeId) -> Option<Type> {
+        let targets = self.dispatches.get(&node)?.iter();
+        let results = targets.map(|(_, it)| it.returns);
+        Some(self.with_others(node, results.fold(Type::Unknown, Type::join)))
+    }
+
+    /// The type `result` of what they return, joined with what the property is for instances
+    /// that have none of them.
+    pub fn with_others(&self, node: NodeId, result: Type) -> Type {
+        match self.structs.others.get(&node) {
+            Some(Others::Undefined) => result.join(Type::Undefined),
+            Some(Others::Field(of, field)) => result.join(self.structs.all[of.0].fields[*field].ty),
+            None => result,
+        }
+    }
+
+    /// The name in structs of the private field that a name is for.
+    pub fn private_field(&self, it: &PrivateIdentifier<'_>) -> String {
+        let name = self.private_references.get(&it.node_id.get());
+        let name = name.and_then(|id| self.structs.private_fields.get(id));
+        name.map_or_else(|| format!("#{}", it.name), Clone::clone)
+    }
+
     /// The type of `object.#name`.
     fn type_of_private(&self, it: &PrivateFieldExpression<'_>) -> Type {
-        if let Some(targets) = self.dispatches.get(&it.node_id.get()) {
-            let results = targets.iter().map(|(_, it)| it.returns);
-            return results.fold(Type::Unknown, Type::join);
+        if let Some(ty) = self.type_of_dispatch(it.node_id.get()) {
+            return ty;
         }
         if let Some(returns) = self.getter_result(it.node_id.get()) {
             return returns;
         }
-        self.struct_field(&it.object, &format!("#{}", it.field.name))
+        self.struct_field(&it.object, &self.private_field(&it.field))
             .map_or(Type::Any, |(_, field)| field.ty)
     }
 

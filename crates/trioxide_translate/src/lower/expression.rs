@@ -5,9 +5,8 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, Expression, ImportExpression, LogicalExpression, NewExpression,
-    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PrivateFieldExpression,
-    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
-    YieldExpression,
+    ObjectExpression, ObjectMethodKind, ObjectPropertyKind, PropertyKey as AstPropertyKey,
+    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
@@ -176,7 +175,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return value;
                 }
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return self.field_of(&it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
@@ -509,7 +510,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return value;
                 }
-                if let Some(field) = self.instance_field(&it.object, &private_key(it)) {
+                if let Some(field) =
+                    self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
+                {
                     return self.field_of(&it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
@@ -1856,11 +1859,6 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
         _ => signed("^"),
     };
     if is_pure { result.pure() } else { result }
-}
-
-/// The name of a private member with its `#`, as structs' fields have it.
-pub(super) fn private_key(it: &PrivateFieldExpression<'_>) -> String {
-    format!("#{}", it.field.name)
 }
 
 /// What a Rust function returned.
