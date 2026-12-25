@@ -177,7 +177,7 @@ fn typed_servers_in_an_environment() {
 #[test]
 fn unknown_names_in_an_environment() {
     let options = Options::from_json(
-        r#"{ "environment": { "globals": { "bufer": true }, "modules": { "node:sea": false } } }"#,
+        r#"{ "environment": { "globals": { "bufer": true }, "modules": { "node:htpp": false } } }"#,
     );
     let entry = repo().join("tests/native/unavailable/input.ts");
     let errors = compile_with(&entry, options.unwrap()).unwrap_err();
@@ -185,7 +185,7 @@ fn unknown_names_in_an_environment() {
     assert_eq!(
         messages,
         [
-            "\"environment\" names the module \"node:sea\", which trioxide doesn't have",
+            "\"environment\" names the module \"node:htpp\", which trioxide doesn't have",
             "\"environment\" names the global \"bufer\", which trioxide doesn't have",
         ]
     );
