@@ -66,7 +66,8 @@ function statements(): void {
 function values(): void {
   const database = new DatabaseSync(':memory:');
   const echo = database.prepare('SELECT ? AS value, typeof(?) AS type');
-  for (const value of [1, 1.5, -0, NaN, 1e300, 5n, -(2n ** 63n), 'text', 'é😀', null]) {
+  // Builds of Node differ on whether -(2n ** 63n) itself can be a number.
+  for (const value of [1, 1.5, -0, NaN, 1e300, 5n, 1n - 2n ** 63n, 'text', 'é😀', null]) {
     attempt(String(value), () => echo.get(value, value));
   }
   attempt('bytes', () => echo.get(new Uint8Array([1, 2]), new DataView(new ArrayBuffer(2))));
@@ -83,6 +84,7 @@ function values(): void {
   other.exec('CREATE TABLE t(a)');
   console.log(other.prepare('INSERT INTO t VALUES ($a)').run({ a: 1, b: 2 }));
   console.log(other.prepare('SELECT a FROM t').all());
+  attempt('smallest', () => other.prepare('SELECT ? AS value').get(-(2n ** 63n)));
   attempt('quotes', () => new DatabaseSync(':memory:').prepare('SELECT "x" AS y').get() && 0);
   const quoted = new DatabaseSync(':memory:', { enableDoubleQuotedStringLiterals: true });
   attempt('quotes', () => quoted.prepare('SELECT "x" AS y').get());
