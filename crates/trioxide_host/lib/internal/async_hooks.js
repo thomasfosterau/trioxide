@@ -23,7 +23,7 @@ function emit(event, ...args) {
       callbackOf(hook, event)?.apply(hook, args);
     } catch (error) {
       // Nothing can go on from an error in a hook.
-      process._rawDebug(error?.stack ?? `Error: ${error}`);
+      process.stderr.write(`${error?.stack ?? `Error: ${error}`}\n`);
       process.exit(1);
     }
   }
