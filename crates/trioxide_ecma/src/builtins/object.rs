@@ -1,7 +1,8 @@
 //! `Object` (ECMA-262 §20.1).
 
 use crate::{
-    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue, Value,
+    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue,
+    StringBuilder, Value,
     builtins::Slots,
     call, create_array_from_list, create_data_property_or_throw, define_property_or_throw, error,
     function::get_prototype_from_constructor,
@@ -445,25 +446,30 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
         _ => to_object(this)?,
     };
     let builtin = if is_array(&(&object).into())? {
-        "Array"
+        "[object Array]"
     } else if object.is_callable() {
-        "Function"
+        "[object Function]"
     } else {
         match object.slots() {
-            Slots::Arguments => "Arguments",
-            Slots::Error => "Error",
-            Slots::Boolean(_) => "Boolean",
-            Slots::Number(_) => "Number",
-            Slots::String(_) => "String",
-            Slots::Date(_) => "Date",
-            Slots::RegExp(_) => "RegExp",
-            _ => "Object",
+            Slots::Arguments => "[object Arguments]",
+            Slots::Error => "[object Error]",
+            Slots::Boolean(_) => "[object Boolean]",
+            Slots::Number(_) => "[object Number]",
+            Slots::String(_) => "[object String]",
+            Slots::Date(_) => "[object Date]",
+            Slots::RegExp(_) => "[object RegExp]",
+            _ => "[object Object]",
         }
     };
     let tag = object.read(symbol_site!(to_string_tag))?;
     Ok(match tag {
-        Value::String(tag) => format!("[object {tag}]"),
-        _ => format!("[object {builtin}]"),
-    }
-    .into())
+        Value::String(tag) => {
+            let mut text = StringBuilder::default();
+            text.push_str("[object ");
+            text.push(&tag);
+            text.push_str("]");
+            text.finish().into()
+        }
+        _ => builtin.into(),
+    })
 }

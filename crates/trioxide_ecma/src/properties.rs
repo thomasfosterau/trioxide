@@ -351,6 +351,18 @@ impl Properties {
         matches!(&*self.slots, [Slot::Data(Value::Number(_))]) && self.is_writable(0)
     }
 
+    /// Whether the property `key` is enumerable, if there is one.
+    pub(crate) fn is_enumerable(&self, key: &PropertyKey) -> Option<bool> {
+        let position = self.position(key)?;
+        Some(self.entries()[position].1.enumerable)
+    }
+
+    /// Whether a property is enumerable and has a String as its key.
+    pub(crate) fn has_enumerable(&self) -> bool {
+        let mut entries = self.entries().iter();
+        entries.any(|(key, attributes)| attributes.enumerable && !key.is_symbol())
+    }
+
     /// The Number that the first property holds, which isn't an accessor's.
     pub(crate) fn first_number(&self) -> Option<f64> {
         match self.slots.first() {
