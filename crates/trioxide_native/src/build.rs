@@ -406,6 +406,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "buffer.rs",
         include_str!("../../trioxide_host/src/buffer.rs"),
     ),
+    ("child.rs", include_str!("../../trioxide_host/src/child.rs")),
     ("codec.rs", include_str!("../../trioxide_host/src/codec.rs")),
     (
         "crypto.rs",

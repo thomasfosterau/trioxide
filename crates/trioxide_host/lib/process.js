@@ -99,6 +99,8 @@ for (const name of ['stdin', 'stdout', 'stderr']) {
   });
 }
 
+provided('process/channel')?.();
+
 const isSignal = (event) => typeof event === 'string' && event.startsWith('SIG');
 process.on('newListener', (event) => {
   if (!isSignal(event) || process.listenerCount(event) > 0) return;

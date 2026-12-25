@@ -68,7 +68,7 @@ pub struct Input<'s> {
     pub modules: &'s [SourceModule<'s>],
     /// The module to run.
     pub entry: ModuleId,
-    /// The modules that its workers run.
+    /// The modules that its workers run, or other processes of it.
     pub workers: &'s [ModuleId],
     /// How to strip TypeScript.
     pub transform: &'s TransformOptions,
@@ -113,10 +113,15 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             warnings.extend(missing.warnings(parsed));
         }
     }
+    let mentions = |name: &str| {
+        let mut modules = input.modules.iter();
+        modules.any(|module| module.source.contains(name))
+    };
+    let has_workers = !input.workers.is_empty() && mentions("worker_threads");
     let library = library::add(
         &allocator,
         input.transform,
-        !input.workers.is_empty(),
+        has_workers,
         &mut parsed,
         &missing,
         &mut diagnostics,
@@ -127,7 +132,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
 
     let prelude = library.get(library::WORKER_PRELUDE, true);
     let roots = std::iter::once(input.entry)
-        .chain(prelude.filter(|_| !input.workers.is_empty()))
+        .chain(prelude.filter(|_| has_workers))
         .chain(input.workers.iter().copied());
     let order = evaluation_order(roots, &parsed, &library, &mut diagnostics);
     let cyclic = cyclic_modules(&order, &parsed, &library);
@@ -188,15 +193,22 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         module.analysis = analysis;
     }
     let threads = prelude
-        .filter(|_| !input.workers.is_empty())
+        .filter(|_| has_workers)
         .map(|prelude| lower::Threads {
             prelude,
             workers: input.workers,
         });
+    let mut processes = Vec::new();
+    if mentions("child_process") {
+        processes.push(input.entry);
+        let others = input.workers.iter().filter(|id| **id != input.entry);
+        processes.extend(others);
+    }
     let program = lower::program(
         &mut graph,
         input.entry,
         threads.as_ref(),
+        &processes,
         &cyclic,
         &missing.globals,
     )?;

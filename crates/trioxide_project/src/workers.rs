@@ -1,4 +1,5 @@
-//! Finding the modules that a program's workers run (`node:worker_threads`). Unlike imports they
+//! Finding the modules that a program's workers run (`node:worker_threads`), or other processes of
+//! it (`node:child_process`). Unlike imports they
 //! are named by expressions, so this looks for the ways that programs commonly write a path next
 //! to their own.
 
@@ -70,6 +71,19 @@ impl Finder<'_> {
         {
             self.note(path);
         }
+    }
+
+    /// Notes the module that a worker or a process runs. Returns whether it says which.
+    fn note_run(&mut self, module: &Expression<'_>) -> bool {
+        match self.known(module) {
+            Some(Known::Path(path)) if crate::is_module_path(&path) => self.note(path),
+            // Relative to the directory the program runs in, which usually is its own.
+            Some(Known::Text(text)) if text.starts_with("./") || text.starts_with("../") => {
+                self.note(join(self.directory, &text));
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn arguments(&self, arguments: &[Argument<'_>]) -> Option<Vec<Known>> {
@@ -220,20 +234,32 @@ impl<'a> Visit<'a> for Finder<'_> {
         let Some(module) = it.arguments.first().and_then(Argument::as_expression) else {
             return;
         };
-        match self.known(module) {
-            Some(Known::Path(path)) if crate::is_module_path(&path) => self.note(path),
-            // Relative to the directory the program runs in, which usually is its own.
-            Some(Known::Text(text)) if text.starts_with("./") || text.starts_with("../") => {
-                self.note(join(self.directory, &text));
-            }
-            _ if name == Some("Worker") => self.found.unknown.push(module.span()),
-            _ => {}
+        if !self.note_run(module) && name == Some("Worker") {
+            self.found.unknown.push(module.span());
         }
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         walk::walk_call_expression(self, it);
-        if !matches!(callee_name(&it.callee), Some("fileURLToPath" | "String")) {
+        let name = callee_name(&it.callee);
+        // Of `spawn` the arguments say what runs, if this program does.
+        let module = match (name, &it.arguments[..]) {
+            (Some("fork"), [module, ..]) => module.as_expression(),
+            (Some("spawn" | "spawnSync" | "execFile" | "execFileSync"), [_, arguments, ..]) => {
+                match arguments.as_expression() {
+                    Some(Expression::ArrayExpression(own)) => {
+                        let first = own.elements.first();
+                        first.and_then(|first| first.as_expression())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(module) = module {
+            self.note_run(module);
+        }
+        if !matches!(name, Some("fileURLToPath" | "String")) {
             self.note_known(self.known_call(it));
         }
     }
@@ -277,6 +303,23 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn finds_the_modules_of_processes() {
+        for source in [
+            "fork('./w.js')",
+            "child_process.fork(join(__dirname, 'w.js'), ['a'])",
+            "spawn(process.execPath, ['../src/w.js'])",
+            "execFileSync(process.execPath, [fileURLToPath(new URL('w.js', import.meta.url))])",
+        ] {
+            assert_eq!(
+                found(source),
+                (vec!["/app/src/w.js".to_owned()], 0),
+                "{source}"
+            );
+        }
+        assert_eq!(found("fork(name); spawn('ls', ['-l'])"), (vec![], 0));
     }
 
     #[test]

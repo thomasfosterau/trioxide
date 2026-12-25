@@ -926,16 +926,15 @@ fn clear_timer(call: &Call<'_>) -> Completion {
 fn set_up_process(realm: &Intrinsics) {
     let process = Object::create(Some(realm.object_prototype.clone()));
     let all = Attributes::ALL;
-    let arguments = std::env::args().map(Value::from);
-    // The executable is both the runtime and the script.
-    let program = std::env::args().next().map(Value::from);
+    let arguments = crate::module::process_arguments();
     process.define(
         "argv",
-        create_array_from_list(program.into_iter().chain(arguments)).into(),
+        create_array_from_list(arguments.into_iter().map(Value::from)).into(),
         all,
     );
     let environment = Object::create(Some(realm.object_prototype.clone()));
-    for (name, value) in std::env::vars() {
+    let variables = std::env::vars().filter(|(name, _)| name != crate::module::PROCESS_VARIABLE);
+    for (name, value) in variables {
         environment.define(name.as_str(), value.into(), all);
     }
     process.define("env", environment.into(), all);

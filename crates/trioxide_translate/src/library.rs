@@ -32,6 +32,7 @@ const MODULES: &[Source] = sources![
     "assert/strict",
     "async_hooks",
     "buffer",
+    "child_process",
     "console",
     "constants",
     "crypto",
@@ -44,6 +45,7 @@ const MODULES: &[Source] = sources![
     "internal/assert/error",
     "internal/blob",
     "internal/broadcast",
+    "internal/child_process",
     "internal/crypto/asymmetric",
     "internal/crypto/cipher",
     "internal/crypto/common",
@@ -83,6 +85,7 @@ const MODULES: &[Source] = sources![
     "internal/http/messages",
     "internal/https/client",
     "internal/https/server",
+    "internal/ipc",
     "internal/messaging",
     "internal/navigator",
     "internal/object_urls",
@@ -94,6 +97,7 @@ const MODULES: &[Source] = sources![
     "internal/performance/timeline",
     "internal/performance/user_timing",
     "internal/performance/utilization",
+    "internal/process/channel",
     "internal/process/input",
     "internal/process/output",
     "internal/readline/cursor",
@@ -212,6 +216,12 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/tls/socket",
         "internal/tls/certificates",
         CERTIFICATES,
+    ),
+    // What another program sends this one, or hears from it.
+    (
+        "process",
+        "internal/process/channel",
+        &["'message'", "\"message\"", "disconnect", "send"],
     ),
     ("process", "internal/process/input", &["stdin"]),
     ("process", "internal/process/output", &["stderr", "stdout"]),
@@ -690,8 +700,12 @@ pub fn add<'a, 'm>(
     library
 }
 
-/// Whether any of these names is a word of the source.
+/// Whether any of these names is a word of the source, or a string of it if it has quotes.
 fn mentions(source: &str, names: &[&str]) -> bool {
+    let mut strings = names.iter().filter(|name| name.starts_with(['\'', '"']));
+    if strings.any(|name| source.contains(name)) {
+        return true;
+    }
     source
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
         .any(|word| names.contains(&word))
