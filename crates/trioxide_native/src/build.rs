@@ -457,6 +457,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/histogram.rs"),
     ),
     ("http.rs", include_str!("../../trioxide_host/src/http.rs")),
+    (
+        "http/headers.rs",
+        include_str!("../../trioxide_host/src/http/headers.rs"),
+    ),
     ("lib.rs", include_str!("../../trioxide_host/src/lib.rs")),
     (
         "mailbox.rs",

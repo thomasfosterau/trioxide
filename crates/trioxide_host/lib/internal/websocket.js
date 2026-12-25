@@ -3,7 +3,7 @@
 
 import { connect as connectTcp } from 'net';
 import { Blob } from 'internal/blob';
-import { HeaderList, Headers, headersOf, toHeadersInit } from 'internal/fetch/headers';
+import { HeaderList, fill, toHeadersInit } from 'internal/fetch/headers';
 import {
   illegalInvocation, isObject, requireArguments, toClampedShort, toDOMString, toDictionary, toSequence, toUSVString,
 } from 'internal/fetch/webidl';
@@ -490,8 +490,11 @@ export class WebSocket extends EventTarget {
     const own = isInit ? toInit(protocols) : { protocols: toProtocols(protocols) };
     const address = checkedUrl(toUSVString(url));
     checkProtocols(own.protocols);
-    // An empty `Headers` checks and combines them.
-    const headers = own.headers === undefined ? undefined : headersOf(new Headers(own.headers)).list;
+    let headers;
+    if (own.headers !== undefined) {
+      headers = new HeaderList();
+      fill({ list: headers, guard: 'none' }, own.headers);
+    }
     this.#connection = new Connection(this, address, own.protocols, headers);
   }
 

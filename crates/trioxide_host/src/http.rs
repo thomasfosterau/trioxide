@@ -4,11 +4,18 @@
 //! As strict as Node's parser where a server and a proxy in front of it could disagree on where
 //! a message ends.
 
+mod headers;
+
 use std::cell::RefCell;
 
 use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
 
 use crate::buffer;
+
+pub use self::headers::{
+    append_header, append_pairs, clear_headers, combine_headers, create_headers, delete_header,
+    get_header, has_header, header_pairs, list_cookies, list_headers, set_header, sort_headers,
+};
 
 /// What a parser reports, as the first of the values `node:http` gets for it.
 #[derive(Clone, Copy)]
@@ -751,13 +758,16 @@ pub fn date(_: &Call<'_>) -> Completion {
 /// `is_token(text)`: whether it can be a header's name or a method.
 pub fn is_token(call: &Call<'_>) -> Completion {
     let text = crate::text(call, 0)?;
-    let is_token = text.as_ascii().is_some_and(|text| {
+    Ok(is_token_text(&text).into())
+}
+
+fn is_token_text(text: &JsString) -> bool {
+    text.as_ascii().is_some_and(|text| {
         !text.is_empty()
             && text
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-    });
-    Ok(is_token.into())
+    })
 }
 
 /// `find_wide_unit(text)`: the index of the first code unit that isn't a byte, or -1.
@@ -772,29 +782,32 @@ pub fn find_wide_unit(call: &Call<'_>) -> Completion {
 
 /// `normalize_header_value(text)`: the value without the spaces and line ends around it.
 pub fn normalize_header_value(call: &Call<'_>) -> Completion {
-    let text = crate::text(call, 0)?;
+    Ok(Value::String(normalized(&crate::text(call, 0)?)))
+}
+
+fn normalized(text: &JsString) -> JsString {
     let is_space = |unit: u16| matches!(unit, 9 | 10 | 13 | 32);
     let is_normal = |at: usize| text.code_unit_at(at).is_none_or(|unit| !is_space(unit));
     if is_normal(0) && is_normal(text.len().saturating_sub(1)) {
-        return Ok(Value::String(text));
+        return text.clone();
     }
     let units = text.to_units();
     let start = units.iter().take_while(|unit| is_space(**unit)).count();
     let end = units.iter().rposition(|unit| !is_space(*unit));
-    Ok(Value::String(end.map_or_else(JsString::empty, |end| {
-        text.substring(start, end + 1)
-    })))
+    end.map_or_else(JsString::empty, |end| text.substring(start, end + 1))
 }
 
 /// `has_line_end(text)`: whether a header with this value could end early.
 pub fn has_line_end(call: &Call<'_>) -> Completion {
-    let text = crate::text(call, 0)?;
+    Ok(has_line_end_in(&crate::text(call, 0)?).into())
+}
+
+fn has_line_end_in(text: &JsString) -> bool {
     let is_end = |unit: u16| matches!(unit, 0 | 10 | 13);
-    Ok(match text.as_ascii() {
+    match text.as_ascii() {
         Some(text) => text.bytes().any(|byte| is_end(byte.into())),
         None => text.to_units().into_iter().any(is_end),
     }
-    .into())
 }
 
 /// `is_header_value(text)`: whether a header can have it.

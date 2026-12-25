@@ -36,6 +36,7 @@ mod web;
 pub(crate) use self::symbol::symbol_for;
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     rc::Rc,
 };
@@ -76,6 +77,8 @@ pub(crate) enum Slots {
     FinalizationRegistry,
     Function(Box<Function>),
     Generator(Suspended),
+    /// What a library made of Rust keeps in it, which refers to no objects.
+    Host(Box<dyn Any>),
     #[cfg(feature = "intl")]
     Intl(Box<intl::IntlSlots>),
     Iterator(Box<iterator::BuiltinIterator>),
@@ -123,6 +126,7 @@ impl Trace for Slots {
             // The variables of a suspended body can't be looked into, and weak references aren't
             // counted.
             Self::Generator(_)
+            | Self::Host(_)
             | Self::WeakRef(_)
             | Self::Ordinary
             | Self::Arguments
