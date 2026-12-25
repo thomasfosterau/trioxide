@@ -14,7 +14,8 @@ import {
   invalidArgumentType,
   invalidArgumentValue,
 } from 'internal/errors';
-import { provide } from 'internal/optional';
+import { provide, required } from 'internal/optional';
+import { emitWarning } from 'internal/process/warning';
 import { read } from 'internal/x509';
 import {
   curve_name,
@@ -28,6 +29,7 @@ import {
   key_parts,
   public_key,
 } from 'native:asymmetric';
+import { cipher as nativeCipher, digest_length, fill_random, hash } from 'native:crypto';
 
 const UINT32 = 2 ** 32 - 1;
 
@@ -49,9 +51,20 @@ class AsymmetricKeyObject extends KeyObject {
   }
 
   get asymmetricKeyDetails() {
-    const [type, detail, exponent] = this.#describe();
-    if (type === 'rsa') return { modulusLength: detail, publicExponent: numberOf(exponent) };
-    return type === 'ec' ? { namedCurve: detail } : {};
+    const [type, detail, second, hashAlgorithm, mgf1HashAlgorithm, saltLength] = this.#describe();
+    switch (type) {
+      case 'rsa':
+      case 'rsa-pss': {
+        const details = { modulusLength: detail, publicExponent: numberOf(second) };
+        return hashAlgorithm === undefined ? details : { ...details, hashAlgorithm, mgf1HashAlgorithm, saltLength };
+      }
+      case 'dsa':
+        return { modulusLength: detail, divisorLength: second };
+      case 'ec':
+        return { namedCurve: detail };
+      default:
+        return {};
+    }
   }
 }
 
@@ -130,6 +143,7 @@ const LABELS = {
   'ENCRYPTED PRIVATE KEY': ['encrypted', true],
   'RSA PRIVATE KEY': ['pkcs1', true],
   'EC PRIVATE KEY': ['sec1', true],
+  'DSA PRIVATE KEY': ['dsa', true],
   'PUBLIC KEY': ['spki', false],
   'RSA PUBLIC KEY': ['pkcs1', false],
   CERTIFICATE: ['certificate', false],
@@ -141,9 +155,57 @@ function labelOf(type, isPrivate) {
   return isPrivate ? 'PRIVATE KEY' : 'PUBLIC KEY';
 }
 
-function toPem(label, bytes) {
+function toPem(label, bytes, header = '') {
   const lines = bytes.toString('base64').match(/.{1,64}/g).join('\n');
-  return `-----BEGIN ${label}-----\n${lines}\n-----END ${label}-----\n`;
+  return `-----BEGIN ${label}-----\n${header}${lines}\n-----END ${label}-----\n`;
+}
+
+/** The key that PEM makes of a passphrase, for which it only has MD5. */
+function pemKey(passphrase, iv, bits) {
+  const { byteOffset, byteLength } = passphrase;
+  const secret = Buffer.from(passphrase.buffer ?? passphrase, byteOffset, byteLength);
+  const input = Buffer.concat([secret, iv.subarray(0, 8)]);
+  let block = Buffer.alloc(0);
+  let key = block;
+  while (key.length < bits / 8) {
+    block = hash('md5', Buffer.concat([block, input]), 16);
+    key = Buffer.concat([key, block]);
+  }
+  return key.subarray(0, bits / 8);
+}
+
+const UPDATE = 0;
+const FINAL = 1;
+
+/** What AES makes of all of some bytes, or nothing if a key is wrong. */
+function withAes(bytes, passphrase, iv, bits, encrypts) {
+  const cipher = nativeCipher('cbc', pemKey(passphrase, iv, bits), iv, encrypts);
+  const start = cipher(UPDATE, bytes);
+  const end = cipher(FINAL);
+  return typeof end === 'string' ? undefined : Buffer.concat([start, end]);
+}
+
+/** PEM that itself is encrypted, rather than the key in it. */
+function encryptedPem(label, bytes, bits, passphrase) {
+  const iv = Buffer.alloc(16);
+  fill_random(iv);
+  const about = `DEK-Info: AES-${bits}-CBC,${iv.toString('hex').toUpperCase()}`;
+  const encrypted = withAes(bytes, passphrase, iv, bits, true);
+  return toPem(label, encrypted, `Proc-Type: 4,ENCRYPTED\n${about}\n\n`);
+}
+
+const pemError = (number, reason) => opensslError(number, 'PEM routines', reason);
+
+/** The bytes in encrypted PEM. */
+function decryptPem(body, passphrase) {
+  const [, name, digits, data] = /DEK-Info: *([^,\r\n]*),?([^\r\n]*)\r?\n([^]*)/.exec(body) ?? [];
+  const known = /^AES-(128|192|256)-CBC$/.exec(name);
+  if (known === null) throw pemError('04800072', 'unsupported encryption');
+  if (!/^[0-9a-f]{32}$/i.test(digits)) throw pemError('04800067', 'bad iv chars');
+  if (passphrase === undefined) throw interrupted();
+  const bytes = withAes(Buffer.from(data, 'base64'), passphrase, Buffer.from(digits, 'hex'), Number(known[1]), false);
+  if (bytes === undefined) throw badDecrypt();
+  return bytes;
 }
 
 function encode(key, { format, type, cipher, passphrase }) {
@@ -153,11 +215,9 @@ function encode(key, { format, type, cipher, passphrase }) {
   if (cipher != null) {
     const known = /^(?:id-)?aes-?(128|192|256)-cbc$|^aes(128|192|256)$/i.exec(cipher);
     if (known === null) throw codedError(Error, 'ERR_CRYPTO_UNKNOWN_CIPHER', 'Unknown cipher');
-    if (type !== 'pkcs8') {
-      const message = `Compiled programs can only encrypt keys in pkcs8, not in ${type}`;
-      throw codedError(Error, 'ERR_CRYPTO_UNSUPPORTED_OPERATION', message);
-    }
-    bytes = encrypt_key(bytes, Number(known[1] ?? known[2]), passphrase);
+    const bits = Number(known[1] ?? known[2]);
+    if (type !== 'pkcs8') return encryptedPem(label, bytes, bits, passphrase);
+    bytes = encrypt_key(bytes, bits, passphrase);
     label = 'ENCRYPTED PRIVATE KEY';
   }
   return format === 'pem' ? toPem(label, bytes) : bytes;
@@ -165,9 +225,12 @@ function encode(key, { format, type, cipher, passphrase }) {
 
 const unsupported = () => opensslError('1E08010C', 'DECODER routines', 'unsupported');
 
+const badDecrypt = () => opensslError('1C800064', 'Provider routines', 'bad decrypt');
+const interrupted = () => opensslError('07880109', 'common libcrypto routines', 'interrupted or cancelled');
+
 function decrypt(bytes, passphrase) {
   const decrypted = decrypt_key(bytes, passphrase);
-  if (decrypted === undefined) throw opensslError('1C800064', 'Provider routines', 'bad decrypt');
+  if (decrypted === undefined) throw badDecrypt();
   return decrypted;
 }
 
@@ -177,15 +240,11 @@ function fromPem(data, passphrase, wantsPrivate) {
   for (const [, label, body] of text.matchAll(/-----BEGIN ([A-Z0-9 ]+)-----([^]*?)-----END \1-----/g)) {
     const kind = LABELS[label];
     if (kind === undefined || (wantsPrivate && !kind[1])) continue;
-    if (body.includes('Proc-Type')) {
-      const message = 'Compiled programs can only read encrypted keys in pkcs8';
-      throw codedError(Error, 'ERR_CRYPTO_UNSUPPORTED_OPERATION', message);
-    }
     let [encoding, isPrivate] = kind;
-    let bytes = Buffer.from(body, 'base64');
+    let bytes = body.includes('ENCRYPTED') ? decryptPem(body, passphrase) : Buffer.from(body, 'base64');
     if (encoding === 'encrypted') {
       if (passphrase === undefined) {
-        throw opensslError('07880109', 'common libcrypto routines', 'interrupted or cancelled');
+        throw interrupted();
       }
       bytes = decrypt(bytes, passphrase);
       encoding = 'pkcs8';
@@ -229,7 +288,7 @@ function isEncrypted(data) {
 // JSON Web Keys
 
 const CURVES = { __proto__: null, prime256v1: 'P-256', secp384r1: 'P-384', secp521r1: 'P-521', secp256k1: 'secp256k1' };
-const OKP = { __proto__: null, ed25519: 'Ed25519', x25519: 'X25519' };
+const OKP = { __proto__: null, ed25519: 'Ed25519', x25519: 'X25519', ed448: 'Ed448', x448: 'X448' };
 const RSA_PARTS = ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'];
 
 const url = (bytes) => bytes.toString('base64url');
@@ -256,6 +315,9 @@ export function toJwk(key) {
     const jwk = { kty: 'EC', x: url(x), y: url(y), crv: CURVES[curve] };
     if (parts.length > 1) jwk.d = url(parts[1]);
     return jwk;
+  }
+  if (!(type in OKP)) {
+    throw codedError(Error, 'ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE', 'Unsupported JWK Key Type.');
   }
   const jwk = { crv: OKP[type] };
   if (parts.length > 1) jwk.d = url(parts[1]);
@@ -375,17 +437,57 @@ export function createPublicKey(key) {
 
 export const invalidCurve = () => codedError(TypeError, 'ERR_CRYPTO_INVALID_CURVE', 'Invalid EC curve name');
 
-const NOT_PROVIDED = ['rsa-pss', 'dsa', 'ed448', 'x448', 'dh'];
+function deprecated(old, name) {
+  emitWarning(`"options.${old}" is deprecated, use "options.${name}" instead.`, 'DeprecationWarning', 'DEP0154');
+}
 
-/** Checks the options of a new key, and returns what `generate_key` needs. */
+/** What the options say about the signatures of a new key for PSS: `[hash, mask, salt]`. */
+function pssLimits({ hash, mgf1Hash, hashAlgorithm, mgf1HashAlgorithm, saltLength }) {
+  if (saltLength !== undefined) checkInteger(saltLength, 'options.saltLength', 0, 2 ** 31 - 1);
+  if (hashAlgorithm !== undefined) checkString(hashAlgorithm, 'options.hashAlgorithm');
+  if (mgf1HashAlgorithm !== undefined) checkString(mgf1HashAlgorithm, 'options.mgf1HashAlgorithm');
+  if (hash !== undefined) {
+    deprecated('hash', 'hashAlgorithm');
+    checkString(hash, 'options.hash');
+    if (hashAlgorithm && hash !== hashAlgorithm) throw invalidArgumentValue('options.hash', hash);
+  }
+  if (mgf1Hash !== undefined) {
+    deprecated('mgf1Hash', 'mgf1HashAlgorithm');
+    checkString(mgf1Hash, 'options.mgf1Hash');
+    if (mgf1HashAlgorithm && mgf1Hash !== mgf1HashAlgorithm) throw invalidArgumentValue('options.mgf1Hash', mgf1Hash);
+  }
+  const [own, mask] = [hashAlgorithm || hash, mgf1HashAlgorithm || mgf1Hash];
+  for (const [name, kind] of [
+    [own, 'digest'],
+    [mask, 'MGF1 digest'],
+  ]) {
+    if (name !== undefined && digest_length(name) === undefined) {
+      throw codedError(TypeError, 'ERR_CRYPTO_INVALID_DIGEST', `Invalid ${kind}: ${name}`);
+    }
+  }
+  if (own === undefined && mask === undefined && saltLength === undefined) return undefined;
+  const digest = own ?? 'sha1';
+  const salt = saltLength ?? Math.abs(digest_length(digest));
+  if (salt > 255) {
+    const message = `Compiled programs can only make keys whose salts have up to 255 bytes, not ${salt}`;
+    throw codedError(Error, 'ERR_CRYPTO_UNSUPPORTED_OPERATION', message);
+  }
+  return [digest, mask ?? digest, salt];
+}
+
+/** Checks the options of a new key, and returns the function that makes it. That returns the key's
+ * bytes or calls back with them, or with a string that says why there is none. */
 function checkKind(type, options) {
   if (options !== undefined) checkObject(options, 'options');
+  const generate = (...kind) => (done) => generate_key(...kind, done);
   switch (type) {
-    case 'rsa': {
+    case 'rsa':
+    case 'rsa-pss': {
       checkObject(options, 'options');
       const { modulusLength, publicExponent } = options;
       checkInteger(modulusLength, 'options.modulusLength', 0, UINT32);
       if (publicExponent != null) checkInteger(publicExponent, 'options.publicExponent', 0, UINT32);
+      const limits = type === 'rsa' ? undefined : pssLimits(options);
       const exponent = publicExponent ?? 0x10001;
       if (exponent < 3 || exponent % 2 === 0) {
         throw new Error('error:020000B2:rsa routines::pub exponent out of range');
@@ -394,7 +496,14 @@ function checkKind(type, options) {
         const reason = modulusLength < 512 ? 'too small' : 'not supported in compiled programs';
         throw new Error(`error:1C8000AB:Provider routines::key size ${reason}`);
       }
-      return ['rsa', modulusLength, exponent];
+      return generate(type, modulusLength, exponent, limits);
+    }
+    case 'dsa': {
+      checkObject(options, 'options');
+      const { modulusLength, divisorLength } = options;
+      checkInteger(modulusLength, 'options.modulusLength', 0, UINT32);
+      if (divisorLength != null) checkInteger(divisorLength, 'options.divisorLength', 0, 2 ** 31 - 1);
+      return generate(type, modulusLength, divisorLength ?? 224, undefined);
     }
     case 'ec': {
       checkObject(options, 'options');
@@ -404,16 +513,17 @@ function checkKind(type, options) {
         throw invalidArgumentValue('options.paramEncoding', paramEncoding);
       }
       if (curve_name(namedCurve) === undefined) throw invalidCurve();
-      return [namedCurve, 0, 0];
+      return generate(namedCurve, 0, 0, undefined);
     }
     case 'ed25519':
     case 'x25519':
-      return [type, 0, 0];
+    case 'ed448':
+    case 'x448':
+      return generate(type, 0, 0, undefined);
+    case 'dh':
+      checkObject(options, 'options');
+      return required('newExchangeKey', "keys of type 'dh'")(options, key_from_parts);
     default:
-      if (NOT_PROVIDED.includes(type)) {
-        const message = `Compiled programs can't generate keys of type ${type}`;
-        throw codedError(Error, 'ERR_CRYPTO_UNSUPPORTED_OPERATION', message);
-      }
       throw invalidArgumentValue('type', type, 'must be a supported key type');
   }
 }
@@ -434,7 +544,7 @@ function checkResult(type, options) {
     return encoding.format === 'jwk' ? toJwk(key) : encode(key, encoding);
   };
   return (bytes) => {
-    if (bytes === undefined) throw new Error('Key generation failed');
+    if (typeof bytes === 'string') throw new Error(bytes);
     return [
       shown(new PublicKeyObject(public_key(bytes)), encodings[0]),
       shown(new PrivateKeyObject(bytes), encodings[1]),
@@ -445,7 +555,7 @@ function checkResult(type, options) {
 export function generateKeyPairSync(type, options) {
   checkString(type, 'type');
   const result = checkResult(type, options);
-  const [publicKey, privateKey] = result(generate_key(...checkKind(type, options)));
+  const [publicKey, privateKey] = result(checkKind(type, options)());
   return { publicKey, privateKey };
 }
 
@@ -454,7 +564,7 @@ export function generateKeyPair(type, options, callback) {
   checkFunction(callback, 'callback');
   checkString(type, 'type');
   const result = checkResult(type, options);
-  generate_key(...checkKind(type, options), (bytes) => {
+  checkKind(type, options)((bytes) => {
     let keys;
     try {
       keys = result(bytes);

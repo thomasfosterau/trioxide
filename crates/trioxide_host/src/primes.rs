@@ -24,7 +24,7 @@ fn number(call: &Call<'_>, index: usize) -> BoxedUint {
 }
 
 /// The bytes of a number that has at most `length` of them.
-fn padded(number: &BoxedUint, length: usize) -> Vec<u8> {
+pub(crate) fn padded(number: &BoxedUint, length: usize) -> Vec<u8> {
     let own = number.to_be_bytes();
     let mut bytes = vec![0; length.saturating_sub(own.len())];
     bytes.extend_from_slice(&own[own.len().saturating_sub(length)..]);
@@ -57,7 +57,12 @@ fn residues(number: &BoxedUint, primes: &[u32]) -> Vec<u32> {
 
 /// A prime that is `rem` more than a multiple of `add`. As in OpenSSL, this looks for ever if
 /// there is none.
-fn prime_among(bits: u32, is_safe: bool, add: &NonZero<BoxedUint>, rem: &BoxedUint) -> BoxedUint {
+pub(crate) fn prime_among(
+    bits: u32,
+    is_safe: bool,
+    add: &NonZero<BoxedUint>,
+    rem: &BoxedUint,
+) -> BoxedUint {
     let mut random = UnwrapErr(SysRng);
     let precision = bits.max(add.bits_precision()) + Limb::BITS;
     let primes = small_primes();
@@ -138,17 +143,24 @@ pub fn is_prime(call: &Call<'_>) -> Completion {
     Ok(reactor::run(&call.argument(2), work, Value::from))
 }
 
-/// `power(base, exponent, modulus)`: with as many bytes as the modulus, which is odd, in a time
-/// that only depends on the length of the numbers.
+/// A power modulo an odd number, in a time that only depends on the length of the numbers.
+pub(crate) fn power_of(
+    base: &BoxedUint,
+    exponent: &BoxedUint,
+    modulus: &BoxedUint,
+) -> Option<BoxedUint> {
+    let modulus = Odd::new(modulus.clone()).into_option()?;
+    let base = base.rem_vartime(modulus.as_nz_ref());
+    let base = BoxedMontyForm::new(base, &BoxedMontyParams::new_vartime(modulus));
+    Some(base.pow(exponent).retrieve())
+}
+
+/// `power(base, exponent, modulus)`: with as many bytes as the modulus, which is odd.
 pub fn power(call: &Call<'_>) -> Completion {
-    let exponent = number(call, 1);
     let modulus = number(call, 2);
     let length = modulus.bit_width_vartime().div_ceil(8) as usize;
-    let Some(modulus) = Odd::new(modulus).into_option() else {
-        return Ok(Value::Undefined);
-    };
-    let base = number(call, 0).rem_vartime(modulus.as_nz_ref());
-    let base = BoxedMontyForm::new(base, &BoxedMontyParams::new_vartime(modulus));
-    let power = base.pow(&exponent).retrieve();
-    Ok(buffer::create(padded(&power, length)))
+    let power = power_of(&number(call, 0), &number(call, 1), &modulus);
+    Ok(power.map_or(Value::Undefined, |power| {
+        buffer::create(padded(&power, length))
+    }))
 }

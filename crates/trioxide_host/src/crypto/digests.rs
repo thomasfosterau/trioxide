@@ -139,6 +139,30 @@ impl Algorithm {
         })
     }
 
+    /// Node's name of a function that a key can say it uses.
+    #[cfg(feature = "asymmetric")]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Blake2b512 => "blake2b512",
+            Self::Blake2s256 => "blake2s256",
+            Self::Md5 => "md5",
+            Self::Ripemd160 => "ripemd160",
+            Self::Sha1 => "sha1",
+            Self::Sha224 => "sha224",
+            Self::Sha256 => "sha256",
+            Self::Sha384 => "sha384",
+            Self::Sha512 => "sha512",
+            Self::Sha512_224 => "sha512-224",
+            Self::Sha512_256 => "sha512-256",
+            Self::Sha3_224 => "sha3-224",
+            Self::Sha3_256 => "sha3-256",
+            Self::Sha3_384 => "sha3-384",
+            Self::Sha3_512 => "sha3-512",
+            Self::Shake128 => "shake128",
+            Self::Shake256 => "shake256",
+        }
+    }
+
     /// How long the output is, unless something else is asked for.
     pub fn size(self) -> usize {
         with_types!(
