@@ -26,7 +26,7 @@ use tokio::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
-use crate::{buffer, reactor::reactor};
+use crate::{buffer, failure::failure, reactor::reactor};
 
 /// Bytes read at once at most, as in Node.
 const READ_SIZE: usize = 1 << 16;
@@ -138,31 +138,6 @@ fn number(id: &Value) -> u32 {
         Value::Number(id) => *id as u32,
         _ => 0,
     }
-}
-
-/// An error as `node:net` is told about it: its code and its number.
-fn failure(error: &io::Error) -> Value {
-    let code = match error.kind() {
-        ErrorKind::AddrInUse => "EADDRINUSE",
-        ErrorKind::AddrNotAvailable => "EADDRNOTAVAIL",
-        ErrorKind::BrokenPipe => "EPIPE",
-        ErrorKind::ConnectionAborted => "ECONNABORTED",
-        ErrorKind::ConnectionRefused => "ECONNREFUSED",
-        ErrorKind::ConnectionReset => "ECONNRESET",
-        ErrorKind::HostUnreachable => "EHOSTUNREACH",
-        ErrorKind::InvalidInput => "EINVAL",
-        ErrorKind::NetworkUnreachable => "ENETUNREACH",
-        ErrorKind::NotConnected => "ENOTCONN",
-        ErrorKind::NotFound => "ENOENT",
-        ErrorKind::PermissionDenied => "EACCES",
-        ErrorKind::TimedOut => "ETIMEDOUT",
-        ErrorKind::Unsupported => "ENOTSUP",
-        _ if error.raw_os_error() == Some(5) => "EIO",
-        _ if error.raw_os_error() == Some(9) => "EBADF",
-        _ => "UNKNOWN",
-    };
-    let number = error.raw_os_error().map_or(-4094, |number| -number);
-    js::create_array_from_list([code.into(), number.into()]).into()
 }
 
 fn address(address: SocketAddr) -> Value {

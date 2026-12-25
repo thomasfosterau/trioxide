@@ -439,6 +439,11 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "digest.rs",
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
+    ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
+    (
+        "failure.rs",
+        include_str!("../../trioxide_host/src/failure.rs"),
+    ),
     ("fs.rs", include_str!("../../trioxide_host/src/fs.rs")),
     (
         "fs/unix.rs",
@@ -512,6 +517,7 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     ),
     ("url.rs", include_str!("../../trioxide_host/src/url.rs")),
     ("tty.rs", include_str!("../../trioxide_host/src/tty.rs")),
+    ("udp.rs", include_str!("../../trioxide_host/src/udp.rs")),
     ("util.rs", include_str!("../../trioxide_host/src/util.rs")),
 ];
 

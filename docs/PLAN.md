@@ -1052,7 +1052,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
 - Node's modules are JavaScript, as they are in Node: `trioxide_host/lib` holds `node:assert`,
-  `async_hooks`, `buffer`, `child_process`, `console`, `constants`, `crypto`, `diagnostics_channel`, `events`, `fs` (without `watch`,
+  `async_hooks`, `buffer`, `child_process`, `console`, `constants`, `crypto`, `dgram`, `diagnostics_channel`,
+  `dns`, `events`, `fs` (without `watch`,
   `watchFile`, `glob` and `openAsBlob`), `http`, `https`, `net`, `os`, `path` (without the
   experimental `matchesGlob`), `perf_hooks`, `process`, `punycode`, `querystring`, `readline`,
   `stream`, `string_decoder`, `sys`, `timers`, `tls`, `tty`, `url`, `util`, `worker_threads` and `zlib`, and only

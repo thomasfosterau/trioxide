@@ -28,6 +28,10 @@ pub mod decode;
 pub mod deflate;
 #[cfg(feature = "digest")]
 pub mod digest;
+#[cfg(feature = "dns")]
+pub mod dns;
+#[cfg(any(feature = "tcp", feature = "udp"))]
+mod failure;
 #[cfg(feature = "fs")]
 pub mod fs;
 #[cfg(feature = "global")]
@@ -58,6 +62,8 @@ pub mod threads;
 pub mod tls;
 #[cfg(feature = "tty")]
 pub mod tty;
+#[cfg(feature = "udp")]
+pub mod udp;
 #[cfg(feature = "url")]
 pub mod url;
 #[cfg(feature = "util")]

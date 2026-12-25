@@ -201,8 +201,8 @@ export function systemError([code, errno], syscall, address, port) {
     const error = new Error(message);
     return Object.assign(error, { errno, code, syscall });
   }
-  // Connecting reports only the code.
-  if (syscall !== 'connect') message += `: ${DESCRIPTIONS[code]}`;
+  // These report only the code.
+  if (!['bind', 'connect', 'send'].includes(syscall)) message += `: ${DESCRIPTIONS[code]}`;
   // Sockets with a path have no port, or -1 if a server fails.
   const isPath = port === undefined || port < 0;
   const error = new Error(`${message} ${address}${isPath ? '' : `:${port}`}`);
