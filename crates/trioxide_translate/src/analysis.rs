@@ -34,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     facts::Known,
+    integers::Range,
     intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
@@ -122,7 +123,7 @@ pub struct Frame {
 }
 
 /// The frame whose Rust function the code of a frame is in.
-fn home(frames: &[Frame], mut frame: FrameId) -> FrameId {
+pub(crate) fn home(frames: &[Frame], mut frame: FrameId) -> FrameId {
     while frames[frame.0].is_inlined {
         frame = frames[frame.0].parent.unwrap_or(PROGRAM);
     }
@@ -253,6 +254,8 @@ pub struct Variable {
     /// Whether the binding must exist before its declaration runs, because a function that
     /// uses it is made earlier.
     pub is_early: bool,
+    /// What it can be if it is an `i64`.
+    pub range: Option<Range>,
     declared: u32,
 }
 
@@ -347,19 +350,19 @@ pub struct Analysis {
 }
 
 #[derive(Clone, Copy)]
-struct Reference {
-    symbol: SymbolId,
-    frame: FrameId,
+pub(crate) struct Reference {
+    pub(crate) symbol: SymbolId,
+    pub(crate) frame: FrameId,
     ordinal: u32,
     /// In the same `case` as the declaration, if that is directly in a `switch`.
     is_ordered: bool,
 }
 
 /// Assignments whose types matter, by node.
-enum Assigned {
+pub(crate) enum Assigned {
     Declarator(NodeId),
     Assignment(NodeId),
-    Update,
+    Update(NodeId),
     /// A parameter that is given the argument at this index of each of these calls.
     Arguments(usize, Vec<NodeId>),
     /// The parameter at this index of a closure.
@@ -392,18 +395,18 @@ enum Callee {
     New,
 }
 
-struct Collector<'s, 'a> {
-    scoping: &'s Scoping,
-    nodes: &'s AstNodes<'a>,
-    frames: Vec<Frame>,
+pub(crate) struct Collector<'s, 'a> {
+    pub(crate) scoping: &'s Scoping,
+    pub(crate) nodes: &'s AstNodes<'a>,
+    pub(crate) frames: Vec<Frame>,
     frame_of: FxHashMap<NodeId, FrameId>,
     current: FrameId,
     ordinal: u32,
     scopes: Vec<ScopeId>,
     scope_frames: FxHashMap<ScopeId, FrameId>,
     declared: FxHashMap<SymbolId, u32>,
-    references: Vec<Reference>,
-    assigned: FxHashMap<SymbolId, Vec<Assigned>>,
+    pub(crate) references: Vec<Reference>,
+    pub(crate) assigned: FxHashMap<SymbolId, Vec<Assigned>>,
     cases: Vec<(ScopeId, usize)>,
     case_of: FxHashMap<SymbolId, usize>,
     private_names: Vec<PrivateNameInfo>,
@@ -1023,7 +1026,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
 
     fn visit_update_expression(&mut self, it: &UpdateExpression<'a>) {
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &it.argument {
-            self.assigns_reference(id, Assigned::Update);
+            self.assigns_reference(id, Assigned::Update(it.node_id.get()));
         }
         walk::walk_update_expression(self, it);
     }
@@ -1951,6 +1954,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     },
                     ty: Type::Any,
                     is_checked: false,
+                    range: None,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2157,6 +2161,8 @@ impl Analysis {
                 self.by_reference.insert(*symbol);
             }
         }
+        let given = parts.passed.iter().map(|it| it.symbol);
+        self.find_integers(&collector, &given.collect());
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -2953,7 +2959,7 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
-                        Assigned::Update if matches!(current, Type::Number | Type::Unknown) => {
+                        Assigned::Update(_) if matches!(current, Type::Number | Type::Unknown) => {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
@@ -2971,7 +2977,7 @@ impl Analysis {
                             _ => Type::Any,
                         },
                         Assigned::Undefined => Type::Undefined,
-                        Assigned::Update | Assigned::Anything => Type::Any,
+                        Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
                 if ty != current {

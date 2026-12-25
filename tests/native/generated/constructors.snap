@@ -188,19 +188,23 @@ pub fn evaluate() -> js::Completion<()> {
         js::set_class_elements(&constructor_5, fields_5, ::std::vec::Vec::new());
         js::Value::Object(constructor_5)
     };
-    let mut x = 1.0;
+    let mut x = 1_i64;
     let shapes = js::Value::Object(
         js::create_array_from_list([
             self::point_new(
                 &POINT.value(),
-                &js::Value::number(x),
+                &js::Value::number((x as f64)),
                 &js::Value::number({
-                    let assigned = x + 1.0;
-                    x = assigned;
+                    let assigned = ((x + 1_i64) as f64);
+                    x = js::known_integer(assigned);
                     assigned
                 }),
             )?,
-            self::box_new(&BOX.value(), &js::Value::number(x), &js::string!("a"))?,
+            self::box_new(
+                &BOX.value(),
+                &js::Value::number((x as f64)),
+                &js::string!("a"),
+            )?,
             self::box_new(&BOX.value(), &js::Value::Null, &js::Value::Undefined)?,
         ]),
     );
@@ -212,7 +216,7 @@ pub fn evaluate() -> js::Completion<()> {
                 js::evaluate_new(&child, &[], "Child")?,
                 js::evaluate_new(&counts, &[], "Counts")?,
                 js::evaluate_new(
-                    &self::pick_direct(x > 1.0)?,
+                    &self::pick_direct(x > 1_i64)?,
                     &[js::Value::number(1.0), js::Value::number(2.0)],
                     "pick(...)",
                 )?,

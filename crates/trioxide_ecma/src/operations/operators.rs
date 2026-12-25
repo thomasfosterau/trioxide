@@ -244,6 +244,38 @@ pub(crate) fn disproved() -> ! {
     panic!("a value doesn't have the type that the compiler proved")
 }
 
+/// The integer that a Number is, which the compiler proved it to be.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn known_integer(number: f64) -> i64 {
+    use std::arch::x86_64::{_mm_cvttsd_si64, _mm_set_sd};
+    // `as` would also compare it with each end of the range.
+    // SAFETY: every x86-64 processor has SSE2.
+    unsafe { _mm_cvttsd_si64(_mm_set_sd(number)) }
+}
+
+/// The integer that a Number is, which the compiler proved it to be.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline]
+#[expect(clippy::cast_possible_truncation, reason = "it is an integer in range")]
+pub fn known_integer(number: f64) -> i64 {
+    number as i64
+}
+
+/// The Number that the result of a calculation with integers is rounded to.
+#[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "this is the rounding"
+)]
+pub fn rounded_integer(integer: i64) -> i64 {
+    if integer.unsigned_abs() <= 1 << 53 {
+        return integer;
+    }
+    integer as f64 as i64
+}
+
 /// `ToNumeric` of an operand whose other operand is a Number: a `BigInt` can't be mixed with it.
 #[inline]
 pub fn number_operand(value: &Value) -> Completion<f64> {

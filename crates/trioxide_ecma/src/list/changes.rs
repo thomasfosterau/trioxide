@@ -116,7 +116,7 @@ impl<L: List> Instance<L> {
     /// `list.unshift(…items)`.
     pub fn unshift(&self, items: Vec<L::Element>) -> Completion<f64> {
         self.splice(0.0, 0.0, items)?;
-        Ok(self.length())
+        Ok(f64::from(self.length()))
     }
 
     /// `list.push(…items)`.
@@ -124,7 +124,7 @@ impl<L: List> Instance<L> {
         for item in items {
             self.push(item)?;
         }
-        Ok(self.length())
+        Ok(f64::from(self.length()))
     }
 
     /// `list.concat(…parts)`.

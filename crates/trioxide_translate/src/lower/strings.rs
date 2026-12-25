@@ -4,7 +4,7 @@ use oxc_ast::ast::{
     CallExpression, ComputedMemberExpression, Expression, StaticMemberExpression, TemplateLiteral,
 };
 
-use super::{Ex, Kind, Lowerer, expression::returned, quote};
+use super::{Ex, Integer, Kind, Lowerer, expression::returned, quote};
 use crate::analysis::Type;
 
 impl Ex {
@@ -142,7 +142,8 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let text = self.expression(&it.object).operand();
-        Some(Ex::number(format!("{text}{check}.length()")).simple())
+        let length = format!("{text}{check}.length()");
+        Some(Ex::integer(Integer::Unsigned(length)))
     }
 
     /// A call of a method of a String that nothing can have changed.

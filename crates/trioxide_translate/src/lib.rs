@@ -20,6 +20,7 @@ mod declared;
 mod environment;
 mod facts;
 mod features;
+mod integers;
 mod intrinsics;
 mod library;
 mod lower;

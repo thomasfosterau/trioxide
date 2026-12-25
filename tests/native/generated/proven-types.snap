@@ -156,12 +156,12 @@ pub fn evaluate() -> js::Completion<()> {
         while let Some(value) = iterator.next() {
             let account_2 = value;
             {
-                let mut turn = 0.0;
-                while turn < accounts.length() {
+                let mut turn = 0_i64;
+                while turn < i64::from(accounts.length()) {
                     {
-                        self::account_deposit_direct(&account_2, turn)?;
+                        self::account_deposit_direct(&account_2, (turn as f64))?;
                     }
-                    turn += 1.0;
+                    turn += 1;
                 }
             }
             self::account_visit_direct(&account_2)?;

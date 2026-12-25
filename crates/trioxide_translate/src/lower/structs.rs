@@ -13,7 +13,7 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Lowerer, expression::returned, quote};
+use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     names::Names,
@@ -487,6 +487,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn list_index(&mut self, index: &Expression<'a>) -> String {
         let index = self.expression(index);
         match index.ty {
+            Type::Number if index.is_counted() => index.to_whole(),
             Type::Number => index.code,
             _ => index.represented_as(Type::OptionalNumber),
         }
@@ -564,7 +565,8 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(element) = self.module.analysis.string_length(it) {
             let (object, access) = self.element_access(element)?;
             let element = access.read(&object.operand());
-            return Some(Ex::number(format!("{element}.length()?")).simple());
+            let length = format!("{element}.length()?");
+            return Some(Ex::integer(Integer::Unsigned(length)));
         }
         self.module.analysis.list(&it.object)?;
         let object = self.object_of(&it.object, it.optional);
@@ -575,7 +577,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let list = method_receiver(&list, &it.property.name);
         let length = around.wrap(&format!("{list}.length()"));
-        Some(Ex::number(length).simple())
+        Some(Ex::integer(Integer::Unsigned(length)))
     }
 
     /// A call of a list's method.

@@ -70,6 +70,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let name = self.name(Capture::Symbol(symbol));
         match variable.storage {
+            _ if variable.range.is_some() => format!("{name} = {};", value.to_whole()),
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.ty))
             }
@@ -103,7 +104,11 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     ""
                 };
-                let value = value.represented_as(variable.ty);
+                let value = if variable.range.is_some() {
+                    value.to_whole()
+                } else {
+                    value.represented_as(variable.ty)
+                };
                 // Rust can't tell of what a `null` is.
                 let is_nullish = value.starts_with("js::Nullable::")
                     && !value.starts_with("js::Nullable::Object");
@@ -323,6 +328,7 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(variable) = self.variable(symbol)
             && variable.storage == Storage::Local
             && variable.ty == Type::Number
+            && variable.range.is_none()
             && let Some(symbol_text) = compound_operator(it.operator)
             && self.type_of(&it.right) == Type::Number
             && !self.assigns(&it.right, Some(symbol))
@@ -364,6 +370,11 @@ impl<'a> Lowerer<'_, 'a> {
         let mut left = self.get(place, self.before(target));
         self.keep(&mut left, &[&it.right]);
         let right = self.expression(&it.right);
+        if let Place::Variable(symbol) = place
+            && let Some(value) = self.whole_compound(it, *symbol, &left, &right)
+        {
+            return value;
+        }
         self.binary_operator(operator, &left, &right)
     }
 
@@ -526,6 +537,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let mut code = "{ ".to_owned();
         let place = self.place(&it.argument, &[], true, &mut code);
+        if let Place::Variable(symbol) = place
+            && let Some(all) = self.whole_variable(symbol)
+        {
+            return self.update_whole(it, symbol, all, is_used);
+        }
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
             && variable.storage == Storage::Local

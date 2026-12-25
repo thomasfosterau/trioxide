@@ -22,7 +22,7 @@ use crate::{
     heap::{self, Freed},
     instance::{Cyclic, Instance, Nullable},
     operations::{
-        check_length, get_v, has_property, is_strictly_equal, iterate, known_number,
+        check_length, get_v, has_property, is_strictly_equal, iterate, known_integer, known_number,
         number_to_string, to_string,
     },
     string::{JsString, StringBuilder},
@@ -361,11 +361,10 @@ impl OptionalString {
 
     /// Its `length`.
     #[inline]
-    #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
-    pub fn length(&self) -> Completion<f64> {
+    pub fn length(&self) -> Completion<u32> {
         match &self.0 {
-            Some(text) => Ok(text.len() as f64),
-            None => get_v(&Value::Undefined, &"length".into()).map(|_| f64::NAN),
+            Some(text) => Ok(text.length()),
+            None => get_v(&Value::Undefined, &"length".into()).map(|_| 0),
         }
     }
 }
@@ -417,6 +416,12 @@ pub trait ListKey: Copy {
     /// As any value.
     fn value(self) -> Value;
 
+    /// The index that this is as a property key.
+    #[inline]
+    fn index(self) -> Option<u32> {
+        to_index(self.number())
+    }
+
     /// The Number, unless it is `undefined`.
     fn defined(self) -> Option<f64> {
         let number = self.number();
@@ -437,6 +442,29 @@ impl ListKey for f64 {
 
     fn value(self) -> Value {
         Value::number(self)
+    }
+}
+
+impl ListKey for i64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the compiler only uses exact ones"
+    )]
+    fn number(self) -> f64 {
+        self as f64
+    }
+
+    fn bits(self) -> u64 {
+        self.number().to_bits()
+    }
+
+    fn value(self) -> Value {
+        Value::number(self.number())
+    }
+
+    #[inline]
+    fn index(self) -> Option<u32> {
+        u32::try_from(self).ok().filter(|index| *index != u32::MAX)
     }
 }
 
@@ -517,15 +545,7 @@ impl<T: ListElement> Sparse<T> {
     reason = "only a number that is an index survives this unchanged"
 )]
 fn to_index(number: f64) -> Option<u32> {
-    // `as` would add a comparison with each end of the range, which the one below makes needless.
-    #[cfg(target_arch = "x86_64")]
-    let index = {
-        use std::arch::x86_64::{_mm_cvttsd_si64, _mm_set_sd};
-        // SAFETY: every x86-64 processor has SSE2.
-        unsafe { _mm_cvttsd_si64(_mm_set_sd(number)) as u32 }
-    };
-    #[cfg(not(target_arch = "x86_64"))]
-    let index = number as u32;
+    let index = known_integer(number) as u32;
     (f64::from(index) == number && index != u32::MAX).then_some(index)
 }
 
@@ -579,7 +599,7 @@ impl<T: ListElement> Contents<T> {
 
     /// `HasProperty`, for a key that is a number.
     fn has(&self, key: impl ListKey) -> bool {
-        let index = to_index(key.number()).map(|index| index as usize);
+        let index = key.index().map(|index| index as usize);
         match (index, &self.sparse) {
             (Some(index), None) => index < self.dense.len(),
             (Some(index), Some(sparse)) if index < self.dense.len() => !sparse.is_hole(index),
@@ -673,7 +693,7 @@ impl<T: ListElement> Contents<T> {
 
     #[inline]
     fn read<R>(&self, key: impl ListKey, read: impl FnOnce(&T) -> R) -> R {
-        if let Some(index) = to_index(key.number())
+        if let Some(index) = key.index()
             && let Some(value) = self.dense.at(index)
         {
             return read(value);
@@ -692,7 +712,7 @@ impl<T: ListElement> Contents<T> {
     /// Changes an element, and returns the one it had.
     #[inline]
     fn set(&mut self, key: impl ListKey, value: T) -> T {
-        if let Some(index) = to_index(key.number()) {
+        if let Some(index) = key.index() {
             if let Some(element) = self.dense.at_mut(index) {
                 let old = mem::replace(element, value);
                 let index = index as usize;
@@ -724,7 +744,7 @@ impl<T: ListElement> Contents<T> {
     #[cold]
     fn set_other(&mut self, key: impl ListKey, value: T) -> T {
         let sparse = self.sparse_part();
-        if let Some(index) = to_index(key.number()) {
+        if let Some(index) = key.index() {
             sparse.length = sparse.length.max(index + 1);
         }
         let old = sparse.others.insert(key.bits(), value);
@@ -955,7 +975,7 @@ impl<L: List> Instance<L> {
     pub fn relative_at(&self, index: f64) -> L::Element {
         let index = if index.is_nan() { 0.0 } else { index.trunc() };
         let index = if index < 0.0 {
-            self.length() + index
+            f64::from(self.length()) + index
         } else {
             index
         };
@@ -966,8 +986,8 @@ impl<L: List> Instance<L> {
     }
     /// `list.length`.
     #[inline]
-    pub fn length(&self) -> f64 {
-        f64::from(self.elements().length())
+    pub fn length(&self) -> u32 {
+        self.elements().length()
     }
 
     /// `list[key]`.
@@ -1023,7 +1043,7 @@ impl<L: List> Instance<L> {
         for value in values {
             self.push(value)?;
         }
-        Ok(self.length())
+        Ok(f64::from(self.length()))
     }
 
     /// `list.pop()`.
@@ -1236,12 +1256,12 @@ mod tests {
         list.set_at(3.0, item(2.0));
         assert_eq!(shown(&list), [Some(1.0), None, None, Some(2.0)]);
         list.set_at(1e9, item(3.0));
-        assert_eq!(list.length().to_bits(), (1e9f64 + 1.0).to_bits());
+        assert_eq!(list.length(), 1_000_000_001);
         assert!(list.push(item(4.0)).is_ok());
         assert!(list.shift().is_object());
         assert!(list.at(1e9).is_object() && list.at(1e9 - 1.0).is_object());
         assert!(list.pop().is_object() && list.pop().is_object());
-        assert_eq!(list.length().to_bits(), (1e9f64 - 1.0).to_bits());
+        assert_eq!(list.length(), 999_999_999);
         assert!(!list.pop().is_object());
     }
 
@@ -1253,7 +1273,7 @@ mod tests {
             list.set_at(key, item(key));
             assert!(list.at(key).is_object());
         }
-        assert_eq!(list.length().to_bits(), 0f64.to_bits());
+        assert_eq!(list.length(), 0);
         list.set_at(-0.0, item(1.0));
         assert!(list.push(item(2.0)).is_ok());
         assert_eq!(shown(&list), [Some(1.0), Some(2.0)]);

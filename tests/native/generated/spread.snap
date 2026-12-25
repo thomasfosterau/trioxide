@@ -96,12 +96,14 @@ fn spread_direct(count: &js::Value) -> js::Completion<f64> {
         js::Nullable::Object(removed.clone()),
     ]);
     return Ok(
-        (copy
-            .concat([
-                js::ListPart::from(rows.at(1.0)),
-                js::ListPart::Element(js::OptionalNumber::from(5.0)),
-            ])?
-            .length() + js::math::max_of(&copy.clone().numbers()))
+        (f64::from(
+            copy
+                .concat([
+                    js::ListPart::from(rows.at(1.0)),
+                    js::ListPart::Element(js::OptionalNumber::from(5.0)),
+                ])?
+                .length(),
+        ) + js::math::max_of(&copy.clone().numbers()))
             + js::math::min_of(&rows.at(0.0).spread("rows[0]")?.numbers()),
     );
 }

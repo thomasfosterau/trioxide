@@ -170,10 +170,10 @@ fn number(index: Option<usize>) -> f64 {
 /// The methods of `String.prototype`, and what else programs do with strings.
 impl JsString {
     /// Its `length`.
-    #[expect(clippy::cast_precision_loss, reason = "strings aren't that long")]
+    #[expect(clippy::cast_possible_truncation, reason = "strings aren't that long")]
     #[inline]
-    pub fn length(&self) -> f64 {
-        self.len() as f64
+    pub fn length(&self) -> u32 {
+        self.len() as u32
     }
 
     /// `this === text`, for a literal of only ASCII characters.

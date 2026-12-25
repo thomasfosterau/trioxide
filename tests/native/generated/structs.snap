@@ -432,16 +432,20 @@ pub fn evaluate() -> js::Completion<()> {
                 js::Value::String(
                     self::names_direct(&js::Nullable::Object(trunk.clone()))?,
                 ),
-                js::Value::number(trunk.branches.get().known().length()),
+                js::Value::number(
+                    f64::from(trunk.branches.look(|it| Ok(it.known_ref().length()))?),
+                ),
                 js::Value::String(
                     trunk
                         .branches
-                        .get()
-                        .known()
-                        .read_at(
-                            0.0,
-                            |it| Ok(it.reading("name")?.name.get().known_string()),
-                        )?,
+                        .look(|it| Ok(
+                            it
+                                .known_ref()
+                                .read_at(
+                                    0.0,
+                                    |it| Ok(it.reading("name")?.name.get().known_string()),
+                                )?,
+                        ))?,
                 ),
             ],
             "console.log",

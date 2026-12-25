@@ -13,7 +13,9 @@ use oxc_span::GetSpan as _;
 use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 use super::{
-    Chain, Ex, Integer, Kind, Lowerer, js_string, literal_to_uint32, quote,
+    Chain, Ex, Integer, Kind, Lowerer,
+    integers::compared,
+    js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess},
 };
 use crate::analysis::{
@@ -852,6 +854,9 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn math_call(&mut self, function: MathFunction, it: &CallExpression<'a>) -> Ex {
+        if let Some(quotient) = self.whole_quotient(it) {
+            return quotient;
+        }
         let expressions: Vec<&Expression<'a>> = it
             .arguments
             .iter()
@@ -1203,7 +1208,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let value = self.expression(&it.argument).defined();
                 match value.ty {
                     Type::Number => {
-                        let negated = Ex::number(format!("-{}", value.operand()));
+                        let mut negated = Ex::number(format!("-{}", value.operand()));
+                        if let Some(Integer::Literal(value)) = value.integer {
+                            negated.integer = Some(Integer::Literal(-value));
+                        }
                         if value.is_pure {
                             negated.pure()
                         } else {
@@ -1331,7 +1339,8 @@ impl<'a> Lowerer<'_, 'a> {
         let [left, right] = &operands[..] else {
             return Ex::undefined();
         };
-        self.binary_operator(it.operator, left, right)
+        self.whole_binary(it, left, right)
+            .unwrap_or_else(|| self.binary_operator(it.operator, left, right))
     }
 
     /// `typeof x === 'string'` and so on.
@@ -1428,7 +1437,9 @@ impl<'a> Lowerer<'_, 'a> {
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
         let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
         let compare = |symbol: &str, name: &str| {
-            if both_numbers {
+            if let Some(result) = compared(symbol, left, right) {
+                result
+            } else if both_numbers {
                 Ex::boolean(native(symbol))
             } else if both_strings {
                 let (left, right) = (left.string_place(), right.string_place());
@@ -1458,6 +1469,9 @@ impl<'a> Lowerer<'_, 'a> {
                         let symbol = if is_negated { "!=" } else { "==" };
                         format!("{} {symbol} {}", left.string_place(), right.string_place())
                     });
+                }
+                if let Some(result) = compared(if is_negated { "!=" } else { "==" }, left, right) {
+                    return result;
                 }
                 if left.ty == right.ty && left.ty != Type::Any {
                     return Ex::boolean(native(if is_negated { "!=" } else { "==" }));
