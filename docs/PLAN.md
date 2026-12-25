@@ -979,6 +979,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- A variable at the top of a module that only ever holds a class (`const C = class {}`, or `var` as
+  bundlers write it) becomes the declaration of that class (`trioxide_translate::class_variables`),
+  unless the class has another name. What was a `var` still gives `undefined` before it runs, and
+  such a class has objects if anything could see that.
 - A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
   has the fields of all of them, and a number that says which class an instance is of, so a
   variable for instances of the parent can hold those of its children as they are. A call of a
