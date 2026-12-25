@@ -49,6 +49,7 @@ mod promise;
 mod properties;
 mod proxy;
 mod realm;
+mod record;
 mod site;
 mod string;
 mod table;

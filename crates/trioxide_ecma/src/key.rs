@@ -94,7 +94,7 @@ fn intern(text: &JsString) -> Atom {
 }
 
 /// The array index `text` is the canonical form of.
-fn array_index(text: &JsString) -> Option<u32> {
+pub(crate) fn array_index(text: &JsString) -> Option<u32> {
     if !(1..=10).contains(&text.len()) {
         return None;
     }

@@ -200,6 +200,27 @@ impl JsString {
         }
     }
 
+    /// `this.split(separator)`.
+    pub fn split(&self, separator: &Self) -> Vec<OptionalString> {
+        if separator.is_empty() {
+            let units = (0..self.len()).filter_map(|index| self.code_unit_at(index));
+            return units.map(|unit| Self::from_unit(unit).into()).collect();
+        }
+        let mut parts = Vec::new();
+        let mut start = 0;
+        while let Some(position) = self.index_of(separator, start) {
+            parts.push(self.substring(start, position).into());
+            start = position + separator.len();
+        }
+        parts.push(self.substring(start, self.len()).into());
+        parts
+    }
+
+    /// `this.localeCompare(other)`.
+    pub fn locale_compare(&self, other: &Self) -> Completion<f64> {
+        crate::builtins::string::compare_in_locale(self, other)
+    }
+
     /// The code unit that `this[index]` is made of.
     #[inline]
     pub fn unit(&self, index: impl ListKey) -> Option<u16> {
