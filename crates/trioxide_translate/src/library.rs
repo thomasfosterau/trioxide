@@ -228,6 +228,7 @@ const MODULES: &[Source] = sources![
     "readline",
     "readline/promises",
     "sea",
+    "sqlite",
     "stream",
     "stream/consumers",
     "stream/promises",
@@ -250,7 +251,7 @@ const MODULES: &[Source] = sources![
 ];
 
 /// The modules that programs only get with `node:`, as packages may have their names.
-const PREFIXED: &[&str] = &["sea", "test", "test/reporters"];
+const PREFIXED: &[&str] = &["sea", "sqlite", "test", "test/reporters"];
 
 /// The module that sets up a worker before its own does.
 pub const WORKER_PRELUDE: &str = "node:worker_threads";

@@ -1084,6 +1084,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   flags (`--test-only`, `--test-reporter`, `--test-name-pattern`, …) from `NODE_OPTIONS`, as the
   command line is the program's own. It has no `run()`, coverage or mocks of modules, and reports no
   source positions.
+- `node:sqlite` (`lib/sqlite.js`, `sqlite.rs`) is on Turso, a rewrite of SQLite in Rust, whose
+  files and SQL are SQLite's. SQL calls functions of the program through one function of C
+  (`sqlite/functions.rs`), as that is what Turso takes. Turso always has a write-ahead log, so
+  opening a file changes its journal mode, and only one process can have a file open. It lacks
+  FTS5, R*Tree, stored generated columns, sessions and changesets, extensions that are C, and
+  aggregates of the program in windows or with any number of arguments. A name has one function,
+  whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
   has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
