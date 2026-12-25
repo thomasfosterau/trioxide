@@ -38,4 +38,17 @@ export async function main(): Promise<void> {
   refreshed.refresh();
   await sleep(30);
   console.log(order.at(-1), refreshed.hasRef(), refreshed.unref().hasRef());
+
+  // Outside of jobs, ticks come first.
+  const within: string[] = [];
+  later(() => {
+    queueMicrotask(() => {
+      within.push('microtask');
+      process.nextTick(() => within.push('its tick'));
+      queueMicrotask(() => within.push('its microtask'));
+    });
+    process.nextTick(() => within.push('tick'));
+  }, 1);
+  await sleep(10);
+  console.log(within);
 }

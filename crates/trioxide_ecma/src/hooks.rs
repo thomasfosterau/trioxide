@@ -22,6 +22,7 @@ thread_local! {
 /// - `init`, a type and the operation's object or `undefined`; it returns what stands for the
 ///   operation in the other events;
 /// - `before`, `after` and `destroy`, with that;
+/// - `thrown` instead of `after`, once the program handled an uncaught error;
 /// - `promiseInit`, a promise and the one it was derived from or `undefined`;
 /// - `promiseBefore`, `promiseAfter` and `promiseSettled`, with the promise.
 pub fn set_async_hook(hook: Value) {
@@ -78,6 +79,13 @@ pub(crate) fn tell_ended() {
     }
 }
 
+/// Tells that what ran is over, as the program handled an error that nothing caught.
+pub(crate) fn tell_thrown() {
+    if IS_TOLD.get() {
+        tell("thrown", &[]);
+    }
+}
+
 /// `function` as what continues an operation of a type, which is over after the first call if it
 /// happens `once`.
 #[must_use]
@@ -92,7 +100,10 @@ pub(crate) fn bind_operation(function: Value, kind: &str, once: bool, resource: 
     closure(0, move |it| {
         tell("before", std::slice::from_ref(&operation.known));
         let result = call(&function, it.this, it.arguments);
-        tell("after", std::slice::from_ref(&operation.known));
+        // After an error `tell_thrown` does this.
+        if result.is_ok() {
+            tell("after", std::slice::from_ref(&operation.known));
+        }
         if once {
             operation.end();
         }

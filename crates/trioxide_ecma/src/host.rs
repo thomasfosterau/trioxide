@@ -142,6 +142,7 @@ thread_local! {
     /// Emits an event of `process`, with whether something listened, once `node:process` is there.
     static PROCESS_EVENTS: RefCell<Value> = const { RefCell::new(Value::Undefined) };
     static IS_EXITING: Cell<bool> = const { Cell::new(false) };
+    static BEGINS_WITH_TICKS: Cell<bool> = const { Cell::new(false) };
     static EXIT: OnceCell<mpsc::Sender<i32>> = const { OnceCell::new() };
 }
 
@@ -306,6 +307,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
     let Throw(value) = throw;
     context::enter_thrower();
     if tell_process("uncaughtException", std::slice::from_ref(value)) {
+        hooks::tell_thrown();
         return;
     }
     if thread::with_owner(|owner| {
@@ -378,17 +380,16 @@ pub(crate) fn flush() {
     });
 }
 
-/// Runs jobs and `process.nextTick` callbacks until there are none, then checks for unhandled
+/// Runs `process.nextTick` callbacks and jobs until there are none, then checks for unhandled
 /// rejections.
 fn run_microtasks() {
     loop {
-        run_jobs();
-        let Some(tick) = LOOP.with(|own| own.ticks.borrow_mut().pop_front()) else {
-            break;
-        };
-        run_task(tick);
         while let Some(tick) = LOOP.with(|own| own.ticks.borrow_mut().pop_front()) {
             run_task(tick);
+        }
+        run_jobs();
+        if LOOP.with(|own| own.ticks.borrow().is_empty()) {
+            break;
         }
     }
     if let Some((promise, throw, context)) = take_unhandled_rejection() {
@@ -444,7 +445,16 @@ fn elapsed() -> u64 {
     START.with(|start| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Has `process.nextTick` callbacks of the program's start run before its jobs. They do in Node if
+/// the program is a CommonJS module, while ES modules are themselves run by a job.
+pub fn begin_with_ticks() {
+    BEGINS_WITH_TICKS.set(true);
+}
+
 fn run_event_loop() {
+    if !BEGINS_WITH_TICKS.get() {
+        run_jobs();
+    }
     run_microtasks();
     update_times(|times| times.start = Some(now()));
     thread::note_waiting(false);

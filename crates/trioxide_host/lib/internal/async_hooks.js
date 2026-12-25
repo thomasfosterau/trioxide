@@ -71,6 +71,9 @@ const heard = {
   before,
   after,
   destroy,
+  thrown() {
+    while (stack.length > 1) after(executing());
+  },
   promiseInit(promise, parent) {
     const { id, trigger } = ofPromise(promise, parent);
     emit('init', id, 'PROMISE', trigger, promise);
