@@ -11,20 +11,27 @@ import {
   received,
   systemError,
 } from 'internal/errors';
+import { NativeHandle } from 'internal/handles';
 import { provided } from 'internal/optional';
+import { hold_descriptor } from 'native:held';
 import {
   close,
   connect as connectTo,
   connect_to,
   descriptor,
   has_pending,
+  hold,
+  hold_bound,
+  hold_path,
   ip_version,
   keep_alive,
   listen,
   listen_at,
+  listen_held,
   local_address,
   lookup,
   no_delay,
+  open_held,
   peer_address,
   read_start,
   read_stop,
@@ -38,7 +45,14 @@ import {
 export const kConsume = Symbol('kConsume');
 const kHandle = Symbol('kHandle');
 const kServer = Symbol('kServer');
+/** What a server does with its connections, if they aren't for this process. */
+export const kAccept = Symbol('kAccept');
+/** What to call when a server closes that other processes share. */
+const kShared = Symbol('kShared');
 const kTimer = Symbol('kTimer');
+const kIsExclusive = Symbol('kIsExclusive');
+const kIsOnlyV6 = Symbol('kIsOnlyV6');
+const kReusesPort = Symbol('kReusesPort');
 const kReading = Symbol('kReading');
 
 const { clearTimeout, setTimeout } = globalThis;
@@ -149,6 +163,44 @@ export const _hasPending = (socket) => socket[kHandle] !== null && has_pending(s
 
 /** The descriptor of a socket, for another program, or -1. */
 export const _descriptorOf = (socket) => (socket[kHandle] === null ? -1 : descriptor(socket[kHandle]));
+
+/** A descriptor of a socket or a server, for another process, or `undefined`. */
+export function _hold(it) {
+  const handle = it[kHandle];
+  if (handle === null || typeof handle === 'object') return undefined;
+  const own = hold(handle);
+  return typeof own === 'number' ? new NativeHandle(own) : undefined;
+}
+
+/** Leaves the connection of a socket to another process. */
+export function _detach(socket) {
+  names(socket);
+  stopReading(socket);
+  close(socket[kHandle]);
+  socket[kHandle] = null;
+  socket[kConsume] = null;
+  socket.setTimeout(0);
+  if (socket[kServer] !== null) {
+    socket[kServer]._connections--;
+    socket[kServer] = null;
+  }
+}
+
+/** The socket of a connection that another process had. */
+export const _socketOf = (native) => new Socket({ handle: opened(native), readable: true, writable: true });
+
+function opened(native) {
+  const handle = open_held(native.id);
+  if (Array.isArray(handle)) throw systemError(handle, 'open');
+  return handle;
+}
+
+/** A connection that this process only passes on. */
+export function _passOn(handle) {
+  const own = new NativeHandle(hold(handle));
+  close(handle);
+  return own;
+}
 
 function refresh(socket) {
   socket[kTimer]?.refresh();
@@ -437,11 +489,17 @@ export function Server(options, listener) {
   this.keepAlive = Boolean(own.keepAlive);
   this.keepAliveInitialDelay = own.keepAliveInitialDelay ?? 0;
   this.highWaterMark = own.highWaterMark;
+  this._usingWorkers = false;
+  this._workers = [];
 }
 Object.setPrototypeOf(Server.prototype, EventEmitter.prototype);
 Object.setPrototypeOf(Server, EventEmitter);
 
 function onConnection(server, handle) {
+  if (server[kAccept] !== undefined) {
+    server[kAccept](handle);
+    return;
+  }
   const socket = server._createSocket({
     handle,
     allowHalfOpen: server.allowHalfOpen,
@@ -475,8 +533,55 @@ function emitCloseIfDone(server) {
   process.nextTick(() => server.emit('close'));
 }
 
+const isFake = (handle) => typeof handle === 'object';
+
+function referTo(handle, isReferenced) {
+  if (!isFake(handle)) reference(handle, isReferenced);
+  else if (isReferenced) handle.ref();
+  else handle.unref();
+}
+
+/** Has the process that started this one listen, if they are of a `node:cluster`. */
+function listenElsewhere(server, options, backlog) {
+  const cluster = provided('cluster');
+  if (cluster?.isWorker !== true || server[kIsExclusive]) return false;
+  const { address, port } = options;
+  cluster._getServer(server, { ...options, backlog }, (error, handle, onClose) => {
+    if (error) {
+      server._isListening = false;
+      server.emit('error', error);
+    } else if (handle instanceof NativeHandle) {
+      server[kShared] = onClose;
+      serve(server, listenHeld(server, handle, backlog), address, port);
+    } else {
+      handle.owner = server;
+      handle.accept = (own) => onConnection(server, opened(own));
+      serve(server, handle, address, port);
+    }
+  });
+  return true;
+}
+
+const listenHeld = (server, own, backlog) =>
+  listen_held(own.id, backlog, (handle) => onConnection(server, handle));
+
+/** A socket with an address that another process is to listen on, or an error. */
+export function _bind(address, port, isOnlyV6, { readableAll, writableAll } = {}) {
+  let own;
+  if (port < 0) own = hold_path(address, modeOf(readableAll, writableAll));
+  else {
+    own = hold_bound(address ?? '::', port, isOnlyV6);
+    if (address === null && Array.isArray(own)) own = hold_bound('0.0.0.0', port, false);
+  }
+  return Array.isArray(own) ? own : new NativeHandle(own);
+}
+
 function listenOn(server, address, port, backlog) {
-  const open = (at) => listen(at, port, backlog, (handle) => onConnection(server, handle));
+  const { [kIsOnlyV6]: isOnlyV6, [kReusesPort]: reusesPort } = server;
+  const query = { address: address ?? null, port, addressType: address && isIP(address) === 6 ? 6 : 4 };
+  if (listenElsewhere(server, { ...query, fd: undefined, flags: isOnlyV6 ? 1 : 0 }, backlog)) return;
+  const onOpen = (handle) => onConnection(server, handle);
+  const open = (at) => listen(at, port, backlog, onOpen, isOnlyV6, reusesPort);
   let own = address ?? '::';
   let handle = open(own);
   // A system without IPv6.
@@ -487,10 +592,38 @@ function listenOn(server, address, port, backlog) {
   serve(server, handle, own, port);
 }
 
+const modeOf = (readableAll, writableAll) => (readableAll === true ? 0o444 : 0) | (writableAll === true ? 0o222 : 0);
+
 function listenAt(server, { path, readableAll, writableAll }, backlog) {
-  const mode = (readableAll === true ? 0o444 : 0) | (writableAll === true ? 0o222 : 0);
+  const mode = modeOf(readableAll, writableAll);
   server._pipeName = path;
+  const query = { address: path, port: -1, addressType: -1, fd: undefined, flags: undefined, readableAll, writableAll };
+  if (listenElsewhere(server, query, backlog)) return;
   serve(server, listen_at(path, backlog, mode, (handle) => onConnection(server, handle)), path, -1);
+}
+
+/** Listens to what something else made a socket of. Returns whether `options` says to. */
+function listenToOwn(server, options) {
+  const { backlog = 511, fd } = options;
+  let own;
+  if (options instanceof NativeHandle) own = options;
+  else if (options instanceof Server) own = _hold(options);
+  else if (typeof fd !== 'number' || fd < 0) return false;
+  server._isListening = true;
+  if (own === undefined) {
+    const query = { address: null, port: null, addressType: null, fd, flags: undefined };
+    if (fd !== undefined && listenElsewhere(server, query, backlog)) return true;
+    own = _holdDescriptor(fd);
+  }
+  server._pipeName = options._pipeName;
+  serve(server, Array.isArray(own) ? own : listenHeld(server, own, backlog), undefined, undefined);
+  return true;
+}
+
+/** Takes a descriptor of the program's. Returns an error if there's none. */
+export function _holdDescriptor(fd, isPacket) {
+  const own = fd === undefined ? undefined : hold_descriptor(fd);
+  return own === undefined ? ['EINVAL', -22] : new NativeHandle(own, isPacket);
 }
 
 function serve(server, handle, address, port) {
@@ -501,7 +634,8 @@ function serve(server, handle, address, port) {
     return;
   }
   server[kHandle] = handle;
-  if (server._isUnreferenced) reference(handle, false);
+  server._connectionKey = `${isIP(address ?? '::')}:${address}:${port}`;
+  if (server._isUnreferenced) referTo(handle, false);
   process.nextTick(() => {
     if (server[kHandle] !== null) server.emit('listening');
   });
@@ -521,6 +655,11 @@ const serverMembers = {
       );
     }
     if (callback !== null) this.once('listening', callback);
+    const { exclusive, host, ipv6Only, reusePort, signal } = options;
+    this[kIsExclusive] = Boolean(exclusive || reusePort);
+    this[kIsOnlyV6] = Boolean(ipv6Only);
+    this[kReusesPort] = Boolean(reusePort);
+    if (listenToOwn(this, options)) return this;
     const [first] = args;
     const isPortLeftOut =
       args.length === 0 ||
@@ -540,7 +679,6 @@ const serverMembers = {
     const port = isPortLeftOut || usesPath ? 0 : checkPort(options.port, 'options.port');
     const backlog = options.backlog || args.slice(1, 3).find((it) => typeof it === 'number') || 511;
     this._isListening = true;
-    const { host, signal } = options;
     if (signal) {
       if (signal.aborted) process.nextTick(() => this.close());
       else signal.addEventListener('abort', () => this.close(), { once: true });
@@ -573,30 +711,72 @@ const serverMembers = {
     this._isListening = false;
     const handle = this[kHandle];
     this[kHandle] = null;
+    this[kShared]?.();
+    this[kShared] = undefined;
+    if (this._usingWorkers) {
+      let left = this._workers.length;
+      const onClose = () => {
+        if (--left !== 0) return;
+        this._connections = 0;
+        emitCloseIfDone(this);
+      };
+      // Until all of them have answered.
+      this._connections++;
+      for (const list of this._workers.slice()) list.close(onClose);
+    }
     if (handle === null) emitCloseIfDone(this);
-    else close(handle, () => emitCloseIfDone(this));
+    else if (isFake(handle)) {
+      handle.close();
+      emitCloseIfDone(this);
+    } else close(handle, () => emitCloseIfDone(this));
     return this;
   },
   address() {
     // A closed server still has its path.
     if (this[kHandle] === null) return this._pipeName ?? null;
-    const address = local_address(this[kHandle]);
+    const handle = this[kHandle];
+    if (isFake(handle)) return handle.address === undefined ? this._pipeName : { ...handle.address };
+    const address = local_address(handle);
     if (address === undefined) return this._pipeName;
     const [ip, port, family] = address;
     return { address: ip, family, port };
   },
   getConnections(callback) {
-    process.nextTick(callback, null, this._connections);
+    if (!this._usingWorkers) {
+      process.nextTick(callback, null, this._connections);
+      return this;
+    }
+    // The others know of the connections that they were given.
+    let left = this._workers.length;
+    let total = this._connections;
+    const onCount = (error, count) => {
+      if (error) {
+        left = -1;
+        process.nextTick(callback, error);
+        return;
+      }
+      total += count;
+      if (--left === 0) process.nextTick(callback, null, total);
+    };
+    for (const list of this._workers) list.getConnections(onCount);
+    if (left === 0) process.nextTick(callback, null, total);
     return this;
+  },
+  _setupWorker(list) {
+    this._usingWorkers = true;
+    this._workers.push(list);
+    list.once('exit', () => {
+      this._workers.splice(this._workers.indexOf(list), 1);
+    });
   },
   ref() {
     this._isUnreferenced = false;
-    if (this[kHandle] !== null) reference(this[kHandle], true);
+    if (this[kHandle] !== null) referTo(this[kHandle], true);
     return this;
   },
   unref() {
     this._isUnreferenced = true;
-    if (this[kHandle] !== null) reference(this[kHandle], false);
+    if (this[kHandle] !== null) referTo(this[kHandle], false);
     return this;
   },
   get listening() {

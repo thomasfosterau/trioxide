@@ -6,8 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
-    Argument, BinaryOperator, BindingPattern, CallExpression, Expression, NewExpression, Program,
-    TemplateLiteral, VariableDeclarator,
+    Argument, BinaryOperator, BindingPattern, CallExpression, Expression, NewExpression,
+    ObjectExpression, Program, TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan as _, Span};
@@ -70,6 +70,24 @@ impl Finder<'_> {
             && crate::is_module_path(&path)
         {
             self.note(path);
+        }
+    }
+
+    /// Notes the module that the processes of a `node:cluster` run.
+    fn note_exec(&mut self, settings: &ObjectExpression<'_>) {
+        let exec = settings.properties.iter().find_map(|property| {
+            let property = property.as_property()?;
+            property
+                .key
+                .is_specific_static_name("exec")
+                .then_some(&property.value)
+        });
+        match exec.and_then(|exec| self.known(exec)) {
+            Some(Known::Text(text)) => {
+                let path = join(self.directory, &text);
+                self.note_known(Some(Known::Path(path)));
+            }
+            path => self.note_known(path),
         }
     }
 
@@ -242,6 +260,11 @@ impl<'a> Visit<'a> for Finder<'_> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         walk::walk_call_expression(self, it);
         let name = callee_name(&it.callee);
+        if let (Some("setupPrimary" | "setupMaster"), [Argument::ObjectExpression(settings)]) =
+            (name, &it.arguments[..])
+        {
+            self.note_exec(settings);
+        }
         // Of `spawn` the arguments say what runs, if this program does.
         let module = match (name, &it.arguments[..]) {
             (Some("fork"), [module, ..]) => module.as_expression(),
@@ -310,6 +333,7 @@ mod tests {
         for source in [
             "fork('./w.js')",
             "child_process.fork(join(__dirname, 'w.js'), ['a'])",
+            "cluster.setupPrimary({ exec: 'w.js', silent: true })",
             "spawn(process.execPath, ['../src/w.js'])",
             "execFileSync(process.execPath, [fileURLToPath(new URL('w.js', import.meta.url))])",
         ] {

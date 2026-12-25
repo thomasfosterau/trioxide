@@ -33,6 +33,7 @@ const MODULES: &[Source] = sources![
     "async_hooks",
     "buffer",
     "child_process",
+    "cluster",
     "console",
     "constants",
     "crypto",
@@ -51,6 +52,10 @@ const MODULES: &[Source] = sources![
     "internal/blob",
     "internal/broadcast",
     "internal/child_process",
+    "internal/cluster/child",
+    "internal/cluster/primary",
+    "internal/cluster/servers",
+    "internal/cluster/worker",
     "internal/commonjs",
     "internal/crypto/asymmetric",
     "internal/crypto/cipher",
@@ -92,6 +97,7 @@ const MODULES: &[Source] = sources![
     "internal/fs/streams",
     "internal/fs/watch",
     "internal/glob",
+    "internal/handles",
     "internal/http/agent",
     "internal/http/client",
     "internal/http/messages",
@@ -110,6 +116,7 @@ const MODULES: &[Source] = sources![
     "internal/https/client",
     "internal/https/server",
     "internal/ipc",
+    "internal/ipc/handles",
     "internal/messaging",
     "internal/navigator",
     "internal/object_urls",
@@ -212,6 +219,9 @@ const PREFIXED: &[&str] = &["sea"];
 /// The module that sets up a worker before its own does.
 pub const WORKER_PRELUDE: &str = "node:worker_threads";
 
+/// The module that each process of the program has before its own, if there may be several.
+pub const CLUSTER: &str = "node:cluster";
+
 /// The module that `node:buffer` has too, but only if the program asks it for these.
 const BLOB: &str = "global:internal/blob";
 /// The module of the globals of Web Crypto.
@@ -268,12 +278,20 @@ const OPTIONAL: &[(&str, &str, &[&str])] = &[
         "internal/http2/files",
         &["respondWithFD", "respondWithFile"],
     ),
+    ("internal/cluster/servers", "dgram", &["dgram"]),
+    // A process may get sockets in a message whatever it names itself.
+    (
+        "internal/ipc",
+        "internal/ipc/handles",
+        &["cluster", "dgram", "http", "http2", "https", "net", "tls"],
+    ),
+    ("internal/ipc/handles", "dgram", &["dgram"]),
     ("path", "internal/path_globs", &["matchesGlob"]),
     // What another program sends this one, or hears from it.
     (
         "process",
         "internal/process/channel",
-        &["'message'", "\"message\"", "disconnect", "send"],
+        &["'message'", "\"message\"", "cluster", "disconnect", "send"],
     ),
     ("process", "internal/process/credentials", CREDENTIALS),
     ("process", "internal/process/environment", &["loadEnvFile"]),

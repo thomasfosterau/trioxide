@@ -17,6 +17,8 @@ use tokio::{
 };
 use trioxide_ecma::{self as js, Call, Completion, Value};
 
+pub use passing::{bind_held, hold, hold_bound};
+
 use crate::{buffer, failure::failure, reactor::reactor};
 
 /// The largest packet.
@@ -95,26 +97,40 @@ pub fn bind(call: &Call<'_>) -> Completion {
         [2, 3, 4].map(|index| js::to_boolean(&call.argument(index)));
     let _guard = reactor().runtime.enter();
     let bound = at.and_then(|at| {
-        let socket = Socket::new(Domain::for_address(at), Type::DGRAM, None)?;
-        socket.set_nonblocking(true)?;
-        if at.is_ipv6() {
-            socket.set_only_v6(is_only_v6)?;
-        }
-        if reuses_address {
-            socket.set_reuse_address(true)?;
-        }
-        if reuses_port {
-            #[cfg(target_os = "linux")]
-            socket.set_reuse_port(true)?;
-            #[cfg(not(target_os = "linux"))]
-            return Err(ErrorKind::Unsupported.into());
-        }
-        socket.bind(&at.into())?;
+        let socket = open(at, reuses_address, reuses_port, is_only_v6)?;
         UdpSocket::from_std(socket.into())
     });
+    Ok(insert(bound))
+}
+
+fn open(
+    at: SocketAddr,
+    reuses_address: bool,
+    reuses_port: bool,
+    is_only_v6: bool,
+) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(at), Type::DGRAM, None)?;
+    socket.set_nonblocking(true)?;
+    if at.is_ipv6() {
+        socket.set_only_v6(is_only_v6)?;
+    }
+    if reuses_address {
+        socket.set_reuse_address(true)?;
+    }
+    if reuses_port {
+        #[cfg(target_os = "linux")]
+        socket.set_reuse_port(true)?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(ErrorKind::Unsupported.into());
+    }
+    socket.bind(&at.into())?;
+    Ok(socket)
+}
+
+fn insert(bound: io::Result<UdpSocket>) -> Value {
     let socket = match bound {
         Ok(socket) => socket,
-        Err(error) => return Ok(failure(&error)),
+        Err(error) => return failure(&error),
     };
     let id = LAST_ID.get() + 1;
     LAST_ID.set(id);
@@ -128,7 +144,7 @@ pub fn bind(call: &Call<'_>) -> Completion {
     });
     SOCKETS.with_borrow_mut(|sockets| sockets.insert(id, own));
     reactor().pending.update(|count| count + 1);
-    Ok(id.into())
+    id.into()
 }
 
 fn describe(at: SocketAddr) -> [Value; 3] {
@@ -461,4 +477,57 @@ pub fn close(call: &Call<'_>) -> Completion {
         });
     }
     Ok(Value::Undefined)
+}
+
+#[cfg(not(unix))]
+mod passing {
+    use super::{Call, Completion, ErrorKind, failure};
+
+    /// Returns an error: sockets can't go to other processes here.
+    pub fn hold(_: &Call<'_>) -> Completion {
+        Ok(failure(&ErrorKind::Unsupported.into()))
+    }
+    pub use hold as bind_held;
+    pub use hold as hold_bound;
+}
+
+#[cfg(unix)]
+mod passing {
+    use std::os::fd::AsFd;
+
+    use super::{
+        Call, Completion, ErrorKind, UdpSocket, argument_address, failure, find, insert, io, js,
+        open, reactor,
+    };
+    use crate::held;
+
+    /// `hold(socket)`: a descriptor of the socket, for another process, or `undefined`.
+    pub fn hold(call: &Call<'_>) -> Completion {
+        let own = find(call)?.ok();
+        let copy = own.and_then(|own| own.socket.as_fd().try_clone_to_owned().ok());
+        Ok(copy.map(held::hold).unwrap_or_default())
+    }
+
+    /// `hold_bound(ip, port, reusesAddress, isOnlyV6)`: a socket for another process, or an error.
+    pub fn hold_bound(call: &Call<'_>) -> Completion {
+        let at = argument_address(call, 0)?;
+        let [reuses_address, is_only_v6] =
+            [2, 3].map(|index| js::to_boolean(&call.argument(index)));
+        let bound = at.and_then(|at| open(at, reuses_address, false, is_only_v6));
+        Ok(bound.map_or_else(|error| failure(&error), |own| held::hold(own.into())))
+    }
+
+    /// `bind_held(held)`: like [`super::bind`], with a socket that has an address.
+    pub fn bind_held(call: &Call<'_>) -> Completion {
+        let own = held::take(&call.argument(0))?;
+        let _guard = reactor().runtime.enter();
+        let bound = own
+            .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))
+            .and_then(|own| {
+                let socket = std::net::UdpSocket::from(own);
+                socket.set_nonblocking(true)?;
+                UdpSocket::from_std(socket)
+            });
+        Ok(insert(bound))
+    }
 }

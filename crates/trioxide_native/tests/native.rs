@@ -118,7 +118,7 @@ fn untyped_servers() {
     let program = compile(&dir.join("server.ts")).unwrap();
     assert_eq!(
         program.host,
-        ["buffer", "global", "http", "tcp", "url", "util"]
+        ["buffer", "global", "held", "http", "tcp", "url", "util"]
     );
     diagnostics(&dir, program.untyped_because);
 }

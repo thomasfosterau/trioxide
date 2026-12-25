@@ -306,14 +306,18 @@ impl ModuleGraph {
     }
 
     /// Loads the modules that the program's workers run (`node:worker_threads`), or other processes
-    /// of it (`node:child_process`), which nothing imports. Returns their ids, and a warning for each worker whose module can't be told.
+    /// of it (`node:child_process`, `node:cluster`), which nothing imports. Returns their ids, and a
+    /// warning for each worker whose module can't be told.
     pub fn add_workers(&mut self) -> (Vec<ModuleId>, Vec<Diagnostic>) {
         let mut ids = Vec::new();
         let mut warnings = Vec::new();
         let mut next = 0;
         // Any module can name a file that another one starts a worker with.
         let has_threads = |module: &Module| module.source.contains("worker_threads");
-        let has_processes = |module: &Module| module.source.contains("child_process");
+        let has_processes = |module: &Module| {
+            let mut names = ["child_process", "cluster"].iter();
+            names.any(|name| module.source.contains(name))
+        };
         let mut modules = self.modules.iter();
         if !modules.any(|module| has_threads(module) || has_processes(module)) {
             return (ids, warnings);

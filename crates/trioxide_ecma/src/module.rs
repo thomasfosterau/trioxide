@@ -258,7 +258,11 @@ pub(crate) fn find_file(modules: ProcessModules, path: &str) -> Completion<Modul
         script == Path::new(path)
     };
     let find = |test: &dyn Fn(&Path) -> bool| modules.iter().find(|(own, _)| test(&file_of(own)));
-    let found = find(&|own| own == Path::new(path)).or_else(|| find(&is_script));
+    let is_program = std::env::current_exe().is_ok_and(|own| own == Path::new(path));
+    let found = find(&|own| own == Path::new(path))
+        .or_else(|| find(&is_script))
+        // `process.argv[1]`, say.
+        .or_else(|| modules.first().filter(|_| is_program));
     found.map(|(_, module)| *module).ok_or_else(|| {
         let error = crate::error::error(&format!(
             "Cannot find module '{path}': it isn't part of the compiled program"
