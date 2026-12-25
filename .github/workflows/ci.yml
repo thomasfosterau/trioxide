@@ -85,10 +85,6 @@ jobs:
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
         run: pnpm --filter trioxide-example-http-server test
-      - name: Programs compiled to native binaries against Node
-        env:
-          TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
-        run: pnpm --filter trioxide-native-tests test
       - name: SvelteKit apps in WASM against SvelteKit's own build
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
@@ -107,6 +103,32 @@ jobs:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
           TRIOXIDE_CONFORMANCE: '1'
         run: pnpm --filter trioxide-conformance test
+
+  native:
+    name: Programs compiled to native binaries against Node
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: native
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cargo build -p trioxide_cli
+      - env:
+          TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
+        run: pnpm --filter trioxide-native-tests test
 
   sveltekit-node:
     name: SvelteKit server, native against Node
@@ -137,7 +159,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [lint, test, sveltekit-node]
+    needs: [lint, test, native, sveltekit-node]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
