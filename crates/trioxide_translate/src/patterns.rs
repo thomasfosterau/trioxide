@@ -3,21 +3,24 @@
 //! `for (const { a } of list) …` becomes `for (const it of list) { const { a } = it; … }`, and
 //! `({ a }) => …` becomes `(it) => { const { a } = it; … }`, so that only declarations take
 //! objects apart. This is only done where nothing can tell the difference.
+//!
+//! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`.
 
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     ast::{
-        ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Class, Expression,
-        ForOfStatement, ForStatementLeft, FormalParameters, Function, FunctionBody,
-        IdentifierReference, MethodDefinition, Program, Statement, VariableDeclaration,
-        VariableDeclarationKind, VariableDeclarator,
+        ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
+        ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget,
+        BindingPattern, Class, Expression, ForOfStatement, ForStatementLeft, FormalParameters,
+        Function, FunctionBody, IdentifierReference, MethodDefinition, Program, Statement,
+        VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::SPAN;
 use oxc_str::Ident;
-use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::{operator::AssignmentOperator, scope::ScopeFlags};
 use rustc_hash::FxHashSet;
 
 /// What V8 calls the value of a loop in its errors. No variable of the program has this name.
@@ -25,6 +28,9 @@ const ELEMENT: &str = ".for";
 
 /// The start of the names of parameters that had patterns, which V8 has no name for either.
 const PARAMETER: &str = ".parameter";
+
+/// The start of the names of variables for the elements of an array that is taken apart at once.
+const SWAPPED: &str = ".element";
 
 /// How errors refer to a variable, if this made it.
 pub fn name_in_errors(variable: &str) -> &str {
@@ -35,30 +41,103 @@ pub fn name_in_errors(variable: &str) -> &str {
     }
 }
 
-/// Moves the patterns of a program into declarations.
-pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+/// Moves the patterns of a program into declarations. With `can_swap`, for programs that don't
+/// change how arrays are iterated, it also replaces arrays that are only made to be taken apart,
+/// and returns whether there were any.
+pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, can_swap: bool) -> bool {
     let mut lowering = Lowering {
         ast: AstBuilder::from_program(allocator, program),
         is_derived: false,
+        can_swap,
+        has_swapped: false,
     };
     lowering.visit_program(program);
+    lowering.has_swapped
 }
 
 struct Lowering<'a> {
     ast: AstBuilder<'a>,
     /// Whether the class around has a superclass.
     is_derived: bool,
+    can_swap: bool,
+    has_swapped: bool,
+}
+
+/// The array that a statement makes only to assign its elements to as many targets.
+fn swap<'e, 'a>(
+    it: &'e mut Statement<'a>,
+) -> Option<(
+    &'e mut ArrayAssignmentTarget<'a>,
+    &'e mut ArrayExpression<'a>,
+)> {
+    let Statement::ExpressionStatement(it) = it else {
+        return None;
+    };
+    let Expression::AssignmentExpression(it) = &mut it.expression else {
+        return None;
+    };
+    let it = &mut **it;
+    // Only an assignment with `=` can have a pattern.
+    let AssignmentTarget::ArrayAssignmentTarget(targets) = &mut it.left else {
+        return None;
+    };
+    let Expression::ArrayExpression(values) = &mut it.right else {
+        return None;
+    };
+    let is_target = |target: &ArrayAssignmentTargetElement<'_>| {
+        let target = target.as_assignment_target();
+        target.is_some_and(AssignmentTarget::is_simple_assignment_target)
+    };
+    let is_value = |value: &ArrayExpressionElement<'_>| {
+        // A variable would give a function its name.
+        let value = value.as_expression();
+        value.is_some_and(|it| !it.is_anonymous_function_definition())
+    };
+    let is_swap = targets.rest.is_none()
+        && targets.elements.len() == values.elements.len()
+        && targets.elements.iter().all(is_target)
+        && values.elements.iter().all(is_value);
+    is_swap.then_some((targets, values))
 }
 
 impl<'a> Lowering<'a> {
-    /// `kind pattern = name;`
+    /// The statements that evaluate all `values` and then assign them to the `targets`.
+    fn swapped(
+        &self,
+        targets: &mut ArrayAssignmentTarget<'a>,
+        values: &mut ArrayExpression<'a>,
+    ) -> Statement<'a> {
+        let mut statements = Vec::new();
+        let mut assignments = Vec::new();
+        let targets = targets.elements.take_in(&self.ast);
+        let values = values.elements.take_in(&self.ast);
+        for (index, (target, value)) in targets.into_iter().zip(values).enumerate() {
+            let name = self.name(&format!("{SWAPPED}{index}"));
+            let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
+            let kind = VariableDeclarationKind::Const;
+            let value = value.into_expression();
+            statements.push(self.declaration(kind, variable, value));
+            let value = Expression::new_identifier(SPAN, name, &self.ast);
+            let target = target.into_assignment_target();
+            let operator = AssignmentOperator::Assign;
+            let assignment =
+                Expression::new_assignment_expression(SPAN, operator, target, value, &self.ast);
+            assignments.push(Statement::new_expression_statement(
+                SPAN, assignment, &self.ast,
+            ));
+        }
+        statements.append(&mut assignments);
+        let statements = ArenaVec::from_iter_in(statements, &self.ast.allocator());
+        Statement::new_block_statement(SPAN, statements, &self.ast)
+    }
+
+    /// `kind pattern = value;`
     fn declaration(
         &self,
         kind: VariableDeclarationKind,
         pattern: BindingPattern<'a>,
-        name: Ident<'a>,
+        value: Expression<'a>,
     ) -> Statement<'a> {
-        let value = Expression::new_identifier(SPAN, name, &self.ast);
         let declarator =
             VariableDeclarator::new(SPAN, pattern, None, Some(value), false, &self.ast);
         Statement::new_variable_declaration(SPAN, kind, [declarator], false, &self.ast)
@@ -79,7 +158,8 @@ impl<'a> Lowering<'a> {
             let name = self.name(&format!("{PARAMETER}{index}"));
             let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
             let pattern = std::mem::replace(&mut item.pattern, variable);
-            declarations.push(self.declaration(VariableDeclarationKind::Let, pattern, name));
+            let value = Expression::new_identifier(SPAN, name, &self.ast);
+            declarations.push(self.declaration(VariableDeclarationKind::Let, pattern, value));
         }
         declarations
     }
@@ -173,6 +253,16 @@ fn is_hidden_from(it: &FormalParameters<'_>, visit: impl FnOnce(&mut Body<'_>)) 
 }
 
 impl<'a> VisitMut<'a> for Lowering<'a> {
+    fn visit_statement(&mut self, it: &mut Statement<'a>) {
+        walk_mut::walk_statement(self, it);
+        if self.can_swap
+            && let Some((targets, values)) = swap(it)
+        {
+            *it = self.swapped(targets, values);
+            self.has_swapped = true;
+        }
+    }
+
     fn visit_for_of_statement(&mut self, it: &mut ForOfStatement<'a>) {
         walk_mut::walk_for_of_statement(self, it);
         let ForStatementLeft::VariableDeclaration(left) = &mut it.left else {
@@ -194,7 +284,8 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
         let name = self.name(ELEMENT);
         let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
         let pattern = std::mem::replace(&mut declarator.id, variable);
-        let declaration = self.declaration(kind, pattern, name);
+        let value = Expression::new_identifier(SPAN, name, &self.ast);
+        let declaration = self.declaration(kind, pattern, value);
         let body = it.body.take_in(&self.ast);
         it.body = Statement::new_block_statement(SPAN, [declaration, body], &self.ast);
     }
