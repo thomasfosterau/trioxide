@@ -1029,6 +1029,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and nothing can change `String.prototype` (`trioxide_translate`'s `strings.rs`). A chain of `+`
   and a template are one `js::concat` of their parts, which measures them first and copies each
   once. A text of more than 128 code units at the start is kept apart from what is added to it.
+- `text[i]`, `text.charAt(i)` and `text.charCodeAt(i)` compared with a literal compare code units,
+  without making a String. `parseInt`, `parseFloat`, `Number(text)`, `Number.isInteger` and the
+  like are direct calls, and so is `test` of a regular expression without the `g` and `y` flags
+  that is a literal or a constant (`trioxide_translate`'s `globals.rs`), if the program can't
+  replace them. It only remembers the match if the program could read `RegExp.$1`.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
@@ -1049,6 +1054,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
+- An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
+  dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
+  order), if the program only reads, assigns, tests and deletes entries, and goes through it with
+  `for`-`in` or `Object.keys`, `values` and `entries`. Reading `counts["valueOf"]`
+  or another name that every object inherits throws a `TypeError`, as what JavaScript finds there
+  isn't of the declared type. An array literal that is used with
+  different types in fixed places, such as an entry, is a tuple, a struct with a field for each.
+  Both start as an ordinary struct or list in the analysis. The use that needs the other form
+  turns them, and the analysis starts again (`trioxide_translate`'s `structs/dictionaries.rs`).
+- `text.split(separator)` with a String or a regular expression literal without the `y` flag makes a list of Strings.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
   as for methods. A class of which something assigns a property with a setter has objects.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values
