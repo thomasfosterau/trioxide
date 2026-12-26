@@ -1536,6 +1536,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
+  write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
+  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
+  far.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.
