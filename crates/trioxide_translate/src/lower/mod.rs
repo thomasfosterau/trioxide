@@ -834,6 +834,10 @@ struct Body {
     is_direct: bool,
     /// Whether it is on the stack of the code around it, whose variables it refers to.
     is_passed: bool,
+    /// Whether it is async, and something else starts it.
+    is_started: bool,
+    /// Whether it returns what a call gives that its own caller can [await](awaits::async_kinds).
+    passes_on: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -848,6 +852,8 @@ impl Body {
         returns: Type::Any,
         is_direct: false,
         is_passed: false,
+        is_started: false,
+        passes_on: false,
         results: crate::structs::Results::Value,
         receiver: None,
     };
@@ -873,6 +879,8 @@ struct ProgramNames {
     shared: FxHashSet<FunctionPlace>,
     /// The async functions that can await a call of themselves.
     recursive: FxHashSet<FunctionPlace>,
+    /// The kinds of functions without objects that can be async.
+    async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
 }
 
@@ -1116,6 +1124,7 @@ pub fn program(
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
+        async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };
     // Each module's items, and its functions that make instances for objects.

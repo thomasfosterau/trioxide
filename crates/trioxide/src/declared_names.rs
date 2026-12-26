@@ -217,6 +217,13 @@ fn describe(
     if finder.has_namespaces {
         return None;
     }
+    // `var`s that also name the variable of a `catch` around them, so their names stay the same.
+    let of_catches: FxHashSet<Span> = scoping
+        .symbol_ids()
+        .filter(|&it| scoping.symbol_flags(it).is_catch_variable())
+        .flat_map(|it| scoping.symbol_redeclarations(it))
+        .map(|it| it.span)
+        .collect();
     let mut names: FxHashMap<SymbolId, String> = FxHashMap::default();
     for symbol in scoping.symbol_ids() {
         let name = scoping.symbol_name(symbol);
@@ -226,6 +233,7 @@ fn describe(
             .intersects(SymbolFlags::Variable)
             && scoping.symbol_scope_id(symbol) != scoping.root_scope_id()
             && scoping.symbol_redeclarations(symbol).is_empty()
+            && !of_catches.contains(&scoping.symbol_span(symbol))
             && !finder.doubted.contains(&symbol)
             && !finder.named.contains(name);
         if is_known && let Some(ty) = type_at(At::Name(scoping.symbol_span(symbol))) {

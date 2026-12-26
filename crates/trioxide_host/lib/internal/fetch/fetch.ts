@@ -1,12 +1,12 @@
 // The global `fetch` (Fetch Standard §4 and §5.6), without what only browsers have: a page's
 // origin and so CORS, cookies, the cache and service workers.
 
-import { extractBody, readBytes } from 'internal/fetch/body';
+import { Body, extractBody, readBytes } from 'internal/fetch/body';
 import { send } from 'internal/fetch/client';
 import { HeaderList } from 'internal/fetch/headers';
 import { parseType, serializeType } from 'internal/fetch/mime';
-import { Request, requestOf } from 'internal/fetch/request';
-import { REDIRECTS, createResponse, createState } from 'internal/fetch/response';
+import { Request, RequestState, copyState, requestOf } from 'internal/fetch/request';
+import { REDIRECTS, ResponseState, createResponse, createState, emptyState } from 'internal/fetch/response';
 import { provided } from 'internal/optional';
 import { ReadableStream, readableOf } from 'internal/streams/readable';
 import { decoder } from 'native:decode';
@@ -32,7 +32,9 @@ const isSameOrigin = (one, other) => one.protocol === other.protocol && one.host
 /** "A network error": why there is no response. */
 function networkError(reason = undefined) {
   const error = reason instanceof Error ? reason : new Error(reason);
-  return { type: 'error', error };
+  const response: ResponseState = emptyState('error');
+  response.error = error;
+  return response;
 }
 
 const { fetch } = {
@@ -53,7 +55,7 @@ function start(input, init) {
     reject(error);
     return promise;
   }
-  const { signal, body } = request;
+  const { ownSignal: signal, body } = request;
   if (signal.aborted) {
     reject(signal.reason);
     cancel(body, signal.reason);
@@ -102,8 +104,10 @@ class Run {
 
   constructor(request) {
     this.#urls = [request.url];
-    this.#request = { ...request, headers: new HeaderList(request.headers), signal: undefined };
-    const { headers } = this.#request;
+    const own: RequestState = copyState(request);
+    own.body = request.body;
+    this.#request = own;
+    const { headers } = own;
     if (!headers.has('accept')) headers.append('accept', '*/*');
     if (!headers.has('accept-language')) headers.append('accept-language', '*');
   }
@@ -125,7 +129,7 @@ class Run {
     response.type = this.#tainting;
     if (response.urls.length === 0) response.urls = [...this.#urls];
     if (this.#request.method === 'HEAD' || NULL_BODY.includes(response.status)) response.body = null;
-    if (this.#tainting === 'opaque') response = createState({ type: 'opaque', status: 0 });
+    if (this.#tainting === 'opaque') response = emptyState('opaque');
     if (this.#request.integrity) response = await this.#verify(response);
     this.#response = response;
     // A body with a hash was read already.
@@ -228,7 +232,7 @@ class Run {
 
   /** "HTTP-redirect fetch". */
   async #follow(response) {
-    const request = this.#request;
+    const request: RequestState = this.#request;
     let url;
     try {
       url = locationOf(response, this.#url);
@@ -272,7 +276,7 @@ class Run {
 
   /** "Determine request's referrer" (Referrer Policy §8.3). */
   #updateReferrer() {
-    const request = this.#request;
+    const request: RequestState = this.#request;
     if (!URL.canParse(request.referrer) || request.referrer === 'about:client') {
       request.referrer = '';
       return;
@@ -353,7 +357,7 @@ class Run {
     const { status, statusText, headers: raw, body: incoming } = received;
     const headers = new HeaderList();
     for (let i = 0; i < raw.length; i += 2) headers.append(raw[i].toLowerCase(), raw[i + 1]);
-    const state = createState({ status, statusText, headers, urls: [...this.#urls] });
+    const state: ResponseState = createState(status, statusText, headers, [...this.#urls], null);
     this.#discard = () => incoming.discard();
     const willFollow = this.#request.redirect === 'follow' && REDIRECTS.includes(status) && headers.has('location');
     if (willFollow || method === 'HEAD' || NULL_BODY.includes(status)) {
@@ -368,7 +372,7 @@ class Run {
       exchange.abort(error);
       return networkError(error);
     }
-    state.body = { stream: this.#stream(exchange, next), source: null, length: null };
+    state.body = new Body(this.#stream(exchange, next));
     return state;
   }
 
@@ -540,7 +544,7 @@ function readDataUrl({ href, hash }) {
   if (type.startsWith(';')) type = `text/plain${type}`;
   const headers = new HeaderList();
   headers.append('content-type', serializeType(parseType(type) ?? parseType('text/plain;charset=US-ASCII')));
-  return createState({ statusText: 'OK', headers, body: extractBody(bytes).body });
+  return createState(200, 'OK', headers, [], extractBody(bytes).body);
 }
 
 /** The response that a `blob:` URL is (Fetch Standard §4.2). */
@@ -554,7 +558,7 @@ function readBlobUrl(url, { method, headers }) {
   const respond = (body, status, statusText) => {
     own.set('content-length', `${body.size}`);
     own.set('content-type', type);
-    return createState({ status, statusText, headers: own, body: extractBody(body).body });
+    return createState(status, statusText, own, [], extractBody(body).body);
   };
   if (range === null) return respond(blob, 200, 'OK');
   const match = /^bytes[\t ]*=[\t ]*(\d*)[\t ]*-[\t ]*(\d*)$/.exec(range);

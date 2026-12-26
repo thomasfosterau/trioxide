@@ -120,27 +120,34 @@ export function toDictionary(members) {
 const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
 
 /** Gives a class the members of an iterable interface. `entriesOf` returns the pairs of an
- * object, or throws if it isn't one of the class. */
-export function defineIterable(Class, entriesOf) {
+ * object, or throws if it isn't one of the class. A class whose pairs aren't in a list has a `step`,
+ * which returns what an iterator does at an index: a name (0), a value (1) or both (2). */
+export function defineIterable(Class, entriesOf, step = undefined) {
   const { name } = Class;
+  const stepOf = step ?? ((target, index, part) => {
+    const entries = entriesOf(target);
+    if (index >= entries.length) return { value: undefined, done: true };
+    const entry = entries[index];
+    return { value: part < 2 ? entry[part] : [entry[0], entry[1]], done: false };
+  });
 
   class PairIterator {
     #target;
-    #pick;
+    #part;
     #index = 0;
 
-    constructor(target, pick) {
+    constructor(target, part) {
       this.#target = target;
-      this.#pick = pick;
+      this.#part = part;
     }
 
     next() {
       if (typeof this !== 'object' || this === null || !(#target in this)) {
         throw new TypeError(`'next' called on an object that does not implement interface ${name} Iterator.`);
       }
-      const entries = entriesOf(this.#target);
-      if (this.#index >= entries.length) return { value: undefined, done: true };
-      return { value: this.#pick(entries[this.#index++]), done: false };
+      const result = stepOf(this.#target, this.#index, this.#part);
+      if (!result.done) this.#index++;
+      return result;
     }
   }
   delete PairIterator.prototype.constructor;
@@ -148,19 +155,19 @@ export function defineIterable(Class, entriesOf) {
   Object.defineProperty(PairIterator.prototype, 'next', { enumerable: true });
   Object.defineProperty(PairIterator.prototype, Symbol.toStringTag, { value: `${name} Iterator`, configurable: true });
 
-  const start = (target, pick) => {
+  const start = (target, part) => {
     entriesOf(target);
-    return new PairIterator(target, pick);
+    return new PairIterator(target, part);
   };
   const methods = {
     keys() {
-      return start(this, (entry) => entry[0]);
+      return start(this, 0);
     },
     values() {
-      return start(this, (entry) => entry[1]);
+      return start(this, 1);
     },
     entries() {
-      return start(this, (entry) => [entry[0], entry[1]]);
+      return start(this, 2);
     },
     forEach(callback, thisArg = globalThis.globalThis) {
       entriesOf(this);

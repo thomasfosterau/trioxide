@@ -14,6 +14,7 @@
 
 use oxc_allocator::{Allocator, ArenaVec, CloneIn as _, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
+    AstKind,
     ast::{
         ArrowFunctionExpression, AssignmentTarget, BinaryExpression, BindingIdentifier,
         BindingPattern, CallExpression, Class, ClassElement, Declaration,
@@ -44,6 +45,7 @@ use crate::{
     module::{Graph, Links, Module, Variable},
     named_callbacks,
     reads::Reads,
+    structs::{ListMethod, is_inherited},
 };
 
 /// The start of the specifiers that modules import static members of others by.
@@ -119,6 +121,9 @@ struct ClassInfo {
     assigned: FxHashSet<String>,
     /// The fields that other modules read.
     shared: FxHashSet<String>,
+    /// The fields that the class only gets when code assigns them, as TypeScript leaves out
+    /// declarations without a value for older targets. They are `undefined` until then.
+    late: Vec<String>,
     /// The fields that hold functions without a name, as [assigning](Initial) one gives it none.
     unnamed: FxHashSet<String>,
     /// Whether it has a static block.
@@ -225,6 +230,8 @@ pub struct Statics {
     modules: FxHashSet<usize>,
     /// The statements of each module that are the [first values](Initial) of fields.
     initial: FxHashMap<(usize, NodeId), (Variable, String)>,
+    /// See [`own_methods`].
+    own_methods: FxHashSet<String>,
 }
 
 /// The variable of a class that code refers to by a name or `this`.
@@ -364,33 +371,20 @@ impl Statics {
                 escaped.insert(*class);
             }
         }
+        add_late(graph, links, &mut classes, &initial);
         let mut modules = FxHashSet::default();
         let mut assigned = Vec::new();
         let mut shared = Vec::new();
         let mut changed = FxHashSet::default();
         let mut has_constructors = false;
         let mut has_descriptors = false;
+        let own_methods = own_methods(graph);
         for (place, module) in graph.0.iter().enumerate() {
-            let mut finder = Finder {
-                graph,
-                assigned: Vec::new(),
-                shared: Vec::new(),
-                module,
-                links: &links[place],
-                place,
-                classes: &classes,
-                initial: &initial,
-                this: None,
-                within: None,
-                constructs: None,
-                escaped: &mut escaped,
-                values: &mut values,
-                changed: &mut changed,
-                has_uses: false,
-                mentions_constructor: false,
-                mentions_descriptors: false,
-            };
+            let mut finder = Finder::new(graph, links, place, &classes, &initial, &own_methods);
             finder.visit_program(module.program);
+            escaped.extend(finder.escaped);
+            values.extend(finder.values);
+            changed.extend(finder.changed);
             has_descriptors |= finder.mentions_descriptors;
             has_constructors |= finder.mentions_constructor && !module.is_library;
             if finder.has_uses {
@@ -451,6 +445,7 @@ impl Statics {
             classes,
             modules,
             initial,
+            own_methods,
         }
     }
 
@@ -534,6 +529,68 @@ fn named_function(
     named_callbacks::parameters(&graph.0[home], symbol, (home == place).then_some(id))
 }
 
+/// How many arguments the function passes on that is made for a parameter that a call gives to a
+/// method of arrays by name. That method passes `most` of them besides the array.
+fn relayed_parameter(
+    module: &Module<'_>,
+    own_methods: &FxHashSet<String>,
+    call: &CallExpression<'_>,
+    id: &IdentifierReference<'_>,
+    most: usize,
+) -> Option<usize> {
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    let name = member.property.name.as_str();
+    // `sort` can be given `undefined`, and the program's own methods can do anything with `id`.
+    if name == "sort" || own_methods.contains(name) || is_iterator(&member.object) {
+        return None;
+    }
+    let symbol = module
+        .scoping
+        .get_reference(id.reference_id.get()?)
+        .symbol_id()?;
+    // Other code is too likely to have a value of any type there.
+    let is_known = module.is_typescript && named_callbacks::is_parameter(module, symbol);
+    is_known.then_some(most + 1)
+}
+
+/// Whether an expression looks like a call for an iterator, whose methods pass no array.
+fn is_iterator(it: &Expression<'_>) -> bool {
+    matches!(it, Expression::CallExpression(call)
+        if matches!(&call.callee, Expression::StaticMemberExpression(it)
+            if matches!(it.property.name.as_str(), "keys" | "values" | "entries" | "from")
+                && !is_named(&it.object, "Array")))
+}
+
+fn is_named(it: &Expression<'_>, name: &str) -> bool {
+    matches!(it, Expression::Identifier(id) if id.name == name)
+}
+
+/// The names of methods of arrays that classes and objects of the program also have. Those of Node
+/// don't mind another argument.
+fn own_methods(graph: &Graph<'_>) -> FxHashSet<String> {
+    let modules = graph.0.iter().filter(|it| !it.is_library);
+    let kinds = modules.flat_map(|it| it.nodes.iter());
+    let names = kinds.filter_map(|it| -> Option<String> {
+        match it.kind() {
+            AstKind::MethodDefinition(it) => it.key.static_name()?.into_cow_str().map(String::from),
+            AstKind::PropertyDefinition(it) => {
+                it.key.static_name()?.into_cow_str().map(String::from)
+            }
+            AstKind::ObjectProperty(it) => it.key.static_name()?.into_cow_str().map(String::from),
+            AstKind::AssignmentExpression(it) => match &it.left {
+                AssignmentTarget::StaticMemberExpression(it) => Some(it.property.name.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    });
+    names
+        .filter(|name| ListMethod::named(name).is_some())
+        .collect()
+}
+
 /// The variable for a member, in the module of its class.
 fn variable(graph: &Graph<'_>, (place, symbol): Variable, info: &ClassInfo, name: &str) -> String {
     // A function gets what comes after the last dot as its name.
@@ -545,6 +602,59 @@ fn variable(graph: &Graph<'_>, (place, symbol): Variable, info: &ClassInfo, name
 /// The function that reads a field for other modules.
 fn reader(variable: &str) -> String {
     format!("{variable}.value")
+}
+
+/// Gives classes the fields that [only assignments](ClassInfo::late) make, unless the program could
+/// see one before that, by its name in a class that extends it.
+fn add_late(
+    graph: &Graph<'_>,
+    links: &[Links],
+    classes: &mut FxHashMap<Variable, ClassInfo>,
+    initial: &FxHashMap<(usize, NodeId), (Variable, String)>,
+) {
+    let own_methods = FxHashSet::default();
+    let mut missing = FxHashSet::default();
+    let mut foreign = FxHashSet::default();
+    for (place, module) in graph.0.iter().enumerate() {
+        if !module.is_library {
+            let mut finder = Finder::new(graph, links, place, classes, initial, &own_methods);
+            finder.visit_program(module.program);
+            let found = finder.missing.into_iter();
+            // Another module can't assign the variable that a field becomes.
+            let (own, other): (Vec<_>, Vec<_>) = found.partition(|(class, _)| class.0 == place);
+            missing.extend(own);
+            foreign.extend(other);
+        }
+    }
+    let mut late: Vec<(Variable, String)> = missing
+        .iter()
+        .filter(|it| !foreign.contains(it))
+        .filter(|(class, name)| {
+            let mut line =
+                std::iter::successors(classes[class].parent, |it| classes.get(it)?.parent)
+                    .take(classes.len());
+            let is_own = matches!(
+                &**name,
+                "name"
+                    | "length"
+                    | "prototype"
+                    | "arguments"
+                    | "caller"
+                    | "call"
+                    | "apply"
+                    | "bind"
+            );
+            !is_own && !is_inherited(name) && !line.any(|it| missing.contains(&(it, name.clone())))
+        })
+        .cloned()
+        .collect();
+    late.sort_unstable();
+    for (class, name) in late {
+        if let Some(info) = classes.get_mut(&class) {
+            info.members.insert(name.clone(), Member::Field);
+            info.late.push(name);
+        }
+    }
 }
 
 fn owner(
@@ -656,23 +766,60 @@ struct Finder<'f, 'a> {
     place: usize,
     classes: &'f FxHashMap<Variable, ClassInfo>,
     initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
+    /// See [`own_methods`].
+    own_methods: &'f FxHashSet<String>,
     /// The class that `this` is.
     this: Option<Variable>,
     /// The class that has the static member that this goes through.
     within: Option<Variable>,
     /// The class whose constructor this is in.
     constructs: Option<Variable>,
-    escaped: &'f mut FxHashSet<Variable>,
+    escaped: FxHashSet<Variable>,
     /// Those that are used as values.
-    values: &'f mut FxHashSet<Variable>,
+    values: FxHashSet<Variable>,
     /// The names of the properties that the program changes on values that it doesn't know.
-    changed: &'f mut FxHashSet<String>,
+    changed: FxHashSet<String>,
+    /// The members that this assigns without the class having them.
+    missing: Vec<(Variable, String)>,
     /// Whether this uses members.
     has_uses: bool,
     /// Whether the module could get a class from its instances.
     mentions_constructor: bool,
     /// Whether it could look at how properties are defined, which is another way for shown members.
     mentions_descriptors: bool,
+}
+
+impl<'f, 'a> Finder<'f, 'a> {
+    fn new(
+        graph: &'f Graph<'a>,
+        links: &'f [Links],
+        place: usize,
+        classes: &'f FxHashMap<Variable, ClassInfo>,
+        initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
+        own_methods: &'f FxHashSet<String>,
+    ) -> Self {
+        Self {
+            graph,
+            assigned: Vec::new(),
+            shared: Vec::new(),
+            module: &graph.0[place],
+            links: &links[place],
+            place,
+            classes,
+            initial,
+            own_methods,
+            this: None,
+            within: None,
+            constructs: None,
+            escaped: FxHashSet::default(),
+            values: FxHashSet::default(),
+            changed: FxHashSet::default(),
+            missing: Vec::new(),
+            has_uses: false,
+            mentions_constructor: false,
+            mentions_descriptors: false,
+        }
+    }
 }
 
 impl Finder<'_, '_> {
@@ -708,6 +855,9 @@ impl Finder<'_, '_> {
                 self.escaped.insert(class);
             } else {
                 self.values.insert(class);
+                if is_assigned {
+                    self.missing.push((class, name.to_owned()));
+                }
             }
             return;
         };
@@ -771,7 +921,8 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             && named_callbacks::argument(it).is_some_and(|(function, most)| {
                 matches!(function, Expression::Identifier(id)
                     if named_function(self.graph, self.links, self.place, id)
-                        .is_some_and(|count| count <= most))
+                        .is_some_and(|count| count <= most)
+                        || relayed_parameter(self.module, self.own_methods, it, id, most).is_some())
             });
         if it.optional || !self.visit_member(&it.callee, true) {
             walk::walk_call_expression(self, it);
@@ -843,6 +994,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
         if it.operator == UnaryOperator::Delete
             && let Expression::StaticMemberExpression(member) = &it.argument
         {
+            self.escaped.extend(self.class_of(&member.object));
             self.note_changed(member);
         }
         walk::walk_unary_expression(self, it);
@@ -994,6 +1146,17 @@ impl<'a> Mover<'_, 'a> {
             return None;
         }
         let (function, most) = named_callbacks::argument(call)?;
+        if let Expression::Identifier(id) = function
+            && let Some(count) = relayed_parameter(
+                &self.graph.0[self.place],
+                &self.statics.own_methods,
+                call,
+                id,
+                most,
+            )
+        {
+            return Some(count);
+        }
         let count = match (function, member(function)) {
             (Expression::Identifier(id), _) => {
                 named_function(self.graph, self.links, self.place, id)
@@ -1051,6 +1214,13 @@ impl<'a> Mover<'_, 'a> {
         else {
             return [before, after];
         };
+        for name in &info.late {
+            let variable = variable(self.graph, own, info, name);
+            before.push(self.field(info, name, &variable, SPAN, None));
+            if info.shared.contains(name) && info.has_reader(name) {
+                after.push(self.reader(&variable));
+            }
+        }
         let mut rest = Vec::new();
         // What comes first and does nothing might as well be first of all: nothing sees that it
         // isn't `undefined` earlier, and methods come after it.

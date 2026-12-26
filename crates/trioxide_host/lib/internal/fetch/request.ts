@@ -1,6 +1,6 @@
 // Request (Fetch Standard §5.4).
 
-import { cloneBody, defineBody, extractBody, isUnusable, toBodyInit } from 'internal/fetch/body';
+import { Body, cloneBody, defineBody, extractBody, isRead, isUnusable, toBodyInit } from 'internal/fetch/body';
 import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import { parseUrl } from 'internal/fetch/response';
 import {
@@ -10,7 +10,6 @@ import {
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { observe_listeners } from 'native:events';
 import { is_token as isToken } from 'native:http';
-import { readableOf } from 'internal/streams/readable';
 import { TransformStream } from 'internal/streams/transform';
 
 const NORMALIZED = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
@@ -71,10 +70,35 @@ function hasMembers(options) {
   return false;
 }
 
+/** "A request", with its `signal`. */
+export class RequestState {
+  method = 'GET';
+  headers = new HeaderList();
+  referrer = 'about:client';
+  referrerPolicy = '';
+  mode = 'cors';
+  credentials = 'same-origin';
+  cache = 'default';
+  redirect = 'follow';
+  integrity = '';
+  keepalive = false;
+  signal = undefined;
+  body = null;
+
+  constructor(url) {
+    this.url = url;
+  }
+
+  /** Its signal, which is made once something asks for it if it follows no other. */
+  get ownSignal() {
+    this.signal ??= new AbortController().signal;
+    return this.signal;
+  }
+}
+
 let stateOf;
 
 export class Request {
-  /** The request of the standard, with its `signal`. */
   #state;
   #headers;
 
@@ -96,18 +120,20 @@ export class Request {
     const other = input !== null && typeof input === 'object' && #state in input ? input.#state : undefined;
     const text = other === undefined ? toUSVString(input) : undefined;
     const options = toRequestInit(init);
-        const state = other === undefined ? createState(checkedUrl(text)) : copyState(other);
+    const state: RequestState = other === undefined ? new RequestState(checkedUrl(text)) : copyState(other);
     if (options.window != null) throw new TypeError("'window' option 'client' must be null");
     if (hasMembers(options)) {
       state.referrer = 'about:client';
       state.referrerPolicy = '';
     }
     applyOptions(state, options);
-    const signal = options.signal === undefined ? other?.signal : options.signal;
+    const signal = options.signal === undefined ? other?.ownSignal : options.signal;
     this.#state = state;
-    const controller = new AbortController();
-    state.signal = controller.signal;
-    if (signal != null) follow(controller, signal);
+    if (signal != null) {
+      const controller = new AbortController();
+      state.signal = controller.signal;
+      follow(controller, signal);
+    }
 
     const isRestricted = (options.mode ?? (other === undefined ? 'cors' : undefined)) === 'no-cors';
     if (isRestricted && !SIMPLE.includes(state.method)) {
@@ -122,7 +148,7 @@ export class Request {
   }
 
   #extract({ body, duplex }, other) {
-    const state = this.#state;
+    const state: RequestState = this.#state;
     const inherited = other?.body ?? null;
     if ((body != null || inherited !== null) && (state.method === 'GET' || state.method === 'HEAD')) {
       throw new TypeError('Request with GET/HEAD method cannot have body.');
@@ -148,15 +174,17 @@ export class Request {
     }
     const identity = new TransformStream();
     inherited.stream.pipeThrough(identity);
-    return { source: inherited.source, length: inherited.length, stream: identity.readable };
+    return new Body(identity.readable, inherited.source, inherited.length);
   }
 
   get method() {
-    return stateOf(this).method;
+    const state: RequestState = stateOf(this);
+    return state.method;
   }
 
   get url() {
-    return stateOf(this).url.href;
+    const state: RequestState = stateOf(this);
+    return state.url.href;
   }
 
   get headers() {
@@ -170,35 +198,43 @@ export class Request {
   }
 
   get referrer() {
-    return stateOf(this).referrer;
+    const state: RequestState = stateOf(this);
+    return state.referrer;
   }
 
   get referrerPolicy() {
-    return stateOf(this).referrerPolicy;
+    const state: RequestState = stateOf(this);
+    return state.referrerPolicy;
   }
 
   get mode() {
-    return stateOf(this).mode;
+    const state: RequestState = stateOf(this);
+    return state.mode;
   }
 
   get credentials() {
-    return stateOf(this).credentials;
+    const state: RequestState = stateOf(this);
+    return state.credentials;
   }
 
   get cache() {
-    return stateOf(this).cache;
+    const state: RequestState = stateOf(this);
+    return state.cache;
   }
 
   get redirect() {
-    return stateOf(this).redirect;
+    const state: RequestState = stateOf(this);
+    return state.redirect;
   }
 
   get integrity() {
-    return stateOf(this).integrity;
+    const state: RequestState = stateOf(this);
+    return state.integrity;
   }
 
   get keepalive() {
-    return stateOf(this).keepalive;
+    const state: RequestState = stateOf(this);
+    return state.keepalive;
   }
 
   get isReloadNavigation() {
@@ -212,16 +248,18 @@ export class Request {
   }
 
   get signal() {
-    return stateOf(this).signal;
+    const state: RequestState = stateOf(this);
+    return state.ownSignal;
   }
 
   get body() {
-    return stateOf(this).body?.stream ?? null;
+    const state: RequestState = stateOf(this);
+    return state.body?.stream ?? null;
   }
 
   get bodyUsed() {
-    const { body } = stateOf(this);
-    return body !== null && readableOf(body.stream).isDisturbed;
+    const state: RequestState = stateOf(this);
+    return isRead(state.body);
   }
 
   get duplex() {
@@ -230,12 +268,12 @@ export class Request {
   }
 
   clone() {
-    const state = stateOf(this);
+    const state: RequestState = stateOf(this);
     if (isUnusable(state.body)) throw new TypeError('unusable');
-    const copy = copyState(state);
+    const copy: RequestState = copyState(state);
     if (state.body !== null) copy.body = cloneBody(state.body);
     const controller = new AbortController();
-    follow(controller, state.signal);
+    follow(controller, state.ownSignal);
     copy.signal = controller.signal;
     return new Request(INTERNAL, { state: copy, guard: headersOf(this.#headers).guard });
   }
@@ -260,31 +298,28 @@ export { stateOf as requestOf };
 
 /** The public object of a request that something else has checked. */
 export function createRequest(method, url, headers, redirect, body) {
-  const { signal } = new AbortController();
-  const state = { ...createState(new URL(url)), method, headers, redirect, signal, body };
+  const state: RequestState = new RequestState(new URL(url));
+  state.method = String(method);
+  state.headers = headers;
+  state.redirect = String(redirect);
+  state.body = body;
   return new Request(INTERNAL, { state, guard: 'immutable' });
 }
 
-function createState(url) {
-  return {
-    url,
-    method: 'GET',
-    headers: new HeaderList(),
-    referrer: 'about:client',
-    referrerPolicy: '',
-    mode: 'cors',
-    credentials: 'same-origin',
-    cache: 'default',
-    redirect: 'follow',
-    integrity: '',
-    keepalive: false,
-    signal: undefined,
-    body: null,
-  };
-}
-
-function copyState(state) {
-  return { ...state, headers: new HeaderList(state.headers), signal: undefined, body: null };
+/** A copy without the signal and the body. */
+export function copyState(state: RequestState) {
+  const copy: RequestState = new RequestState(state.url);
+  copy.method = state.method;
+  copy.headers = new HeaderList(state.headers);
+  copy.referrer = state.referrer;
+  copy.referrerPolicy = state.referrerPolicy;
+  copy.mode = state.mode;
+  copy.credentials = state.credentials;
+  copy.cache = state.cache;
+  copy.redirect = state.redirect;
+  copy.integrity = state.integrity;
+  copy.keepalive = state.keepalive;
+  return copy;
 }
 
 function checkedUrl(text) {
@@ -295,22 +330,22 @@ function checkedUrl(text) {
   return url;
 }
 
-function applyOptions(state, options) {
+function applyOptions(state: RequestState, options) {
   const { referrer, method } = options;
-  if (referrer !== undefined) state.referrer = toReferrer(referrer);
+  if (referrer !== undefined) state.referrer = String(toReferrer(referrer));
   if (options.mode === 'navigate') throw failure(PREFIX, 'invalid request mode navigate.');
   const { referrerPolicy, mode, credentials, cache, redirect, integrity, keepalive } = options;
-  if (referrerPolicy !== undefined) state.referrerPolicy = referrerPolicy;
-  if (mode !== undefined) state.mode = mode;
-  if (credentials !== undefined) state.credentials = credentials;
-  if (cache !== undefined) state.cache = cache;
+  if (referrerPolicy !== undefined) state.referrerPolicy = String(referrerPolicy);
+  if (mode !== undefined) state.mode = String(mode);
+  if (credentials !== undefined) state.credentials = String(credentials);
+  if (cache !== undefined) state.cache = String(cache);
   if (state.cache === 'only-if-cached' && state.mode !== 'same-origin') {
     throw new TypeError("'only-if-cached' can be set only with 'same-origin' mode");
   }
-  if (redirect !== undefined) state.redirect = redirect;
-  if (integrity !== undefined) state.integrity = integrity;
-  if (keepalive !== undefined) state.keepalive = keepalive;
-  if (method !== undefined) state.method = checkedMethod(method);
+  if (redirect !== undefined) state.redirect = String(redirect);
+  if (integrity !== undefined) state.integrity = String(integrity);
+  if (keepalive !== undefined) state.keepalive = Boolean(keepalive);
+  if (method !== undefined) state.method = String(checkedMethod(method));
 }
 
 function toReferrer(referrer) {

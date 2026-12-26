@@ -50,11 +50,21 @@ function iterates(): number {
   return first;
 }
 
+function caught(): unknown {
+  try {
+    throw 1;
+  } catch (error) {
+    // It gives the variable of the `catch` a value, and declares the one that is returned.
+    var error: any = 2;
+  }
+  return error;
+}
+
 export const entryExport = 5;
 
 export function main(): void {
   const viaGetter = tracked.noisy;
   const viaPrimitive = +(primitive as unknown as number);
   const viaTemplate = `${primitive as unknown as string}`;
-  console.log(tdz(), hoisted(), deadVar(), iterates(), log);
+  console.log(tdz(), hoisted(), deadVar(), iterates(), caught(), log);
 }

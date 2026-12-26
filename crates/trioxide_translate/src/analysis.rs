@@ -54,6 +54,7 @@ use crate::{
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
+    named_callbacks,
     names::Names,
     slices, stack,
     statics::is_member,
@@ -1944,27 +1945,27 @@ impl<'a> Collector<'_, 'a> {
     }
 
     /// The parameters and statements of a function that needs no object of its own. An arrow
-    /// function can be an expression instead.
+    /// function can be an expression instead. Those that are values may use `this` and be async.
     fn code_of<'e>(
         &self,
         function: &'e Expression<'a>,
-        may_use_this: bool,
+        is_value: bool,
     ) -> Option<(&'e FormalParameters<'a>, Option<&'e [Statement<'a>]>)> {
         match function {
-            Expression::ArrowFunctionExpression(it) if !it.r#async => {
+            Expression::ArrowFunctionExpression(it) if is_value || !it.r#async => {
                 let body = match &it.body {
                     ArrowFunctionBody::FunctionBody(body) => Some(&body.statements[..]),
                     _ => None,
                 };
                 Some((&it.params, body))
             }
-            Expression::FunctionExpression(it) if !it.r#async && !it.generator => {
+            Expression::FunctionExpression(it) if (is_value || !it.r#async) && !it.generator => {
                 let name = it.id.as_ref().and_then(|id| id.symbol_id.get());
                 let is_named = name.is_some_and(|name| !self.scoping.symbol_is_unused(name));
                 let body = &it.body.as_ref()?.statements[..];
                 let id = it.node_id.get();
                 let frame = &self.frames[self.frame_of[&id].0];
-                let uses_only_this = may_use_this && !(frame.uses_call || frame.uses_super);
+                let uses_only_this = is_value && !(frame.uses_call || frame.uses_super);
                 let is_plain = !is_named && (uses_only_this || self.uses_no_caller(id));
                 is_plain.then_some((&it.params, Some(body)))
             }
@@ -2104,7 +2105,8 @@ impl<'a> Collector<'_, 'a> {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
-        if params.items.len() > most {
+        let is_relay = named_callbacks::relayed(function, most).is_some();
+        if params.items.len() > most + usize::from(is_relay) {
             return;
         }
         let Some((frame, direct)) = self.describe(id, params, body) else {
@@ -2127,9 +2129,17 @@ impl<'a> Collector<'_, 'a> {
             && !self.frames[frame.0].uses_argument_count
             && !self.frames[frame.0].reads_arguments
         {
+            let is_async = match function {
+                Expression::ArrowFunctionExpression(it) => it.r#async,
+                Expression::FunctionExpression(it) => it.r#async,
+                _ => false,
+            };
             let direct = Direct {
                 name: "function".to_owned(),
                 is_value: true,
+                is_async,
+                // A promise can be for any value.
+                returns: if is_async { Type::Any } else { direct.returns },
                 uses_this: matches!(function, Expression::FunctionExpression(_))
                     && self.frames[frame.0].uses_this,
                 ..direct

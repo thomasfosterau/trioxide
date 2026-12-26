@@ -48,6 +48,12 @@ impl PassedCall<'_> {
     pub fn rest(&self, index: usize) -> Value {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
     }
+
+    /// The same for one that needs no array.
+    #[inline]
+    pub fn rest_slice(&self, index: usize) -> &[Value] {
+        self.arguments.get(index..).unwrap_or_default()
+    }
 }
 
 /// A function without an object.

@@ -105,6 +105,7 @@ use crate::{
     integers::Range,
     intrinsics::{Changes, native_error},
     module::Variable,
+    named_callbacks,
 };
 
 /// A class whose instances are Rust structs: an index into [`Structs::all`].
@@ -1342,6 +1343,16 @@ impl Ty {
     /// Whether it is a Number or `undefined`.
     fn is_number(self) -> bool {
         self.is_numeric() && self.has_others()
+    }
+
+    /// What code that leaves it to a field of this type to find what fits can assign to it: any
+    /// Boolean where the program only assigns `false`, say, and anything if it only assigns `null`.
+    fn assignable(self) -> Self {
+        let is_nullish = self.undefined || self.null;
+        if is_nullish && self.is_value() && self.others == Kinds::NONE {
+            return Self::OTHER;
+        }
+        Self::of(self.others.whole())
     }
 
     /// Whether something is known of it, and it can't be an instance.
@@ -2598,6 +2609,8 @@ struct Walker<'w, 'c, 'a> {
     faced: FxHashSet<(usize, NodeId)>,
     /// What code that doesn't know the object assigns to properties, by their names.
     written_names: FxHashMap<&'a str, Ty>,
+    /// The names that Node's modules assign, which may be of a program's objects.
+    library_names: FxHashSet<&'a str>,
     /// Whether such code may assign any property.
     writes_any: bool,
     /// Whether it assigns one that no candidate and no literal has, or one named by a number.
@@ -2767,6 +2780,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             loose: BTreeSet::new(),
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
+            library_names: FxHashSet::default(),
             writes_any: false,
             writes_others: false,
             copied: BTreeSet::new(),
@@ -4607,9 +4621,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let callback = Callback::of(it)?;
         let direct = &self.here().direct;
         let function = direct.get(&callback.function.node_id());
-        function
-            .is_some_and(Direct::is_callback)
-            .then_some(callback)
+        let (most, _) = callback.method.callback()?;
+        // The closure isn't given the array.
+        let is_plain = named_callbacks::relayed(callback.function, most).is_none_or(|call| {
+            self.ty(&call.callee) == Ty::default()
+                || self
+                    .called_kind(call)
+                    .is_some_and(|kind| self.parameter_count(kind) <= most)
+        });
+        (is_plain && function.is_some_and(Direct::is_callback)).then_some(callback)
     }
 
     /// The list whose element, or the dictionary whose property, a member expression reads or
@@ -5536,6 +5556,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.ty_of_results(property, it.optional, &targets)
             });
         }
+        if let Some(ty) = self.ty_of_assign(it) {
+            return ty;
+        }
         if let Some(ty) = self.ty_of_global_call(it) {
             return ty;
         }
@@ -5765,6 +5788,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 self.walk_function(expression, kind);
             }
+            // Its parts are done then.
+            Expression::CallExpression(it) if self.walk_assign(it) => {}
             Expression::CallExpression(it) => {
                 if self.is_checking
                     && let Some(result) = self.async_result(it)
@@ -6339,9 +6364,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if self.kept(item).is_none()
-                && item
-                    .class
-                    .is_some_and(|it| it < self.context.candidates.len())
+                && item.class.is_some_and(|it| {
+                    it < self.context.candidates.len() || self.can_open_literal(it)
+                })
             {
                 // It holds any value, and the objects that stand for its instances.
                 self.hand_out(item);
@@ -6504,11 +6529,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         slots.collect()
     }
 
-    /// Goes through `Object.assign(target, source)` as a statement, if that assigns fields.
-    fn walk_assign(&mut self, it: &Expression<'a>) -> bool {
-        let Expression::CallExpression(call) = it else {
-            return false;
-        };
+    /// The type of `Object.assign(target, source)`, if that assigns fields.
+    fn ty_of_assign(&self, it: &CallExpression<'a>) -> Option<Ty> {
+        let (target, source) = object_assign(it)
+            .filter(|_| self.is_global_call(it) && !self.context.changes.globals)?;
+        let (to, from) = (self.ty(target), self.ty(source));
+        if !self.is_checking && (to == Ty::default() || from == Ty::default()) {
+            return Some(Ty::default());
+        }
+        self.assigned_slots(to, from).map(|_| to)
+    }
+
+    /// Goes through `Object.assign(target, source)`, if that assigns fields.
+    fn walk_assign(&mut self, call: &CallExpression<'a>) -> bool {
         let Some((target, source)) = object_assign(call)
             .filter(|_| self.is_global_call(call) && !self.context.changes.globals)
         else {
@@ -7947,9 +7980,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             // Calling the method does the same without this.
             return;
         }
-        if !self.walk_assign(&it.expression) {
-            self.walk_discarded(&it.expression);
-        }
+        self.walk_discarded(&it.expression);
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {

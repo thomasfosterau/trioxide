@@ -10,6 +10,7 @@ const RESERVED: &[&str] = &[
     // What generated code calls its own things.
     "js",
     "call",
+    "caller",
     "coroutine",
     "returned",
     "this",

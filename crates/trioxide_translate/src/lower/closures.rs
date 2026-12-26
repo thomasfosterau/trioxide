@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{CallExpression, Expression};
 
 use super::{
-    Body, Ex, Kind, Lowerer,
+    Body, Ex, Kind, Lowerer, awaits,
     expression::{argument_expression, returned},
     function::{Code, function_kind, length},
     quote,
@@ -26,7 +26,11 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let (name, public) = (self.type_name(StructId(index)), public(it));
-            let (types, returns) = self.signature(StructId(index));
+            let (mut types, mut returns) = self.signature(StructId(index));
+            if self.names.async_kinds.contains(&StructId(index)) {
+                types.push("::std::option::Option<&js::Coroutine>".to_owned());
+                "js::Called".clone_into(&mut returns);
+            }
             let mut header = String::new();
             if it.is_cyclic {
                 let _ = write!(header, "{public}header: js::Header,");
@@ -106,7 +110,11 @@ impl<'a> Lowerer<'_, 'a> {
                 ),
             };
         }
-        let call = format!("(this.code)(&this.captures{passed})?");
+        let call = if self.names.async_kinds.contains(&id) {
+            format!("(this.code)(&this.captures{passed}, None)?.returned()?")
+        } else {
+            format!("(this.code)(&this.captures{passed})?")
+        };
         let result = returned(fields[0].ty, call).handed().owned();
         let name = self.type_name(id);
         format!(
@@ -185,16 +193,29 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             String::new()
         };
+        let is_async = function.is_async();
+        let kinds = &self.names.async_kinds;
+        let is_of_async = kinds.contains(&ty.of);
+        let passes_on = awaits::passed_on(self.module, id).is_some_and(|it| kinds.contains(&it));
+        let passes_on = passes_on && is_of_async && !is_on_stack;
         let body = Body {
+            is_async,
+            is_started: is_async,
+            passes_on,
             is_passed: is_on_stack,
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
+        // What an async function borrows, which has to last until it is done.
+        let mut borrowed = Vec::new();
         if let Some(ty) = receiver {
             let name = if uses_this { "this" } else { "_" };
             signature.push(format!("{name}: {}", self.passed_type(ty)));
+            if uses_this {
+                borrowed.push("this".to_owned());
+            }
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
@@ -207,7 +228,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let variable = this.variable(symbol);
                 let is_same = variable.is_some_and(|it| it.stored() == *given && it.is_held());
                 let is_reference = analysis.by_reference.contains(&symbol);
-                if is_same && is_reference != given.is_copied() {
+                if !is_async && is_same && is_reference != given.is_copied() {
                     let name = this.name(Capture::Symbol(symbol));
                     let is_mutated = scoping.symbol_is_mutated(symbol);
                     let mutable = if is_mutated { "mut " } else { "" };
@@ -216,6 +237,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let name = this.temporary(&format!("argument_{index}"));
                 signature.push(format!("{name}: {}", this.passed_type(*given)));
+                if !given.is_copied() {
+                    borrowed.push(name.clone());
+                }
                 let value = if given.is_copied() {
                     returned(*given, name)
                 } else {
@@ -227,8 +251,13 @@ impl<'a> Lowerer<'_, 'a> {
                 this.declare_early(symbol, &mut out);
                 if is_reference && variable.is_some_and(Variable::is_held) {
                     let name = this.name(Capture::Symbol(symbol));
-                    let value = value.represented_as(variable.map_or(Type::Any, |it| it.ty));
-                    let _ = writeln!(out, "let {name} = &{value};");
+                    let value = if is_same && !given.is_copied() {
+                        value.code
+                    } else {
+                        let ty = variable.map_or(Type::Any, |it| it.ty);
+                        format!("&{}", value.represented_as(ty))
+                    };
+                    let _ = writeln!(out, "let {name} = {value};");
                 } else {
                     this.declare(symbol, &value.simple(), &mut out);
                 }
@@ -248,6 +277,26 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         let captures = &analysis.frames[frame.0].captures;
+        let code = if is_async {
+            let mut kept = String::new();
+            if !captures.is_empty() {
+                let values = self.captured_values(captures).len();
+                let instances = self.captured_instances(captures).len();
+                let bindings = captures.len() - values - instances;
+                let _ = write!(
+                    kept,
+                    "let call = call.owned::<{bindings}, {values}, {instances}>(); "
+                );
+            }
+            started(&code, kept, &borrowed, is_of_async)
+        } else if is_of_async && !passes_on {
+            format!("Ok(js::Called::value((|| -> js::Completion<js::Value> {{ {code} }})()?))")
+        } else {
+            code
+        };
+        if is_of_async {
+            signature.push("caller".to_owned());
+        }
         let name = self.type_name(ty.of);
         let mut header = String::new();
         if is_cyclic {
@@ -259,7 +308,10 @@ impl<'a> Lowerer<'_, 'a> {
                     function_kind(it, crate::methods::is_method(it)),
                     length(&it.params),
                 ),
-                Expression::ArrowFunctionExpression(it) => ("Method", length(&it.params)),
+                Expression::ArrowFunctionExpression(it) => {
+                    let kind = if it.r#async { "Async" } else { "Method" };
+                    (kind, length(&it.params))
+                }
                 _ => return None,
             };
             let _ = write!(
@@ -285,6 +337,18 @@ impl<'a> Lowerer<'_, 'a> {
     /// A call of a function that has no object.
     pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (ty, returns) = self.module.analysis.called_value(it)?;
+        let is_async = self.names.async_kinds.contains(&ty.of);
+        let mut code = self.call_of_kind(it, if is_async { "None" } else { "" })?;
+        if is_async {
+            code.push_str(".returned()?");
+        }
+        Some(returned(returns, code))
+    }
+
+    /// The code of a call of a function that has no object. If its kind can be async, `caller` is
+    /// the coroutine that awaits the call.
+    pub(super) fn call_of_kind(&mut self, it: &CallExpression<'a>, caller: &str) -> Option<String> {
+        let (ty, _) = self.module.analysis.called_value(it)?;
         let fields = &self.structure(ty.of).0.fields;
         let has_this = Self::receiver_type(&fields[THIS]).is_some();
         let parameters: Vec<Type> = fields.iter().map(|field| field.ty).collect();
@@ -349,7 +413,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let captures = format!("&{function}.captures");
             let passed = std::iter::once(&captures).chain(&this).chain(passed);
-            let passed: Vec<&str> = passed.map(String::as_str).collect();
+            let passed = passed.map(String::as_str);
+            let caller = Some(caller).filter(|it| !it.is_empty());
+            let passed: Vec<&str> = passed.chain(caller).collect();
             format!("({function}.code)({})?", passed.join(", "))
         };
         let look = format!("let function = {function}.callable({source})?;");
@@ -378,7 +444,7 @@ impl<'a> Lowerer<'_, 'a> {
                 )
             }
         };
-        Some(returned(returns, code))
+        Some(code)
     }
 
     /// Evaluates the object of `object.method(…)`, whose function uses `this`, in `code`. Returns
@@ -417,5 +483,28 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let function = field.get(&name);
         Some((name, self.narrowed(function, member.node_id.get())))
+    }
+}
+
+/// Starts the code of an async function, which uses the references `borrowed` and what `kept`
+/// makes for it. `is_called` says whether calls can be awaited without a promise.
+fn started(code: &str, mut kept: String, borrowed: &[String], is_called: bool) -> String {
+    if !code.contains("coroutine") {
+        return if is_called {
+            format!("Ok(js::Called::run(async {{ {code} }}))")
+        } else {
+            format!("js::async_function_run(async {{ {code} }})")
+        };
+    }
+    let mut lent = String::new();
+    for name in borrowed {
+        let _ = write!(kept, "let {name} = {name}.clone(); ");
+        let _ = write!(lent, "let {name} = &{name}; ");
+    }
+    let body = format!("move |coroutine| async move {{ {lent} {code} }}");
+    if is_called {
+        format!("{kept} Ok(js::Called::suspends(caller, {body}))")
+    } else {
+        format!("{kept} js::async_function_start({body})")
     }
 }

@@ -113,7 +113,8 @@ Also useful:
   exactly (`oxc_sourcemap` must match what `oxc_codegen` uses).
 - tsrs: a git dependency pinned by `rev` in the root `Cargo.toml`. Only
   `crates/trioxide_types` may depend on it, behind its default-on `tsrs` feature. tsrs pins
-  `unicode-id-start =1.1.2`, which oxc then shares.
+  `unicode-id-start =1.1.2`, which oxc then shares. Its tables are too old for JavaScript, so
+  `crates/unicode_id_start` replaces it (`[patch.crates-io]`) with those of `unicode-ident`.
 - Rust 1.99.1 (tsrs's MSRV) in `rust-toolchain.toml`, with `wasm32-unknown-unknown`.
 - The only dependencies are Rust crates and the Rust toolchain, and npm packages for the npm side.
   No crate may compile C or need a system library, except `ring` for HTTPS until a mature

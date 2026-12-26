@@ -94,7 +94,7 @@ impl<'a> Walker<'_, '_, 'a> {
         literals.any(|it| self.kind(*it) == self.kind(class)) && self.can_open_literal(class)
     }
 
-    fn can_open_literal(&self, literal: usize) -> bool {
+    pub(super) fn can_open_literal(&self, literal: usize) -> bool {
         matches!(self.form(literal), Form::Object | Form::Function)
     }
 
@@ -286,6 +286,10 @@ impl<'a> Walker<'_, '_, 'a> {
                 };
                 self.join(slot, given);
             }
+            let written = written.or_else(|| {
+                let is_by_library = self.library_names.contains(self.literals.names[name]);
+                is_by_library.then(|| self.slot(slot).assignable())
+            });
             if let Some(ty) = written {
                 self.join(slot, ty);
                 self.has_changed |= self.changed.insert((kind, name));
@@ -685,6 +689,7 @@ impl<'a> Walker<'_, '_, 'a> {
         self.writes_any |= writes.any;
         self.writes_others |= writes.numbers;
         self.deletes_any |= writes.deletes_any;
+        self.library_names.clone_from(&writes.by_library);
     }
 
     /// Whether a call is `Object.assign` with a new object as its target.
@@ -819,6 +824,8 @@ pub(super) struct Writes<'a> {
     numbers: bool,
     /// It deletes some whose names it calculates.
     deletes_any: bool,
+    /// What Node's modules assign that may be properties of a program's objects.
+    by_library: FxHashSet<&'a str>,
 }
 
 impl<'a> Writes<'a> {
@@ -835,9 +842,26 @@ impl<'a> Writes<'a> {
                 let named = named.filter(|(module, _)| *module == place);
                 writes.named = named.map(|(_, node)| *node).collect();
                 writes.visit_program(module.program);
+            } else if !inside.contains(&place) {
+                let mut library = LibraryWrites(&mut writes.by_library);
+                library.visit_program(module.program);
             }
         }
         writes
+    }
+}
+
+/// Collects the names of what a module assigns to other objects than `this`.
+struct LibraryWrites<'w, 'a>(&'w mut FxHashSet<&'a str>);
+
+impl<'a> Visit<'a> for LibraryWrites<'_, 'a> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it
+            && !matches!(it.object, Expression::ThisExpression(_))
+        {
+            self.0.insert(it.property.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
     }
 }
 

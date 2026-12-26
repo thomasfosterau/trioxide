@@ -60,7 +60,7 @@ impl Literals<'_> {
 
 impl<'a> Walker<'_, '_, 'a> {
     /// How many parameters the functions of a kind have at most.
-    fn parameter_count(&self, kind: usize) -> usize {
+    pub(super) fn parameter_count(&self, kind: usize) -> usize {
         self.counts.borrow()[kind - self.context.candidates.len()]
     }
 
@@ -163,15 +163,29 @@ impl<'a> Walker<'_, '_, 'a> {
         } else {
             None
         };
+        let is_async = self.direct(place).is_some_and(Direct::is_async);
+        if is_async {
+            // The promise that it returns can be for any value.
+            self.join(Slot::Result(place), Ty::OTHER);
+        }
         self.enter_closure(it, Results::Value);
         if let Some(this) = this {
             self.receiver = this;
         }
-        let result = self.slot(Slot::Result(place));
+        let result = if is_async {
+            Ty::MADE
+        } else {
+            self.slot(Slot::Result(place))
+        };
         self.join(Slot::Field(self.kind(kind), RETURNS), result);
         let kind = self.kind(kind);
         self.check_fits(result, Slot::Field(kind, RETURNS), true);
-        self.value(kind, RETURNS, Assigned::Result(place.1));
+        let returned = if is_async {
+            Assigned::Known(Type::Any)
+        } else {
+            Assigned::Result(place.1)
+        };
+        self.value(kind, RETURNS, returned);
         if self.is_checking {
             self.evaluated.push(kind);
             self.functions.push(place);

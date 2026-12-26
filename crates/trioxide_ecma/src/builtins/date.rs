@@ -662,7 +662,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
 
 /// `Date.parse`: the specification's format, then what V8 also accepts.
 fn parse(text: &str) -> f64 {
-    let text = text.trim();
     // There is no year -0.
     if text.starts_with("-000000") {
         return f64::NAN;
@@ -800,6 +799,14 @@ fn parse_legacy(text: &str) -> Option<f64> {
     let bytes = text.as_bytes();
     let mut found = Legacy::default();
     let mut index = 0;
+    // A year of six digits can be negative. V8 reads dates like ISO's first.
+    if let Some(digits) = text.strip_prefix('-').and_then(|it| it.get(..6))
+        && digits.bytes().all(|it| it.is_ascii_digit())
+        && !bytes.get(7).is_some_and(u8::is_ascii_digit)
+    {
+        found.date.push(-digits.parse::<f64>().ok()?);
+        index = 7 + usize::from(bytes.get(7) == Some(&b'-'));
+    }
     let run = |from: usize, test: fn(&u8) -> bool| {
         from + bytes[from..].iter().take_while(|byte| test(byte)).count()
     };
@@ -830,14 +837,23 @@ fn parse_legacy(text: &str) -> Option<f64> {
                         found.time.push((fraction * 1000.0).floor());
                     } else {
                         found.time.push(value);
+                        let is_z = next.is_some_and(|it| it.eq_ignore_ascii_case(&b'z'));
+                        let is_z = is_z && run(end, u8::is_ascii_alphabetic) == end + 1;
+                        let ends = matches!(next, None | Some(b':' | b'.' | b'+' | b'-'))
+                            || next.is_some_and(|it| it.is_ascii_whitespace());
+                        if !ends && !is_z {
+                            return None;
+                        }
                     }
                     index = end + usize::from(matches!(next, Some(b':' | b'.')));
+                } else if found.date.len() == 3 {
+                    return None;
                 } else {
                     found.date.push(value);
                     index = end + usize::from(matches!(next, Some(b'/' | b'-')));
                 }
             }
-            b'+' | b'-' if found.offset.is_some() || !found.time.is_empty() => {
+            b'+' | b'-' if found.offset == Some(0.0) || !found.time.is_empty() => {
                 let sign = if byte == b'-' { -1.0 } else { 1.0 };
                 let end = run(index + 1, u8::is_ascii_digit);
                 let digits = &text[index + 1..end];
@@ -855,10 +871,11 @@ fn parse_legacy(text: &str) -> Option<f64> {
                 }
                 found.offset = Some(sign * minutes);
             }
+            b'+' | b'-' | b')' if !found.date.is_empty() => return None,
             byte if byte.is_ascii_alphabetic() => {
                 let end = run(index, u8::is_ascii_alphabetic);
                 word(&mut found, &text[index..end].to_ascii_lowercase())?;
-                index = end;
+                index = end + usize::from(found.month.is_some() && bytes.get(end) == Some(&b'-'));
             }
             byte if byte.is_ascii() => index += 1,
             _ => return None,
@@ -878,7 +895,6 @@ fn word(found: &mut Legacy, word: &str) -> Option<()> {
         "cst" | "mdt" => found.offset = Some(-360.0),
         "mst" | "pdt" => found.offset = Some(-420.0),
         "pst" => found.offset = Some(-480.0),
-        "t" if !found.date.is_empty() => {}
         _ => {
             if let Some(month) = MONTHS.iter().position(|name| is_prefix_of(name)) {
                 #[expect(clippy::cast_precision_loss, reason = "a month")]

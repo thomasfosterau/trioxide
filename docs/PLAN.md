@@ -26,7 +26,7 @@ These shape everything else. All of them are agreed.
 | D7 | **Own JS↔WASM ABI, not wasm-bindgen** | The compilable subset is narrow (numbers, booleans, typed arrays, number arrays, plain-data structs). A small generated glue layer costs less and avoids pinning `wasm-bindgen-cli` versions. `wasm-opt` runs if it is on PATH. |
 | D8 | **Whole-program core, per-file facade** | The Rust core owns a `Project` (module graph via `oxc_resolver`, incremental cache keyed by content hash). Vite's per-file `transform` hook asks the project for already-computed results. In dev, analysis is incremental and WASM is off by default. |
 | D9 | **Targets Vite 8+ (Rolldown/oxc-based)** | The plugin runs `enforce: 'pre'` on `.ts/.tsx/.mts/.cts`, so it sees types before Vite's own oxc transform strips them, and returns JS. |
-| D10 | **Pin oxc and tsrs exactly** | All `oxc_*` crates pinned to one exact version (currently `=0.164.0`) and bumped together in dedicated PRs. `oxc_resolver` and `oxc_sourcemap` live in separate repositories with their own version lines; they are pinned exactly too (`oxc_sourcemap` to the version `oxc_codegen` uses). tsrs is not on crates.io, so it is a git dependency pinned to a commit and bumped the same way. Both make breaking changes often. The workspace pins Rust 1.99.1 in `rust-toolchain.toml` (tsrs's MSRV). tsrs pins `unicode-id-start =1.1.2` (Unicode 15.1, matching TypeScript), and oxc resolves to the same version. |
+| D10 | **Pin oxc and tsrs exactly** | All `oxc_*` crates pinned to one exact version (currently `=0.164.0`) and bumped together in dedicated PRs. `oxc_resolver` and `oxc_sourcemap` live in separate repositories with their own version lines; they are pinned exactly too (`oxc_sourcemap` to the version `oxc_codegen` uses). tsrs is not on crates.io, so it is a git dependency pinned to a commit and bumped the same way. Both make breaking changes often. The workspace pins Rust 1.99.1 in `rust-toolchain.toml` (tsrs's MSRV). tsrs pins `unicode-id-start =1.1.2` (Unicode 15.1, matching TypeScript), and oxc resolves to the same version. JavaScript allows names of the latest Unicode version, so `crates/unicode_id_start` replaces that crate with the tables of `unicode-ident`. |
 | D11 | **Config** | `trioxide.json` / `trioxide.jsonc` with a JSON schema, merged with Vite plugin options. `tsconfig.json` is read for `paths`, `target` and `jsx`. Source directives override everything: `"use wasm"` / `"use js"` at the top of a file or function body, or a `/** @trioxide wasm|js */` JSDoc tag. |
 
 ---
@@ -535,7 +535,8 @@ parameters every caller passes the same literal, whether or not inlining is on.
   other bodies are inlined where the call is a statement, a declaration's initialiser, a
   `return` argument or an assignment to a name, `return`s becoming assignments and a
   labeled-block `break`. Arguments evaluate once, in order: literals and never-reassigned
-  names are copied, one computed argument read first and once by the body goes into that use,
+  names are copied, one computed argument read first and once by the body goes into that use, so does
+  a function that the body only gives to one call outside loops (making it runs no code),
   anything else gets a local. Callees using `this` (functions), `arguments`, `new.target`,
   `super`, `eval`, `with`, labels, `var` or private names, generators, async and recursive
   functions, and callees containing a function or class are not inlined. Every call of a
@@ -1105,6 +1106,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   mentions `constructor` as a property only to compare it or read its `name`.
   `static { this.count = 0; }` and `C.count = 0;` right after the class, which TypeScript makes of
   static fields for targets before ES2022, count as such members.
+  So does a field that only assignments in the class's module make, as `static instance?: C` is for
+  those targets: it is `undefined` until then.
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
@@ -1140,6 +1143,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   captures nothing, as an object can then call the Rust function as it is.
 - `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
+  For a parameter `test`, `list.filter(test)` in TypeScript is
+  `list.filter((it, index, all) => test(it, index, all))`, and a closure without `all` if none of the
+  functions it can be takes that many. Not for `sort`, which can be given `undefined`, nor for names of
+  methods that the program's own classes and objects have, as those could keep the function.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
 - Code that runs before a class's declaration can use a class that is a struct: `new`, `instanceof`,
@@ -1148,7 +1155,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
-- `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
+- `Object.assign(target, source)` assigns fields if both are structs and every property of
   `source` is a field of `target` (`Walker::walk_assign`). A property that some sources lack only counts if it isn't
   `undefined`, so nothing may give it that. A setter, or any other use of `Object.assign`, keeps both objects.
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.
@@ -1327,6 +1334,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the result, joined over all functions that can be there (`trioxide_translate`'s
   `structs/functions.rs` and `lower/closures.rs`). Reading its `name`, `typeof`, `call` and passing
   it to something unknown need an object, as does `this`.
+  An async one is such a struct too: its parameters keep their types, and the coroutine holds what
+  it borrows. `await f(…)` of one makes no promise: the code pointer returns the body
+  (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
+  same turns. Bodies that await each other are a stack of which only the last is resumed. A
+  function that only returns such a call, as `() => next()` does, passes the body on.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs
@@ -1415,7 +1427,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   module declares variables to be of its classes, code that assigns properties of objects of any
   kind, in there or elsewhere, doesn't make the fields of those classes any value. What a response
   keeps for itself is in an instance of such a class (`OutgoingState`), as the response itself has
-  a prototype that programs change.
+  a prototype that programs change. So are the internal slots of web streams and the states of
+  requests, responses and headers in the Fetch Standard. The promise of a reader (`closed`) and the signal of
+  a request that follows no other are only made once a program asks for them.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
@@ -1446,6 +1460,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   programs do, which it does faster than most systems. It works as mimalloc does: each thread
   has pages of blocks of one size, and fills one page before it uses the next. Larger blocks come
   from the system. It is Rust alone, so it needs no C compiler.
+- On Linux, the allocator asks for pages of 2 MiB, as programs follow references all over their
+  memory and the processor remembers the addresses of few pages. The first 4 MiB have small pages
+  until a program needs more, because clearing large ones takes longer than a small program does.
 - A class field whose initialiser is a literal is defined from its value. Others are methods, as in
   the specification, called for every instance. Fields of the first kind that come before
   any other are part of the shape instances are made with, in one step.
@@ -1715,8 +1732,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`intl/dates/temporal.rs`), the same as they write a `Date`, where V8 has other patterns for some
   locales.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
-- Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
-  a day off; `toString` of a function doesn't return its source; stack traces have no locations.
+- Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be a
+  day off; stack traces have no locations; `toString` of a function returns its source as a
+  pass changed it, if one did, and only where the program visibly asks a function for it
+  (`f.toString()`, `String(f)`, a function as a computed key).
 
 **Typed native servers (experimental):** A program that imports `node:http` is first compiled with
 its types. This is a separate path

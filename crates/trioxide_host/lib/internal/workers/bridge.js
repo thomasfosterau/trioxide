@@ -6,9 +6,9 @@
 // A handle stands for an object of the engine's (`native:workers`).
 
 import { blobOf, createBlob } from 'internal/blob';
-import { isUnusable } from 'internal/fetch/body';
+import { Body, isUnusable } from 'internal/fetch/body';
 import { FormData, isFormData } from 'internal/fetch/formdata';
-import { HeaderList, Headers, createHeaders, fill, headersOf } from 'internal/fetch/headers';
+import { HeaderList, Headers, HeadersState, createHeaders, fill, headersOf } from 'internal/fetch/headers';
 import { Request, createRequest, requestOf } from 'internal/fetch/request';
 import { Response, createResponse, createState, responseOf, setExtension } from 'internal/fetch/response';
 import { ReadableStream, readableOf } from 'internal/streams/readable';
@@ -137,7 +137,7 @@ function toError(error) {
 
 function toHeaderList(object) {
   const list = new HeaderList();
-  fill({ list, guard: 'none' }, headers(object));
+  fill(new HeadersState(list, 'none'), headers(object));
   return list;
 }
 
@@ -148,7 +148,7 @@ function toRequest(request) {
     get(request, 'url'),
     toHeaderList(get(request, 'headers')),
     get(request, 'redirect'),
-    body === null ? null : { stream: toStream(body, 'bytes'), source: null, length: null },
+    body === null ? null : new Body(toStream(body, 'bytes')),
   );
   let cf = get(request, 'cf');
   if (cf !== undefined) {
@@ -170,13 +170,13 @@ function toResponse(response) {
   const body = get(response, 'body');
   const text = get(response, 'url');
   const url = text ? new URL(text) : undefined;
-  const state = createState({
-    status: get(response, 'status'),
-    statusText: get(response, 'statusText'),
-    headers: toHeaderList(get(response, 'headers')),
-    urls: url === undefined ? [] : get(response, 'redirected') ? [url, url] : [url],
-    body: body === null ? null : { stream: toStream(body, 'bytes'), source: null, length: null },
-  });
+  const state = createState(
+    get(response, 'status'),
+    get(response, 'statusText'),
+    toHeaderList(get(response, 'headers')),
+    url === undefined ? [] : get(response, 'redirected') ? [url, url] : [url],
+    body === null ? null : new Body(toStream(body, 'bytes')),
+  );
   const socket = get(response, 'webSocket');
   if (socket != null) state.webSocket = toProgram(socket);
   return createResponse(state, 'immutable');
@@ -191,12 +191,15 @@ setExtension(({ cf, encodeBody, webSocket }, status) => {
   }
   return { cf, encodeBody, webSocket };
 });
-for (const [name, missing] of [['webSocket', null], ['cf', undefined]]) {
+for (const [name, read] of [
+  ['webSocket', (state) => state.webSocket ?? null],
+  ['cf', (state) => state.cf],
+]) {
   Object.defineProperty(Response.prototype, name, {
     configurable: true,
     enumerable: true,
     get() {
-      return responseOf(this)[name] ?? missing;
+      return read(responseOf(this));
     },
   });
 }
@@ -334,7 +337,7 @@ function call(args, action) {
     const { list, guard } = headersOf(args[at]);
     if (guard === 'immutable') continue;
     list.clear();
-    fill({ list, guard: 'none' }, headers(own[at]));
+    fill(new HeadersState(list, 'none'), headers(own[at]));
   }
   return result;
 }
@@ -513,7 +516,7 @@ export function fromRequest(request, cf = request.cf) {
   const state = requestOf(request);
   const init = [
     'method', state.method, 'headers', fromHeaderList(state.headers), 'redirect', state.redirect,
-    'signal', fromSignal(state.signal),
+    'signal', fromSignal(state.ownSignal),
   ];
   const body = takeBody(state.body);
   if (body !== null) init.push('body', body);
@@ -528,8 +531,9 @@ export function fromResponse(response) {
   const init = ['status', status, 'headers', fromHeaderList(state.headers)];
   // Otherwise it is the usual one for the status.
   if (statusText !== '') init.push('statusText', statusText);
-  for (const name of ['cf', 'encodeBody', 'webSocket']) {
-    if (state[name] != null) init.push(name, toEngine(state[name]));
+  const { cf, encodeBody, webSocket } = state;
+  for (const [name, value] of [['cf', cf], ['encodeBody', encodeBody], ['webSocket', webSocket]]) {
+    if (value != null) init.push(name, toEngine(value));
   }
   return make('Response', body, create_object(init));
 }

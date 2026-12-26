@@ -126,6 +126,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if !self.module.keeps_source || span.is_empty() {
             return function;
         }
+        let text = span.source_text(self.module.source);
+        if let Some(text) = self.module.texts.get(text) {
+            return format!("js::with_source({function}, {text:?})");
+        }
         format!(
             "js::with_source({function}, &SOURCE[{}..{}])",
             span.start, span.end
@@ -434,6 +438,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let mut run = String::new();
         self.hoist_variables(&mut run, None);
         match code {
+            Code::Value(expression) if self.body.passes_on => {
+                let call = super::awaits::called_kind(&self.module.analysis, expression);
+                let call = call.and_then(|(it, _)| self.call_of_kind(it, "caller"));
+                let _ = write!(run, "Ok({})", call.unwrap_or_default());
+            }
             Code::Value(expression) => {
                 let value = self.result(expression, &mut run);
                 let _ = write!(run, "Ok({value})");
@@ -472,7 +481,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         match (self.body.is_async, self.body.is_generator) {
-            _ if self.body.is_direct => start + &run,
+            _ if self.body.is_direct || self.body.is_started => start + &run,
             (false, false) => format!("{start}{run}"),
             // An error in an async function's parameters rejects its promise.
             (true, false) => format!(

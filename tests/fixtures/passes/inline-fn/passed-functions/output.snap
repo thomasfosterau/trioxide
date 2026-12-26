@@ -1,0 +1,32 @@
+---
+source: crates/trioxide/tests/fixtures.rs
+description: tests/fixtures/passes/inline-fn/passed-functions
+input_file: tests/fixtures/passes/inline-fn/passed-functions/input.ts
+---
+//- input.ts
+export function main() {
+	const numbers = [
+		1,
+		2,
+		3,
+		4
+	];
+	console.log(numbers.filter((it) => it > 2).join());
+	let counted_result;
+	counted: {
+		if (numbers.length === 0) {
+			counted_result = -1;
+			break counted;
+		}
+		counted_result = numbers.filter((it) => it < 2).length;
+	}
+	const found = counted_result;
+	console.log(found);
+	const change = (0, (it) => it * 2);
+	let result = numbers;
+	for (let i = 0; i < 2; i++) result = result.map(change);
+	const changed = result;
+	console.log(changed.join());
+	let run;
+	console.log(JSON.stringify((run = (0, () => {}), { run }).run.name));
+}
