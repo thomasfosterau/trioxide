@@ -19,7 +19,7 @@ pub enum Style {
     Offset,
 }
 
-/// A time zone, by the name it has in `resolvedOptions`.
+/// A time zone, by the name it was asked for with.
 #[derive(Debug)]
 pub struct Zone {
     pub name: String,
@@ -84,7 +84,7 @@ impl Zone {
                 rules: TimeZone::fixed(offset),
             });
         }
-        let (_, canonical) = aliases().find(|(own, _)| own.eq_ignore_ascii_case(name))?;
+        let (own, canonical) = aliases().find(|(own, _)| own.eq_ignore_ascii_case(name))?;
         let rules = if canonical == "UTC" {
             TimeZone::UTC
         } else {
@@ -96,7 +96,7 @@ impl Zone {
             })?
         };
         Some(Self {
-            name: canonical.into(),
+            name: own.into(),
             id: match canonical {
                 "UTC"
                     if name.len() > 7
@@ -115,7 +115,15 @@ impl Zone {
     /// The time zone of the system.
     pub fn system() -> Self {
         let rules = TimeZone::system();
-        let own = rules.iana_name().and_then(Self::new);
+        let own = rules.iana_name().and_then(Self::new).map(|own| Self {
+            // As in Node, the name that CLDR has for it.
+            name: if own.id.starts_with("Etc/") {
+                "UTC".into()
+            } else {
+                own.id.into()
+            },
+            ..own
+        });
         own.unwrap_or_else(|| Self {
             name: "UTC".into(),
             id: "Etc/UTC",

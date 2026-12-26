@@ -116,6 +116,9 @@ pub(crate) fn describe_object(object: &Object) -> String {
     if object.as_array().is_some() {
         return "[object Array]".into();
     }
+    if crate::builtins::regexp::literal(object).is_some() {
+        return "[object RegExp]".into();
+    }
     let name = crate::inspect::constructor_name(object).unwrap_or_else(|| "Object".into());
     format!("#<{name}>")
 }

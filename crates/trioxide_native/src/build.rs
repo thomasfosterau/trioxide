@@ -128,10 +128,6 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/mod.rs"),
     ),
     (
-        "builtins/intl/dates/moon.rs",
-        include_str!("../../trioxide_ecma/src/builtins/intl/dates/moon.rs"),
-    ),
-    (
         "builtins/intl/dates/pattern.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/pattern.rs"),
     ),
@@ -150,6 +146,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/intl/display_names.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/display_names.rs"),
+    ),
+    (
+        "builtins/intl/duration.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/duration.rs"),
     ),
     (
         "builtins/intl/list.rs",
@@ -186,6 +186,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "builtins/intl/segmenter.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/segmenter.rs"),
+    ),
+    (
+        "builtins/intl/tag.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/tag.rs"),
     ),
     (
         "builtins/iterator.rs",
@@ -341,6 +345,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/context.rs"),
     ),
     ("hooks.rs", include_str!("../../trioxide_ecma/src/hooks.rs")),
+    ("clock.rs", include_str!("../../trioxide_ecma/src/clock.rs")),
     (
         "coroutine.rs",
         include_str!("../../trioxide_ecma/src/coroutine.rs"),
@@ -368,6 +373,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ),
     ("heap.rs", include_str!("../../trioxide_ecma/src/heap.rs")),
     ("host.rs", include_str!("../../trioxide_ecma/src/host.rs")),
+    (
+        "host/embedded.rs",
+        include_str!("../../trioxide_ecma/src/host/embedded.rs"),
+    ),
     (
         "module.rs",
         include_str!("../../trioxide_ecma/src/module.rs"),
@@ -588,6 +597,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         "websocket.rs",
         include_str!("../../trioxide_host/src/websocket.rs"),
     ),
+    (
+        "workers.rs",
+        include_str!("../../trioxide_host/src/workers.rs"),
+    ),
     ("x509.rs", include_str!("../../trioxide_host/src/x509.rs")),
     ("zlib.rs", include_str!("../../trioxide_host/src/zlib.rs")),
     ("zstd.rs", include_str!("../../trioxide_host/src/zstd.rs")),
@@ -791,7 +804,17 @@ pub fn build(
 ) -> Result<(), BuildError> {
     let staging = &options.staging_dir;
     let _lock = workspace::lock(staging)?;
-    stage(program, options)?;
+    write(&staging.join("Cargo.toml"), WORKSPACE_MANIFEST)?;
+    write(&staging.join(".cargo/config.toml"), CARGO_CONFIG)?;
+    let layout = Layout {
+        crates: staging,
+        program: &staging.join("app"),
+        root: "main.rs",
+        manifest: &format!("{}\n[dependencies]\n", package_table("app")),
+        path_to_crates: "../",
+        island_runtime: &options.island_runtime,
+    };
+    stage(program, &layout)?;
     let flags = match &options.training {
         Some(command) => training::train(staging, command)?,
         None => Vec::new(),
@@ -820,10 +843,25 @@ pub(crate) fn binary(target: &Path) -> PathBuf {
         .join(format!("app{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildError> {
-    let staging = &options.staging_dir;
-    write(&staging.join("Cargo.toml"), WORKSPACE_MANIFEST)?;
-    write(&staging.join(".cargo/config.toml"), CARGO_CONFIG)?;
+/// Where the crates of a program go.
+pub(crate) struct Layout<'l> {
+    /// The directory of the runtime's crates, and of those that a large program is split into.
+    pub crates: &'l Path,
+    /// The directory of the program's own crate.
+    pub program: &'l Path,
+    /// The file name of its root.
+    pub root: &'l str,
+    /// Its manifest up to its dependencies on generated crates and the runtime.
+    pub manifest: &'l str,
+    /// `crates` as it is seen from `program`, with a slash.
+    pub path_to_crates: &'l str,
+    /// The `trioxide_rt` crate.
+    pub island_runtime: &'l Path,
+}
+
+/// Writes a program's crates.
+pub(crate) fn stage(program: &NativeProgram, layout: &Layout<'_>) -> Result<(), BuildError> {
+    let staging = layout.crates;
     let (name, manifest, sources) = match program.runtime {
         Runtime::Node => ("trioxide_node", NODE_MANIFEST, NODE_SOURCES),
         Runtime::Ecma => ("trioxide_ecma", ECMA_MANIFEST, ECMA_SOURCES),
@@ -833,7 +871,7 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         "trioxide_rt = { workspace = true,",
         &format!(
             "trioxide_rt = {{ path = {:?},",
-            options.island_runtime.display().to_string()
+            layout.island_runtime.display().to_string()
         ),
     );
     write(&runtime.join("Cargo.toml"), &manifest)?;
@@ -846,7 +884,7 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         }
     }
     let mut dependencies =
-        workspace::write_islands(staging, &program.islands, &options.island_runtime)?;
+        workspace::write_islands(staging, &program.islands, layout.island_runtime)?;
     if !program.host.is_empty() {
         let host = staging.join("trioxide_host");
         let manifest = runtime_manifest("trioxide_host", HOST_MANIFEST).replace(
@@ -884,9 +922,8 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
         let others = path_dependencies(part.dependencies.iter());
         let manifest = format!("{runtime}{others}");
         write_crate(
-            staging,
-            &part.name,
-            &manifest,
+            &staging.join(&part.name),
+            &format!("{}\n[dependencies]\n{manifest}", package_table(&part.name)),
             ("lib.rs", &part.root),
             &modules,
         )?;
@@ -897,7 +934,13 @@ fn stage(program: &NativeProgram, options: &BuildOptions) -> Result<(), BuildErr
     } else {
         Vec::new()
     };
-    write_crate(staging, "app", &dependencies, ("main.rs", main), &modules)
+    let dependencies = dependencies.replace("\"../", &format!("\"{}", layout.path_to_crates));
+    write_crate(
+        layout.program,
+        &format!("{}{dependencies}", layout.manifest),
+        (layout.root, main),
+        &modules,
+    )
 }
 
 /// Dependencies on crates of the program.
@@ -909,21 +952,16 @@ fn path_dependencies<'n>(names: impl Iterator<Item = &'n String>) -> String {
     dependencies
 }
 
-/// Writes a crate with a program's modules. `root` is its root's name and code.
+/// Writes a crate with a program's modules in `dir`. `root` is its root's name and code.
 fn write_crate(
-    staging: &Path,
-    name: &str,
-    dependencies: &str,
+    dir: &Path,
+    manifest: &str,
     root: (&str, &String),
     modules: &[&(String, String)],
 ) -> Result<(), BuildError> {
-    let dir = staging.join(name);
     let source_dir = dir.join("src");
     remove_stale(&source_dir, root.0, modules)?;
-    write(
-        &dir.join("Cargo.toml"),
-        &format!("{}\n[dependencies]\n{dependencies}", package_table(name)),
-    )?;
+    write(&dir.join("Cargo.toml"), manifest)?;
     for (path, source) in modules {
         write(&source_dir.join(path), source)?;
     }

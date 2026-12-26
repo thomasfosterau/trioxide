@@ -1,11 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-canonicalize-timezone.js | wrong
-canonicalize-utc-timezone.js | wrong
-constructor-options-calendar-islamic-fallback.js | wrong
-constructor-options-calendar-islamic-rgsa-ignored.js | wrong
-intl-legacy-constructed-symbol-on-unwrap.js | wrong
-intl-legacy-constructed-symbol-property.js | wrong
-intl-legacy-constructed-symbol.js | wrong
 proto-from-ctor-realm.js | wrong
 prototype/format/temporal-objects-format-weekday-long.js | wrong
 prototype/format/temporal-objects-format-with-era.js | wrong
@@ -25,7 +18,6 @@ prototype/format/temporal-plaintime-formatting-datetime-style.js | wrong
 prototype/format/temporal-plaintime-formatting-timezonename.js | wrong
 prototype/format/temporal-plainyearmonth-formatting-datetime-style.js | wrong
 prototype/format/temporal-plainyearmonth-formatting-timezonename.js | wrong
-prototype/format/timedatestyle-en.js | wrong
 prototype/formatRange/temporal-objects-format-with-era.js | wrong
 prototype/formatRange/temporal-objects-ignore-timezone.js | wrong
 prototype/formatRange/temporal-objects-no-time-clip-weekday.js | wrong
@@ -52,7 +44,6 @@ prototype/formatRangeToParts/temporal-plainmonthday-formatting-timezonename.js |
 prototype/formatRangeToParts/temporal-plaintime-formatting-timezonename.js | wrong
 prototype/formatRangeToParts/temporal-plainyearmonth-formatting-timezonename.js | wrong
 prototype/formatRangeToParts/to-datetime-formattable-with-different-arg-kinds.js | wrong
-prototype/formatToParts/era.js | wrong
 prototype/formatToParts/temporal-objects-format-with-era.js | wrong
 prototype/formatToParts/temporal-objects-ignore-timezone.js | wrong
 prototype/formatToParts/temporal-objects-no-time-clip-weekday.js | wrong
@@ -64,7 +55,3 @@ prototype/formatToParts/temporal-plaindatetime-formatting-timezonename.js | wron
 prototype/formatToParts/temporal-plainmonthday-formatting-timezonename.js | wrong
 prototype/formatToParts/temporal-plaintime-formatting-timezonename.js | wrong
 prototype/formatToParts/temporal-plainyearmonth-formatting-timezonename.js | wrong
-prototype/resolvedOptions/hourCycle-default.js | wrong
-timezone-case-insensitive.js | wrong
-timezone-legacy-non-iana.js | wrong
-timezone-not-canonicalized.js | wrong

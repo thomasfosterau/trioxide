@@ -23,11 +23,11 @@ use crate::{
     value::length_to_number,
 };
 
-const MAX_LENGTH: usize = 9_007_199_254_740_991;
+const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 /// Throws for a length that no array-like object can have.
 fn check_array_like_length(length: usize) -> Completion<()> {
-    if length > MAX_LENGTH {
+    if u64::try_from(length).is_ok_and(|it| it > MAX_LENGTH) {
         return Err(error::type_error(&format!(
             "An array-like of length {length} is disallowed by ECMA-262"
         )));
@@ -49,7 +49,7 @@ pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
         return Ok(length_of_array_like(object)?.into());
     }
     let length = length_of_array_like(object)?;
-    if length + values.len() > MAX_LENGTH {
+    if (length + values.len()) as u64 > MAX_LENGTH {
         return Err(error::type_error(
             "Pushing 1 elements on an array-like of length 9007199254740991 is disallowed by ECMA-262",
         ));
@@ -544,8 +544,10 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
         }),
         ("toLocaleString", 0, |call| {
             let (object, length) = R::receiver(call)?;
+            // ECMA-402 passes both on, given or not.
+            let arguments = [call.argument(0), call.argument(1)];
             Ok(join(&object, length, &",".into(), |value| {
-                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
+                to_string(&invoke(value, &key!("toLocaleString"), &arguments)?)
             })?
             .into())
         }),

@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::Thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rustc_hash::FxHashMap;
@@ -21,6 +21,7 @@ use crate::{
         shared_memory::SharedBlock,
         typed_array::{self, Element, TypedArray},
     },
+    clock::Instant,
     error, host, index_or, promise,
     realm::Intrinsics,
     thread::{self, Inbox, inbox, lock},

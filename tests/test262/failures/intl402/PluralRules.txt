@@ -1,14 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-compactDisplay-undefined-unless-notation-compact.js | wrong
-constructor-option-read-order.js | wrong
-constructor-options-throwing-getters.js | wrong
-default-options-object-prototype.js | wrong
-notation.js | wrong
 proto-from-ctor-realm.js | wrong
-prototype/resolvedOptions/order.js | wrong
-prototype/resolvedOptions/plural-categories-order.js | wrong
-prototype/resolvedOptions/properties.js | wrong
-prototype/select/bigint.js | wrong
-prototype/select/notation.js | wrong
-prototype/select/string-rounding-mode.js | wrong
-prototype/selectRange/bigint.js | wrong
