@@ -1504,6 +1504,7 @@ impl<'a> Lowerer<'_, 'a> {
             );
         }
         for it in taken {
+            let holds = self.variable(it.symbol).map(|it| it.ty);
             let fields = &self.structure(ty.of).0.fields;
             let Some(index) = fields.iter().position(|field| field.name == it.name) else {
                 continue;
@@ -1513,6 +1514,9 @@ impl<'a> Lowerer<'_, 'a> {
             if let Some(default) = it.default {
                 let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
                 value = match access.ty {
+                    _ if let Some(ty @ Type::Mixed(_)) = holds => {
+                        self.mixed_or(&value, default, &key, ty)
+                    }
                     // Never `undefined`.
                     Type::Number | Type::Boolean | Type::String => value,
                     Type::Instance(field) if !field.is_nullable => value,
@@ -1534,11 +1538,15 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) {
         for it in taken {
+            let holds = self.variable(it.symbol).map(|it| it.ty);
             let index = INDEXES.iter().position(|name| *name == it.name);
             let mut value = self.element_of(ty, source, index.unwrap_or_default());
             if let Some(default) = it.default {
                 let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
                 value = match value.ty {
+                    _ if let Some(ty @ Type::Mixed(_)) = holds => {
+                        self.mixed_or(&value, default, &key, ty)
+                    }
                     Type::Number | Type::Boolean | Type::String => value,
                     Type::Instance(field) if !field.is_nullable => value,
                     Type::Instance(_) => self.instance_or(&value, default, &key, it.symbol),
@@ -1546,6 +1554,19 @@ impl<'a> Lowerer<'_, 'a> {
                 };
             }
             self.declare(it.symbol, &value, out);
+        }
+    }
+
+    /// A union with instances, or `default` if it is `undefined`, for a variable of type `ty`.
+    fn mixed_or(&mut self, value: &Ex, default: &Expression<'a>, key: &str, ty: Type) -> Ex {
+        let name = self.temporary("value");
+        let default = self.named(default, key).represented_as(ty);
+        Ex {
+            ty,
+            ..Ex::value(format!(
+                "{{ let {name} = {}; if {name}.is_undefined() {{ {default} }} else {{ {name} }} }}",
+                value.represented_as(ty)
+            ))
         }
     }
 
@@ -1714,6 +1735,13 @@ impl<'a> Lowerer<'_, 'a> {
         let (declaration, initial) = self.declare_struct(id);
         self.items.push_str(&declaration);
         let mut start = self.instance_fields(it, id);
+        // What the fields call takes `this` by reference, as it is in methods.
+        if ["(this,", "(this)", " this,", " this)"]
+            .iter()
+            .any(|passed| start.contains(passed))
+        {
+            start = format!("{{ let this = &this; {start} }}\n");
+        }
         self.struct_methods(it, id, class);
         let (signature, arguments) = self.passed_on(class);
         if let Some(constructor) = &class.constructor {
@@ -2201,6 +2229,8 @@ impl<'a> Lowerer<'_, 'a> {
             (InstanceTest::Classes(classes), false) => {
                 format!("matches!({left}.class, {})", numbers(classes))
             }
+            // Only `in` is for that.
+            (InstanceTest::Property(_), _) => return None,
         }))
     }
 
@@ -2245,7 +2275,33 @@ impl<'a> Lowerer<'_, 'a> {
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))
             }
+            InstanceTest::Property(name) => {
+                let Type::Instance(ty) = object.ty else {
+                    return None;
+                };
+                self.has_property(&instance, ty.of, name)
+            }
         }))
+    }
+
+    /// Whether an object has a property, which its variant says unless all or none have it.
+    fn has_property(&self, instance: &str, of: StructId, name: &str) -> String {
+        let (structure, names) = self.structure(of);
+        let index = structure.fields.iter().position(|it| it.name == name);
+        let variants = structure.variants.iter().zip(&names.variants);
+        let having =
+            variants.filter(|(it, _)| index.is_some_and(|index| it.given.contains(&index)));
+        let having: Vec<_> = having
+            .map(|(_, own)| format!("{}::{} {{ .. }}", names.kinds, own.name))
+            .collect();
+        let has_all = having.len() == structure.variants.len();
+        match index {
+            Some(_) if has_all => format!("{{ let _ = {instance}; true }}"),
+            Some(_) if !having.is_empty() => {
+                format!("matches!(&{instance}.{VARIANT}, {})", having.join(" | "))
+            }
+            _ => format!("{{ let _ = {instance}; false }}"),
+        }
     }
 
     /// Whether `ToBoolean` of an expression has to be lowered in parts, because operands of

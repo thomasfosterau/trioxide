@@ -1168,6 +1168,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   needed. There is an enum only if it takes no more space than all fields next to each other.
   `JSON.stringify` and `console.log` match on it, and know from the variant which properties
   an object has, in which order.
+  So does `'error' in result`, for unions that only their properties tell apart. If a literal
+  doesn't say for good which properties its objects have, as when a missing one is assigned later,
+  an object that `in` searches is a dictionary.
 - What holds objects of one kind besides Strings, Numbers, Booleans, `null` or `undefined`
   (`string | Element`) is a Rust enum (`js::Mixed<T>`, 16 bytes) with a variant for each: variables,
   parameters, results, fields, elements of lists, and what is in a `Map` or `Set`. Which places
@@ -1177,8 +1180,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, default
-  values, and `??=`, `||=` and `&&=`.
+  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, and
+  `??=`, `||=` and `&&=` of what a getter returns.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1387,7 +1390,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
   wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
-  Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
+  Node's scanner finds in the source. The strict file that the program starts with runs at once, so its
+  code is at the top of the second one, unless it has something there that only a function can (`return`,
+  `arguments`, `new.target`): its functions and classes are then analysed like those of an ES module, and its classes can be
+  structs. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
   required runs then, not before. A file without `'use strict'` is sloppy
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
