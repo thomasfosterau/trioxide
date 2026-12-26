@@ -62,9 +62,44 @@ function rare(): void {
   console.log(/(?<first>\u0436)(?<second>.)?/iu.exec('a\u0416')?.groups, /(\u01c4)\1/i.test('\u01c5\u01c6'));
 }
 
+const special = /[&<]/g;
+
+function escaped(text: string): string {
+  special.lastIndex = 0;
+  let out = '';
+  let last = 0;
+  while (special.test(text)) {
+    const at = special.lastIndex - 1;
+    out += text.substring(last, at) + (text[at] === '&' ? '&amp;' : '&lt;');
+    last = at + 1;
+  }
+  return out + text.substring(last);
+}
+
+/** What `test` does with `lastIndex`. */
+function indexes(): void {
+  console.log(escaped('nothing'), escaped(''), escaped('a<b && c'), escaped('\u0436<\u0436'), special.lastIndex);
+  for (const index of [1.5, -0, -3, NaN, 4, 5, 2 ** 32]) {
+    special.lastIndex = index;
+    console.log(index, special.test('a<&b'), special.lastIndex);
+  }
+  const sticky = /b/y;
+  sticky.lastIndex = 1;
+  console.log(sticky.test('abb'), sticky.lastIndex, sticky.test('abb'), sticky.test('abb'), sticky.lastIndex);
+  const frozen = Object.freeze(/a/g);
+  for (const change of [() => frozen.test('a'), () => (frozen.lastIndex = 0)]) {
+    try {
+      console.log(change());
+    } catch (error) {
+      console.log(String(error));
+    }
+  }
+}
+
 export function main(): void {
   for (const text of TEXTS) direct(text);
   rare();
+  indexes();
   show(/^([a-z0-9_.+-]+)@([a-z0-9-]+)\.([a-z]{2,})$/i);
   show(/^\d{4}-(\d{2})-(\d{2})$/);
   show(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i);
