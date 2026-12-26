@@ -17,7 +17,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use crate::{
     SourceModule, Target,
     environment::Missing,
-    module::{ExportEntry, Graph, ImportName, Parsed, parse},
+    module::{DEFER, ExportEntry, Graph, ImportName, Parsed, parse},
 };
 
 macro_rules! sources {
@@ -791,6 +791,7 @@ impl Library<'_> {
             .specifiers
             .iter()
             .chain(&module.dynamic)
+            .map(|specifier| specifier.strip_prefix(DEFER).unwrap_or(specifier))
             .filter_map(|specifier| self.find(specifier, module.is_library))
             .collect()
     }
@@ -987,7 +988,9 @@ fn takes(module: &Parsed<'_>, name: &str, exports: &[&str]) -> bool {
         ExportEntry::Indirect(specifier, own) => {
             is_it(specifier) && (own == "default" || exports.contains(&&**own))
         }
-        ExportEntry::Namespace(specifier) => is_it(specifier),
+        ExportEntry::Namespace(specifier) | ExportEntry::DeferredNamespace(specifier) => {
+            is_it(specifier)
+        }
         ExportEntry::Local(_) | ExportEntry::Default => false,
     });
     passes_on
@@ -1020,7 +1023,9 @@ fn imports_blobs(module: &Parsed<'_>) -> bool {
         || module.imports.values().any(|(specifier, name)| {
             let takes = match name {
                 ImportName::Named(name) => BLOB_NAMES.contains(&&**name),
-                ImportName::Namespace | ImportName::Required => true,
+                ImportName::Namespace | ImportName::DeferredNamespace | ImportName::Required => {
+                    true
+                }
             };
             takes && is_buffer(specifier)
         })

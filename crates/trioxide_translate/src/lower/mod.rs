@@ -52,7 +52,7 @@ use crate::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
     declared::untyped_name,
-    module::{ExportEntry, Graph, ImportName, Module, Resolved},
+    module::{DEFER, ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
     statics::{function_name, is_member},
     with_statements::ScopedName,
@@ -901,6 +901,8 @@ struct Lowerer<'g, 'a> {
     destructured: Destructured,
     /// The iterators of the array patterns around what is lowered, in this function.
     patterns: Vec<String>,
+    /// Whether this is a part of a class, which is strict in any code.
+    is_in_class: bool,
     /// The strings whose code units the loops around here have at hand.
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
@@ -1036,7 +1038,8 @@ pub fn program(
     }
     let is_dynamic = threads.is_some()
         || !processes.is_empty()
-        || graph.0.iter().any(Module::has_dynamic_import);
+        || graph.0.iter().any(Module::has_dynamic_import)
+        || graph.has_other_orders();
     let entry = graph.0.iter().find(|module| module.id == entry);
     if !processes.is_empty() {
         if let Some(cluster) = cluster {
@@ -1148,6 +1151,7 @@ pub fn program(
             uses_import_meta: false,
             destructured: Destructured::Nested,
             patterns: Vec::new(),
+            is_in_class: false,
             views: Vec::new(),
             array_views: Vec::new(),
             is_shared: false,
@@ -1484,6 +1488,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         let resolved = match import {
             ImportName::Namespace | ImportName::Required => Some(Resolved::Namespace(target)),
+            ImportName::DeferredNamespace => Some(Resolved::DeferredNamespace(target)),
             ImportName::Named(name) => {
                 let resolved = self.graph.resolve_export(target, name);
                 if resolved.is_none() && self.graph.module(target).has_export_assignment {
@@ -1527,6 +1532,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Resolved::Namespace(id) => {
                 let module = &self.graph.module(id).name;
                 return Ex::value(format!("crate::{module}::namespace()"));
+            }
+            Resolved::DeferredNamespace(id) => {
+                let module = &self.graph.module(id).name;
+                return Ex::value(format!("crate::{module}::deferred_namespace()"));
             }
             Resolved::Default(id) => (id, "DEFAULT".to_owned()),
             Resolved::Variable(id, symbol) => (
@@ -1966,8 +1975,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             )
         };
         if self.is_dynamic {
-            let requests: String = module.order.iter().fold(String::new(), |mut out, id| {
-                let _ = write!(out, "crate::{}::MODULE,", self.graph.module(*id).name);
+            let requests: String = module.order.iter().fold(String::new(), |mut out, request| {
+                let phase = if request.is_deferred {
+                    "Deferred"
+                } else {
+                    "Evaluation"
+                };
+                let name = &self.graph.module(request.id).name;
+                let _ = write!(out, "{phase} crate::{name}::MODULE,");
                 out
             });
             let call = if module.is_async {
@@ -1977,32 +1992,39 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
             let _ = write!(
                 out,
-                "\njs::module_record! {{ MODULE, [{requests}], |coroutine| ::std::boxed::Box::pin(async move {{ {call} }}) }}\n"
+                "\njs::module_record! {{ MODULE, {}, [{requests}], |coroutine| ::std::boxed::Box::pin(async move {{ {call} }}) }}\n",
+                module.is_async
             );
         }
         out.push_str(&self.namespace());
         out
     }
 
-    /// The function that makes the module's namespace object, if some module uses it.
+    /// The functions that make the module's namespace objects, if some module uses them.
     fn namespace(&mut self) -> String {
         let id = self.module.id;
-        let is_imported = self.graph.0.iter().any(|module| {
-            let requests = |specifier: &String| module.requests.get(specifier) == Some(&id);
-            module.dynamic.iter().any(requests)
-        });
-        let is_used = is_imported
-            || self.graph.0.iter().any(|module| {
-                let requests = |specifier: &String| module.requests.get(specifier) == Some(&id);
-                module
-                .imports
-                .values()
-                .any(|(specifier, name)| *name == ImportName::Namespace && requests(specifier))
-                || module.exports.iter().any(|(_, entry)| {
-                    matches!(entry, ExportEntry::Namespace(specifier) if requests(specifier))
-                })
-            });
-        if !is_used {
+        let is_used = |is_deferred: bool| {
+            self.graph.0.iter().any(|module| {
+                let requests = |specifier: &String| {
+                    specifier.starts_with(DEFER) == is_deferred
+                        && module.requests.get(specifier) == Some(&id)
+                };
+                let mut imports = module.imports.values();
+                let mut exports = module.exports.iter();
+                module.dynamic.iter().any(requests)
+                    || imports.any(|(specifier, name)| {
+                        matches!(name, ImportName::Namespace | ImportName::DeferredNamespace)
+                            && requests(specifier)
+                    })
+                    || exports.any(|(_, entry)| match entry {
+                        ExportEntry::Namespace(specifier)
+                        | ExportEntry::DeferredNamespace(specifier) => requests(specifier),
+                        _ => false,
+                    })
+            })
+        };
+        let (is_used, is_deferred) = (is_used(false), is_used(true));
+        if !is_used && !is_deferred {
             return String::new();
         }
         let mut entries = String::new();
@@ -2013,6 +2035,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let binding = match resolved {
                 Resolved::Namespace(id) => format!(
                     "js::Binding::new(crate::{}::namespace())",
+                    self.graph.module(id).name
+                ),
+                Resolved::DeferredNamespace(id) => format!(
+                    "js::Binding::new(crate::{}::deferred_namespace())",
                     self.graph.module(id).name
                 ),
                 Resolved::Default(id) => {
@@ -2026,9 +2052,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
             let _ = write!(entries, "(js::key!({}), {binding}),", quote(&name));
         }
-        format!(
-            "\n/// The module's namespace object.\npub fn namespace() -> js::Value {{\n if NAMESPACE.value().is_undefined() {{\n NAMESPACE.initialize(js::module_namespace_create([{entries}]).into());\n }}\n NAMESPACE.value()\n}}\n"
-        )
+        let mut out = String::new();
+        if is_used {
+            let _ = write!(
+                out,
+                "\n/// The module's namespace object.\npub fn namespace() -> js::Value {{\n if NAMESPACE.value().is_undefined() {{\n NAMESPACE.initialize(js::module_namespace_create([{entries}]).into());\n }}\n NAMESPACE.value()\n}}\n"
+            );
+        }
+        if is_deferred {
+            let _ = write!(
+                out,
+                "\njs::module_environment! {{ DEFERRED }}\n\n/// The namespace object that runs the module once it is used.\npub fn deferred_namespace() -> js::Value {{\n if DEFERRED.value().is_undefined() {{\n DEFERRED.initialize(js::deferred_namespace_create([{entries}], &MODULE).into());\n }}\n DEFERRED.value()\n}}\n"
+            );
+        }
+        out
     }
 
     /// The source text of a node.

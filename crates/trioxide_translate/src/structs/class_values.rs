@@ -178,6 +178,8 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
         if it.property.name == "prototype" {
             self.found |= !self.is_builtin(&it.object);
         }
+        // `Object.setPrototypeOf(Circle, Square)` has `super()` construct a `Square`.
+        self.found |= matches!(&*it.property.name, "setPrototypeOf" | "__proto__");
         walk::walk_static_member_expression(self, it);
     }
 

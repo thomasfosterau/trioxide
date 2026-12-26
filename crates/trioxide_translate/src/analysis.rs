@@ -2734,7 +2734,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     .is_some_and(|it| !it.is_checked)
         });
         analysis.find_constants(&collector, &self.links.exported);
-        let candidates = analysis.untyped(&collector);
+        let candidates = analysis.untyped(&collector, &self.passed);
         let parts = Parts {
             collector,
             passed: self.passed,
@@ -3502,7 +3502,7 @@ fn always_leaves(statements: &[Statement<'_>]) -> bool {
             always_leaves(std::slice::from_ref(&it.consequent))
                 && always_leaves(std::slice::from_ref(alternate))
         }),
-        _ => false,
+        _ => crate::tail_calls::is_loop(statement),
     })
 }
 
@@ -3820,7 +3820,11 @@ impl Analysis {
                 {
                     continue;
                 }
-                if let AstKind::VariableDeclarator(declarator) = nodes.kind(*node)
+                // `using` still has to look for the value's method.
+                let is_const = matches!(nodes.parent_kind(*node), AstKind::VariableDeclaration(it)
+                    if it.kind == VariableDeclarationKind::Const);
+                if is_const
+                    && let AstKind::VariableDeclarator(declarator) = nodes.kind(*node)
                     && let Some(init) = &declarator.init
                     && let Some(ty) = self.constant_type(scoping, init)
                 {
@@ -3874,8 +3878,8 @@ impl Analysis {
     }
 
     /// Finds the stack variables whose types are inferred from what they are given, and gives
-    /// them those that are known.
-    fn untyped(&mut self, collector: &Collector<'_, '_>) -> Vec<SymbolId> {
+    /// them those that are known. `passed` are the variables that calls pass on.
+    fn untyped(&mut self, collector: &Collector<'_, '_>, passed: &[Reference]) -> Vec<SymbolId> {
         let Collector {
             scoping,
             nodes,
@@ -3913,7 +3917,7 @@ impl Analysis {
             })
             .map(|(symbol, _)| *symbol)
             .collect();
-        for reference in references {
+        for reference in references.iter().chain(passed) {
             if self
                 .variables
                 .get(&reference.symbol)

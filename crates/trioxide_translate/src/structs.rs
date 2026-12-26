@@ -1613,8 +1613,15 @@ impl<'a> Candidate<'a> {
         }
         let is_code = |key: Key<'_>| self.has_code(key);
         let mut is_hidden = !is_held && parent.is_none_or(|it| it.is_hidden);
-        for field in &self.fields {
+        for (index, field) in self.fields.iter().enumerate() {
             if let Some((_, initializer)) = field.initializer {
+                let later = self.fields[index..].iter();
+                if assigned_private(initializer, private_id)
+                    .any(|key| later.clone().any(|it| it.key == key))
+                {
+                    // It throws, as there is no such field yet.
+                    return false;
+                }
                 is_hidden =
                     is_hidden && initialize(initializer, private_id, &is_code, &mut definite);
                 if is_hidden {
@@ -1825,6 +1832,24 @@ impl<'a> Visit<'a> for Exposes<'_, 'a> {
         self.found |= !self.is_in_arrow;
         walk::walk_return_statement(self, it);
     }
+}
+
+/// The private fields that `this.#a = this.b = this.#c = …` assigns.
+fn assigned_private<'e>(
+    expression: &'e Expression<'_>,
+    private_id: PrivateIds<'e>,
+) -> impl Iterator<Item = Key<'e>> {
+    let assignment = |it: &'e Expression<'_>| match it {
+        Expression::AssignmentExpression(it) => Some(&**it),
+        _ => None,
+    };
+    let all = std::iter::successors(assignment(expression), move |it| assignment(&it.right));
+    all.filter_map(move |it| match &it.left {
+        AssignmentTarget::PrivateFieldExpression(member) => {
+            private_id(member.field.node_id.get()).map(Key::Private)
+        }
+        _ => None,
+    })
 }
 
 /// Whether an expression that runs while an instance is made only uses `this` to assign fields,

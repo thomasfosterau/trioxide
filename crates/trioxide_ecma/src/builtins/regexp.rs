@@ -34,7 +34,7 @@ use crate::{
     get_v, get_v_at, is_regexp, key,
     list::OptionalString,
     literal,
-    operations::{set, species_constructor, to_length},
+    operations::{check_length, set, species_constructor, to_length},
     realm::{Intrinsics, intrinsics, is_original},
     same_value, site,
     site::Site,
@@ -1527,11 +1527,13 @@ fn replace(call: &Call<'_>) -> Completion {
         if position >= next {
             out.push(&text.substring(next, position));
             out.push(&replaced.finish());
+            check_length(out.len())?;
             next = position + matched.len();
         }
     }
     if next < text.len() {
         out.push(&text.substring(next, text.len()));
+        check_length(out.len())?;
     }
     Ok(out.finish().into())
 }
@@ -1578,6 +1580,7 @@ fn substitute(
     let mut out = StringBuilder::default();
     let mut next = 0;
     for found in matches {
+        check_length(out.len())?;
         out.push_range(text, next, found.start());
         next = found.end();
         if !is_function && is_plain {
@@ -1606,6 +1609,7 @@ fn substitute(
         }
     }
     out.push_range(text, next, text.len());
+    check_length(out.len())?;
     Ok(out.finish())
 }
 

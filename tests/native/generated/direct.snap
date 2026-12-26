@@ -59,11 +59,24 @@ fn list_new_2<const N: usize>(
 ) -> js::Instance<List_2> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
+fn gcd_direct(mut a: f64, mut b: f64) -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    return Ok(
-        if b == 0.0 { a } else { self::gcd_direct(b, js::number_remainder(a, b))? },
-    );
+    'l1: loop {
+        {
+            {
+                if b == 0.0 {
+                    return Ok(a);
+                }
+                {
+                    let argument0 = b;
+                    let argument1 = js::number_remainder(a, b);
+                    a = argument0;
+                    b = argument1;
+                    continue 'l1;
+                }
+            }
+        }
+    }
 }
 fn is_short_direct(text: js::Tag) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;

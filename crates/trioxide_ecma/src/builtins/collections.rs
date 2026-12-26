@@ -450,7 +450,8 @@ fn set_up_set(realm: &Intrinsics) {
             let other = get_set_record(call.borrowed(0))?;
             let result = copy(own);
             if other.is_larger_than(own) {
-                let mut cursor = own.cursor();
+                // Unlike V8, whatever `has` does to the set itself changes nothing.
+                let mut cursor = result.cursor();
                 while let Some((key, _)) = cursor.next() {
                     if other.has(&key)? {
                         result.delete(&key);

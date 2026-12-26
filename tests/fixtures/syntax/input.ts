@@ -34,6 +34,11 @@ label: for (const i of [1, 2, 3]) {
   }
 }
 
+let named, anonymous;
+named = () => {};
+// prettier-ignore
+(anonymous) = () => {};
+
 export function main(): void {
   console.log(users.map(cityOf).join(","), first(users).name);
   console.log(users[1].email?.toUpperCase(), users[0].email!.length);
@@ -43,4 +48,5 @@ export function main(): void {
   const big: bigint = 2n ** 64n;
   console.log(big.toString(), typeof big, 1_000_000);
   console.log(`${"tagged"}`.padStart(8, "."), String.raw`a\nb`);
+  console.log([named!.name, anonymous!.name]);
 }

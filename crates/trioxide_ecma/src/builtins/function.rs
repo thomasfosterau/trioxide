@@ -4,7 +4,8 @@
 use std::cell::Cell;
 
 use crate::{
-    Abrupt, Attributes, Completion, FunctionKind, JsString, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, FunctionKind, JsString, Object, Property, PropertyValue,
+    Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
@@ -71,6 +72,21 @@ pub(super) fn set_up(realm: &Intrinsics) {
             key!("constructor"),
             constructor.into(),
             Attributes::CONFIGURABLE,
+        );
+    }
+    let thrower = &realm.throw_type_error;
+    thrower.define(key!("length"), 0.into(), Attributes::NONE);
+    thrower.define(key!("name"), "".into(), Attributes::NONE);
+    // An ordinary object's never fails.
+    let _ = thrower.prevent_extensions();
+    // `AddRestrictedFunctionProperties`.
+    for key in [key!("arguments"), key!("caller")] {
+        prototype.store(
+            &key,
+            Property {
+                value: PropertyValue::Accessor(thrower.into(), thrower.into()),
+                attributes: Attributes::CONFIGURABLE,
+            },
         );
     }
     prototype.methods(&[

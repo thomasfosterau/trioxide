@@ -216,6 +216,8 @@ pub type Code = fn(&Call<'_>) -> Completion;
 pub enum FunctionKind {
     /// A `function`, which is also a constructor.
     Normal,
+    /// A `function` in sloppy code.
+    Sloppy,
     /// An arrow function, method or accessor.
     Method,
     /// An `async` function, arrow function or method.
@@ -533,7 +535,10 @@ impl Function {
         match self.behaviour.own() {
             Behaviour::Compiled(kind, _) => matches!(
                 kind,
-                FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
+                FunctionKind::Normal
+                    | FunctionKind::Sloppy
+                    | FunctionKind::Class
+                    | FunctionKind::DerivedClass
             ),
             Behaviour::Builtin { constructor, .. } => *constructor,
             Behaviour::Closure(_)
@@ -569,7 +574,12 @@ impl Function {
             ..Attributes::NONE
         };
         match self.kind() {
-            Some(FunctionKind::Normal) => {
+            Some(kind @ (FunctionKind::Normal | FunctionKind::Sloppy)) => {
+                if kind == FunctionKind::Sloppy {
+                    // As in V8, though what they are during a call isn't known here.
+                    define(key!("arguments"), Value::Null, Attributes::NONE);
+                    define(key!("caller"), Value::Null, Attributes::NONE);
+                }
                 let prototype = Object::new();
                 prototype.define(key!("constructor"), object.into(), Attributes::HIDDEN);
                 define(key!("prototype"), prototype.into(), writable);
@@ -671,7 +681,10 @@ impl Function {
         new_target: &Object,
     ) -> Completion<Result<Object, Value>> {
         let (this, code) = match behaviour {
-            Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
+            Behaviour::Compiled(
+                kind @ (FunctionKind::Normal | FunctionKind::Sloppy | FunctionKind::Class),
+                code,
+            ) => {
                 let prototype =
                     get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
                 let object = if *kind == FunctionKind::Class {

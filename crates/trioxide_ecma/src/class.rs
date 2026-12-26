@@ -464,12 +464,25 @@ pub fn initialize_instance_elements(object: &Object, constructor: &Object) -> Co
     Ok(())
 }
 
-/// `super(…)`: constructs the parent class and gives the result this class's fields.
-pub fn super_call(constructor: &Value, arguments: &[Value], new_target: &Value) -> Completion {
+/// `GetSuperConstructor`, which comes before the arguments of `super(…)`. `constructor` is the
+/// running constructor.
+pub fn super_constructor(constructor: &Value) -> Completion {
+    match constructor {
+        Value::Object(constructor) => Ok(constructor.get_prototype_of()?.into()),
+        _ => Err(error::type_error("super is only valid in a constructor")),
+    }
+}
+
+/// Constructs `parent`, the superclass of `constructor`.
+pub(crate) fn super_call(
+    constructor: &Value,
+    parent: &Value,
+    arguments: &[Value],
+    new_target: &Value,
+) -> Completion {
     let (Value::Object(constructor), Value::Object(new_target)) = (constructor, new_target) else {
         return Err(error::type_error("super is only valid in a constructor"));
     };
-    let parent: Value = constructor.get_prototype_of()?.into();
     let Some(parent) = parent.as_constructor() else {
         let name = crate::function::function_name(constructor);
         let class = if name.is_empty() {
@@ -483,7 +496,7 @@ pub fn super_call(constructor: &Value, arguments: &[Value], new_target: &Value) 
             if parent.as_object() == Some(&intrinsics().function_prototype) {
                 "null".into()
             } else {
-                error::describe(&parent)
+                error::describe(parent)
             }
         )));
     };
@@ -601,8 +614,19 @@ fn private_field_add(object: &Object, name: &PrivateName, value: Value) -> Compl
             name.text()
         )));
     }
+    check_extensible(object)?;
     object.set_private_element(name, PrivateElement::Field(value));
     Ok(())
+}
+
+/// Objects that aren't extensible don't get private members either.
+fn check_extensible(object: &Object) -> Completion<()> {
+    if object.is_extensible()? {
+        return Ok(());
+    }
+    Err(error::type_error(
+        "Cannot define private member, object is not extensible",
+    ))
 }
 
 /// `PrivateMethodOrAccessorAdd`.
@@ -616,6 +640,7 @@ pub fn private_method_or_accessor_add(
             "Cannot initialize private methods twice on the same object",
         ));
     }
+    check_extensible(object)?;
     object.set_private_element(name, method);
     Ok(())
 }
@@ -786,14 +811,15 @@ pub(crate) fn template_object_of(
 }
 
 /// `SuperCall`: constructs the superclass, binds `this` and initialises the class's fields.
-/// `constructor` is the running constructor.
+/// `constructor` is the running constructor, and `parent` its `super_constructor`.
 pub fn evaluate_super_call(
     constructor: &Value,
+    parent: &Value,
     arguments: &[Value],
     new_target: &Value,
     this: &impl DerivedThis,
 ) -> Completion {
-    let result = this.bind_this(super_call(constructor, arguments, new_target)?)?;
+    let result = this.bind_this(super_call(constructor, parent, arguments, new_target)?)?;
     if let (Value::Object(object), Value::Object(constructor)) = (&result, constructor) {
         initialize_instance_elements(object, constructor)?;
     }
@@ -807,8 +833,10 @@ pub fn default_constructor(_: &Call<'_>) -> Completion {
 
 /// The constructor of a derived class that doesn't declare one: passes everything on.
 pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
+    let constructor = call.function.into();
     evaluate_super_call(
-        &call.function.into(),
+        &constructor,
+        &super_constructor(&constructor)?,
         call.arguments,
         &call.new_target(),
         &OwnThis::new(),

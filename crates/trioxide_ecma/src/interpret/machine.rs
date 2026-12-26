@@ -965,11 +965,17 @@ impl Machine {
                     let result = self.evaluate(&arguments, source)?;
                     self.stack.push(result);
                 }
+                Op::SuperConstructor => {
+                    let parent = crate::super_constructor(self.top())?;
+                    self.stack.push(parent);
+                }
                 Op::SuperCall(this) => {
                     let arguments = self.pop_list();
                     let new_target = self.pop();
+                    let parent = self.pop();
                     let constructor = self.pop();
-                    let result = crate::super_call(&constructor, &arguments, &new_target)?;
+                    let result =
+                        crate::class::super_call(&constructor, &parent, &arguments, &new_target)?;
                     if self.slot(this).initialized().is_some() {
                         return Err(error::reference_error(
                             "Super constructor may only be called once",
@@ -985,9 +991,15 @@ impl Machine {
                     self.stack.push(result);
                 }
                 Op::Import { has_options } => {
-                    let _options = has_options.then(|| self.pop());
+                    let options = has_options.then(|| self.pop());
                     let specifier = self.pop();
-                    self.stack.push(crate::import_call(&specifier, &[])?);
+                    let promise = crate::import_call(
+                        &specifier,
+                        options.as_ref(),
+                        &[],
+                        crate::import_module,
+                    )?;
+                    self.stack.push(promise);
                 }
 
                 Op::StartList => self.lists.push(Vec::new()),

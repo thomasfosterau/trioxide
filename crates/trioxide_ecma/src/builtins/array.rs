@@ -1116,8 +1116,8 @@ pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Val
 pub(crate) type Present<T> = (Vec<(usize, T)>, usize);
 
 /// What `concat` adds of a value that is spreadable: the elements that aren't holes, with their indexes,
-/// and the length.
-pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>> {
+/// and the length. The result has `before` elements already.
+pub(crate) fn concat_elements(item: &Value, before: usize) -> Completion<Option<Present<Value>>> {
     let Value::Object(source) = item else {
         return Ok(None);
     };
@@ -1125,6 +1125,7 @@ pub(crate) fn concat_elements(item: &Value) -> Completion<Option<Present<Value>>
         return Ok(None);
     }
     let length = length_of_array_like(source)?;
+    check_array_like_length(before.saturating_add(length))?;
     let mut elements = Vec::new();
     for_each_present(source, length, |index, value| {
         elements.push((index, value));
