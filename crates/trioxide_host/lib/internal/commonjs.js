@@ -108,9 +108,13 @@ Object.defineProperty(Module.prototype, 'parent', {
   },
 });
 
+function place(module, filename) {
+  module.filename = filename;
+  module.paths = nodeModulePaths(dirname(filename));
+}
+
 Module.prototype.load = function load(filename) {
-  this.filename = filename;
-  this.paths = nodeModulePaths(dirname(filename));
+  place(this, filename);
   const extension = /\.[^./]+$/.exec(filename)?.[0];
   (Module._extensions[extension] ?? Module._extensions['.js'])(this, filename);
   this.loaded = true;
@@ -201,6 +205,14 @@ Module._resolveFilename = function (request, parent, isMain, options) {
   throw error;
 };
 
+function startWith(module) {
+  main = module;
+  begin_with_ticks();
+  // Not by its name, which would bring all of `node:process`.
+  globalThis.process.mainModule = module;
+  module.id = '.';
+}
+
 Module._load = function (request, parent, isMain) {
   const isNamed = request.startsWith('node:');
   const own = builtIn.get(isNamed ? request.slice(5) : request);
@@ -219,13 +231,7 @@ Module._load = function (request, parent, isMain) {
     throw error;
   }
   const module = new Module(filename, parent);
-  if (isMain) {
-    main = module;
-    begin_with_ticks();
-    // Not by its name, which would bring all of `node:process`.
-    globalThis.process.mainModule = module;
-    module.id = '.';
-  }
+  if (isMain) startWith(module);
   Module._cache[filename] = module;
   let isDone = false;
   try {
@@ -265,6 +271,27 @@ export function define(filename, wrapped, modules, names, code) {
   const file = { filename, code, exports: undefined };
   files.set(filename, file);
   return file;
+}
+
+/** What the file that the program starts with has, if its code is that of an ES module */
+export function enter(filename, wrapped, modules, names) {
+  link(filename, wrapped, modules, names);
+  if (!files.has(filename)) files.set(filename, { filename, code: undefined, exports: undefined });
+  const module = new Module(filename, null);
+  startWith(module);
+  Module._cache[filename] = module;
+  place(module, filename);
+  return {
+    exports: module.exports,
+    require: makeRequire(module),
+    module,
+    __filename: filename,
+    __dirname: dirname(filename),
+    finish() {
+      module.loaded = true;
+      return module.exports;
+    },
+  };
 }
 
 /** Runs a file that an ES module imports, or that the program starts with */
