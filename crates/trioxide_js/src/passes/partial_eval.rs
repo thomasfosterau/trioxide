@@ -499,7 +499,7 @@ impl<'a> Interpreter<'_, '_, '_, '_, 'a> {
             .body
             .as_ref()
             .ok_or(Stop::Unsupported("bodiless functions"))?;
-        if !body.directives.is_empty() {
+        if super::has_directives(body) {
             return unsupported("directives");
         }
         if self.depth > 64 {

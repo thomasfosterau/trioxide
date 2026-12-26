@@ -1,11 +1,13 @@
 //! `Temporal.Now` (§2).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use temporal_rs::{Instant, TimeZone, ZonedDateTime};
 
 use super::{check, create, provider, to_time_zone};
-use crate::{Attributes, Call, Completion, Object, Value, realm::intrinsics};
+use crate::{
+    Attributes, Call, Completion, Object, Value,
+    clock::{SystemTime, UNIX_EPOCH},
+    realm::intrinsics,
+};
 
 /// `SystemUTCEpochNanoseconds`.
 fn nanoseconds() -> i128 {

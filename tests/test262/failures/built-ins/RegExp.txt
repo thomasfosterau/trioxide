@@ -7,27 +7,15 @@ buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffe
 buffer-boundaries/slash-upper-case-z-matches-lineterminatorsequence-end-of-buffer-v-mode.js | wrong
 buffer-boundaries/syntax/quantifier-v-mode.js | wrong
 buffer-boundaries/syntax/u-mode.js | wrong
-escape/cross-realm.js | wrong
 named-groups/duplicate-names-exec.js | wrong
 named-groups/duplicate-names-match.js | wrong
 named-groups/duplicate-names-matchall.js sloppy | wrong
 named-groups/duplicate-names-test.js | wrong
 named-groups/non-unicode-property-names-valid.js | wrong
-proto-from-ctor-realm.js | wrong
-prototype/Symbol.split/splitter-proto-from-ctor-realm.js | wrong
-prototype/dotAll/cross-realm.js | wrong
 prototype/exec/u-lastindex-mid-surrogate-indices.js | wrong
 prototype/exec/u-lastindex-mid-surrogate-sticky.js | wrong
 prototype/exec/u-lastindex-mid-surrogate.js | wrong
 prototype/exec/v-lastindex-mid-surrogate-indices.js | wrong
-prototype/global/cross-realm.js | wrong
-prototype/hasIndices/cross-realm.js | wrong
-prototype/ignoreCase/cross-realm.js | wrong
-prototype/multiline/cross-realm.js | wrong
-prototype/source/cross-realm.js | wrong
-prototype/sticky/cross-realm.js | wrong
-prototype/unicode/cross-realm.js | wrong
-prototype/unicodeSets/cross-realm.js | wrong
 unicodeSets/class-string-disjunction-ignorecase.js | wrong
 unicodeSets/property-escape-complement-ignorecase.js | wrong
 unicodeSets/property-escape-ignorecase-simple-case-folding.js | wrong

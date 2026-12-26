@@ -5,7 +5,6 @@ getOwnPropertyDescriptor/15.2.3.3-4-187.js | wrong
 getOwnPropertyDescriptor/15.2.3.3-4-188.js | wrong
 getOwnPropertyDescriptor/15.2.3.3-4-4.js | wrong
 getOwnPropertyNames/15.2.3.4-4-1.js | wrong
-proto-from-ctor-realm.js | wrong
 prototype/toString/Object.prototype.toString.call-function.js | wrong
 seal/seal-arrowfunction.js | wrong
 seal/seal-asyncarrowfunction.js | wrong

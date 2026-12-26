@@ -106,7 +106,8 @@ pub(crate) enum Slots {
     Promise(Promise),
     Proxy(Proxy),
     RawJson,
-    RegExp(RefCell<Rc<regexp::RegExp>>),
+    /// With the realm whose `RegExp.prototype.compile` can change it, if one can.
+    RegExp(RefCell<Rc<regexp::RegExp>>, Option<&'static Intrinsics>),
     Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
@@ -123,7 +124,17 @@ pub(crate) enum Slots {
 /// Lists every variant, so that a new one can't be forgotten: one that can hold objects or
 /// bindings has to report them.
 impl Trace for Slots {
+    #[inline]
     fn trace(&self, tracer: &mut Tracer<'_>) {
+        // Most objects.
+        if !matches!(self, Self::Ordinary) {
+            self.trace_others(tracer);
+        }
+    }
+}
+
+impl Slots {
+    fn trace_others(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::AbortController(signal) => signal.trace(tracer),
             Self::Arguments(mapped) => {
@@ -169,7 +180,7 @@ impl Trace for Slots {
             | Self::Error(_)
             | Self::Number(_)
             | Self::RawJson
-            | Self::RegExp(_)
+            | Self::RegExp(..)
             | Self::String(_)
             | Self::Symbol(_)
             | Self::TextDecoder(_) => {}

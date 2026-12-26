@@ -8,10 +8,10 @@ use oxc_ast::ast::{
 
 use oxc_syntax::node::NodeId;
 
-use super::{Ex, Lowerer, expression::accessor_name, function::called_argument, quote};
+use super::{Ex, Lowerer, expression::accessor_name, quote};
 use crate::{
     analysis::Type,
-    structs::{StructId, symbol_key},
+    structs::{StructId, symbol_function, symbol_key},
 };
 
 impl Ex {
@@ -214,12 +214,8 @@ impl<'a> Lowerer<'_, 'a> {
         let mut arguments = String::new();
         if let Some((place, direct)) = runs {
             for index in 0..direct.count() {
-                let argument = called_argument(direct, index);
-                let _ = write!(
-                    arguments,
-                    "{},",
-                    self.passed_to(place, direct, index, &argument)
-                );
+                let argument = self.passed_from_call(place, direct, index);
+                let _ = write!(arguments, "{argument},");
             }
         }
         let new = self.class_maker(id, number);
@@ -247,10 +243,10 @@ impl<'a> Lowerer<'_, 'a> {
             let key = match &method.key {
                 PropertyKey::StaticIdentifier(key) => format!("js::key!({})", quote(&key.name)),
                 key => match symbol_key(key, &self.module.scoping) {
-                    Some(("[Symbol.iterator]", _)) => {
-                        "js::PropertyKey::from(js::Symbol::iterator())".to_owned()
+                    Some((name, _)) => {
+                        let symbol = symbol_function(name);
+                        format!("js::PropertyKey::from(js::Symbol::{symbol}())")
                     }
-                    Some(_) => "js::PropertyKey::from(js::Symbol::async_iterator())".to_owned(),
                     None => continue,
                 },
             };

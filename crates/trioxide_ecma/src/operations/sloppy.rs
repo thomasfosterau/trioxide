@@ -2,8 +2,9 @@
 
 use super::{Operand, object::put_value as put_strictly};
 use crate::{
-    Attributes, Completion, Object, Property, PropertyKey, PropertyValue, Site, Value,
-    environment::Binding, name, object::create_arguments_object, realm::intrinsics, to_object,
+    Attributes, Completion, Object, Property, PropertyKey, PropertyValue, Run, Site, Value,
+    environment::Binding, name, object::create_arguments_object, realm::intrinsics, site::put_all,
+    to_object,
 };
 
 /// The `this` of a sloppy function (`OrdinaryCallBindThis`): always an object.
@@ -34,6 +35,15 @@ pub fn put_value_at(value: &Value, site: &'static Site, new: Value) -> Completio
         _ => new,
     };
     put_value(value, &site.key, new)
+}
+
+/// [`put_value_at`] of several properties in a row.
+pub fn put_values_at<const N: usize>(
+    value: &Value,
+    run: &'static Run<N>,
+    new: [Value; N],
+) -> Completion<()> {
+    put_all(value, run, new, put_value_at)
 }
 
 /// [`put_value_at`] of a Number.

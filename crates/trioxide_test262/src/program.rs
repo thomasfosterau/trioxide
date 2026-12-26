@@ -21,8 +21,6 @@ use trioxide_common::sloppy::{SCRIPT, SCRIPT_CODE, SCRIPT_START};
 
 use crate::metadata::{Metadata, Phase};
 
-/// The host's functions, for the tests that use them.
-const HOST: &str = include_str!("host.js");
 const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
 /// What a test prints when it ends, unless it says itself how it ended.
 pub const FINISHED: &str = "Test262:Finished";
@@ -87,7 +85,7 @@ impl Harness {
     }
 
     /// The code that comes before a test's own.
-    fn code(&self, test: &str, metadata: &Metadata) -> io::Result<String> {
+    fn code(&self, metadata: &Metadata) -> io::Result<String> {
         let mut files = vec!["assert.js", "sta.js"];
         if metadata.has_flag("async") {
             files.push("doneprintHandle.js");
@@ -97,9 +95,6 @@ impl Harness {
         for file in files {
             code.push_str(&fs::read_to_string(self.directory.join(file))?);
             code.push('\n');
-        }
-        if test.contains("$262") || code.contains("$262") {
-            code.insert_str(0, HOST);
         }
         Ok(code)
     }
@@ -123,7 +118,7 @@ pub fn program(
     let before = if is_raw {
         String::new()
     } else {
-        harness.code(test, metadata)?
+        harness.code(metadata)?
     };
     let after = if is_raw || metadata.has_flag("async") {
         String::new()

@@ -29,6 +29,10 @@ const NODE_SOURCES: &[(&str, &str)] = &[
     ),
     ("http.rs", include_str!("../../trioxide_node/src/http.rs")),
     ("lib.rs", include_str!("../../trioxide_node/src/lib.rs")),
+    (
+        "replicas.rs",
+        include_str!("../../trioxide_node/src/replicas.rs"),
+    ),
     ("url.rs", include_str!("../../trioxide_node/src/url.rs")),
 ];
 
@@ -448,6 +452,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "record.rs",
         include_str!("../../trioxide_ecma/src/record.rs"),
     ),
+    (
+        "replicas.rs",
+        include_str!("../../trioxide_ecma/src/replicas.rs"),
+    ),
     ("table.rs", include_str!("../../trioxide_ecma/src/table.rs")),
     (
         "list/bigint.rs",
@@ -519,6 +527,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "operations/sloppy.rs",
         include_str!("../../trioxide_ecma/src/operations/sloppy.rs"),
+    ),
+    (
+        "parallel.rs",
+        include_str!("../../trioxide_ecma/src/parallel.rs"),
     ),
     ("path.rs", include_str!("../../trioxide_ecma/src/path.rs")),
     (
@@ -787,6 +799,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tcp/passing.rs",
         include_str!("../../trioxide_host/src/tcp/passing.rs"),
+    ),
+    (
+        "tcp/shared.rs",
+        include_str!("../../trioxide_host/src/tcp/shared.rs"),
     ),
     ("roots.rs", include_str!("../../trioxide_host/src/roots.rs")),
     ("tls.rs", include_str!("../../trioxide_host/src/tls.rs")),

@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::{AssignmentExpression, BinaryExpression, CallExpression, UpdateExpression};
+use oxc_ast::ast::{
+    AssignmentExpression, BinaryExpression, CallExpression, ConditionalExpression, UpdateExpression,
+};
 use oxc_syntax::{
     operator::{BinaryOperator, UpdateOperator},
     symbol::SymbolId,
@@ -10,7 +12,7 @@ use oxc_syntax::{
 
 use super::{Capture, Ex, Integer, Lowerer, assign::Place};
 use crate::{
-    analysis::Type,
+    analysis::{MathFunction, Type},
     integers::{Range, quotient},
 };
 
@@ -239,27 +241,79 @@ impl<'a> Lowerer<'_, 'a> {
         calculated(operator, (left, before), (right, right_range), result)
     }
 
-    /// `Math.floor(a / b)` of integers that aren't negative.
+    /// `Math.floor(a / b)` and `Math.trunc(a / b)` of integers.
     pub(super) fn whole_quotient(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
-        let division = analysis.whole_division(scoping, it)?;
+        let (division, is_floor) = analysis.whole_division(scoping, it)?;
         analysis.range(scoping, &division.left)?;
-        quotient(
-            analysis.operand_range(scoping, &division.left)?,
-            analysis.operand_range(scoping, &division.right)?,
-        )?;
+        let left_range = analysis.operand_range(scoping, &division.left)?;
+        let right_range = analysis.operand_range(scoping, &division.right)?;
+        quotient(left_range, right_range, is_floor)?;
         let operands = self.operands(&[&division.left, &division.right]);
         let [left, right] = &operands[..] else {
             return None;
         };
+        let (x, y) = (left.to_whole(), right.to_whole());
         // Without a sign, dividing by a power of two is only a shift.
-        let value = Ex::wide(format!(
-            "(({} as u64 / {} as u64) as i64)",
-            left.to_whole(),
-            right.to_whole()
-        ));
+        let value = Ex::wide(match unsigned(left_range, right_range) {
+            Some(ty) => format!("(({x} as {ty} / {y} as {ty}) as i64)"),
+            None => format!("({x}).div_euclid({y})"),
+        });
         let is_pure = left.is_pure && right.is_pure;
         Some(if is_pure { value.pure() } else { value })
+    }
+
+    /// A function of `Math` on integers, if that gives one.
+    pub(super) fn whole_math(
+        &self,
+        function: MathFunction,
+        it: &CallExpression<'a>,
+        numbers: &[Ex],
+    ) -> Option<Ex> {
+        let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        if !numbers.iter().any(Ex::is_whole) {
+            return None;
+        }
+        let ranges = it.arguments.iter().map(|it| {
+            let argument = it.as_expression()?;
+            analysis.operand_range(scoping, argument)
+        });
+        function.range(&ranges.collect::<Option<Vec<_>>>()?)?;
+        let mut arguments = numbers.iter().map(Ex::to_whole);
+        let first = arguments.next()?;
+        let value = Ex::wide(match function {
+            MathFunction::Function("abs") => format!("({first}).abs()"),
+            MathFunction::Function("sign") => format!("({first}).signum()"),
+            MathFunction::List("max_of") => {
+                arguments.fold(first, |all, it| format!("({all}).max({it})"))
+            }
+            MathFunction::List("min_of") => {
+                arguments.fold(first, |all, it| format!("({all}).min({it})"))
+            }
+            _ => first,
+        });
+        let is_pure = numbers.iter().all(|it| it.is_pure);
+        Some(if is_pure { value.pure() } else { value })
+    }
+
+    /// `if test { consequent } else { alternate }` of integers.
+    pub(super) fn whole_choice(
+        &self,
+        it: &ConditionalExpression<'a>,
+        test: &str,
+        consequent: &Ex,
+        alternate: &Ex,
+    ) -> Option<Ex> {
+        let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+        if !consequent.is_whole() && !alternate.is_whole() {
+            return None;
+        }
+        analysis.operand_range(scoping, &it.consequent)?;
+        analysis.operand_range(scoping, &it.alternate)?;
+        let (consequent, alternate) = (consequent.to_whole(), alternate.to_whole());
+        Some(Ex::wide(format!(
+            "(if {test} {{ {consequent} }} else {{ {alternate} }})"
+        )))
     }
 
     /// `++` and `--` of a Rust variable that is an integer.

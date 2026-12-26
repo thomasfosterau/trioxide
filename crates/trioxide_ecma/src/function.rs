@@ -15,7 +15,7 @@ use crate::{
     builtins::Slots,
     class::ClassFields,
     error, heap, key,
-    realm::intrinsics,
+    realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
     trace::{Trace, Tracer},
 };
@@ -56,6 +56,11 @@ impl Call<'_> {
     /// The arguments from `index` on, for a rest parameter.
     pub fn rest(&self, index: usize) -> Value {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
+    }
+
+    /// The same for one that needs no array.
+    pub fn rest_slice(&self, index: usize) -> &[Value] {
+        self.arguments.get(index..).unwrap_or_default()
     }
 
     /// The bindings the function captured, in the order it was created with.
@@ -145,6 +150,32 @@ impl<const N: usize> Deref for Lent<'_, N> {
     }
 }
 
+/// A String as a value, without counting another reference to it.
+#[derive(Debug)]
+pub struct LentText<'v>(ManuallyDrop<Value>, PhantomData<&'v JsString>);
+
+/// Lends a String for as long as it stays where it is.
+#[inline]
+pub fn lent(text: &JsString) -> LentText<'_> {
+    // SAFETY: as in `Lent::new`.
+    let text = unsafe { std::ptr::read(text) };
+    LentText(ManuallyDrop::new(Value::String(text)), PhantomData)
+}
+
+impl LentText<'_> {
+    /// `undefined`, which is what else an optional String can be.
+    pub(crate) const UNDEFINED: Self = Self(ManuallyDrop::new(Value::Undefined), PhantomData);
+}
+
+impl Deref for LentText<'_> {
+    type Target = Value;
+
+    #[inline]
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
 /// A [`Call`] of a function whose body can suspend.
 #[derive(Debug, Clone)]
 pub struct OwnedCall {
@@ -199,6 +230,40 @@ enum Behaviour {
     Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
     /// One whose state other threads can have too.
     Shared(SharedCode),
+    /// A function of a realm that isn't the thread's first.
+    Elsewhere(Box<(Place, Behaviour)>),
+}
+
+impl Behaviour {
+    /// That of a function made now.
+    #[inline]
+    fn here(self) -> Self {
+        self.at(intrinsics().place())
+    }
+
+    #[inline]
+    fn at(self, place: Option<Place>) -> Self {
+        match place {
+            None => self,
+            Some(place) => Self::Elsewhere(Box::new((place, self))),
+        }
+    }
+
+    /// What the function does in its own realm.
+    fn own(&self) -> &Self {
+        match self {
+            Self::Elsewhere(elsewhere) => &elsewhere.1,
+            own => own,
+        }
+    }
+
+    /// `[[Realm]]`.
+    fn realm(&self) -> &'static Intrinsics {
+        match self {
+            Self::Elsewhere(elsewhere) => elsewhere.0.get().expect("set up"),
+            _ => realm::first(),
+        }
+    }
 }
 
 /// The code of a function that threads share.
@@ -254,7 +319,7 @@ impl Depth {
     /// makes others pays for it.
     #[inline]
     pub fn enter() -> Completion<Self> {
-        if heap::is_stack_full() {
+        if heap::is_stack_full() && heap::has_no_room() {
             return Err(too_deep());
         }
         Ok(Self(()))
@@ -281,20 +346,20 @@ impl Function {
     }
 
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
-        match self.behaviour {
-            Behaviour::Compiled(kind, _) => Some(kind),
+        match self.behaviour.own() {
+            Behaviour::Compiled(kind, _) => Some(*kind),
             _ => None,
         }
     }
 
     pub(crate) fn is_constructor(&self) -> bool {
-        match self.behaviour {
+        match self.behaviour.own() {
             Behaviour::Compiled(kind, _) => matches!(
                 kind,
                 FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
             ),
-            Behaviour::Builtin { constructor, .. } => constructor,
-            Behaviour::Closure(_) | Behaviour::Shared(_) => false,
+            Behaviour::Builtin { constructor, .. } => *constructor,
+            Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Elsewhere(_) => false,
         }
     }
 
@@ -338,8 +403,23 @@ impl Function {
     }
 
     pub(crate) fn call(&self, call: &Call<'_>) -> Completion {
+        if heap::is_stack_full() {
+            return self.call_from_elsewhere(call);
+        }
+        self.run(&self.behaviour, call)
+    }
+
+    /// Calls the function while a function of another realm than the first runs, or throws
+    /// because the stack is full.
+    #[cold]
+    fn call_from_elsewhere(&self, call: &Call<'_>) -> Completion {
         let _depth = Depth::enter()?;
-        match &self.behaviour {
+        let _entered = Entered::new(self.behaviour.realm());
+        self.run(self.behaviour.own(), call)
+    }
+
+    fn run(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
+        match behaviour {
             Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) => {
                 Err(error::type_error(&format!(
                     "Class constructor {} cannot be invoked without 'new'",
@@ -349,6 +429,7 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
+            Behaviour::Elsewhere(_) => self.call_from_elsewhere(call),
         }
     }
 
@@ -358,8 +439,33 @@ impl Function {
         arguments: &[Value],
         new_target: &Object,
     ) -> Completion<Object> {
+        if heap::is_stack_full() {
+            return self.construct_from_elsewhere(function, arguments, new_target);
+        }
+        self.run_constructor(&self.behaviour, function, arguments, new_target)
+    }
+
+    /// [`call_from_elsewhere`](Self::call_from_elsewhere) for `[[Construct]]`.
+    #[cold]
+    fn construct_from_elsewhere(
+        &self,
+        function: &Object,
+        arguments: &[Value],
+        new_target: &Object,
+    ) -> Completion<Object> {
         let _depth = Depth::enter()?;
-        let (this, code) = match &self.behaviour {
+        let _entered = Entered::new(self.behaviour.realm());
+        self.run_constructor(self.behaviour.own(), function, arguments, new_target)
+    }
+
+    fn run_constructor(
+        &self,
+        behaviour: &Behaviour,
+        function: &Object,
+        arguments: &[Value],
+        new_target: &Object,
+    ) -> Completion<Object> {
+        let (this, code) = match behaviour {
             Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
                 let prototype =
                     get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
@@ -373,6 +479,9 @@ impl Function {
             // The compiled constructor binds `this` when `super(…)` returns, and returns it.
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => {
                 (Value::Undefined, code)
+            }
+            Behaviour::Elsewhere(_) => {
+                return self.construct_from_elsewhere(function, arguments, new_target);
             }
             Behaviour::Closure(_) | Behaviour::Shared(_) => {
                 return Err(error::type_error("not a constructor"));
@@ -414,16 +523,33 @@ pub fn function_create<const N: usize>(
     code: Code,
 ) -> Object {
     let captures = captures.into_iter().cloned().collect();
-    function_create_with(kind, name, length, captures, code)
+    function_create_with(
+        kind,
+        name,
+        length,
+        captures,
+        Behaviour::Compiled(kind, code),
+    )
 }
 
-/// [`function_create`] with any number of bindings.
-pub(crate) fn function_create_with(
+/// [`function_create`] in the realm that runs, for code that others than the program's can run in.
+pub(crate) fn function_create_here(
     kind: FunctionKind,
     name: &PropertyKey,
     length: u32,
     captures: Box<[Binding]>,
     code: Code,
+) -> Object {
+    let behaviour = Behaviour::Compiled(kind, code).here();
+    function_create_with(kind, name, length, captures, behaviour)
+}
+
+fn function_create_with(
+    kind: FunctionKind,
+    name: &PropertyKey,
+    length: u32,
+    captures: Box<[Binding]>,
+    behaviour: Behaviour,
 ) -> Object {
     let intrinsics = intrinsics();
     let prototype = match kind {
@@ -432,7 +558,7 @@ pub(crate) fn function_create_with(
         FunctionKind::AsyncGenerator => &intrinsics.async_generator_function_prototype,
         _ => &intrinsics.function_prototype,
     };
-    let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
+    let mut function = Function::new(behaviour, name.clone(), length);
     function.captures = captures;
     Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
 }
@@ -463,7 +589,11 @@ pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> 
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
+        Slots::Function(Box::new(Function::new(
+            behaviour.here(),
+            name.into(),
+            length,
+        ))),
     )
 }
 
@@ -486,14 +616,14 @@ pub fn shared_closure(code: impl Fn(&Call<'_>) -> Completion + Send + Sync + 'st
 impl SharedCode {
     /// The code of a function that [`shared_closure`] made.
     pub(crate) fn of(function: &Function) -> Option<Self> {
-        match &function.behaviour {
+        match function.behaviour.own() {
             Behaviour::Shared(code) => Some(code.clone()),
             _ => None,
         }
     }
 
     pub(crate) fn into_function(self) -> Object {
-        let function = Function::new(Behaviour::Shared(self), key!(""), 0);
+        let function = Function::new(Behaviour::Shared(self).here(), key!(""), 0);
         Object::with_slots(
             Some(intrinsics().function_prototype.clone()),
             Slots::Function(Box::new(function)),
@@ -509,7 +639,11 @@ pub(crate) fn builtin_constructor(name: &str, length: u32, code: Code) -> Object
     };
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
+        Slots::Function(Box::new(Function::new(
+            behaviour.here(),
+            name.into(),
+            length,
+        ))),
     )
 }
 
@@ -527,19 +661,23 @@ pub(crate) fn named_closure(
     let behaviour = Behaviour::Closure(Box::new(code));
     Object::with_slots(
         Some(intrinsics().function_prototype.clone()),
-        Slots::Function(Box::new(Function::new(behaviour, name.into(), length))),
+        Slots::Function(Box::new(Function::new(
+            behaviour.here(),
+            name.into(),
+            length,
+        ))),
     )
 }
 
 /// `%Function.prototype%`, a function itself.
-pub(crate) fn function_prototype(object_prototype: Object) -> Object {
+pub(crate) fn function_prototype(object_prototype: Object, place: Option<Place>) -> Object {
     let behaviour = Behaviour::Builtin {
         code: |_| Ok(Value::Undefined),
         constructor: false,
     };
     Object::with_slots(
         Some(object_prototype),
-        Slots::Function(Box::new(Function::new(behaviour, "".into(), 0))),
+        Slots::Function(Box::new(Function::new(behaviour.at(place), "".into(), 0))),
     )
 }
 
@@ -591,8 +729,34 @@ pub(crate) fn get_prototype_from_constructor(
     }
     Ok(match constructor.read(site!("prototype"))? {
         Value::Object(prototype) => prototype,
-        _ => default.clone(),
+        _ => default_prototype(constructor, default)?,
     })
+}
+
+/// The prototype that `constructor`'s own realm has in the place of `default`.
+#[cold]
+fn default_prototype(constructor: &Object, default: &Object) -> Completion<Object> {
+    let realm = function_realm(constructor)?;
+    Ok(if std::ptr::eq(realm, intrinsics()) {
+        default.clone()
+    } else {
+        realm.counterpart(default)
+    })
+}
+
+/// `GetFunctionRealm`.
+pub(crate) fn function_realm(object: &Object) -> Completion<&'static Intrinsics> {
+    match object.slots() {
+        Slots::Function(function) => Ok(function.behaviour.realm()),
+        Slots::BoundFunction(function) => function_realm(&function.target),
+        Slots::Proxy(proxy) => match proxy.target() {
+            Some(target) => function_realm(&target),
+            None => Err(error::type_error(
+                "Cannot perform 'get' on a proxy that has been revoked",
+            )),
+        },
+        _ => Ok(intrinsics()),
+    }
 }
 
 /// The function's own `name`, for messages.
@@ -636,7 +800,7 @@ fn is_native_name(name: &str) -> bool {
 }
 
 /// `%ThrowTypeError%`'s internal slots.
-pub(crate) fn throw_type_error() -> Slots {
+pub(crate) fn throw_type_error(place: Option<Place>) -> Slots {
     let behaviour = Behaviour::Builtin {
         code: |_| {
             Err(error::type_error(
@@ -645,5 +809,5 @@ pub(crate) fn throw_type_error() -> Slots {
         },
         constructor: false,
     };
-    Slots::Function(Box::new(Function::new(behaviour, "".into(), 0)))
+    Slots::Function(Box::new(Function::new(behaviour.at(place), "".into(), 0)))
 }

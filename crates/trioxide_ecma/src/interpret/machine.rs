@@ -895,7 +895,7 @@ impl Machine {
                     let object = self.pop();
                     self.stack.push(match name {
                         Value::Object(_) => call_outside(&name, 0, &[object])?,
-                        name => crate::private_get(&object, &PrivateName::from_value(name))?,
+                        name => crate::private_get(&object, PrivateName::of_value(&name))?,
                     });
                 }
                 Op::PutPrivate => {
@@ -905,8 +905,8 @@ impl Machine {
                     if matches!(name, Value::Object(_)) {
                         call_outside(&name, 1, &[object, value.clone()])?;
                     } else {
-                        let name = PrivateName::from_value(name);
-                        crate::private_set(&object, &name, value.clone())?;
+                        let name = PrivateName::of_value(&name);
+                        crate::private_set(&object, name, value.clone())?;
                     }
                     self.stack.push(value);
                 }
@@ -915,7 +915,7 @@ impl Machine {
                     let name = self.pop();
                     self.stack.push(match name {
                         Value::Object(_) => call_outside(&name, 2, &[object])?,
-                        name => crate::private_in(&PrivateName::from_value(name), &object)?.into(),
+                        name => crate::private_in(PrivateName::of_value(&name), &object)?.into(),
                     });
                 }
                 Op::NewPrivateName(text) => {
@@ -1104,7 +1104,7 @@ impl Machine {
                         crate::make_method(initializer, home);
                     }
                     let field = if is_private {
-                        FieldDefinition::private(&PrivateName::from_value(key), initializer)
+                        FieldDefinition::private(PrivateName::of_value(&key), initializer)
                     } else {
                         FieldDefinition::new(crate::to_property_key(&key)?, initializer)
                     };
@@ -1117,7 +1117,7 @@ impl Machine {
                 }
                 Op::PrivateMethod { is_static, kind } => {
                     let function = self.pop_object();
-                    let name = PrivateName::from_value(self.pop());
+                    let name = PrivateName::of_value(&self.pop()).clone();
                     crate::make_method(&function, self.object_below(usize::from(is_static)));
                     let class = self.class();
                     let methods = if is_static {
@@ -1500,7 +1500,7 @@ pub(super) fn make_function(
     let code = &compiled.code;
     let name = name.unwrap_or(&code.name);
     let captures = captures(compiled, scopes);
-    crate::function::function_create_with(code.kind, name, code.length, captures, enter)
+    crate::function::function_create_here(code.kind, name, code.length, captures, enter)
 }
 
 /// The code of every function made here.

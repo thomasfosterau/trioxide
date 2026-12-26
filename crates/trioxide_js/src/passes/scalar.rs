@@ -532,7 +532,7 @@ impl ClassPlan {
             .body
             .as_ref()
             .ok_or("the constructor has no body")?;
-        if !body.directives.is_empty() {
+        if super::has_directives(body) {
             return Err("the constructor has directives");
         }
         let mut assigned: Vec<String> = Vec::new();
