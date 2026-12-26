@@ -130,14 +130,7 @@ impl<'a> Cx<'_, '_, 'a> {
                     Some(argument) => self.expr(argument),
                     None => Val::proven(Type::Undefined),
                 };
-                let level = if self.an.is_open(self.unit) {
-                    Escape::Unknown
-                } else {
-                    Escape::Known
-                };
-                self.escape_value(&value, level);
-                self.returned = self.returned.join(&value);
-                self.env = Env::unreachable();
+                self.returns(&value);
             }
             Statement::ThrowStatement(statement) => {
                 let value = self.expr(&statement.argument);
