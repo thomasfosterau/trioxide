@@ -1,9 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-async-function/evaluation-body.js | wrong
-class/elements/indirect-eval-contains-arguments.js | wrong
-class/elements/nested-indirect-eval-contains-arguments.js | wrong
-class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
-class/elements/private-indirect-eval-contains-arguments.js | wrong
-variable/12.2.1-16-s.js | wrong
-variable/12.2.1-17-s.js | wrong
-with/12.10.1-5-s.js | wrong

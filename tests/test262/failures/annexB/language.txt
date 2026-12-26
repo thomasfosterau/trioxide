@@ -1,7 +1,5 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 statements/for-in/nonstrict-initializer.js | wrong
-statements/try/catch-redeclared-for-in-var.js strict | wrong
-statements/try/catch-redeclared-for-of-var.js strict | wrong
 statements/try/catch-redeclared-for-var.js strict | wrong
 statements/try/catch-redeclared-var-statement-captured.js strict | wrong
 statements/try/catch-redeclared-var-statement.js strict | wrong

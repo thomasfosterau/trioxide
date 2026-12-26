@@ -1,3 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-10.4.3-1-64gs.js strict | wrong
-10.4.3-1-65gs.js strict | wrong
