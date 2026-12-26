@@ -383,6 +383,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let mut run = String::new();
         self.hoist_variables(&mut run, None);
         match code {
+            Code::Value(expression) if self.body.passes_on => {
+                let call = super::awaits::called_kind(&self.module.analysis, expression);
+                let call = call.and_then(|(it, _)| self.call_of_kind(it, "caller"));
+                let _ = write!(run, "Ok({})", call.unwrap_or_default());
+            }
             Code::Value(expression) => {
                 let value = self.result(expression, &mut run);
                 let _ = write!(run, "Ok({value})");

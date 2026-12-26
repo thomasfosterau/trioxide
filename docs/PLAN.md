@@ -1329,8 +1329,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the result, joined over all functions that can be there (`trioxide_translate`'s
   `structs/functions.rs` and `lower/closures.rs`). Reading its `name`, `typeof`, `call` and passing
   it to something unknown need an object, as does `this`.
-  An async one is such a struct too: its parameters keep their types, the coroutine holds what it
-  borrows, and the result is the promise.
+  An async one is such a struct too: its parameters keep their types, and the coroutine holds what
+  it borrows. `await f(…)` of one makes no promise: the code pointer returns the body
+  (`js::Called`), which runs in place of the caller until it ends, and the microtask queue takes the
+  same turns. Bodies that await each other are a stack of which only the last is resumed. A
+  function that only returns such a call, as `() => next()` does, passes the body on.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs
