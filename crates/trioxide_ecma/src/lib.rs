@@ -202,7 +202,8 @@ pub use self::{
         known_string, string_of, surround, to_text, unit_of,
     },
     thread::{
-        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
+        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
+        start_worker,
     },
     value::{Boolean, Number, Symbol, Value, bigint_literal},
 };
