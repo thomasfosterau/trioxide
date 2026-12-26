@@ -127,7 +127,9 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
+    environment::{
+        Binding, DerivedThis, ModuleBinding, OwnThis, assign_to_constant, check_declared,
+    },
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Face, Faced, FacedClass, Given, Late, appear, check_constructed, face, fitting, handed,

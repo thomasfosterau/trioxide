@@ -380,7 +380,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         out.push_str(&self.capture_list());
         if frame.is_derived_constructor && self.body.receiver.is_none() {
-            out.push_str("let this = js::Binding::uninitialized();\n");
+            let kind = if frame.shared.contains(&Capture::This) {
+                "Binding::uninitialized"
+            } else {
+                "OwnThis::new"
+            };
+            let _ = writeln!(out, "let this = js::{kind}();");
         }
         if frame.uses_argument_count {
             out.push_str("let argument_count = call.argument_count();\n");

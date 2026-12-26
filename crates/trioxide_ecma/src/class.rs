@@ -7,6 +7,7 @@ use crate::{
     FunctionKind, Instance, JsString, Nullable, Object, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Symbol, Throw, Value,
     builtins::Slots,
+    environment::{DerivedThis, OwnThis},
     error, function_create, instance_behind, key, make_method,
     properties::Shape,
     realm::intrinsics,
@@ -764,7 +765,7 @@ pub fn evaluate_super_call(
     constructor: &Value,
     arguments: &[Value],
     new_target: &Value,
-    this: &Binding,
+    this: &impl DerivedThis,
 ) -> Completion {
     let result = this.bind_this(super_call(constructor, arguments, new_target)?)?;
     if let (Value::Object(object), Value::Object(constructor)) = (&result, constructor) {
@@ -784,7 +785,7 @@ pub fn default_derived_constructor(call: &Call<'_>) -> Completion {
         &call.function.into(),
         call.arguments,
         &call.new_target(),
-        &Binding::uninitialized(),
+        &OwnThis::new(),
     )
 }
 

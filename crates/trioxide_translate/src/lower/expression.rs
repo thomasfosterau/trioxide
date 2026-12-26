@@ -516,7 +516,14 @@ impl<'a> Lowerer<'_, 'a> {
             return Ex::undefined();
         }
         if frame.is_derived_constructor && self.receiver_of(own).is_none() {
-            return Ex::value("this.this()?");
+            return if self.is_shared(Capture::This) {
+                Ex::value("this.this()?")
+            } else {
+                Ex {
+                    kind: Kind::Reference,
+                    ..Ex::value("this.this()?")
+                }
+            };
         }
         if self.is_shared(Capture::This) {
             return match self.receiver_of(own) {

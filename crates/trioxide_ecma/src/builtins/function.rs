@@ -1,10 +1,10 @@
 //! `Function` (ECMA-262 §20.2) and the prototypes of the other kinds of functions
 //! (§27.3-27.7).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use crate::{
-    Abrupt, Attributes, Completion, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, JsString, Object, Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume, set_original_next},
     create_list_from_array_like, error,
@@ -193,36 +193,39 @@ fn no_dynamic_functions(_: &crate::Call<'_>) -> Completion {
 
 /// `target.bind(this, ...arguments)`.
 pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Completion<Object> {
-    let of = Value::Object(target.clone());
-    let bound_count = arguments.len();
-    let mut length = 0.0;
-    if target.get_own_property(&key!("length"))?.is_some()
-        && let Value::Number(own) = get_v_at(&of, site!("length"))?
-    {
-        length = if own.get().is_infinite() {
-            own.get().max(0.0)
-        } else {
-            let own = if own.get().is_nan() {
-                0.0
-            } else {
-                own.get().trunc()
-            };
-            (own - crate::value::length_to_number(bound_count)).max(0.0)
-        };
-    }
-    let name = match get_v_at(&of, site!("name"))? {
-        Value::String(name) => format!("bound {name}"),
-        _ => "bound ".into(),
+    let (name, length) = match target.slots() {
+        Slots::Function(function)
+            if let Some((name, length)) = function.first_name_and_length() =>
+        {
+            (name, f64::from(length))
+        }
+        _ => name_and_length(target)?,
     };
-    let bound = Object::with_slots(
+    let length = (length - crate::value::length_to_number(arguments.len())).max(0.0);
+    Ok(Object::with_slots(
         target.get_prototype_of()?,
-        Slots::BoundFunction(BoundFunction {
+        Slots::BoundFunction(Box::new(BoundFunction {
             target: target.clone(),
             this,
             arguments,
-        }),
-    );
-    bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
-    bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
-    Ok(bound)
+            initial: Cell::new(Some((name, length))),
+        })),
+    ))
+}
+
+/// The `name` and `length` that a function bound to `target` starts from.
+fn name_and_length(target: &Object) -> Completion<(JsString, f64)> {
+    let of = Value::Object(target.clone());
+    let mut length = 0.0;
+    if target.get_own_property(&key!("length"))?.is_some()
+        && let Value::Number(own) = get_v_at(&of, site!("length"))?
+        && !own.get().is_nan()
+    {
+        length = own.get().trunc();
+    }
+    let name = match get_v_at(&of, site!("name"))? {
+        Value::String(name) => name,
+        _ => JsString::empty(),
+    };
+    Ok((name, length))
 }

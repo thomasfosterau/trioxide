@@ -4,7 +4,12 @@
 //! A variable no closure captures is a plain Rust variable on the stack; the rest are
 //! [`Binding`]s, which every closure over the variable shares.
 
-use std::{any::Any, cell::RefCell, rc::Rc, thread::LocalKey};
+use std::{
+    any::Any,
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    thread::LocalKey,
+};
 
 use crate::{
     Completion, Holder, JsString, PrivateName, Throw, Value, error,
@@ -383,12 +388,50 @@ impl Binding {
         copy
     }
 
-    /// `BindThisValue`, for the `this` of a derived class's constructor.
-    pub fn bind_this(&self, this: Value) -> Completion {
+    /// `GetThisBinding` in a derived class's constructor.
+    pub fn this(&self) -> Completion {
+        let held = self.0.value.borrow();
+        let this = held.as_ref().map(|held| held.value().clone());
+        this.ok_or_else(this_uninitialized)
+    }
+}
+
+#[cold]
+fn this_uninitialized() -> Throw {
+    error::reference_error(
+        "Must call super constructor in derived class before accessing 'this' or \
+         returning from derived constructor",
+    )
+}
+
+#[cold]
+fn this_initialized() -> Throw {
+    error::reference_error("Super constructor may only be called once")
+}
+
+/// `this` in the constructor of a derived class, which `super(…)` gives its value.
+pub trait DerivedThis {
+    /// `BindThisValue`.
+    fn bind_this(&self, this: Value) -> Completion;
+
+    /// `GetThisBinding`.
+    fn this_value(&self) -> Completion;
+}
+
+impl<T: DerivedThis> DerivedThis for &T {
+    fn bind_this(&self, this: Value) -> Completion {
+        (*self).bind_this(this)
+    }
+
+    fn this_value(&self) -> Completion {
+        (*self).this_value()
+    }
+}
+
+impl DerivedThis for Binding {
+    fn bind_this(&self, this: Value) -> Completion {
         if self.0.value.borrow().is_some() {
-            return Err(error::reference_error(
-                "Super constructor may only be called once",
-            ));
+            return Err(this_initialized());
         }
         // Not `initialize`: an arrow function that captured `this` can call `super`.
         self.will_hold(&this);
@@ -396,16 +439,43 @@ impl Binding {
         Ok(this)
     }
 
-    /// `GetThisBinding` in a derived class's constructor.
-    pub fn this(&self) -> Completion {
-        let held = self.0.value.borrow();
-        let this = held.as_ref().map(|held| held.value().clone());
-        this.ok_or_else(|| {
-            error::reference_error(
-                "Must call super constructor in derived class before accessing 'this' or \
-                 returning from derived constructor",
-            )
-        })
+    fn this_value(&self) -> Completion {
+        self.this()
+    }
+}
+
+/// [`DerivedThis`] where no function inside the constructor uses `this` or `super`. It takes no
+/// allocation, and can't be part of a cycle.
+#[derive(Debug, Default)]
+pub struct OwnThis(OnceCell<Value>);
+
+impl OwnThis {
+    /// Before `super(…)`.
+    #[inline]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(OnceCell::new())
+    }
+
+    /// `GetThisBinding`.
+    #[inline]
+    pub fn this(&self) -> Completion<&Value> {
+        self.0.get().ok_or_else(this_uninitialized)
+    }
+}
+
+impl DerivedThis for OwnThis {
+    #[inline]
+    fn bind_this(&self, this: Value) -> Completion {
+        match self.0.set(this.clone()) {
+            Ok(()) => Ok(this),
+            Err(_) => Err(this_initialized()),
+        }
+    }
+
+    #[inline]
+    fn this_value(&self) -> Completion {
+        self.this().cloned()
     }
 }
 

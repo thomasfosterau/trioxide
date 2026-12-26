@@ -14,7 +14,9 @@ use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
+    environment::DerivedThis,
     error, heap, key,
+    promise::{reject_promise, resolve_promise},
     realm::intrinsics,
     site,
     trace::{Trace, Tracer},
@@ -220,6 +222,13 @@ enum Behaviour {
     Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
     /// One whose state other threads can have too.
     Shared(SharedCode),
+    /// One of the two functions that resolve and reject a promise.
+    Settling {
+        promise: Object,
+        /// Whether either was called.
+        is_settled: Rc<Cell<bool>>,
+        rejects: bool,
+    },
 }
 
 /// The code of a function that threads share.
@@ -254,6 +263,9 @@ impl fmt::Debug for Function {
 impl Trace for Function {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // What a `Behaviour::Closure` captured can't be looked into.
+        if let Behaviour::Settling { promise, .. } = &self.behaviour {
+            promise.trace(tracer);
+        }
         self.captures.trace(tracer);
         if let Some(values) = self.values.get() {
             values.trace(tracer);
@@ -284,6 +296,16 @@ pub(crate) fn too_deep() -> Throw {
     error::range_error("Maximum call stack size exceeded")
 }
 
+/// The `name` of a function that is under `key`.
+fn initial_name(key: &PropertyKey) -> JsString {
+    match key {
+        PropertyKey::Symbol(symbol) => symbol
+            .description()
+            .map_or_else(JsString::empty, |text| JsString::from(format!("[{text}]"))),
+        key => key.to_js_string(),
+    }
+}
+
 impl Function {
     fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
         Self {
@@ -310,8 +332,16 @@ impl Function {
                 FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
             ),
             Behaviour::Builtin { constructor, .. } => constructor,
-            Behaviour::Closure(_) | Behaviour::Shared(_) => false,
+            Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Settling { .. } => false,
         }
+    }
+
+    /// The function's `name` and `length`, if nothing looked at its properties yet.
+    pub(crate) fn first_name_and_length(&self) -> Option<(JsString, u32)> {
+        let initial = self.initial.take()?;
+        let found = (initial_name(&initial.0), initial.1);
+        self.initial.set(Some(initial));
+        Some(found)
     }
 
     /// `SetFunctionLength`, `SetFunctionName` and `MakeConstructor`.
@@ -319,12 +349,7 @@ impl Function {
         let Some((name, length)) = self.initial.take() else {
             return;
         };
-        let name = match &name {
-            PropertyKey::Symbol(symbol) => symbol
-                .description()
-                .map_or_else(JsString::empty, |text| JsString::from(format!("[{text}]"))),
-            name => name.to_js_string(),
-        };
+        let name = initial_name(&name);
         let define = |key, value, attributes| {
             object.define_on_map(&key, Property::data(value, attributes));
         };
@@ -365,6 +390,21 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
+            Behaviour::Settling {
+                promise,
+                is_settled,
+                rejects,
+            } => {
+                if !is_settled.replace(true) {
+                    let settle = if *rejects {
+                        reject_promise
+                    } else {
+                        resolve_promise
+                    };
+                    settle(promise, call.argument(0));
+                }
+                Ok(Value::Undefined)
+            }
         }
     }
 
@@ -390,7 +430,7 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => {
                 (Value::Undefined, code)
             }
-            Behaviour::Closure(_) | Behaviour::Shared(_) => {
+            Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Settling { .. } => {
                 return Err(error::type_error("not a constructor"));
             }
         };
@@ -410,10 +450,10 @@ impl Function {
 }
 
 /// What a derived class's constructor returns: `result` if it is an object, else `this`.
-pub fn derived_constructor_result(result: Value, this: &Binding) -> Completion {
+pub fn derived_constructor_result(result: Value, this: &impl DerivedThis) -> Completion {
     match result {
         Value::Object(_) => Ok(result),
-        Value::Undefined => this.this(),
+        Value::Undefined => this.this_value(),
         _ => Err(error::type_error(
             "Derived constructors may only return object or undefined",
         )),
@@ -513,6 +553,25 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
     named_closure(key!(""), length, code)
 }
 
+/// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
+/// first call counts.
+pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
+    let is_settled = Rc::new(Cell::new(false));
+    let settling = |is_settled, rejects| {
+        let behaviour = Behaviour::Settling {
+            promise: promise.clone(),
+            is_settled,
+            rejects,
+        };
+        Object::with_slots(
+            Some(intrinsics().function_prototype.clone()),
+            Slots::Function(Box::new(Function::new(behaviour, key!(""), 1))),
+        )
+    };
+    let resolve = settling(Rc::clone(&is_settled), false);
+    (resolve, settling(is_settled, true))
+}
+
 /// `CreateBuiltinFunction`, for an abstract closure with a name.
 pub(crate) fn named_closure(
     name: impl Into<PropertyKey>,
@@ -547,11 +606,32 @@ pub fn make_method(function: &Object, home_object: &Object) {
 }
 
 /// A bound function's internal slots.
-#[derive(Debug)]
 pub(crate) struct BoundFunction {
     pub(crate) target: Object,
     pub(crate) this: Value,
     pub(crate) arguments: Box<[Value]>,
+    /// The target's name and the own length, until they become properties.
+    pub(crate) initial: Cell<Option<(JsString, f64)>>,
+}
+
+impl fmt::Debug for BoundFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundFunction").finish_non_exhaustive()
+    }
+}
+
+impl BoundFunction {
+    /// `SetFunctionLength` and `SetFunctionName`.
+    pub(crate) fn materialize(&self, object: &Object) {
+        let Some((name, length)) = self.initial.take() else {
+            return;
+        };
+        let define = |key, value| {
+            object.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length.into());
+        define(key!("name"), JsString::from(format!("bound {name}")).into());
+    }
 }
 
 impl Trace for BoundFunction {

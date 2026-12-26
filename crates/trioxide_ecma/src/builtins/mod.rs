@@ -53,7 +53,8 @@ pub(crate) use self::{
     function::{is_apply, is_call, is_has_instance},
 };
 use crate::{
-    BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
+    Attributes, BigInt, Binding, Call, Completion, JsString, Object, Property, PropertyKey,
+    PropertyValue, Symbol, Value,
     array::Array,
     coroutine::{AsyncGenerator, Suspended},
     create_data_property_or_throw, error,
@@ -61,7 +62,7 @@ use crate::{
     function::{BoundFunction, Function, get_prototype_from_constructor},
     promise::Promise,
     proxy::Proxy,
-    realm::Intrinsics,
+    realm::{Intrinsics, intrinsics},
     trace::{Trace, Tracer},
 };
 
@@ -71,8 +72,8 @@ pub(crate) enum Slots {
     /// An `AbortController`'s signal.
     AbortController(Object),
     Ordinary,
-    /// The `arguments` of a function, with the parameters that sloppy code ties to its elements.
-    Arguments(RefCell<Vec<Option<Binding>>>),
+    /// The `arguments` of a function.
+    Arguments(Box<Arguments>),
     Array(Array),
     ArrayBuffer(Box<typed_array::Buffer>),
     AsyncGenerator(Box<AsyncGenerator>),
@@ -80,7 +81,7 @@ pub(crate) enum Slots {
     Boolean(bool),
     /// An instance of a struct.
     Boxed(crate::boxed::Boxed),
-    BoundFunction(BoundFunction),
+    BoundFunction(Box<BoundFunction>),
     Date(Cell<f64>),
     DataView(typed_array::View),
     DisposableStack(Box<disposable::DisposableStack>),
@@ -120,6 +121,77 @@ pub(crate) enum Slots {
     WeakSet(collections::WeakTable),
 }
 
+/// The internal slots of a function's `arguments`.
+#[derive(Debug)]
+pub(crate) struct Arguments {
+    /// The parameters that sloppy code ties to its elements.
+    pub(crate) mapped: RefCell<Vec<Option<Binding>>>,
+    /// The elements and `callee`, whose getter throws if there is none, until they become
+    /// properties.
+    pub(crate) initial: RefCell<Option<(Box<[Value]>, Option<Object>)>>,
+}
+
+impl Trace for Arguments {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for parameter in self.mapped.borrow().iter().flatten() {
+            parameter.trace(tracer);
+        }
+        tracer.cell(&self.initial);
+    }
+}
+
+impl Arguments {
+    /// The value of a property that the object started with, if nothing looked at any other
+    /// since.
+    pub(crate) fn first(&self, key: &PropertyKey) -> Option<Value> {
+        let initial = self.initial.borrow();
+        let (elements, _) = initial.as_ref()?;
+        match key {
+            PropertyKey::Index(index) => {
+                let element = elements.get(*index as usize)?;
+                let mapped = self.mapped.borrow();
+                let parameter = mapped.get(*index as usize).and_then(Option::as_ref);
+                Some(parameter.map_or_else(|| element.clone(), Binding::value))
+            }
+            _ if key.is_length() => Some(elements.len().into()),
+            _ => None,
+        }
+    }
+
+    /// Gives `object`, which has this, the properties that it starts with.
+    pub(crate) fn materialize(&self, object: &Object) {
+        let Some((elements, callee)) = self.initial.take() else {
+            return;
+        };
+        let define = |key: &PropertyKey, value, attributes| {
+            object.define_on_map(key, Property::data(value, attributes));
+        };
+        define(
+            &crate::key!("length"),
+            elements.len().into(),
+            Attributes::HIDDEN,
+        );
+        for (index, value) in elements.into_iter().enumerate() {
+            define(&PropertyKey::from_index(index), value, Attributes::ALL);
+        }
+        let values = intrinsics().array_values().into();
+        define(&Symbol::iterator().into(), values, Attributes::HIDDEN);
+        let key = crate::key!("callee");
+        if let Some(callee) = callee {
+            define(&key, callee.into(), Attributes::HIDDEN);
+        } else {
+            let thrower = Value::from(&intrinsics().throw_type_error);
+            object.define_on_map(
+                &key,
+                Property {
+                    value: PropertyValue::Accessor(thrower.clone(), thrower),
+                    attributes: Attributes::NONE,
+                },
+            );
+        }
+    }
+}
+
 /// Lists every variant, so that a new one can't be forgotten: one that can hold objects or
 /// bindings has to report them.
 impl Trace for Slots {
@@ -136,13 +208,7 @@ impl Slots {
     fn trace_others(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::AbortController(signal) => signal.trace(tracer),
-            Self::Arguments(mapped) => {
-                mapped
-                    .borrow()
-                    .iter()
-                    .flatten()
-                    .for_each(|it| it.trace(tracer));
-            }
+            Self::Arguments(arguments) => arguments.trace(tracer),
             Self::Array(array) => array.trace(tracer),
             Self::AsyncGenerator(generator) => generator.trace(tracer),
             Self::BoundFunction(function) => function.trace(tracer),
