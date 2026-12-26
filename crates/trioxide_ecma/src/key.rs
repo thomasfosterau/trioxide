@@ -9,7 +9,7 @@ use std::{
 
 use rustc_hash::FxHashSet;
 
-use crate::{JsString, Symbol, Value};
+use crate::{JsString, Symbol, Value, operations::number_to_string};
 
 /// A property key: a String or a Symbol. Array indices are kept as integers, and other strings
 /// are interned, so comparing keys never compares text.
@@ -166,7 +166,7 @@ impl PropertyKey {
     /// The key's text; for a Symbol, its descriptive string.
     pub fn to_js_string(&self) -> JsString {
         match self {
-            Self::Index(index) => index.to_string().into(),
+            Self::Index(index) => number_to_string(f64::from(*index)),
             Self::String(atom) => atom.0.clone(),
             Self::Symbol(symbol) => symbol.descriptive_string().into(),
         }

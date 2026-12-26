@@ -83,6 +83,12 @@ pub fn had_default(it: &BindingPattern<'_>) -> bool {
     matches!(it, BindingPattern::BindingIdentifier(id) if id.name.starts_with(DEFAULT))
 }
 
+/// The name of a parameter that is passed on as this one, the `index`th of its function.
+pub fn parameter_like(it: &BindingPattern<'_>, index: usize) -> String {
+    let start = if had_default(it) { DEFAULT } else { PARAMETER };
+    format!("{start}.passed{index}")
+}
+
 /// Moves the patterns of a program into declarations. With `can_swap`, for programs that don't
 /// change how arrays are iterated, it also replaces arrays that are only made to be taken apart,
 /// and returns whether there were any.

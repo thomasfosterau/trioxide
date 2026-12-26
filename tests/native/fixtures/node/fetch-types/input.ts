@@ -245,7 +245,30 @@ async function order(): Promise<void> {
   await jobs('request', () => new Request(new Request('http://a', { method: 'POST', body: 'x' })).text());
 }
 
+/** Bodies are copies of the bytes that they are made of. */
+async function copies(): Promise<void> {
+  const make = [
+    (bytes: Uint8Array) => new Response(bytes),
+    (bytes: Uint8Array) => new Response(bytes.buffer),
+    (bytes: Uint8Array) => new Request('http://a', { method: 'POST', body: bytes }),
+  ];
+  for (const create of make) {
+    const bytes = new Uint8Array([65, 66, 67]);
+    const [first, second] = [create(bytes), create(bytes)];
+    bytes.fill(90);
+    const clone = first.clone();
+    const [text, buffer] = [await first.text(), new Uint8Array(await clone.arrayBuffer())];
+    buffer[0] = 97;
+    console.log(text, buffer.join(), await second.text(), bytes.join(), bytes.length);
+  }
+  const chunks = [];
+  for await (const chunk of new Response(new Uint8Array([1, 2])).body!) chunks.push(chunk);
+  console.log(chunks);
+  console.log(await Response.json({ text: 'é\ud800' }).text());
+}
+
 export async function main(): Promise<void> {
+  await copies();
   await blobs();
   await headers();
   await forms();

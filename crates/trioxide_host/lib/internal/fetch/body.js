@@ -23,8 +23,8 @@ export function toBodyInit(value, prefix, argument) {
 }
 
 /** `{ body: { stream, source, length }, type }`: "extract" a body. Without a `source` it can only
- * be read once. */
-export function extractBody(object, isKeptAlive = false) {
+ * be read once. `isReadOnce` says that nothing needs the source of bytes after the stream. */
+export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
   if (readableOf(object) !== undefined) {
     if (isKeptAlive) throw new TypeError('keepalive');
     checkUnused(object);
@@ -42,9 +42,9 @@ export function extractBody(object, isKeptAlive = false) {
   if (object instanceof URLSearchParams) {
     return fromBytes(object.toString(), 'application/x-www-form-urlencoded;charset=UTF-8');
   }
-  if (object instanceof ArrayBuffer) return fromBytes(new Uint8Array(object.slice()), null);
+  if (object instanceof ArrayBuffer) return fromBytes(new Uint8Array(object.slice()), null, isReadOnce);
   if (ArrayBuffer.isView(object)) {
-    return fromBytes(new Uint8Array(object.buffer, object.byteOffset, object.byteLength).slice(), null);
+    return fromBytes(new Uint8Array(object.buffer, object.byteOffset, object.byteLength).slice(), null, isReadOnce);
   }
   if (isKeptAlive) throw new TypeError('keepalive');
   return { body: { stream: streamOf(object), source: null, length: null }, type: null };
@@ -57,13 +57,13 @@ function checkUnused(object) {
   }
 }
 
-function fromBytes(source, type) {
+function fromBytes(source, type, isReadOnce = false) {
   const bytes = typeof source === 'string' ? encode(source) : source;
   const length = bytes.byteLength;
   const stream = new ReadableStream({
     type: 'bytes',
     async pull(controller) {
-      if (length > 0) controller.enqueue(typeof source === 'string' ? bytes : bytes.slice());
+      if (length > 0) controller.enqueue(isReadOnce || typeof source === 'string' ? bytes : bytes.slice());
       queueMicrotask(() => endOf(controller));
     },
   });

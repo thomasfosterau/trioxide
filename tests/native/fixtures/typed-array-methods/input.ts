@@ -193,7 +193,32 @@ function species(): void {
   show("buffer", () => returning({}).slice(0));
 }
 
+/** Copies are of their own bytes, also when the target is part of the same buffer. */
+function copying(): void {
+  const numbers = new Uint16Array([1, 2, 3, 4, 5, 6]);
+  const view = numbers.subarray(1, 5);
+  const copies = [view.slice(), view.slice(1, 3), view.slice(-1), view.slice(3, 1), new Uint16Array(view)];
+  numbers.fill(9);
+  for (const copy of copies) show("copy", () => [copy.join(), copy.byteOffset, copy.buffer.byteLength]);
+  const bytes = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  bytes.set(bytes.subarray(0, 4), 2);
+  show("forward", () => bytes.join());
+  bytes.set(bytes.subarray(2), 0);
+  show("back", () => bytes.join());
+  bytes.set(new Uint8Array([7, 8]), 4);
+  show("other", () => bytes.join());
+  show("empty", () => bytes.set(new Uint8Array(0), 6));
+  show("own", () => Short.from([1, 2, 3]).slice(1) instanceof Short);
+  const shared = new Uint8Array(new SharedArrayBuffer(4)).fill(3);
+  show("shared", () => [shared.slice(1).join(), shared.slice(1).buffer instanceof SharedArrayBuffer]);
+  const resizable = new ArrayBuffer(4, { maxByteLength: 8 });
+  const tracking = new Uint8Array(resizable);
+  const shrink = { valueOf: () => (resizable.resize(2), 1) };
+  show("resized", () => tracking.slice(shrink as unknown as number).join());
+}
+
 export function main(): void {
+  copying();
   overridden();
   shrinking();
   detaching();
