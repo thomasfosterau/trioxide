@@ -16,6 +16,12 @@ export const REDIRECTS = [301, 302, 303, 307, 308];
 
 const NO_OPTIONS = { headers: undefined, status: 200, statusText: '' };
 
+/** What a target's own options for a response, if it has any, add to the response's state. */
+let extend = () => undefined;
+export function setExtension(callback) {
+  extend = callback;
+}
+
 /** Web IDL's `ResponseInit`. */
 function toResponseInit(init) {
   if (init == null) return NO_OPTIONS;
@@ -26,7 +32,7 @@ function toResponseInit(init) {
   status = status === undefined ? 200 : toUnsignedShort(status);
   let { statusText } = init;
   statusText = statusText === undefined ? '' : toByteString(statusText, undefined, 'undefined.statusText');
-  return { headers, status, statusText };
+  return { headers, status, statusText, extension: extend(init, status) };
 }
 
 let stateOf;
@@ -176,9 +182,10 @@ function withoutHash({ href, hash }) {
 }
 
 function initialize(response, init, body, type) {
-  const { status, statusText, headers } = init;
+  const { status, statusText, headers, extension } = init;
   const state = stateOf(response);
-  if (status < 200 || status > 599) {
+  Object.assign(state, extension);
+  if (!(state.webSocket && status === 101) && (status < 200 || status > 599)) {
     throw new RangeError('init["status"] must be in the range of 200 to 599, inclusive.');
   }
   if (statusText !== '' && !/^[\t\u0020-\u007e\u0080-\u00ff]*$/.test(statusText)) throw new TypeError('Invalid statusText');

@@ -1,16 +1,16 @@
 // What `node:process` asks the system, in a Cloudflare Worker, which has no processes.
 
 import { global, invoke, toProgram } from 'internal/workers/bridge';
-import { environment, kind } from 'native:workers';
+import { get, kind, module } from 'native:workers';
 
 const { process } = globalThis;
 
 // Text is as it is in the Worker's settings, and JSON is text again. Bindings aren't there.
 const isBinding = (value) => typeof value === 'function'
   || (typeof value === 'object' && value !== null && !['array', 'object'].includes(kind(value)));
-const settings = environment();
+const settings = get(module(), 'env');
 for (const name of toProgram(invoke(global('Object'), 'keys', settings))) {
-  const value = invoke(global('Reflect'), 'get', settings, name);
+  const value = get(settings, name);
   if (isBinding(value)) continue;
   process.env[name] = typeof value === 'string' ? value : JSON.stringify(toProgram(value));
 }

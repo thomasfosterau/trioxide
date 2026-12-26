@@ -24,25 +24,66 @@ use worker::{
 };
 
 thread_local! {
-    /// `serve(kind, event, env, context, resolve, reject)` of `internal/workers/entry.js`.
-    static SERVE: RefCell<Value> = const { RefCell::new(Value::Undefined) };
+    /// Returns an object of the engine's with what the program's entry exports.
+    static EXPORTS: RefCell<Value> = const { RefCell::new(Value::Undefined) };
     /// Makes the program's error of one of the engine's.
     static THROWN: RefCell<Value> = const { RefCell::new(Value::Undefined) };
-    /// The promise for the end of the program's own evaluation, until that ended well.
+    /// The promise for the end of the program's own evaluation, until something waits for that.
     static STARTED: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     static TIMERS: RefCell<HashMap<u64, JsValue>> = RefCell::default();
 }
 
-#[wasm_bindgen(module = "cloudflare:workers")]
+// What can only be written in JavaScript: a whole module as an object, and a class that extends one
+// of the engine's.
+#[wasm_bindgen(inline_js = r"
+import * as workers from 'cloudflare:workers';
+
+export const cloudflareWorkers = () => workers;
+
+export function createClass(Base, name, create, members) {
+  const Class = class extends Base {
+    #access;
+    constructor(...args) {
+      super(...args);
+      this.#access = create(...args);
+    }
+    static {
+      for (let at = 0; at < members.length; at += 2) {
+        const name = members[at];
+        const get = function () { return this.#access(name); };
+        const value = function (...args) { return this.#access(name, args); };
+        const isMethod = members[at + 1];
+        Object.defineProperty(this.prototype, name, {
+          configurable: true,
+          ...(isMethod ? { value, writable: true } : { get }),
+        });
+      }
+    }
+  };
+  return Object.defineProperty(Class, 'name', { value: name });
+}
+")]
 extern "C" {
-    /// The Worker's settings and bindings, which are there before the first event.
-    #[wasm_bindgen(thread_local_v2, js_name = env)]
-    static ENVIRONMENT: JsValue;
+    #[wasm_bindgen(js_name = cloudflareWorkers)]
+    fn cloudflare_workers() -> JsValue;
+
+    #[wasm_bindgen(js_name = createClass)]
+    fn class_of(base: &JsValue, name: &JsValue, create: &JsValue, members: &JsValue) -> JsValue;
 }
 
-/// `environment()`: the Worker's settings and bindings.
-pub fn environment(_: &Call<'_>) -> Completion {
-    Ok(to_handle(ENVIRONMENT.with(Clone::clone)))
+/// `module()`: the engine's `cloudflare:workers`.
+pub fn module(_: &Call<'_>) -> Completion {
+    Ok(to_handle(cloudflare_workers()))
+}
+
+/// `create_class(base, name, create, members)`: a class whose instances are accessed through what
+/// `create` returns for the constructor's arguments. That gets the name of a method and its
+/// arguments, or only the name of an accessor. `members` is a list of these names, each followed by
+/// whether it is a method's.
+pub fn create_class(call: &Call<'_>) -> Completion {
+    let argument = |index| argument(call, index);
+    let class = class_of(&argument(0), &argument(1), &argument(2), &argument(3));
+    Ok(to_handle(class))
 }
 
 /// Runs `program`, which lasts as long as the module's instance.
@@ -61,33 +102,18 @@ where
     STARTED.set(Some(promise));
 }
 
-/// Has the program handle an event: calls the method `kind` of what its entry exports by
-/// default.
-pub async fn handle(
-    kind: &str,
-    event: JsValue,
-    env: worker::Env,
-    context: JsValue,
-) -> Result<JsValue, JsValue> {
-    let started = STARTED.with_borrow(Clone::clone);
-    if let Some(started) = started {
+/// What the program's entry exports, for the engine: an object with a class or handlers for each
+/// name.
+pub async fn exports() -> Result<JsValue, JsValue> {
+    if let Some(started) = STARTED.take() {
         JsFuture::from(Promise::from(started)).await?;
-        STARTED.set(None);
     }
-    let kind = Value::from(kind);
-    let answer = promise(move |resolve, reject| {
-        let serve = SERVE.with_borrow(Clone::clone);
-        let arguments = [
-            kind,
-            to_handle(event),
-            to_handle(env.into()),
-            to_handle(context),
-            resolve,
-            reject,
-        ];
-        js::call(&serve, &Value::Undefined, &arguments)
+    let exports = promise(|resolve, _| {
+        let exports = EXPORTS.with_borrow(Clone::clone);
+        let exports = js::call(&exports, &Value::Undefined, &[])?;
+        js::call(&resolve, &Value::Undefined, &[exports])
     });
-    JsFuture::from(Promise::from(answer)).await
+    JsFuture::from(Promise::from(exports)).await
 }
 
 /// A promise of the engine's that the program settles with values for the engine.
@@ -232,15 +258,13 @@ fn from_value(value: &Value) -> JsValue {
 
 /// The engine's symbol for one of the language's own.
 fn known_symbol(symbol: &Symbol) -> JsValue {
-    if *symbol == Symbol::iterator() {
-        js_sys::Symbol::iterator().into()
-    } else if *symbol == Symbol::async_iterator() {
-        js_sys::Symbol::async_iterator().into()
-    } else if *symbol == Symbol::to_string_tag() {
-        js_sys::Symbol::to_string_tag().into()
-    } else {
-        JsValue::UNDEFINED
-    }
+    let known = Symbol::well_known();
+    let name = known.iter().find(|(_, own)| own == symbol);
+    let name = name.map(|(name, _)| {
+        Reflect::get(&js_sys::global(), &"Symbol".into())
+            .and_then(|own| Reflect::get(&own, &(*name).into()))
+    });
+    name.and_then(Result::ok).unwrap_or_default()
 }
 
 fn handle_of(value: &Value) -> Option<&JsValue> {
@@ -273,10 +297,10 @@ fn result(result: Result<JsValue, JsValue>) -> Completion {
     })
 }
 
-/// `set_hooks(serve, thrown)`: what handles events, and what makes an error of one of the
-/// engine's.
+/// `set_hooks(exports, thrown)`: what returns the entry's exports, and what makes an error of one of
+/// the engine's.
 pub fn set_hooks(call: &Call<'_>) -> Completion {
-    SERVE.set(call.argument(0));
+    EXPORTS.set(call.argument(0));
     THROWN.set(call.argument(1));
     Ok(Value::Undefined)
 }
@@ -286,9 +310,13 @@ pub fn engine(_: &Call<'_>) -> Completion {
     Ok(to_handle(js_sys::global().into()))
 }
 
-/// `get(object, key)`.
+/// `get(object, key)`: `undefined` for a symbol of the program's own.
 pub fn get(call: &Call<'_>) -> Completion {
-    result(Reflect::get(&argument(call, 0), &argument(call, 1)))
+    let key = argument(call, 1);
+    if key.is_undefined() {
+        return Ok(Value::Undefined);
+    }
+    result(Reflect::get(&argument(call, 0), &key))
 }
 
 /// `set(object, key, value)`: whether that was possible.
@@ -299,7 +327,11 @@ pub fn set(call: &Call<'_>) -> Completion {
 
 /// `has(object, key)`.
 pub fn has(call: &Call<'_>) -> Completion {
-    result(Reflect::has(&argument(call, 0), &argument(call, 1)).map(JsValue::from))
+    let key = argument(call, 1);
+    if key.is_undefined() {
+        return Ok(false.into());
+    }
+    result(Reflect::has(&argument(call, 0), &key).map(JsValue::from))
 }
 
 /// `remove(object, key)`: whether that was possible.

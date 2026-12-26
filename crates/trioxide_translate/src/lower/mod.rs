@@ -1076,9 +1076,6 @@ pub fn program(
         );
     }
     main.push_str(")\n}\n");
-    if target == Target::Workers {
-        main.push_str(&workers::handlers(graph));
-    }
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {
@@ -1159,10 +1156,17 @@ pub fn program(
         }
         errors.append(&mut lowerer.errors);
     }
+    let script = (target == Target::Workers).then(|| {
+        // The program's own entry is what the target's imports.
+        let mut targets = entry.into_iter().flat_map(|entry| entry.requests.values());
+        let entry = targets.find(|id| !graph.module(**id).is_library);
+        workers::entry(&entry.map_or_else(Vec::new, |entry| graph.exported_names(*entry)))
+    });
     if errors.is_empty() {
         Ok(Program {
             main: pretty(&main),
             modules: files,
+            script,
             features: Vec::new(),
             host: crate::library::natives(graph),
             has_commonjs: false,
