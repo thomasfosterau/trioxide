@@ -4,7 +4,7 @@
 //! object's internal slots.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell, UnsafeCell},
     fmt,
     rc::{Rc, Weak},
 };
@@ -36,16 +36,19 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Kinds of keys whose properties an object may have elsewhere than in its [`Properties`].
+/// Kinds of keys whose properties an object may have elsewhere than in its [`Properties`], and
+/// whether it can get more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Special(u8);
 
 impl Special {
-    const NONE: Self = Self(0);
+    pub(crate) const NONE: Self = Self(0);
     pub(crate) const LENGTH: Self = Self(1);
     /// What a typed array takes for an index.
     pub(crate) const NUMERIC: Self = Self(2);
     const ANY: Self = Self(4);
+    /// Not a kind of key, but there is room for it here: `[[Extensible]]` is `false`.
+    const FIXED: Self = Self(8);
 
     fn of(slots: &Slots) -> Self {
         match slots {
@@ -84,28 +87,92 @@ fn forget_chains() {
 pub(crate) struct Data {
     header: Header,
     /// `[[Prototype]]`.
-    prototype: RefCell<Option<Object>>,
-    /// `[[Extensible]]`.
-    extensible: Cell<bool>,
-    /// Whether an access found something by way of the object, as one in a prototype chain.
-    is_watched: Cell<bool>,
-    /// Which properties aren't, or not yet, in `properties`.
-    special: Cell<Special>,
+    prototype: Prototype,
     properties: RefCell<Properties>,
-    rare: RefCell<Option<Box<Rare>>>,
+    rare: OnceCell<Box<RefCell<Rare>>>,
     slots: Slots,
+}
+
+impl Data {
+    /// `[[Extensible]]`.
+    #[inline]
+    const fn is_extensible(&self) -> bool {
+        self.header.special.get().0 & Special::FIXED.0 == 0
+    }
+}
+
+/// Objects are the most common allocation, so what every one has should stay small.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Data>() <= 128);
+
+/// What an object inherits from. No reference to it leaves here, so that takes no space to count
+/// them.
+struct Prototype(UnsafeCell<Option<Object>>);
+
+impl Prototype {
+    #[inline]
+    const fn new(object: Option<Object>) -> Self {
+        Self(UnsafeCell::new(object))
+    }
+
+    /// The object, for as long as nothing calls [`replace`](Self::replace).
+    #[inline]
+    unsafe fn look(&self) -> Option<&Object> {
+        // SAFETY: the caller sees to it.
+        unsafe { &*self.0.get() }.as_ref()
+    }
+
+    #[inline]
+    fn get(&self) -> Option<Object> {
+        // SAFETY: counting another reference runs no other code.
+        unsafe { self.look() }.cloned()
+    }
+
+    #[inline]
+    fn is(&self, object: &Object) -> bool {
+        // SAFETY: comparing objects only looks at pointers.
+        let own = unsafe { self.look() };
+        own == Some(object)
+    }
+
+    /// The object's address, or 0.
+    #[inline]
+    fn address(&self) -> usize {
+        // SAFETY: this only looks at the pointer.
+        unsafe { self.look() }.map_or(0, Object::address)
+    }
+
+    /// Puts another object here. Dropping what this returns can run other code.
+    #[inline]
+    #[must_use]
+    fn replace(&self, object: Option<Object>) -> Option<Object> {
+        // SAFETY: `look` allows no reference while this runs, and this drops nothing.
+        std::mem::replace(unsafe { &mut *self.0.get() }, object)
+    }
+
+    /// Traces the object, or drops it.
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Tracer::Visit(_) = tracer {
+            // SAFETY: visiting what nodes refer to changes none of them.
+            if let Some(object) = unsafe { self.look() } {
+                object.trace(tracer);
+            }
+            return;
+        }
+        let _taken = self.replace(None);
+    }
 }
 
 /// Frees long chains of objects without recursing as deep as they are long.
 impl Drop for Data {
     #[inline]
     fn drop(&mut self) {
-        if self.is_watched.get() {
+        if self.header.is_watched.get() {
             forget_chains();
         }
         if heap::is_stack_deep() {
             heap::free_later(heap::Freed::Contents(Contents {
-                _prototype: self.prototype.take(),
+                _prototype: self.prototype.replace(None),
                 _properties: self.properties.take(),
                 _rare: self.rare.take(),
                 _slots: std::mem::replace(&mut self.slots, Slots::Ordinary),
@@ -118,7 +185,7 @@ impl Drop for Data {
 pub(crate) struct Contents {
     _prototype: Option<Object>,
     _properties: Properties,
-    _rare: Option<Box<Rare>>,
+    _rare: Option<Box<RefCell<Rare>>>,
     _slots: Slots,
 }
 
@@ -345,13 +412,10 @@ impl Object {
                 | Slots::DisposableStack(_)
         );
         let object = Self(Rc::new(Data {
-            header: Header::new(),
-            prototype: RefCell::new(prototype),
-            extensible: Cell::new(true),
-            is_watched: Cell::new(false),
-            special: Cell::new(Special::of(&slots)),
+            header: Header::of_object(Special::of(&slots)),
+            prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
-            rare: RefCell::new(None),
+            rare: OnceCell::new(),
             slots,
         }));
         if is_collection {
@@ -375,12 +439,9 @@ impl Object {
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
         Self(Rc::new(Data {
             header: Header::new(),
-            prototype: RefCell::new(Some(crate::realm::intrinsics().object_prototype.clone())),
-            extensible: Cell::new(true),
-            is_watched: Cell::new(false),
-            special: Cell::new(Special::NONE),
+            prototype: Prototype::new(Some(crate::realm::intrinsics().object_prototype.clone())),
             properties: RefCell::new(Properties::with_shape(shape, values)),
-            rare: RefCell::new(None),
+            rare: OnceCell::new(),
             slots: Slots::Ordinary,
         }))
     }
@@ -392,22 +453,22 @@ impl Object {
         values: impl Iterator<Item = Value>,
         class: Option<ClassElements>,
     ) -> Self {
-        let rare = class.map(|class| {
-            Box::new(Rare {
-                class: Some(class),
-                ..Rare::default()
-            })
-        });
+        let rare = OnceCell::new();
+        if let Some(class) = class {
+            rare.get_or_init(|| {
+                Box::new(RefCell::new(Rare {
+                    class: Some(class),
+                    ..Rare::default()
+                }))
+            });
+        }
         // The object has to be newer than what it holds.
         let values = shape.list_of(values);
         Self(Rc::new(Data {
             header: Header::new(),
-            prototype: RefCell::new(Some(prototype)),
-            extensible: Cell::new(true),
-            is_watched: Cell::new(false),
-            special: Cell::new(Special::NONE),
+            prototype: Prototype::new(Some(prototype)),
             properties: RefCell::new(Properties::with_values(shape, values)),
-            rare: RefCell::new(rare),
+            rare,
             slots: Slots::Ordinary,
         }))
     }
@@ -465,9 +526,11 @@ impl Object {
 
     /// Traces what the object refers to.
     pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
-        tracer.cell(&self.0.prototype);
+        self.0.prototype.trace(tracer);
         tracer.cell(&self.0.properties);
-        tracer.cell(&self.0.rare);
+        if let Some(rare) = self.0.rare.get() {
+            tracer.cell(rare);
+        }
         self.0.slots.trace(tracer);
     }
 
@@ -501,7 +564,7 @@ impl Object {
     #[inline]
     pub(crate) fn is_ordinary_without(&self, key: &PropertyKey) -> bool {
         matches!(self.slots(), Slots::Ordinary)
-            && self.0.extensible.get()
+            && self.0.is_extensible()
             && self.0.properties.borrow().slot(key).is_none()
     }
 
@@ -512,7 +575,7 @@ impl Object {
         let Slots::Array(array) = self.slots() else {
             return Err(value);
         };
-        if !self.0.extensible.get() || !array.length_writable.get() {
+        if !self.0.is_extensible() || !array.length_writable.get() {
             return Err(value);
         }
         self.will_hold(&value);
@@ -606,7 +669,7 @@ impl Object {
 
     /// What it inherits from, if it isn't a proxy.
     pub(crate) fn parent(&self) -> Option<Self> {
-        self.0.prototype.borrow().clone()
+        self.0.prototype.get()
     }
 
     /// Notes that a built-in object has the properties that it should start with.
@@ -624,7 +687,7 @@ impl Object {
     /// Whether `prototype` is what the object inherits from.
     #[inline]
     pub(crate) fn inherits_from(&self, prototype: &Self) -> bool {
-        self.0.prototype.borrow().as_ref() == Some(prototype)
+        self.0.prototype.is(prototype)
     }
 
     /// Whether the own property `key` is enumerable, if there is one.
@@ -643,14 +706,14 @@ impl Object {
         if matches!(self.slots(), Slots::Proxy(_)) {
             return false;
         }
-        let mut next = self.0.prototype.borrow().clone();
+        let mut next = self.0.prototype.get();
         while let Some(object) = next {
             let is_known = matches!(object.slots(), Slots::Ordinary)
                 && !object.0.properties.borrow().has_enumerable();
             if !is_known {
                 return false;
             }
-            let prototype = object.0.prototype.borrow().clone();
+            let prototype = object.0.prototype.get();
             next = prototype;
         }
         true
@@ -659,9 +722,7 @@ impl Object {
     /// Whether the object at an [`address`](Self::address) is its prototype.
     #[inline]
     pub(crate) fn is_heir_of(&self, address: usize) -> bool {
-        // SAFETY: this only looks at the pointer.
-        let prototype = unsafe { self.0.prototype.try_borrow_unguarded() };
-        matches!(prototype, Ok(Some(it)) if it.address() == address)
+        self.0.prototype.address() == address
     }
 
     /// Whether it has no properties of its own in [`Properties`].
@@ -811,7 +872,7 @@ impl Object {
     }
 
     pub(crate) fn weak_entry(&self, map: u64) -> Option<Value> {
-        self.0.rare.borrow().as_ref()?.weak.get(&map).cloned()
+        self.0.rare.get()?.borrow().weak.get(&map).cloned()
     }
 
     pub(crate) fn set_weak_entry(&self, map: u64, value: Value) {
@@ -824,13 +885,12 @@ impl Object {
     }
 
     fn rare_mut<R>(&self, change: impl FnOnce(&mut Rare) -> R) -> R {
-        change(self.0.rare.borrow_mut().get_or_insert_default())
+        change(&mut self.0.rare.get_or_init(Box::default).borrow_mut())
     }
 
     /// `PrivateElementFind`.
     pub(crate) fn private_element(&self, name: &PrivateName) -> Option<PrivateElement> {
-        let rare = self.0.rare.borrow();
-        let rare = rare.as_ref()?;
+        let rare = self.0.rare.get()?.borrow();
         if let Some(element) = rare.class.as_ref().and_then(|it| it.element(name)) {
             return Some(element);
         }
@@ -841,8 +901,7 @@ impl Object {
     /// What a private field holds, if the object has it and it is one.
     #[inline]
     pub(crate) fn private_field(&self, name: &PrivateName) -> Option<Value> {
-        let rare = self.0.rare.borrow();
-        let rare = rare.as_ref()?;
+        let rare = self.0.rare.get()?.borrow();
         if let Some(value) = rare.class.as_ref().and_then(|it| it.field(name)) {
             return Some(value.clone());
         }
@@ -859,8 +918,9 @@ impl Object {
         value: Value,
     ) -> Result<(), Value> {
         self.will_hold(&value);
-        let mut rare = self.0.rare.borrow_mut();
+        let mut rare = self.0.rare.get().map(|it| it.borrow_mut());
         let field = rare.as_mut().and_then(|rare| {
+            let rare = &mut **rare;
             if let Some(value) = rare.class.as_mut().and_then(|it| it.field_mut(name)) {
                 return Some(value);
             }
@@ -935,7 +995,7 @@ impl Object {
         if let Slots::Proxy(proxy) = self.slots() {
             return proxy::get_prototype_of(proxy);
         }
-        Ok(self.0.prototype.borrow().clone())
+        Ok(self.0.prototype.get())
     }
 
     /// Whether another object is a prototype of this one. `None` if there is a proxy on the way,
@@ -944,7 +1004,8 @@ impl Object {
         if depth == 0 || matches!(self.slots(), Slots::Proxy(_)) {
             return None;
         }
-        match &*self.0.prototype.borrow() {
+        // SAFETY: looking at prototypes changes none.
+        match unsafe { self.0.prototype.look() } {
             Some(own) if own == prototype => Some(true),
             Some(own) => own.inherits(prototype, depth - 1),
             None => Some(false),
@@ -1014,10 +1075,9 @@ impl Object {
         {
             return false;
         }
-        let prototype = self.0.prototype.borrow();
-        prototype
-            .as_ref()
-            .is_some_and(|it| it.inherits_test(test, depth - 1))
+        // SAFETY: looking for properties changes no prototype.
+        let prototype = unsafe { self.0.prototype.look() };
+        prototype.is_some_and(|it| it.inherits_test(test, depth - 1))
     }
 
     /// `[[SetPrototypeOf]]`.
@@ -1025,12 +1085,12 @@ impl Object {
         if let Slots::Proxy(proxy) = self.slots() {
             return proxy::set_prototype_of(proxy, prototype);
         }
-        if *self.0.prototype.borrow() == prototype {
+        if self.0.prototype.get() == prototype {
             return Ok(true);
         }
         let immutable = *self == crate::realm::intrinsics().object_prototype
             || matches!(self.slots(), Slots::Namespace(_));
-        if immutable || !self.0.extensible.get() {
+        if immutable || !self.0.is_extensible() {
             return Ok(false);
         }
         let mut ancestor = prototype.clone();
@@ -1041,12 +1101,13 @@ impl Object {
             if matches!(object.slots(), Slots::Proxy(_)) {
                 break;
             }
-            let next = object.0.prototype.borrow().clone();
+            let next = object.0.prototype.get();
             ancestor = next;
         }
         self.will_hold(&prototype.as_ref().into());
         self.changed();
-        *self.0.prototype.borrow_mut() = prototype;
+        // Dropped once the object has the new one.
+        let _old = self.0.prototype.replace(prototype);
         Ok(true)
     }
 
@@ -1055,7 +1116,7 @@ impl Object {
         match self.slots() {
             Slots::Proxy(proxy) => proxy::is_extensible(proxy),
             Slots::Namespace(_) => Ok(false),
-            _ => Ok(self.0.extensible.get()),
+            _ => Ok(self.0.is_extensible()),
         }
     }
 
@@ -1068,7 +1129,10 @@ impl Object {
         if let Some(array) = self.as_array() {
             self.make_sparse(array);
         }
-        self.0.extensible.set(false);
+        self.0
+            .header
+            .special
+            .set(Special(self.0.header.special.get().0 | Special::FIXED.0));
         Ok(true)
     }
 
@@ -1201,7 +1265,7 @@ impl Object {
         }
         let current = self.get_own_property(key)?;
         let parameter = self.parameter(key).map(|it| (it, descriptor.value.clone()));
-        match validate_descriptor(self.0.extensible.get(), descriptor, current.as_ref()) {
+        match validate_descriptor(self.0.is_extensible(), descriptor, current.as_ref()) {
             Some(property) => {
                 if let Some((binding, value)) = parameter {
                     if let Some(value) = value {
@@ -1300,7 +1364,7 @@ impl Object {
             if object.get_own_property(key)?.is_some() {
                 return Ok(true);
             }
-            let Some(parent) = object.0.prototype.borrow().clone() else {
+            let Some(parent) = object.0.prototype.get() else {
                 return Ok(false);
             };
             object = parent;
@@ -1381,7 +1445,7 @@ impl Object {
     /// [`Properties`] or none.
     #[inline]
     fn is_plain(&self, site: &Site) -> bool {
-        self.0.special.get().0 & site.special.0 == 0 || self.becomes_plain()
+        self.0.header.special.get().0 & site.special.0 == 0 || self.becomes_plain()
     }
 
     #[cold]
@@ -1395,7 +1459,8 @@ impl Object {
             _ => return false,
         };
         if is_final {
-            self.0.special.set(Special::NONE);
+            let special = self.0.header.special.get().0 & Special::FIXED.0;
+            self.0.header.special.set(Special(special));
         }
         true
     }
@@ -1423,17 +1488,16 @@ impl Object {
 
     #[inline]
     fn first_ancestor(&self) -> *const Data {
-        let prototype = self.0.prototype.borrow();
-        prototype
-            .as_ref()
-            .map_or(std::ptr::null(), |it| Rc::as_ptr(&it.0))
+        // SAFETY: this only looks at the pointer.
+        let prototype = unsafe { self.0.prototype.look() };
+        prototype.map_or(std::ptr::null(), |it| Rc::as_ptr(&it.0))
     }
 
     /// Has to be called when the object gets other properties than it had, or another prototype.
     /// What accesses found in a prototype chain with it may no longer be there.
     #[inline]
     fn changed(&self) {
-        if self.0.is_watched.get() {
+        if self.0.header.is_watched.get() {
             forget_chains();
         }
     }
@@ -1450,7 +1514,7 @@ impl Object {
     fn insert(&self, key: &PropertyKey, property: Property) {
         let is_accessor = matches!(property.value, PropertyValue::Accessor(..));
         let mut properties = self.0.properties.borrow_mut();
-        let old = if self.0.is_watched.get() {
+        let old = if self.0.header.is_watched.get() {
             let layout = properties.layout();
             let old = properties.insert(key, property);
             let is_same = properties.layout() == layout
@@ -1610,17 +1674,17 @@ impl Object {
     /// Looks for a property that isn't the object's own.
     fn find_inherited(&self, site: &Site) -> Option<Place> {
         let mut found = None;
-        let mut next = self.0.prototype.borrow().clone();
+        let mut next = self.0.prototype.get();
         while let Some(object) = next {
             if !object.is_plain(site) {
                 return None;
             }
-            object.0.is_watched.set(true);
+            object.0.header.is_watched.set(true);
             if let Some(position) = object.0.properties.borrow().position(&site.key) {
                 found = Some((Rc::as_ptr(&object.0), position));
                 break;
             }
-            let further = object.0.prototype.borrow().clone();
+            let further = object.0.prototype.get();
             next = further;
         }
         let chain = self.chain();
@@ -1649,7 +1713,7 @@ impl Object {
     /// while the reference is used.
     #[inline]
     fn peek_own(&self, site: &Site) -> Option<&Value> {
-        if self.0.special.get().0 & site.special.0 != 0 {
+        if self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
         // SAFETY: as in `peek_method`.
@@ -1699,7 +1763,7 @@ impl Object {
                 Some(PropertyValue::Data(..)) => return false,
                 None => {}
             }
-            let Some(prototype) = object.0.prototype.borrow().clone() else {
+            let Some(prototype) = object.0.prototype.get() else {
                 return false;
             };
             object = prototype;
@@ -1809,7 +1873,7 @@ impl Object {
                 drop(old);
                 Ok(Ok(()))
             }
-            Place::Added { shape, .. } if self.0.extensible.get() => {
+            Place::Added { shape, .. } if self.0.is_extensible() => {
                 self.will_hold(&value);
                 self.changed();
                 self.0.properties.borrow_mut().add(shape, value);
@@ -1888,7 +1952,7 @@ impl Object {
                 Own::Getter(getter) => return crate::call(&getter, receiver, &[]),
                 Own::Missing => {}
             }
-            let next = object.0.prototype.borrow().clone();
+            let next = object.0.prototype.get();
             let Some(next) = next else {
                 return Ok(Value::Undefined);
             };
@@ -1915,7 +1979,7 @@ impl Object {
                             return Ok(true);
                         }
                     } else {
-                        is_new = self.0.extensible.get();
+                        is_new = self.0.is_extensible();
                     }
                 }
                 (Slots::Array(array), PropertyKey::Index(index)) => {
@@ -1959,7 +2023,7 @@ impl Object {
                     return Ok(true);
                 }
             }
-            let Some(parent) = object.0.prototype.borrow().clone() else {
+            let Some(parent) = object.0.prototype.get() else {
                 break;
             };
             object = parent;

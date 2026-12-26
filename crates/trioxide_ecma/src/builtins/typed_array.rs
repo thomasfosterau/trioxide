@@ -441,19 +441,19 @@ impl Trace for TypedArray {
 }
 
 impl TypedArray {
-    fn new(element: Element, view: View) -> Self {
+    fn slots(element: Element, view: View) -> Slots {
         let (count, end) = match view.length {
             Some(length) => (length / element.size(), view.offset + length),
             None => (MOST_ELEMENTS, usize::MAX),
         };
-        Self {
+        Slots::TypedArray(Box::new(Self {
             element,
             buffer: NonNull::from(buffer(&view.buffer)),
             count,
             end,
             home: kind(element).0.address(),
             view,
-        }
+        }))
     }
 
     /// Where an element is, unless it is in shared memory or there is none. `T` has to be as large
@@ -759,14 +759,14 @@ pub fn uint8_array(bytes: Vec<u8>, prototype: Object) -> Object {
     let length = bytes.len();
     Object::with_slots(
         Some(prototype),
-        Slots::TypedArray(TypedArray::new(
+        TypedArray::slots(
             Element::Uint8,
             View {
                 buffer: new_buffer(bytes),
                 offset: 0,
                 length: Some(length),
             },
-        )),
+        ),
     )
 }
 
@@ -774,11 +774,11 @@ pub fn uint8_array(bytes: Vec<u8>, prototype: Object) -> Object {
 fn byte_range(value: &Value) -> Option<(&Buffer, Range<usize>)> {
     Some(match value.as_object()?.slots() {
         Slots::ArrayBuffer(own) => (own, 0..own.len().unwrap_or(0)),
-        Slots::TypedArray(TypedArray { view, .. }) | Slots::DataView(view) => {
+        slots => {
+            let view = view_of(slots)?;
             let length = view.byte_length().unwrap_or(0);
             (buffer(&view.buffer), view.offset..view.offset + length)
         }
-        _ => return None,
     })
 }
 
@@ -891,10 +891,9 @@ pub(crate) fn create_view(
         length,
     };
     match element {
-        Some(element) => Object::with_slots(
-            Some(kind(element).0),
-            Slots::TypedArray(TypedArray::new(element, view)),
-        ),
+        Some(element) => {
+            Object::with_slots(Some(kind(element).0), TypedArray::slots(element, view))
+        }
         None => Object::with_slots(
             Some(intrinsics().data_view_prototype.clone()),
             Slots::DataView(view),
@@ -904,10 +903,13 @@ pub(crate) fn create_view(
 
 /// The buffer of a typed array or a `DataView`.
 pub(crate) fn buffer_of(object: &Object) -> Option<Object> {
-    match object.slots() {
-        Slots::TypedArray(TypedArray { view, .. }) | Slots::DataView(view) => {
-            Some(view.buffer.clone())
-        }
+    view_of(object.slots()).map(|view| view.buffer.clone())
+}
+
+fn view_of(slots: &Slots) -> Option<&View> {
+    match slots {
+        Slots::TypedArray(array) => Some(&array.view),
+        Slots::DataView(view) => Some(view),
         _ => None,
     }
 }
@@ -1233,14 +1235,14 @@ fn allocate_array(element: Element, prototype: Object, length: usize) -> Complet
         })?;
     Ok(Object::with_slots(
         Some(prototype),
-        Slots::TypedArray(TypedArray::new(
+        TypedArray::slots(
             element,
             View {
                 buffer: new_buffer(allocate(bytes)?),
                 offset: 0,
                 length: Some(bytes),
             },
-        )),
+        ),
     ))
 }
 
@@ -1307,14 +1309,14 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
             let (offset, length) = view_range(call, own, element.size(), element.name())?;
             Ok(Object::with_slots(
                 Some(prototype),
-                Slots::TypedArray(TypedArray::new(
+                TypedArray::slots(
                     element,
                     View {
                         buffer: source.clone(),
                         offset,
                         length,
                     },
-                )),
+                ),
             )
             .into())
         }
@@ -1746,7 +1748,7 @@ fn set_up_own_methods(prototype: &Object) {
                     offset: array.view.offset + start * size,
                     length: Some((end - start) * size),
                 };
-                let slots = Slots::TypedArray(TypedArray::new(array.element, view));
+                let slots = TypedArray::slots(array.element, view);
                 return Ok(Object::with_slots(Some(prototype), slots).into());
             }
             let mut arguments = vec![

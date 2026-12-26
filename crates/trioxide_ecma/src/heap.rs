@@ -29,7 +29,7 @@ use crate::{
     Binding, Object, Value,
     environment::WeakBinding,
     instance::{self, Cyclic},
-    object::{Contents, WeakObject},
+    object::{Contents, Special, WeakObject},
     trace::{Reference, Tracer},
 };
 
@@ -63,6 +63,11 @@ pub struct Header {
     candidate: Cell<bool>,
     /// Whether it survived a collection.
     old: Cell<bool>,
+    /// Which properties of an object aren't, or not yet, where most are. This and the next are here
+    /// as there is room for them.
+    pub(crate) special: Cell<Special>,
+    /// Whether an access found something by way of the object, as one in a prototype chain.
+    pub(crate) is_watched: Cell<bool>,
     /// Its place in the list of candidates, or during a collection among the nodes, from 1.
     place: Cell<u32>,
 }
@@ -75,11 +80,20 @@ impl Default for Header {
 
 impl Header {
     /// For a node that is created now.
+    #[inline]
     pub fn new() -> Self {
+        Self::of_object(Special::NONE)
+    }
+
+    /// For an object that is created now.
+    #[inline]
+    pub(crate) fn of_object(special: Special) -> Self {
         Self {
             birth: Cell::new(next_birth()),
             candidate: Cell::new(false),
             old: Cell::new(false),
+            special: Cell::new(special),
+            is_watched: Cell::new(false),
             place: Cell::new(0),
         }
     }
