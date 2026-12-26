@@ -142,13 +142,20 @@ pub enum Visited<'v> {
     Method(Method<'v>),
 }
 
+/// Whether a method that `object` inherits from `prototype` is the language's own, and nothing in
+/// the program can ask which functions run.
+#[inline]
+fn is_own(object: &Object, prototype: &Object) -> bool {
+    !cfg!(feature = "callers") && object.has_only_inherited(prototype)
+}
+
 impl<'v> Visited<'v> {
     /// `value.method`, where `site` is that access.
     #[inline]
     pub fn of(value: &'v Value, site: &'static Site) -> Completion<Self> {
         if let Value::Object(object) = value
             && let Some(array) = object.as_array()
-            && object.has_only_inherited(&intrinsics().array_prototype)
+            && is_own(object, &intrinsics().array_prototype)
         {
             return Ok(Self::Array(VisitedArray {
                 value,
@@ -247,7 +254,7 @@ impl<'v> Visited<'v> {
                     Slots::Set(table) => (table, true, &intrinsics.set_prototype),
                     _ => return self.method(visitor, source),
                 };
-                if !object.has_only_inherited(prototype) {
+                if !is_own(object, prototype) {
                     return self.method(visitor, source);
                 }
                 let mut cursor = table.cursor();
