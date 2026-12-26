@@ -32,6 +32,7 @@ mod intrinsics;
 mod keys;
 mod library;
 mod lower;
+mod members;
 mod module;
 mod named_callbacks;
 mod names;
@@ -60,6 +61,7 @@ use crate::{
     intrinsics::Changes,
     keys::Constants,
     library::Library,
+    members::Members,
     module::{ExportEntry, Graph, Module, Parsed},
     rests::Rests,
     statics::Statics,
@@ -244,16 +246,19 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let statics = Statics::find(&graph, &links);
     let rests = Rests::find(&graph, &links);
     let mut constants = Constants::find(&graph, &links);
+    let members = Members::find(&graph, &links);
     let mut changed = Vec::new();
     let moved: BTreeSet<usize> = statics
         .modules()
         .chain(rests.modules())
         .chain(constants.modules())
+        .chain(members.modules())
         .collect();
     for place in moved {
-        let (program, imports) = statics.moved(&allocator, &graph, &links, place);
+        let (program, mut imports) = statics.moved(&allocator, &graph, &links, place);
         rests.lower(&allocator, program, &graph.0[place], &links[place], place);
         constants.lower(&allocator, program, place);
+        imports.extend(members.lower(&allocator, program, &graph, &links, place));
         let (source, syntax) = &sources[place];
         let syntax = module::Syntax {
             program,

@@ -226,6 +226,15 @@ impl Binding {
         instance.ok_or_else(|| uninitialized(name))
     }
 
+    /// Throws what [`Binding::get`] does if there is no value yet.
+    #[inline]
+    pub fn check(&self, name: &str) -> Completion<()> {
+        if self.0.value.borrow().is_none() {
+            return Err(uninitialized(name));
+        }
+        Ok(())
+    }
+
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
     pub fn get(&self, name: &str) -> Completion {
         checked(&self.0.value, name)
@@ -402,6 +411,8 @@ pub trait ModuleBinding {
     fn initialize(&'static self, value: Value);
     /// See [`Binding::get`].
     fn get(&'static self, name: &str) -> Completion;
+    /// See [`Binding::check`].
+    fn check(&'static self, name: &str) -> Completion<()>;
     /// See [`Binding::value`].
     fn value(&'static self) -> Value;
     /// See [`Binding::number`].
@@ -441,6 +452,11 @@ impl ModuleBinding for LocalKey<Binding> {
 
     fn get(&'static self, name: &str) -> Completion {
         self.with(|binding| binding.get(name))
+    }
+
+    #[inline]
+    fn check(&'static self, name: &str) -> Completion<()> {
+        self.with(|binding| binding.check(name))
     }
 
     fn value(&'static self) -> Value {

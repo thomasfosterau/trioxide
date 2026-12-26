@@ -1608,6 +1608,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .and_then(|it| it.init.as_ref())
                 .map(|init| self.describe(init))
                 .unwrap_or_default(),
+            // See `members`.
+            Expression::Identifier(id) if id.name.contains(' ') => self.text(id.span).to_owned(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),
