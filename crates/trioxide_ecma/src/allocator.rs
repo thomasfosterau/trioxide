@@ -14,6 +14,9 @@
 //! - When a thread ends, its heap waits for the next thread that starts.
 //!
 //! Pages are never returned to the system, only used again.
+//!
+//! On Linux, chunks and large blocks ask the system for [large pages](prefer_large_pages), as
+//! programs follow references all over their memory.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -31,10 +34,61 @@ const CLASSES: usize = LARGEST / GRANULE;
 const PAGE: usize = 64 * 1024;
 /// How much of a page is made into free blocks at a time, so that the rest isn't touched.
 const EXTENT: usize = 4096;
-/// The memory taken from the system at a time.
-const CHUNK: usize = 1024 * 1024;
+/// The memory taken from the system at a time, and what it is aligned to. The more there is, the
+/// more is taken, up to [`LARGEST_CHUNK`].
+const CHUNK: usize = if cfg!(target_os = "linux") {
+    2 * LARGE_PAGE
+} else {
+    1024 * 1024
+};
+const CHUNK_ALIGN: usize = if cfg!(target_os = "linux") {
+    LARGE_PAGE
+} else {
+    PAGE
+};
+const LARGEST_CHUNK: usize = 8 * CHUNK;
+/// The size of the system's large pages.
+const LARGE_PAGE: usize = 2 * 1024 * 1024;
+/// Blocks of this size have at least one large page in them.
+const LARGE_BLOCK: usize = 2 * LARGE_PAGE;
 /// How many empty pages a heap keeps for itself.
 const KEPT_PAGES: usize = 16;
+
+/// Asks Linux for large pages where whole ones fit in a block. The processor remembers the addresses
+/// of only so many pages, and looking up others takes about as long as reading memory does. If
+/// there are none, the block has small ones. If it is in use already, the system copies it.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(clippy::missing_const_for_fn, reason = "it does something on Linux")
+)]
+fn prefer_large_pages(block: *mut u8, size: usize, is_in_use: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{c_int, c_void};
+
+        unsafe extern "C" {
+            fn madvise(start: *mut c_void, size: usize, advice: c_int) -> c_int;
+        }
+        const MADV_HUGEPAGE: c_int = 14;
+        /// Since Linux 6.1. Before, the system does it later.
+        const MADV_COLLAPSE: c_int = 25;
+
+        let before = block.addr().next_multiple_of(LARGE_PAGE) - block.addr();
+        let size = size.saturating_sub(before) / LARGE_PAGE * LARGE_PAGE;
+        if size > 0 {
+            // SAFETY: the range is in the block, and the advice doesn't change what is in it.
+            unsafe {
+                let start = block.add(before).cast();
+                madvise(start, size, MADV_HUGEPAGE);
+                if is_in_use {
+                    madvise(start, size, MADV_COLLAPSE);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (block, size, is_in_use);
+}
 
 const fn size_of_class(class: usize) -> usize {
     (class + 1) * GRANULE
@@ -131,6 +185,9 @@ struct Pool {
     /// The part of the last chunk that hasn't been made into pages.
     chunk: *mut u8,
     chunk_len: usize,
+    first_chunk: *mut u8,
+    /// The size of all chunks.
+    taken: usize,
     /// Heaps without a thread.
     heaps: *mut Heap,
 }
@@ -144,6 +201,8 @@ static SHARED: Shared = Shared {
         pages: ptr::null_mut(),
         chunk: ptr::null_mut(),
         chunk_len: 0,
+        first_chunk: ptr::null_mut(),
+        taken: 0,
         heaps: ptr::null_mut(),
     }),
 };
@@ -200,7 +259,9 @@ impl Pool {
             return page;
         }
         if self.chunk_len == 0 {
-            let Ok(layout) = Layout::from_size_align(CHUNK, PAGE) else {
+            // Always a power of two.
+            let size = self.taken.clamp(CHUNK, LARGEST_CHUNK);
+            let Ok(layout) = Layout::from_size_align(size, CHUNK_ALIGN) else {
                 return ptr::null_mut();
             };
             // SAFETY: the size isn't zero.
@@ -208,7 +269,17 @@ impl Pool {
             if self.chunk.is_null() {
                 return ptr::null_mut();
             }
-            self.chunk_len = CHUNK;
+            // Clearing large pages takes a while, so programs that need only one chunk get none.
+            if self.taken == 0 {
+                self.first_chunk = self.chunk;
+            } else {
+                if self.taken == CHUNK {
+                    prefer_large_pages(self.first_chunk, CHUNK, true);
+                }
+                prefer_large_pages(self.chunk, size, false);
+            }
+            self.chunk_len = size;
+            self.taken += size;
         }
         let page = self.chunk;
         // SAFETY: a chunk is a multiple of `PAGE`, and at least one is left.
@@ -634,7 +705,11 @@ unsafe impl GlobalAlloc for Allocator {
         let Some(class) = class_of(layout) else {
             count_large(layout.size().cast_signed());
             // SAFETY: as the caller says.
-            return unsafe { System.alloc(layout) };
+            let block = unsafe { System.alloc(layout) };
+            if layout.size() >= LARGE_BLOCK && !block.is_null() {
+                prefer_large_pages(block, layout.size(), false);
+            }
+            return block;
         };
         // SAFETY: heaps are never freed, and this one is the thread's.
         match unsafe { HEAP.get().as_ref() } {
@@ -667,6 +742,7 @@ unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         if class_of(layout).is_none() {
             count_large(layout.size().cast_signed());
+            // This has small pages, as a program may use only a little of it.
             // SAFETY: as the caller says.
             return unsafe { System.alloc_zeroed(layout) };
         }
@@ -688,7 +764,11 @@ unsafe impl GlobalAlloc for Allocator {
             (None, None) => {
                 count_large(size.cast_signed() - layout.size().cast_signed());
                 // SAFETY: as the caller says. Both blocks are the system's.
-                return unsafe { System.realloc(block, layout, size) };
+                let block = unsafe { System.realloc(block, layout, size) };
+                if size >= LARGE_BLOCK && !block.is_null() {
+                    prefer_large_pages(block, size, false);
+                }
+                return block;
             }
             _ => {}
         }
@@ -706,9 +786,16 @@ unsafe impl GlobalAlloc for Allocator {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, sync::mpsc, thread};
+    use std::{
+        collections::HashSet,
+        sync::{Mutex, mpsc},
+        thread,
+    };
 
-    use super::{Allocator, GlobalAlloc, HEAP, Heap, LARGEST, Layout, PAGE, memory_usage};
+    use super::{
+        Allocator, GlobalAlloc, HEAP, Heap, LARGE_BLOCK, LARGE_PAGE, LARGEST, Layout, PAGE,
+        memory_usage,
+    };
 
     /// A block filled with a number, which `check` finds changed if another block overlaps it.
     struct Filled {
@@ -767,6 +854,9 @@ mod tests {
         }
     }
 
+    /// For tests that take many pages or count on few being taken.
+    static PAGES: Mutex<()> = Mutex::new(());
+
     /// Enough blocks of a size to fill a few pages.
     fn many(size: usize) -> usize {
         (4 * PAGE / size).clamp(8, 20_000)
@@ -796,7 +886,9 @@ mod tests {
     #[test]
     fn resized_blocks_keep_their_bytes() {
         let mut block = Filled::new(1, 1, 7);
-        for size in [16, 17, 900, LARGEST, LARGEST + 1, 50_000, 60_000, 30, 1] {
+        let large = [LARGE_BLOCK, 2 * LARGE_BLOCK, LARGE_PAGE];
+        let small = [16, 17, 900, LARGEST, LARGEST + 1, 50_000, 60_000];
+        for size in small.into_iter().chain(large).chain([30, 1]) {
             block.resize(size);
         }
     }
@@ -833,6 +925,16 @@ mod tests {
     }
 
     #[test]
+    fn a_growing_heap_keeps_its_bytes() {
+        let _alone = PAGES.lock();
+        // More than a few chunks, the first of which moves to large pages while in use.
+        let blocks: Vec<Filled> = (0..40_000_usize)
+            .map(|index| Filled::new(500, 8, index.to_le_bytes()[0]))
+            .collect();
+        drop(blocks);
+    }
+
+    #[test]
     fn threads_free_each_others_blocks() {
         thread::scope(|scope| {
             for fill in 0..4 {
@@ -851,6 +953,7 @@ mod tests {
 
     #[test]
     fn memory_of_ended_threads_is_used_again() {
+        let _alone = PAGES.lock();
         let run = || {
             let blocks: Vec<Filled> = (0..10).map(|fill| Filled::new(816, 16, fill)).collect();
             blocks.iter().map(|it| it.block.addr()).collect::<Vec<_>>()
