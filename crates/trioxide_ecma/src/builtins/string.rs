@@ -11,6 +11,7 @@ use crate::{
     realm::{Intrinsics, intrinsics},
     relative_index, site,
     site::symbol_site,
+    string::Units,
     to_integer_or_infinity, to_number, to_object, to_string, to_uint32, trim_string,
 };
 
@@ -440,11 +441,101 @@ fn map_well_formed(text: &JsString, change: impl Fn(&str) -> Completion<String>)
     Ok(out.finish().into())
 }
 
-/// A string with its letters changed.
-pub(crate) fn change_case(text: &JsString, change: impl Fn(&str) -> String) -> JsString {
-    if let Some(ascii) = text.as_ascii() {
-        return change(ascii).into();
+/// `text.toLowerCase()`.
+pub(crate) fn lower_case(text: &JsString) -> JsString {
+    match text.units() {
+        Units::Latin1(units) => {
+            let is_upper = |unit: u8| {
+                unit.is_ascii_uppercase() || (0xC0..=0xDE).contains(&unit) && unit != 0xD7
+            };
+            change_latin1(text, units, is_upper, |unit| unit + 0x20)
+        }
+        // Whether a sigma is the last letter of its word matters.
+        Units::Utf16(units) if units.contains(&0x3A3) => change_case(text, str::to_lowercase),
+        Units::Utf16(units) => change_letters(
+            units,
+            |unit| match unit {
+                0x41..=0x5A | 0x410..=0x42F => Some(unit + 0x20),
+                0x400..=0x40F => Some(unit + 0x50),
+                0..=0x7F | 0x430..=0x45F | 0x3000..=0x9FFF | 0xAC00..=0xD7A3 => Some(unit),
+                _ => None,
+            },
+            |c, out| out.extend(c.to_lowercase()),
+        ),
     }
+}
+
+/// `text.toUpperCase()`.
+pub(crate) fn upper_case(text: &JsString) -> JsString {
+    match text.units() {
+        // Those of `µ`, `ß` and `ÿ` are two letters or above U+00FF.
+        Units::Latin1(units) if units.iter().all(|it| !matches!(it, 0xB5 | 0xDF | 0xFF)) => {
+            let is_lower = |unit: u8| unit.is_ascii_lowercase() || unit >= 0xE0 && unit != 0xF7;
+            change_latin1(text, units, is_lower, |unit| unit - 0x20)
+        }
+        Units::Latin1(_) => change_case(text, str::to_uppercase),
+        Units::Utf16(units) => change_letters(
+            units,
+            |unit| match unit {
+                0x61..=0x7A | 0x430..=0x44F => Some(unit - 0x20),
+                0x450..=0x45F => Some(unit - 0x50),
+                0..=0x7F | 0x400..=0x42F | 0x3000..=0x9FFF | 0xAC00..=0xD7A3 => Some(unit),
+                _ => None,
+            },
+            |c, out| out.extend(c.to_uppercase()),
+        ),
+    }
+}
+
+/// `text` with those of its `units` changed that are `other`.
+fn change_latin1(
+    text: &JsString,
+    units: &[u8],
+    is_other: impl Fn(u8) -> bool,
+    change: impl Fn(u8) -> u8,
+) -> JsString {
+    if units.iter().any(|unit| is_other(*unit)) {
+        JsString::from_changed(
+            units,
+            |unit| if is_other(unit) { change(unit) } else { unit },
+        )
+    } else {
+        text.clone()
+    }
+}
+
+/// The string of letters that `change` changes, or knows not to change, and of what `rest` makes
+/// of the others.
+fn change_letters(
+    units: &[u16],
+    change: impl Fn(u16) -> Option<u16>,
+    rest: impl Fn(char, &mut String),
+) -> JsString {
+    let mut out: Vec<u16> = Vec::with_capacity(units.len());
+    let mut changed = String::new();
+    let mut index = 0;
+    while let Some(unit) = units.get(index) {
+        index += 1;
+        if let Some(unit) = change(*unit) {
+            out.push(unit);
+            continue;
+        }
+        let end = units.len().min(index + 1);
+        match char::decode_utf16(units[index - 1..end].iter().copied()).next() {
+            Some(Ok(c)) => {
+                index += c.len_utf16() - 1;
+                changed.clear();
+                rest(c, &mut changed);
+                out.extend(changed.encode_utf16());
+            }
+            _ => out.push(*unit),
+        }
+    }
+    JsString::from_utf16(&out)
+}
+
+/// A string with its letters changed.
+fn change_case(text: &JsString, change: impl Fn(&str) -> String) -> JsString {
     match map_well_formed(text, |part| Ok(change(part))) {
         Ok(Value::String(text)) => text,
         _ => unreachable!("changing letters doesn't throw"),
@@ -758,4 +849,36 @@ fn split(call: &Call<'_>) -> Completion {
     }
     parts.push(text.substring(start, text.len()).into());
     Ok(create_array_from_list(parts).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{change_case, lower_case, upper_case};
+    use crate::JsString;
+
+    #[test]
+    fn letters_change_as_those_of_rust_do() {
+        let check = |text: &JsString| {
+            assert_eq!(
+                lower_case(text),
+                change_case(text, str::to_lowercase),
+                "{text}"
+            );
+            assert_eq!(
+                upper_case(text),
+                change_case(text, str::to_uppercase),
+                "{text}"
+            );
+        };
+        for unit in 0..=u16::MAX {
+            check(&JsString::from_utf16(&[unit]));
+        }
+        let rest: String = ('\u{10000}'..='\u{1FFFF}').collect();
+        for text in ["", "aBc \u{e9}\u{c9}", "ΑΣ ΣΑ", "\u{416}ß\u{130}i", &rest] {
+            check(&text.into());
+        }
+        check(&JsString::from_utf16(&[
+            0x61, 0xD800, 0x416, 0xDC00, 0xD83D,
+        ]));
+    }
 }

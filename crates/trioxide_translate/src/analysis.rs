@@ -22,12 +22,12 @@ use oxc_ast::{
         AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
-        ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
-        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
-        Super, SwitchCase, SwitchStatement, TaggedTemplateExpression, ThisExpression,
-        UnaryExpression, UpdateExpression, VariableDeclarationKind, VariableDeclarator,
-        YieldExpression,
+        ForOfStatement, ForStatementLeft, FormalParameters, Function, IdentifierReference,
+        NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier,
+        PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock,
+        StaticMemberExpression, Super, SwitchCase, SwitchStatement, TaggedTemplateExpression,
+        ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarationKind,
+        VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -91,7 +91,13 @@ pub enum Capture {
     HomeObject,
     /// The constructor, for `super(…)` in an arrow function.
     ActiveFunction,
+    /// The variables of a frame that share a binding.
+    Scope(FrameId),
 }
+
+/// How many captured variables of a function get a binding for all of them. Every function that
+/// uses one of them then keeps all alive, and can be part of more cycles, so it takes several.
+const SCOPE: usize = 8;
 
 /// One frame.
 #[derive(Debug)]
@@ -111,6 +117,9 @@ pub struct Frame {
     pub uses_arguments: bool,
     /// Whether it reads `arguments.length`.
     pub uses_argument_count: bool,
+    /// Whether it reads elements of `arguments` or passes them on with `apply`, without the
+    /// object unless [`uses_arguments`](Self::uses_arguments) is set.
+    reads_arguments: bool,
     /// Whether its code isn't strict.
     pub is_sloppy: bool,
     /// Whether something else may change its `arguments`, or see changes of its parameters there.
@@ -460,6 +469,9 @@ pub struct Direct {
     is_async: bool,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
+    /// Whether it is what a constant at the top of a module holds. If something needs the object,
+    /// that calls the function that direct calls call too.
+    is_constant: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -495,6 +507,8 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     pub frame_of: FxHashMap<NodeId, FrameId>,
     pub variables: FxHashMap<SymbolId, Variable>,
+    /// Those that share a binding with others of the same frame, with their places in it.
+    pub slots: FxHashMap<SymbolId, usize>,
     pub private_names: Vec<PrivateNameInfo>,
     /// The private names each class declares.
     pub class_private_names: FxHashMap<NodeId, Vec<usize>>,
@@ -519,6 +533,8 @@ pub struct Analysis {
     views: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
+    /// The `arguments[…]` and `….apply(…, arguments)` that need no object for `arguments`.
+    pub argument_reads: FxHashSet<NodeId>,
     /// Nodes that contain `yield` or `await` of their own frame.
     pub suspending: FxHashSet<NodeId>,
     /// See [`bounds::find`].
@@ -607,6 +623,8 @@ pub(crate) struct Collector<'s, 'a> {
     /// The variables that the declarations of functions in blocks assign.
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
+    /// The same for [`Analysis::argument_reads`].
+    argument_reads: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     awaited: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
@@ -690,6 +708,7 @@ impl<'a> Collector<'_, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            reads_arguments: false,
             is_sloppy: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -858,6 +877,46 @@ impl<'a> Collector<'_, 'a> {
         let counts = self.argument_counts.iter();
         let lasting = counts.filter(|(_, frame)| self.frames[frame.0].uses_argument_count);
         lasting.map(|(node, _)| *node).collect()
+    }
+
+    /// The same for the other uses that don't need the object.
+    fn lasting_argument_reads(&self) -> FxHashSet<NodeId> {
+        let reads = self.argument_reads.iter();
+        let lasting = reads.filter(|(_, frame)| !self.frames[frame.0].uses_arguments);
+        lasting.map(|(node, _)| *node).collect()
+    }
+
+    /// Whether an expression is the `arguments` of the function it is in.
+    fn is_own_arguments(&self, it: &Expression<'a>) -> bool {
+        let kind = self.frames[self.current.0].kind;
+        matches!(it, Expression::Identifier(id)
+            if id.name == "arguments" && self.symbol(id).is_none())
+            && !matches!(kind, FrameKind::Arrow | FrameKind::Program)
+    }
+
+    /// Notes a use of `arguments` that only needs what was passed.
+    fn read_arguments(&mut self, node: NodeId) {
+        self.argument_reads.insert(node, self.current);
+        let frame = &mut self.frames[self.current.0];
+        frame.reads_arguments = true;
+        frame.uses_call = true;
+    }
+
+    /// Has a function use the object if reading `arguments` could give what was assigned to a
+    /// parameter.
+    fn settle_arguments(&mut self, params: &FormalParameters<'a>) {
+        let frame = &self.frames[self.current.0];
+        if !frame.is_sloppy || !frame.reads_arguments || frame.uses_arguments {
+            return;
+        }
+        let patterns = params.items.iter().map(|it| &it.pattern);
+        let mut ids = patterns.flat_map(|it| it.get_binding_identifiers());
+        if ids.any(|id| {
+            let symbol = id.symbol_id.get();
+            symbol.is_some_and(|it| self.scoping.symbol_is_mutated(it))
+        }) {
+            self.use_own(Capture::Arguments);
+        }
     }
 
     /// The arrow functions that use the `this`, `arguments` and so on of the function around
@@ -1076,6 +1135,19 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         walk::walk_static_member_expression(self, it);
     }
 
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        if !it.optional
+            && self.is_own_arguments(&it.object)
+            && let Expression::Identifier(id) = &it.object
+            && self.only_reads_arguments(id)
+        {
+            self.read_arguments(it.node_id.get());
+            self.visit_expression(&it.expression);
+            return;
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
         walk::walk_unary_expression(self, it);
         if it.operator == UnaryOperator::Delete {
@@ -1288,6 +1360,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         self.in_frame(it.node_id.get(), FrameKind::Function, hoisted, |this| {
             this.note_strictness(it.scope_id.get());
             walk::walk_function(this, it, flags);
+            this.settle_arguments(&it.params);
             this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
         if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
@@ -1511,6 +1584,14 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 arguments: argument_count(&it.arguments),
             });
         }
+        if let Some((method, [this, list])) = applied(it)
+            && self.is_own_arguments(list)
+        {
+            self.read_arguments(it.node_id.get());
+            self.visit_expression(&method.object);
+            self.visit_expression(this);
+            return;
+        }
         walk::walk_call_expression(self, it);
         self.needs_object(&it.callee);
         if let Some(callback) = Callback::of(it) {
@@ -1614,6 +1695,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             is_async: it.r#async,
             is_generator: it.generator,
+            is_constant: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1684,6 +1766,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             is_async: false,
             is_generator: false,
+            is_constant: false,
         };
         Some((frame, direct))
     }
@@ -1736,9 +1819,11 @@ impl<'a> Collector<'_, 'a> {
             return;
         }
         if let Some((frame, direct)) = self.describe(function, params, body) {
+            let is_top_level = self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id();
             let direct = Direct {
                 name: self.scoping.symbol_name(symbol).to_owned(),
                 symbol: Some(symbol),
+                is_constant: is_top_level && !self.scoping.symbol_flags(symbol).is_function(),
                 ..direct
             };
             self.locals.insert(function, (frame, direct));
@@ -1776,6 +1861,7 @@ impl<'a> Collector<'_, 'a> {
         };
         if let Some((frame, direct)) = self.describe(id, params, body)
             && !self.frames[frame.0].uses_argument_count
+            && !self.frames[frame.0].reads_arguments
         {
             let direct = Direct {
                 name: "function".to_owned(),
@@ -1812,7 +1898,7 @@ impl<'a> Collector<'_, 'a> {
     }
 
     /// The variables of a loop's head get values that aren't in the source.
-    fn for_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
+    fn for_left(&mut self, left: &ForStatementLeft<'a>) {
         if let Some(target) = left.as_assignment_target() {
             self.assigns(target, Assigned::Anything);
         }
@@ -1835,6 +1921,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             shared: Vec::new(),
             uses_arguments: false,
             uses_argument_count: false,
+            reads_arguments: false,
             is_sloppy: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -1866,6 +1953,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         math_is_intrinsic: true,
         block_assignments: &module.block_assignments,
         argument_counts: FxHashMap::default(),
+        argument_reads: FxHashMap::default(),
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
         nodes_open: Vec::new(),
@@ -1904,8 +1992,13 @@ pub fn analyse(
         .map(|((module, links), known)| Draft::new(collect(module), links, known))
         .collect();
     call_directly(&mut drafts);
+    let called: FxHashSet<FunctionPlace> = drafts
+        .iter()
+        .flat_map(|draft| draft.imported_calls.values().copied())
+        .collect();
     for place in 0..drafts.len() {
-        let dropped = drafts[place].drop_locals(|it| it.needs_object);
+        drafts[place].drop_uncalled_constants(|function| called.contains(&(place, function)));
+        let (_, dropped) = drafts[place].drop_locals(|it| it.needs_object);
         forget_calls(&mut drafts, place, &dropped);
         drafts[place].inline_callbacks();
     }
@@ -1914,8 +2007,8 @@ pub fn analyse(
             drafts[place].find_variables();
             // A call before the declaration of a constant throws.
             loop {
-                let dropped = drafts[place].drop_early_locals();
-                if dropped.is_empty() {
+                let (is_changed, dropped) = drafts[place].drop_early_locals();
+                if !is_changed {
                     break;
                 }
                 forget_calls(&mut drafts, place, &dropped);
@@ -2002,8 +2095,8 @@ impl<'s, 'a> Draft<'s, 'a> {
         let own = collector.uses_of_others();
         for (function, (frame, it)) in std::mem::take(&mut collector.locals) {
             let is_opaque = it.symbol.is_some_and(|it| links.opaque.contains(&it));
-            if !own.contains(&frame) && !is_opaque {
-                collector.frames[frame.0].is_called = true;
+            if !own.contains(&frame) && (!is_opaque || it.is_constant) {
+                collector.frames[frame.0].is_called = !is_opaque;
                 direct.insert(function, it);
             }
         }
@@ -2020,12 +2113,21 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
     }
 
-    /// Has those functions inside others that need an object not be called directly, and returns
-    /// them. Generator functions never have both, as those have a `prototype` of their own.
-    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> Vec<NodeId> {
+    /// Has constants whose functions nothing calls directly be like other variables.
+    fn drop_uncalled_constants(&mut self, is_called_elsewhere: impl Fn(NodeId) -> bool) {
+        let called: FxHashSet<NodeId> = self.direct_calls.values().copied().collect();
+        for (function, direct) in &mut self.direct {
+            direct.is_constant &= called.contains(function) || is_called_elsewhere(*function);
+        }
+    }
+
+    /// Has those functions inside others that need an object not be called directly. Returns
+    /// whether there were functions that need one, and these. Constants of the module have both,
+    /// but generator functions never do, as those have a `prototype` of their own.
+    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> (bool, Vec<NodeId>) {
         let frame_of = &self.collector.frame_of;
         let frames = &self.collector.frames;
-        let dropped: Vec<NodeId> = self
+        let found: Vec<NodeId> = self
             .direct
             .iter()
             .filter(|(id, it)| {
@@ -2034,18 +2136,26 @@ impl<'s, 'a> Draft<'s, 'a> {
             })
             .map(|(id, _)| *id)
             .collect();
-        for function in &dropped {
-            let frame = self.collector.frame_of[function];
+        let is_changed = !found.is_empty();
+        let mut dropped = Vec::new();
+        for function in found {
+            let frame = self.collector.frame_of[&function];
             self.collector.frames[frame.0].is_called = false;
-            if let Some(direct) = self.direct.remove(function) {
-                direct.note_first(&mut self.collector.assigned, |_| Assigned::Anything);
+            let Some(direct) = self.direct.get_mut(&function) else {
+                continue;
+            };
+            direct.note_first(&mut self.collector.assigned, |_| Assigned::Anything);
+            direct.needs_object = true;
+            if !direct.is_constant {
+                self.direct.remove(&function);
+                self.direct_calls.retain(|_, called| *called != function);
+                dropped.push(function);
             }
-            self.direct_calls.retain(|_, called| called != function);
         }
-        dropped
+        (is_changed, dropped)
     }
 
-    fn drop_early_locals(&mut self) -> Vec<NodeId> {
+    fn drop_early_locals(&mut self) -> (bool, Vec<NodeId>) {
         let checked = self.variables.iter().filter(|(_, it)| it.is_checked);
         let checked: FxHashSet<SymbolId> = checked.map(|(symbol, _)| *symbol).collect();
         self.drop_locals(|it| it.symbol.is_some_and(|symbol| checked.contains(&symbol)))
@@ -2449,6 +2559,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             frames: Vec::new(),
             frame_of: std::mem::take(&mut collector.frame_of),
             variables: self.variables,
+            slots: FxHashMap::default(),
             private_names: std::mem::take(&mut collector.private_names),
             class_private_names: std::mem::take(&mut collector.class_private_names),
             private_references: std::mem::take(&mut collector.private_references),
@@ -2462,6 +2573,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             arrays: stack::arrays(&collector),
             views: data_views::find(&collector),
             argument_counts: collector.lasting_argument_counts(),
+            argument_reads: collector.lasting_argument_reads(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
             inside: bounds::find(
@@ -2521,6 +2633,7 @@ impl Analysis {
                 self.by_reference.insert(*symbol);
             }
         }
+        self.slots = self.shared_slots(&collector);
         let mut frames = collector.frames;
         for name in &mut self.private_names {
             name.frame = home(&frames, name.frame);
@@ -2548,7 +2661,12 @@ impl Analysis {
             })
             .map(|reference| {
                 let home = self.variables[&reference.symbol].frame;
-                (Capture::Symbol(reference.symbol), reference.frame, home)
+                let capture = if self.slots.contains_key(&reference.symbol) {
+                    Capture::Scope(home)
+                } else {
+                    Capture::Symbol(reference.symbol)
+                };
+                (capture, reference.frame, home)
             })
             .chain(collector.private_uses.iter().filter_map(|&(id, frame)| {
                 let name = &self.private_names[id];
@@ -2568,6 +2686,91 @@ impl Analysis {
         self.frames = frames;
         self.name(scoping);
     }
+
+    /// Whether the binding of a variable is made once in a call of the function with this frame.
+    fn is_declared_once(
+        &self,
+        symbol: SymbolId,
+        frame: FrameId,
+        (scoping, nodes): (&Scoping, &AstNodes<'_>),
+    ) -> bool {
+        let flags = scoping.symbol_flags(symbol);
+        if flags.intersects(SymbolFlags::Class | SymbolFlags::CatchVariable) {
+            return false;
+        }
+        let declaration = scoping.symbol_declaration(symbol);
+        if matches!(nodes.kind(declaration), AstKind::Function(it) if it.is_expression()) {
+            return false;
+        }
+        for kind in nodes.ancestor_kinds(declaration) {
+            if kind.is_iteration_statement() && !is_var(flags) {
+                return false;
+            }
+            if kind.is_function_like() || matches!(kind, AstKind::StaticBlock(_)) {
+                // The code of some callbacks is in the function around them.
+                return self.frame_of.get(&kind.node_id()) == Some(&frame);
+            }
+        }
+        false
+    }
+
+    /// The places of the variables that share a binding with others of the same function. `var`s
+    /// come first, as they start as `undefined`.
+    fn shared_slots(&self, collector: &Collector<'_, '_>) -> FxHashMap<SymbolId, usize> {
+        let mapped: FxHashSet<SymbolId> = collector
+            .frames
+            .iter()
+            .flat_map(|frame| frame.mapped.iter().flatten().copied())
+            .collect();
+        let mut scopes: FxHashMap<FrameId, Vec<(bool, SymbolId)>> = FxHashMap::default();
+        for (symbol, variable) in &self.variables {
+            if variable.storage == Storage::Shared
+                && variable.frame != PROGRAM
+                && !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_))
+                && !mapped.contains(symbol)
+                && !collector.parameters.contains(symbol)
+                && self.is_declared_once(
+                    *symbol,
+                    variable.frame,
+                    (collector.scoping, collector.nodes),
+                )
+            {
+                let is_var = is_var(collector.scoping.symbol_flags(*symbol));
+                let scope = scopes.entry(variable.frame).or_default();
+                scope.push((!is_var, *symbol));
+            }
+        }
+        let mut slots = FxHashMap::default();
+        for scope in scopes.values_mut().filter(|scope| scope.len() >= SCOPE) {
+            scope.sort_unstable();
+            for (slot, (_, symbol)) in scope.iter().enumerate() {
+                slots.insert(*symbol, slot);
+            }
+        }
+        slots
+    }
+}
+
+/// The method and arguments of an `f.apply(…, …)`.
+pub(crate) fn applied<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e StaticMemberExpression<'a>, [&'e Expression<'a>; 2])> {
+    let Expression::StaticMemberExpression(method) = &it.callee else {
+        return None;
+    };
+    let [this, list] = it.arguments.as_slice() else {
+        return None;
+    };
+    let is_plain = method.property.name == "apply" && !method.optional && !it.optional;
+    let is_super = matches!(method.object, Expression::Super(_));
+    (is_plain && !is_super)
+        .then(|| Some((&**method, [this.as_expression()?, list.as_expression()?])))
+        .flatten()
+}
+
+/// Whether these are the flags of a `var`.
+pub(crate) fn is_var(flags: SymbolFlags) -> bool {
+    flags.intersects(SymbolFlags::FunctionScopedVariable) && !flags.is_function()
 }
 
 /// Finds the structs of the program, and what each module has of them.
@@ -2645,6 +2848,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            regexps: globals::regexps(collector),
             narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
@@ -3058,6 +3262,12 @@ impl Direct {
     /// Whether it is a value without an object.
     pub fn is_value(&self) -> bool {
         self.is_value
+    }
+
+    /// The constant that holds its object, if there is one.
+    pub fn constant(&self) -> Option<SymbolId> {
+        self.symbol
+            .filter(|_| self.is_constant && self.needs_object)
     }
 
     /// The type of what the Rust function returns.
@@ -3505,9 +3715,14 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
-                            AstKind::ForOfStatement(of) => {
-                                self.type_of_items(&of.right).unwrap_or(Type::Any)
-                            }
+                            AstKind::ForOfStatement(of) => match self.type_of_items(&of.right) {
+                                Some(ty) => ty,
+                                None if self.iterates_text(scoping, of) => Type::String,
+                                None if self.type_of(scoping, &of.right) == Type::Unknown => {
+                                    Type::Unknown
+                                }
+                                None => Type::Any,
+                            },
                             _ => Type::Any,
                         },
                         Assigned::Entry(node, is_key) => match nodes.kind(*node) {
@@ -3944,7 +4159,9 @@ impl Analysis {
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,
-            it if self.to_fixed(scoping, it).is_some() => Type::String,
+            it if self.to_fixed(scoping, it).is_some() || self.to_radix(scoping, it).is_some() => {
+                Type::String
+            }
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
@@ -4245,6 +4462,22 @@ impl Analysis {
         Some((ty, object, Items::named(name, form(ty))?))
     }
 
+    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
+        let ForStatementLeft::VariableDeclaration(left) = &it.left else {
+            return false;
+        };
+        let is_plain = left
+            .declarations
+            .first()
+            .is_some_and(|it| matches!(it.id, BindingPattern::BindingIdentifier(_)));
+        is_plain
+            && !it.r#await
+            && !left.kind.is_using()
+            && !self.changes.strings
+            && self.type_of(scoping, &it.right) == Type::String
+    }
+
     /// The type of the items that an expression gives, unless they are arrays with a key and a
     /// value.
     pub fn type_of_items(&self, it: &Expression<'_>) -> Option<Type> {
@@ -4431,13 +4664,21 @@ impl Analysis {
                 .enumerate()
                 .filter(|(_, name)| !name.is_static && name.frame.0 == index)
                 .map(|(id, _)| Capture::Private(id));
-            let all: Vec<Capture> = captures
+            let mut all: Vec<Capture> = captures
                 .into_iter()
                 .chain(own.map(|(symbol, _)| Capture::Symbol(*symbol)))
                 .chain(private)
                 .collect();
+            let is_scope = |symbol: &SymbolId| self.variables[symbol].frame.0 == index;
+            if self.slots.keys().any(is_scope) {
+                all.push(Capture::Scope(FrameId(index)));
+            }
+            all.retain(|capture| {
+                !matches!(capture, Capture::Symbol(symbol) if self.slots.contains_key(symbol))
+            });
             for capture in all {
                 let text = match capture {
+                    Capture::Scope(_) => "scope",
                     Capture::Symbol(symbol) => scoping.symbol_name(symbol),
                     Capture::Private(id) => private_name_text(&self.private_names[id].name),
                     _ => continue,

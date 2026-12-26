@@ -1,12 +1,18 @@
-//! `RegExp` (ECMA-262 §22.2). The `regress` crate compiles and runs the patterns.
+//! `RegExp` (ECMA-262 §22.2). Most patterns run in matchers of its own, the others
+//! in the `regress` crate, which also checks their syntax.
 
+mod backtracking;
 mod simple;
 
 use std::{cell::RefCell, fmt, rc::Rc};
 
 use regress::{Match, Range, Regex};
+use rustc_hash::FxHashMap;
 
-use self::simple::{First, Simple};
+use self::{
+    backtracking::{Names, Program, Slots as Groups},
+    simple::{First, Simple},
+};
 
 use crate::{
     Attributes, Call, Completion, JsString, Method, Object, Property, PropertyKey, StringBuilder,
@@ -36,6 +42,8 @@ pub struct RegExp {
     regex: Regex,
     /// What runs instead of `regex`, if the pattern is that simple.
     simple: Option<Simple>,
+    /// What runs instead of `regex` otherwise, if it can.
+    program: Option<Program>,
     /// What the text has to start with, if a match is only possible there.
     first: Option<First>,
     is_ascii_safe: bool,
@@ -63,44 +71,80 @@ const FLAGS: [(char, &str); 8] = [
 enum Found {
     /// Without groups.
     Simple(Range),
+    /// With where each group starts and ends.
+    Own(Range, Groups, Option<Names>),
     Grouped(Match),
 }
 
 impl Found {
     fn start(&self) -> usize {
         match self {
-            Self::Simple(range) => range.start,
+            Self::Simple(range) | Self::Own(range, ..) => range.start,
             Self::Grouped(found) => found.start(),
         }
     }
 
     fn end(&self) -> usize {
         match self {
-            Self::Simple(range) => range.end,
+            Self::Simple(range) | Self::Own(range, ..) => range.end,
             Self::Grouped(found) => found.end(),
+        }
+    }
+
+    /// How many groups there are, without the whole match.
+    fn count(&self) -> usize {
+        match self {
+            Self::Simple(_) => 0,
+            Self::Own(_, slots, _) => slots.len() / 2,
+            Self::Grouped(found) => found.captures.len(),
+        }
+    }
+
+    /// What a group matched. The whole match is 0.
+    fn group(&self, index: usize) -> Option<Range> {
+        let Some(group) = index.checked_sub(1) else {
+            return Some(self.start()..self.end());
+        };
+        match self {
+            Self::Simple(_) => None,
+            Self::Own(_, slots, _) => backtracking::group(slots.get(2 * group..2 * group + 2)?),
+            Self::Grouped(found) => found.captures.get(group)?.clone(),
         }
     }
 
     /// The whole match, and those of the groups.
     fn groups(&self) -> impl Iterator<Item = Option<Range>> {
-        let captures: &[Option<Range>] = match self {
-            Self::Simple(_) => &[],
-            Self::Grouped(found) => &found.captures,
-        };
-        std::iter::once(Some(self.start()..self.end())).chain(captures.iter().cloned())
+        (0..=self.count()).map(|index| self.group(index))
     }
 
     fn last_group(&self) -> Option<Range> {
-        match self {
-            Self::Simple(_) => None,
-            Self::Grouped(found) => found.captures.last().cloned().flatten(),
+        match self.count() {
+            0 => None,
+            last => self.group(last),
         }
     }
 }
 
 impl RegExp {
-    /// The part of `RegExpInitialize` that only depends on the pattern.
+    /// The part of `RegExpInitialize` that only depends on the pattern. Programs often make the same
+    /// one again.
     pub(crate) fn compile(source: &JsString, flags: &JsString) -> Completion<Rc<Self>> {
+        const MOST: usize = 64;
+        let key = (source.clone(), flags.clone());
+        if let Some(known) = COMPILED.with_borrow(|known| known.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let regexp = Self::compile_new(source, flags)?;
+        COMPILED.with_borrow_mut(|known| {
+            if known.len() == MOST {
+                known.clear();
+            }
+            known.insert(key, regexp.clone());
+        });
+        Ok(regexp)
+    }
+
+    fn compile_new(source: &JsString, flags: &JsString) -> Completion<Rc<Self>> {
         let text = flags.to_string();
         let is_valid = text.chars().enumerate().all(|(index, flag)| {
             FLAGS.iter().any(|(known, _)| *known == flag)
@@ -132,12 +176,17 @@ impl RegExp {
         // As they are shown, whatever order they came in.
         let mut shown: Vec<char> = text.chars().collect();
         shown.sort_unstable();
+        let simple = Simple::new(source, &text);
         Ok(Rc::new(Self {
             source: source.clone(),
             flags: String::from_iter(shown).into(),
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
-            simple: Simple::new(source, &text),
+            program: match simple {
+                Some(_) => None,
+                None => Program::new(source, &text),
+            },
+            simple,
             first: First::new(source, &text),
             regex,
         }))
@@ -165,6 +214,57 @@ impl RegExp {
             remember(text, found);
         }
         found.is_some()
+    }
+
+    /// What a new one with this pattern finds first, and what its groups match.
+    pub fn exec(&self, text: &JsString, is_remembered: bool) -> Option<Vec<OptionalString>> {
+        let found = self.find(text, 0)?;
+        if is_remembered {
+            remember(text, &found);
+        }
+        Some(texts(&found, text))
+    }
+
+    /// What each match at or after `start` is, and what its groups match.
+    pub fn match_all(&self, text: &JsString, start: usize) -> Vec<Vec<OptionalString>> {
+        let mut matches = Vec::new();
+        if start > text.len() {
+            return matches;
+        }
+        self.each_in_turn(text, start, |found| matches.push(texts(&found, text)));
+        matches
+    }
+
+    /// Passes the matches of a global one to `take`. If it is sticky, each has to start where the
+    /// one before ends.
+    fn each_in_turn(&self, text: &JsString, start: usize, mut take: impl FnMut(Found)) {
+        let is_sticky = self.has('y');
+        let mut next = start;
+        self.find_each(text, start, |found| {
+            if is_sticky && found.start() != next {
+                return false;
+            }
+            next = found.end() + usize::from(found.start() == found.end());
+            take(found);
+            true
+        });
+    }
+
+    /// The same as [`Self::exec`], or all matches if it is global.
+    pub fn matches(&self, text: &JsString, is_remembered: bool) -> Option<Vec<OptionalString>> {
+        if !self.has('g') {
+            return self.exec(text, is_remembered);
+        }
+        let mut matches = Vec::new();
+        let mut last = None;
+        self.each_in_turn(text, 0, |found| {
+            matches.push(text.substring(found.start(), found.end()).into());
+            last = Some(found);
+        });
+        if is_remembered && let Some(last) = &last {
+            remember(text, last);
+        }
+        last.map(|_| matches)
     }
 
     /// `text` with what one that isn't sticky matches replaced: the first match, or all of them if
@@ -203,12 +303,25 @@ impl RegExp {
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
+        if self.has('y')
+            && let Some(program) = self.program(text)
+        {
+            return run(program, text, start, true);
+        }
         let mut first = None;
         self.find_each(text, start, |found| {
             first = Some(found);
             false
         });
         first.filter(|found| !self.has('y') || found.start() == start)
+    }
+
+    /// The program that can match `text`.
+    fn program(&self, text: &JsString) -> Option<&Program> {
+        let is_wide = matches!(text.units(), Units::Utf16(_));
+        self.program
+            .as_ref()
+            .filter(|it| !is_wide || it.matches_wide())
     }
 
     /// Passes the matches at or after `start` to `take`, until it returns false. As when
@@ -241,6 +354,18 @@ impl RegExp {
             }
             return;
         }
+        if let Some(program) = self.program(text) {
+            let mut next = start;
+            while next <= text.len()
+                && let Some(found) = run(program, text, next, false)
+            {
+                next = found.end() + usize::from(found.start() == found.end());
+                if !take(found) {
+                    return;
+                }
+            }
+            return;
+        }
         if self.is_ascii_safe
             && let Some(text) = text.as_ascii()
         {
@@ -256,7 +381,18 @@ impl RegExp {
     }
 }
 
+/// Runs `program` as [`Program::find`] does.
+fn run(program: &Program, text: &JsString, start: usize, is_sticky: bool) -> Option<Found> {
+    let (range, slots) = match text.units() {
+        Units::Latin1(text) => program.find(text, start, is_sticky),
+        Units::Utf16(text) => program.find(text, start, is_sticky),
+    }?;
+    Some(Found::Own(range, slots, program.names.clone()))
+}
+
 thread_local! {
+    /// The expressions made last, by their pattern and flags.
+    static COMPILED: RefCell<FxHashMap<(JsString, JsString), Rc<RegExp>>> = RefCell::default();
     /// The string matched last that isn't ASCII, and its code units: loops match the same one
     /// again and again.
     static UNITS: RefCell<Option<(JsString, Rc<[u16]>)>> = const { RefCell::new(None) };
@@ -335,6 +471,141 @@ macro_rules! regexp_split {
             Err(error) => Err(error.clone()),
         })
     }};
+}
+
+/// `/pattern/.exec(text)`, as an `Option` of what the match and its groups are, with the same last
+/// argument.
+#[macro_export]
+macro_rules! regexp_exec {
+    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.exec(text, $is_remembered)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
+    }};
+}
+
+/// `text.match(/pattern/)`, as an `Option` of the matches of a global one, or else as above.
+#[macro_export]
+macro_rules! regexp_match {
+    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.matches(text, $is_remembered)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
+    }};
+}
+
+/// `text.matchAll(/pattern/)` for a global one, as a list of what each match and its groups are.
+#[macro_export]
+macro_rules! regexp_match_all {
+    ($source:literal, $flags:literal, $text:expr) => {{
+        ::std::thread_local!(
+            static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
+                $crate::regexp_literal($source, $flags)
+        );
+        match $text {
+            text => PATTERN.with(|pattern| match pattern {
+                Ok(pattern) => Ok(pattern.match_all(text, 0)),
+                Err(error) => Err(error.clone()),
+            }),
+        }
+    }};
+}
+
+/// What an array that a method of the program's own returned holds, or nothing for `null`.
+fn elements_of(result: &Value) -> Completion<Option<Vec<OptionalString>>> {
+    if matches!(result, Value::Null) {
+        return Ok(None);
+    }
+    let length = to_length(&get_v_at(result, site!("length"))?)?;
+    let elements = (0..length).map(|index| {
+        let element = get_v(result, &PropertyKey::from_index(index))?;
+        OptionalString::declared(element)
+    });
+    elements.collect::<Completion<_>>().map(Some)
+}
+
+/// `regexp.exec(text)` of an object that a literal made, with the same result and last argument
+/// as [`regexp_exec!`].
+pub fn regexp_exec_in(
+    object: &Value,
+    text: &JsString,
+    is_remembered: bool,
+) -> Completion<Option<Vec<OptionalString>>> {
+    if let Value::Object(object) = object
+        && let Some(regexp) = unpatched(object)
+    {
+        let found = find(object, &regexp, text, is_remembered)?;
+        return Ok(found.map(|found| texts(&found, text)));
+    }
+    let method = Method::member(object, site!("exec"))?;
+    elements_of(&method.call(&[text.clone().into()], "exec")?)
+}
+
+/// `text.match(regexp)`, likewise.
+pub fn regexp_match_in(
+    object: &Value,
+    text: &JsString,
+    is_remembered: bool,
+) -> Completion<Option<Vec<OptionalString>>> {
+    if let Value::Object(object) = object
+        && let Some(regexp) = unpatched(object)
+        && !regexp.has('y')
+    {
+        if !regexp.has('g') {
+            let found = find(object, &regexp, text, is_remembered)?;
+            return Ok(found.map(|found| texts(&found, text)));
+        }
+        set_last_index(object, 0)?;
+        return Ok(regexp.matches(text, is_remembered));
+    }
+    let text = Value::from(text.clone());
+    let method = Method::member(&text, site!("match"))?;
+    elements_of(&method.call(std::slice::from_ref(object), "match")?)
+}
+
+/// `text.matchAll(regexp)`, likewise.
+pub fn regexp_match_all_in(
+    object: &Value,
+    text: &JsString,
+) -> Completion<Vec<Vec<OptionalString>>> {
+    if let Value::Object(object) = object
+        && let Some(regexp) = unpatched(object)
+    {
+        return Ok(regexp.match_all(text, last_index(object)?));
+    }
+    let text = Value::from(text.clone());
+    let method = Method::member(&text, site!("matchAll"))?;
+    let iterable = method.call(std::slice::from_ref(object), "matchAll")?;
+    let mut iterator = crate::iterate(&iterable, "matchAll")?;
+    let mut matches = Vec::new();
+    while let Some(found) = iterator.step_value()? {
+        matches.extend(elements_of(&found)?);
+    }
+    Ok(matches)
+}
+
+/// What a match and its groups are.
+fn texts(found: &Found, text: &JsString) -> Vec<OptionalString> {
+    let mut texts = Vec::with_capacity(1 + found.count());
+    texts.extend(found.groups().map(|range| match range {
+        Some(range) => text.substring(range.start, range.end).into(),
+        None => OptionalString::UNDEFINED,
+    }));
+    texts
 }
 
 /// `/pattern/.test(text)`, whose last argument is whether something could ask for `RegExp.$1`.
@@ -663,17 +934,24 @@ fn find(
 
 /// The object of a match's named groups, or `undefined` if there are none.
 fn named_groups(found: &Found, value: &dyn Fn(Option<Range>) -> Value) -> Value {
-    let Found::Grouped(found) = found else {
-        return Value::Undefined;
+    let groups = match found {
+        Found::Own(_, _, Some(names)) => {
+            let groups = Object::create(None);
+            for (name, index) in names.iter() {
+                let name = PropertyKey::from(&**name);
+                groups.define(name, value(found.group(*index)), Attributes::ALL);
+            }
+            groups
+        }
+        Found::Grouped(found) if found.named_groups().next().is_some() => {
+            let groups = Object::create(None);
+            for (name, range) in found.named_groups() {
+                groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
+            }
+            groups
+        }
+        _ => return Value::Undefined,
     };
-    let mut names = found.named_groups().peekable();
-    if names.peek().is_none() {
-        return Value::Undefined;
-    }
-    let groups = Object::create(None);
-    for (name, range) in names {
-        groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
-    }
     groups.into()
 }
 

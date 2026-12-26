@@ -2,7 +2,7 @@
 
 use oxc_ast::{
     AstKind,
-    ast::{CallExpression, Expression, IdentifierReference, RegExpFlags, RegExpLiteral},
+    ast::{Argument, CallExpression, Expression, IdentifierReference, RegExpFlags, RegExpLiteral},
 };
 use oxc_semantic::Scoping;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
@@ -21,6 +21,8 @@ pub enum GlobalFunction {
     IsFinite,
     IsInteger,
     Boolean,
+    /// `String.fromCharCode`.
+    FromCharCode,
 }
 
 impl GlobalFunction {
@@ -28,7 +30,7 @@ impl GlobalFunction {
     pub fn returns(self) -> Type {
         match self {
             Self::Number | Self::ParseFloat | Self::ParseInt => Type::Number,
-            Self::String => Type::String,
+            Self::String | Self::FromCharCode => Type::String,
             Self::IsNan | Self::IsFinite | Self::IsInteger | Self::Boolean => Type::Boolean,
         }
     }
@@ -53,7 +55,7 @@ impl Pattern {
         (!is_sticky).then(|| Self::new(it))
     }
 
-    fn new(it: &RegExpLiteral<'_>) -> Self {
+    pub fn new(it: &RegExpLiteral<'_>) -> Self {
         Self {
             source: it.regex.pattern.text.to_string(),
             flags: it.regex.flags.to_string(),
@@ -99,6 +101,22 @@ pub fn patterns(
         .collect();
     patterns.retain(|symbol, _| !others.contains(symbol));
     patterns
+}
+
+/// The constants that a regular expression literal makes. A program could still give them properties
+/// of their own.
+pub fn regexps(collector: &Collector<'_, '_>) -> FxHashMap<SymbolId, Pattern> {
+    let mut regexps = FxHashMap::default();
+    for (symbol, assigned) in &collector.assigned {
+        if let [Assigned::Declarator(node)] = &assigned[..]
+            && let AstKind::VariableDeclarator(it) = collector.nodes.kind(*node)
+            && let Some(Expression::RegExpLiteral(literal)) = &it.init
+            && !collector.scoping.symbol_is_mutated(*symbol)
+        {
+            regexps.insert(*symbol, Pattern::new(literal));
+        }
+    }
+    regexps
 }
 
 /// A built-in function that takes any values.
@@ -154,7 +172,16 @@ impl Analysis {
                 let Expression::Identifier(id) = &member.object else {
                     return None;
                 };
-                if id.name != "Number" || !is_unresolved(scoping, id) {
+                if !is_unresolved(scoping, id) {
+                    return None;
+                }
+                if id.name == "String"
+                    && member.property.name == "fromCharCode"
+                    && !self.changes.string_functions
+                {
+                    return (it.arguments.len() == 1).then_some(GlobalFunction::FromCharCode);
+                }
+                if id.name != "Number" {
                     return None;
                 }
                 match member.property.name.as_str() {
@@ -238,6 +265,30 @@ impl Analysis {
                     && !member.optional
                     && matches!(&member.object, Expression::Identifier(id)
                         if id.name == "Object" && is_unresolved(scoping, id)))
+    }
+
+    /// The Number whose `toString` a call calls, and the radix that is given.
+    pub fn to_radix<'e, 'a>(
+        &self,
+        scoping: &Scoping,
+        it: &'e CallExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, u32)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let radix = match &it.arguments[..] {
+            [] => Some(10),
+            [Argument::NumericLiteral(radix)] => {
+                (2_u32..=36).find(|it| f64::from(*it).to_bits() == radix.value.to_bits())
+            }
+            _ => None,
+        };
+        let is_plain = !self.changes.globals
+            && !it.optional
+            && !member.optional
+            && member.property.name == "toString"
+            && self.type_of(scoping, &member.object) == Type::Number;
+        Some((&member.object, radix.filter(|_| is_plain)?))
     }
 
     /// The Number whose `toFixed` a call calls, and how many digits that is given.

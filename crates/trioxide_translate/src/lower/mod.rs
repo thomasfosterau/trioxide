@@ -479,6 +479,7 @@ impl Ex {
                 Some(Integer::Optional(code)) => format!("{code}.number()"),
                 _ => format!("{}.number()", self.operand()),
             },
+            Type::OptionalString => format!("{}.number()", self.operand()),
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }
@@ -989,12 +990,23 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The Rust name of a variable or private name where the code being generated uses it.
     fn name(&self, capture: Capture) -> String {
         let analysis = &self.module.analysis;
+        if let Capture::Symbol(symbol) = capture
+            && let Some(slot) = analysis.slots.get(&symbol)
+        {
+            let scope = self.name(Capture::Scope(analysis.variables[&symbol].frame));
+            return format!("{scope}.slot({slot})");
+        }
         analysis
             .statics
             .get(&capture)
             .or_else(|| analysis.frames[self.frame.0].names.get(&capture))
             .cloned()
             .unwrap_or_else(|| "unresolved".to_owned())
+    }
+
+    /// Whether a variable shares its binding with others.
+    fn is_slot(&self, symbol: SymbolId) -> bool {
+        self.module.analysis.slots.contains_key(&symbol)
     }
 
     fn js_name(&self, symbol: SymbolId) -> &'g str {
@@ -1300,7 +1312,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     fn captured_name(&self, capture: Capture) -> String {
         match capture {
-            Capture::Symbol(_) | Capture::Private(_) => self.name(capture),
+            Capture::Symbol(_) | Capture::Private(_) | Capture::Scope(_) => self.name(capture),
             Capture::This => "this".to_owned(),
             Capture::Arguments => "arguments".to_owned(),
             Capture::NewTarget => "new_target".to_owned(),
@@ -1618,6 +1630,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .and_then(|it| it.init.as_ref())
                 .map(|init| self.describe(init))
                 .unwrap_or_default(),
+            // See `members`.
+            Expression::Identifier(id) if id.name.contains(' ') => self.text(id.span).to_owned(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),
@@ -1629,7 +1643,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 format!("({})", parts.join(" , "))
             }
             Expression::StaticMemberExpression(it) => {
-                format!("{}.{}", self.describe(&it.object), it.property.name)
+                let object = self.describe(&it.object);
+                let written = self.text(it.property.span);
+                // See `keys`.
+                let is_variable = written != it.property.name
+                    && !written.starts_with(['"', '\'', '`'])
+                    && self.text(it.span).ends_with(']');
+                if is_variable {
+                    format!("{object}[{written}]")
+                } else {
+                    format!("{object}.{}", it.property.name)
+                }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(

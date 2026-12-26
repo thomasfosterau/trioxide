@@ -15,7 +15,7 @@ use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, q
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
-        Variable,
+        Variable, is_var,
     },
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
@@ -148,18 +148,26 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Lowers an arrow function to a `js::Object`.
     pub(super) fn arrow(&mut self, it: &ArrowFunctionExpression<'a>, key: &str) -> String {
-        let frame = self.module.analysis.frame_of[&it.node_id.get()];
+        let id = it.node_id.get();
+        let frame = self.module.analysis.frame_of[&id];
         let body = Body {
             is_async: it.r#async,
             ..Body::PLAIN
         };
-        let code = self.in_function(frame, body, |this| {
-            let code = match &it.body {
-                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
-                body => Code::Value(body.to_expression()),
-            };
-            this.code(None, Some(&it.params), code)
-        });
+        let code = match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+            body => Code::Value(body.to_expression()),
+        };
+        let direct = self.module.analysis.direct.get(&id);
+        let code = if let Some(function) = direct.filter(|it| it.needs_object) {
+            // A constant of the module holds it.
+            self.direct_code(id, code, function, Type::Any);
+            self.direct_object_code(id, function)
+        } else {
+            let code =
+                self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
+            format!("{{ {code} }}")
+        };
         let kind = if it.r#async { "Async" } else { "Method" };
         let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
@@ -167,7 +175,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             kind,
             name.as_deref().unwrap_or(key),
             &it.params,
-            &format!("|call| {{ {code} }}"),
+            &format!("|call| {code}"),
         )
     }
 
@@ -385,7 +393,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if !frame.uses_arguments {
             return;
         }
-        let object = if frame.is_sloppy {
+        let object = self.arguments_object();
+        let _ = if frame.shared.contains(&Capture::Arguments) {
+            writeln!(out, "let arguments = js::Binding::new({object}.into());")
+        } else {
+            writeln!(out, "let arguments = js::Value::Object({object});")
+        };
+    }
+
+    /// Code that makes the object.
+    pub(super) fn arguments_object(&self) -> String {
+        let frame = &self.module.analysis.frames[self.frame.0];
+        if frame.is_sloppy {
             let mapped = frame.mapped.iter().map(|symbol| match symbol {
                 Some(symbol) => format!("Some(&{})", self.name(Capture::Symbol(*symbol))),
                 None => "None".to_owned(),
@@ -396,12 +415,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             )
         } else {
             "js::create_unmapped_arguments_object(call.arguments)".to_owned()
-        };
-        let _ = if frame.shared.contains(&Capture::Arguments) {
-            writeln!(out, "let arguments = js::Binding::new({object}.into());")
-        } else {
-            writeln!(out, "let arguments = js::Value::Object({object});")
-        };
+        }
     }
 
     fn parameters(&mut self, params: &FormalParameters<'a>, out: &mut String) {
@@ -450,6 +464,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if self
             .variable(symbol)
             .is_some_and(|variable| variable.is_early && variable.storage == Storage::Shared)
+            && !self.is_slot(symbol)
         {
             let name = self.name(Capture::Symbol(symbol));
             let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
@@ -473,6 +488,24 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let _ = writeln!(out, "{name}.initialize(js::Value::Undefined);");
     }
 
+    /// Makes the binding that several of the function's variables share.
+    fn make_scope(&self, out: &mut String) {
+        let Analysis {
+            slots, variables, ..
+        } = &self.module.analysis;
+        let is_own = |symbol: &&SymbolId| variables[*symbol].frame == self.frame;
+        let own: Vec<SymbolId> = slots.keys().filter(is_own).copied().collect();
+        if own.is_empty() {
+            return;
+        }
+        let scoping = &self.module.scoping;
+        let is_var = |symbol: &&SymbolId| is_var(scoping.symbol_flags(**symbol));
+        let vars = own.iter().filter(is_var).count();
+        let name = self.name(Capture::Scope(self.frame));
+        let all = own.len();
+        let _ = writeln!(out, "let {name} = js::Binding::scope({vars}, {all});");
+    }
+
     /// Declares a function's or module's `var`s. `statics` gets the code for top-level ones.
     pub(super) fn hoist_variables(&mut self, out: &mut String, statics: Option<&mut String>) {
         let mut symbols: Vec<SymbolId> = self
@@ -487,6 +520,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .collect();
         symbols.sort_unstable();
         let mut unused = String::new();
+        self.make_scope(out);
         let statics = statics.unwrap_or(&mut unused);
         for symbol in symbols {
             let Some(variable) = self.variable(symbol) else {
@@ -498,6 +532,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 // anything uses it.
                 (Storage::Constant | Storage::Cell | Storage::Fixed, _)
                 | (Storage::Static, Type::Instance(_) | Type::Mixed(_)) => Ok(()),
+                (Storage::Shared, _) if self.is_slot(symbol) => Ok(()),
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
@@ -612,6 +647,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 && self
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Shared)
+                && !self.is_slot(symbol)
                 && self.module.analysis.needs_object(symbol)
             {
                 let name = self.name(Capture::Symbol(symbol));
@@ -762,8 +798,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
         let id = it.node_id();
         let function = self.module.analysis.direct.get(&id);
-        let (Some(function), Some(code)) = (function.filter(|it| !it.is_value()), Code::of(it))
-        else {
+        let function = function.filter(|it| !it.is_value() && !it.needs_object);
+        let (Some(function), Some(code)) = (function, Code::of(it)) else {
             return false;
         };
         self.direct_code(id, code, function, Type::Any);

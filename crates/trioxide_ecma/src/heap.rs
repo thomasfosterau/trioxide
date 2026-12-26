@@ -13,7 +13,9 @@
 //! and what they lead to. An object that only holds what existed before it costs nothing.
 //!
 //! Collections are generational: what survived one is left out of the next ones, until there are
-//! twice as many candidates as the last full collection left.
+//! twice as many candidates as the last full collection left, and enough for what that found in
+//! use, or the others looked at eight times as much as that. How many new candidates start a
+//! collection depends on how much the last one freed.
 
 use std::{
     any::Any,
@@ -31,10 +33,18 @@ use crate::{
     trace::{Reference, Tracer},
 };
 
-/// How many new candidates start a collection.
-const YOUNG_LIMIT: usize = 10_000;
+/// How many new candidates start a collection: at first, and at least. Garbage that waits for one
+/// pushes what is in use out of the processor's caches.
+const YOUNG_LIMIT: usize = 1_000;
 
-/// Sets [`YOUNG_LIMIT`], so that tests can collect far more often.
+/// And at most, where much of what a collection looks at is still in use. One that comes too early
+/// takes what is about to be freed for something that stays.
+const MOST_YOUNG_LIMIT: usize = 10_000;
+
+/// At least how many nodes collections look at between two full ones.
+const LEAST_UNTIL_FULL: usize = 20_000;
+
+/// Sets [`MOST_YOUNG_LIMIT`], so that tests can collect far more often.
 const LIMIT_VARIABLE: &str = "TRIOXIDE_COLLECT_EVERY";
 
 /// How much stack can be in use before freeing an object no longer recurses into those it
@@ -198,8 +208,26 @@ struct Heap {
     /// Those that have.
     old: RefCell<Vec<WeakNode>>,
     young_limit: Cell<usize>,
+    most_young_limit: Cell<usize>,
     /// How many candidates make the next collection a full one.
     full_limit: Cell<usize>,
+    /// How many nodes collections still look at before one is full in any case. Otherwise garbage
+    /// that survived one would stay where nothing else does.
+    until_full: Cell<usize>,
+}
+
+impl Heap {
+    /// Sets when the next collection starts, after one that found so many of `all` that were new
+    /// in use.
+    fn adapt(&self, live: usize, all: usize) {
+        let limit = self.young_limit.get();
+        let most = self.most_young_limit.get();
+        if live > all / 4 {
+            self.young_limit.set((limit * 2).min(most));
+        } else if live < all / 16 {
+            self.young_limit.set((limit / 2).max(YOUNG_LIMIT.min(most)));
+        }
+    }
 }
 
 thread_local! {
@@ -215,7 +243,9 @@ thread_local! {
             young: RefCell::new(Vec::new()),
             old: RefCell::new(Vec::new()),
             young_limit: Cell::new(YOUNG_LIMIT),
+            most_young_limit: Cell::new(MOST_YOUNG_LIMIT),
             full_limit: Cell::new(YOUNG_LIMIT * 2),
+            until_full: Cell::new(LEAST_UNTIL_FULL),
         }
     };
 }
@@ -249,6 +279,7 @@ pub(crate) fn start() {
 fn set_limit(limit: usize) {
     HEAP.with(|heap| {
         heap.young_limit.set(limit);
+        heap.most_young_limit.set(limit);
         heap.full_limit.set(limit * 2);
     });
 }
@@ -274,7 +305,8 @@ fn add_new_candidate(node: Reference<'_>) {
     });
     if is_due {
         let full = HEAP.with(|heap| {
-            heap.young.borrow().len() + heap.old.borrow().len() >= heap.full_limit.get()
+            heap.until_full.get() == 0
+                || heap.young.borrow().len() + heap.old.borrow().len() >= heap.full_limit.get()
         });
         collect(full);
     }
@@ -441,9 +473,15 @@ pub(crate) fn collect(full: bool) {
 
     HEAP.with(|heap| {
         let mut old = heap.old.borrow_mut();
+        let (mut young, mut young_live, mut live) = (0, 0, 0);
         for member in &members {
             let reference = member.node.reference();
             let header = reference.header();
+            live += usize::from(member.is_live);
+            if !header.old.get() {
+                young += 1;
+                young_live += usize::from(member.is_live);
+            }
             header.place.set(0);
             if !member.is_live {
                 header.candidate.set(false);
@@ -455,9 +493,15 @@ pub(crate) fn collect(full: bool) {
                 header.place.set(place(old.len()));
             }
         }
+        heap.adapt(young_live, young);
         if full {
-            heap.full_limit
-                .set((old.len() * 2).max(heap.young_limit.get() * 2));
+            // The next one looks at all that is live again.
+            let more = old.len().max(live / 4).max(heap.young_limit.get() * 2);
+            heap.full_limit.set(old.len() + more);
+            heap.until_full.set((live * 8).max(LEAST_UNTIL_FULL));
+        } else {
+            let left = heap.until_full.get().saturating_sub(young);
+            heap.until_full.set(left);
         }
     });
     members.retain(|member| !member.is_live);
@@ -502,7 +546,7 @@ pub(crate) fn tear_down(roots: &[&Object]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEEP, HEAP, collect, set_stack_start};
+    use super::{DEEP, HEAP, MOST_YOUNG_LIMIT, YOUNG_LIMIT, collect, set_stack_start};
     use crate::{
         Binding, FunctionKind, Object, Value, create_array_from_list, function_create,
         realm::intrinsics,
@@ -596,6 +640,32 @@ mod tests {
         collect(false);
         assert!(weak.iter().all(|weak| weak.upgrade().is_none()));
         assert_eq!(kept.strong_count(), 1);
+    }
+
+    /// Garbage doesn't pile up, and where most stays, collections get rarer.
+    #[test]
+    fn collections_follow_what_stays() {
+        fn pair() -> Object {
+            let (first, second) = (Object::new(), Object::new());
+            set(&first, "next", &second);
+            set(&second, "next", &first);
+            first
+        }
+        let limit = || HEAP.with(|heap| heap.young_limit.get());
+
+        for _ in 0..MOST_YOUNG_LIMIT {
+            pair();
+            assert!(candidates() <= YOUNG_LIMIT * 2);
+        }
+        assert_eq!(limit(), YOUNG_LIMIT);
+        let kept: Vec<_> = (0..MOST_YOUNG_LIMIT * 4).map(|_| pair()).collect();
+        assert_eq!(limit(), MOST_YOUNG_LIMIT);
+        drop(kept);
+        for _ in 0..MOST_YOUNG_LIMIT * 40 {
+            pair();
+        }
+        assert_eq!(limit(), YOUNG_LIMIT);
+        assert!(candidates() <= YOUNG_LIMIT * 2, "what was kept is freed");
     }
 
     /// Building objects from what is there already must not make work for the collector.

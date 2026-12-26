@@ -96,6 +96,13 @@ impl<L: List> Instance<L> {
         })))
     }
 
+    /// A list of what a regular expression matched, or `null`.
+    pub fn found(values: Option<Vec<L::Element>>) -> Nullable<L> {
+        values.map_or(Nullable::NULL, |values| {
+            Nullable::of(Self::collected(values))
+        })
+    }
+
     /// `list.splice(start, count, …items)`.
     pub fn splice(&self, start: f64, count: f64, items: Vec<L::Element>) -> Completion<Self> {
         let is_newer = items.iter().any(|item| self.is_newer(item));

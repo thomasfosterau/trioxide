@@ -4194,12 +4194,14 @@ dependencies = [
  "icu_locale",
  "icu_segmenter",
  "jiff",
+ "memchr",
  "miniz_oxide",
  "num-bigint 0.4.8",
  "num-traits",
  "regress",
  "rustc-hash",
  "ryu-js",
+ "smallvec",
  "trioxide_rt",
  "unicode-normalization",
  "writeable",
@@ -4366,10 +4368,12 @@ dependencies = [
 name = "trioxide_project"
 version = "0.0.0"
 dependencies = [
+ "fast-glob",
  "json-strip-comments",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
+ "oxc_ecmascript",
  "oxc_parser",
  "oxc_resolver",
  "oxc_semantic",

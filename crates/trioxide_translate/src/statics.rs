@@ -297,7 +297,12 @@ impl Statics {
         let mut imports = Vec::new();
         for ((from, name), local) in std::mem::take(&mut mover.imported) {
             let specifier = format!("{SPECIFIER}{from}");
-            imports.push(mover.import(&specifier, &format!("{name}{EXPORT}"), &local));
+            imports.push(import(
+                &mover.ast,
+                &specifier,
+                &format!("{name}{EXPORT}"),
+                &local,
+            ));
             if !requests.contains(&(specifier.clone(), from)) {
                 requests.push((specifier, from));
             }
@@ -789,32 +794,6 @@ impl<'a> Mover<'_, 'a> {
         Some(self.name(&local))
     }
 
-    /// `import { "export" as local } from "specifier";`
-    fn import(&self, specifier: &str, export: &str, local: &str) -> Statement<'a> {
-        let ast = &self.ast;
-        let export = StringLiteral::new(SPAN, self.name(export).as_str(), None, ast);
-        let local = BindingIdentifier::new(SPAN, self.name(local), ast);
-        let kind = ImportOrExportKind::Value;
-        let import = ImportDeclarationSpecifier::new_import_specifier(
-            SPAN,
-            ModuleExportName::StringLiteral(export),
-            local,
-            kind,
-            ast,
-        );
-        let source = StringLiteral::new(SPAN, self.name(specifier).as_str(), None, ast);
-        let imports = ArenaVec::from_iter_in([import], &ast.allocator());
-        Statement::from(ModuleDeclaration::new_import_declaration(
-            SPAN,
-            Some(imports),
-            source,
-            None,
-            None,
-            kind,
-            ast,
-        ))
-    }
-
     /// Takes the static members out of a class, as the statements that declare them before it and
     /// after it.
     fn take_members(&self, class: &mut Class<'a>) -> [Vec<Statement<'a>>; 2] {
@@ -957,6 +936,37 @@ fn declared_mut<'e, 'a>(it: &'e mut Statement<'a>) -> Option<&'e mut Class<'a>> 
         },
         _ => None,
     }
+}
+
+/// `import { "export" as local } from "specifier";`
+pub fn import<'a>(
+    ast: &AstBuilder<'a>,
+    specifier: &str,
+    export: &str,
+    local: &str,
+) -> Statement<'a> {
+    let name = |name: &str| Ident::from_str_in(name, ast);
+    let export = StringLiteral::new(SPAN, name(export).as_str(), None, ast);
+    let local = BindingIdentifier::new(SPAN, name(local), ast);
+    let kind = ImportOrExportKind::Value;
+    let import = ImportDeclarationSpecifier::new_import_specifier(
+        SPAN,
+        ModuleExportName::StringLiteral(export),
+        local,
+        kind,
+        ast,
+    );
+    let source = StringLiteral::new(SPAN, name(specifier).as_str(), None, ast);
+    let imports = ArenaVec::from_iter_in([import], &ast.allocator());
+    Statement::from(ModuleDeclaration::new_import_declaration(
+        SPAN,
+        Some(imports),
+        source,
+        None,
+        None,
+        kind,
+        ast,
+    ))
 }
 
 impl<'a> VisitMut<'a> for Mover<'_, 'a> {
