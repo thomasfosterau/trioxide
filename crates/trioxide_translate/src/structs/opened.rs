@@ -133,7 +133,15 @@ impl<'a> Walker<'_, '_, 'a> {
             Key::Public(_) => self.direct(self.place(class, function)).is_some(),
             _ => true,
         };
+        // Methods need an instance as `this`, which an object with the same prototype isn't.
+        let has_methods = |class: &usize| {
+            let mut methods = self.context.candidates[*class].methods.iter();
+            methods.any(|(key, _)| matches!(key.property(), Key::Public(_)))
+        };
+        let mut members = self.context.families.members(root).iter();
+        let is_cloned = self.context.changes.clones && members.any(has_methods);
         self.can_show_fields(root)
+            && !is_cloned
             && self.context.families.members(root).iter().all(|&class| {
                 let candidate = &self.context.candidates[class];
                 let mut methods = candidate.methods.iter();
