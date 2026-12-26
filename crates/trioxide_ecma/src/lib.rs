@@ -100,6 +100,7 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        json::constants,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{

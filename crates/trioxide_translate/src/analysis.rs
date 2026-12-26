@@ -2526,7 +2526,11 @@ impl<'s, 'a> Draft<'s, 'a> {
                 && !flags.is_function()
                 && variable.declared > 0;
             let from = home(frames, reference.frame);
+            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
+                && !flags.is_function()
+                && !collector.parameters.contains(&reference.symbol);
             if from == variable.frame {
+                variable.is_read_early |= is_variable && reference.ordinal < variable.declared;
                 if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered)
                 {
                     variable.is_checked = true;
@@ -2537,9 +2541,6 @@ impl<'s, 'a> Draft<'s, 'a> {
             }
             let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
             let function = &frames[outermost(frames, from, variable.frame).0];
-            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
-                && !flags.is_function()
-                && !collector.parameters.contains(&reference.symbol);
             let is_passed =
                 !is_top_level && !is_variable && is_through_calls(frames, from, variable.frame);
             if is_passed

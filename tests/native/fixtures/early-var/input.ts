@@ -14,7 +14,20 @@ var total: number | undefined = first.length;
 export const early = half(9);
 export const cycle = nameNow();
 
+/** The `var` of a function, which one inside reads before and after. */
+function inside(count: number): unknown[] {
+  function read(): number {
+    return value;
+  }
+  const all: unknown[] = [read()];
+  if (count === 0) return all;
+  var value = count;
+  all.push(read());
+  return all;
+}
+
 export function main(): void {
+  console.log([0, 1, 2].map((count) => inside(count)));
   console.log(before, first);
   console.log(show(4), show(2));
   console.log(early, cycle, nameNow());

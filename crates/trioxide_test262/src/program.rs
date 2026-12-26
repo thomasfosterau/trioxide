@@ -26,7 +26,14 @@ const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
 pub const FINISHED: &str = "Test262:Finished";
 
 /// What finds the variables of a script on the global object, besides `this`.
-const LOOKS_AT_GLOBALS: [&str; 4] = ["eval", "globalThis", "$262", "fnGlobalObject"];
+const LOOKS_AT_GLOBALS: [&str; 6] = [
+    "eval",
+    "Function(",
+    "Function (",
+    "globalThis",
+    "$262",
+    "fnGlobalObject",
+];
 
 /// How the code of a test is run. Most tests are run as sloppy and as strict code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

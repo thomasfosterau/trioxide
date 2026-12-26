@@ -1580,6 +1580,11 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.list_literal(it) {
             return list;
         }
+        if let Some(values) = self.constants(it) {
+            return Ex::value(format!(
+                "js::Value::Object(js::create_array_from_list({values}))"
+            ));
+        }
         let has_spread = it
             .elements
             .iter()

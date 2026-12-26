@@ -655,6 +655,13 @@ impl<'a> Lowerer<'_, 'a> {
             let code = format!("js::Instance::<{name}>::collected({elements})");
             return Some(Ex::instance(code, ty));
         }
+        if stored_element(element) == Type::Any
+            && let Some(values) = self.constants(it)
+        {
+            let name = self.type_name(ty.of);
+            let code = format!("js::Instance::<{name}>::collected({values})");
+            return Some(Ex::instance(code, ty));
+        }
         let new = self.maker(ty.of);
         let elements = it.elements.iter();
         let elements: Vec<_> = elements.filter_map(|it| it.as_expression()).collect();
