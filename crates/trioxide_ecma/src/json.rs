@@ -359,6 +359,15 @@ pub trait JsonSource: Sized {
     fn value(&mut self) -> Completion;
     /// Whether `null` is next, which this goes past.
     fn is_null(&mut self) -> bool;
+    /// This Boolean. `what` is all that the type allows.
+    fn only(&mut self, value: bool, what: &str) -> Completion<bool> {
+        if self.boolean()? == value {
+            return Ok(value);
+        }
+        self.expected(what)
+    }
+    /// What is next.
+    fn kind(&mut self) -> JsonKind;
     /// The properties of an object. `read` is called for each with its key, and has to read the
     /// value.
     fn object(&mut self, read: impl FnMut(&mut Self, &[u8]) -> Completion<()>) -> Completion<()>;
@@ -368,6 +377,25 @@ pub trait JsonSource: Sized {
     fn skip(&mut self) -> Completion<()>;
     /// What a property that the type requires was given.
     fn required<T>(&self, value: Option<T>, key: &str) -> Completion<T>;
+    /// The error for something else than what the type allows, which is `what`.
+    fn expected<T>(&self, what: &str) -> Completion<T>;
+}
+
+/// What a value is, for a type that can be several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonKind {
+    /// `null`, or nothing that a value can start with.
+    Null,
+    /// A Boolean.
+    Boolean,
+    /// A Number.
+    Number,
+    /// A String.
+    Text,
+    /// An array.
+    Array,
+    /// An object.
+    Object,
 }
 
 /// A function that reads a value, from any source.
@@ -567,6 +595,18 @@ impl JsonSource for TextReader<'_> {
     }
 
     #[inline]
+    fn kind(&mut self) -> JsonKind {
+        match self.next() {
+            Some(b'"') => JsonKind::Text,
+            Some(b'{') => JsonKind::Object,
+            Some(b'[') => JsonKind::Array,
+            Some(b't' | b'f') => JsonKind::Boolean,
+            Some(b'-' | b'0'..=b'9') => JsonKind::Number,
+            _ => JsonKind::Null,
+        }
+    }
+
+    #[inline]
     fn object(
         &mut self,
         mut read: impl FnMut(&mut Self, &[u8]) -> Completion<()>,
@@ -622,6 +662,10 @@ impl JsonSource for TextReader<'_> {
     fn required<T>(&self, value: Option<T>, _: &str) -> Completion<T> {
         value.map_or_else(other, Ok)
     }
+
+    fn expected<T>(&self, _: &str) -> Completion<T> {
+        other()
+    }
 }
 
 /// Reads what `JSON.parse` made of a text, and says where that differs from the type.
@@ -632,24 +676,6 @@ struct ValueReader {
 }
 
 impl ValueReader {
-    fn expected<T>(&self, what: &str) -> Completion<T> {
-        let path = self.path.concat();
-        let place = if path.is_empty() {
-            String::new()
-        } else {
-            format!(" at {}", path.trim_start_matches('.'))
-        };
-        let found = match &self.value {
-            Value::Undefined => "nothing".to_owned(),
-            Value::Object(_) if is_array(&self.value)? => "an array".to_owned(),
-            Value::Object(_) => "an object".to_owned(),
-            value => error::describe(value),
-        };
-        Err(error::type_error(&format!(
-            "JSON.parse found {found}{place}, where the program's types say {what}"
-        )))
-    }
-
     fn at<T>(
         &mut self,
         value: Value,
@@ -693,6 +719,17 @@ impl JsonSource for ValueReader {
 
     fn is_null(&mut self) -> bool {
         matches!(self.value, Value::Null)
+    }
+
+    fn kind(&mut self) -> JsonKind {
+        match &self.value {
+            Value::Boolean(_) => JsonKind::Boolean,
+            Value::Number(_) => JsonKind::Number,
+            Value::String(_) => JsonKind::Text,
+            Value::Object(_) if matches!(is_array(&self.value), Ok(true)) => JsonKind::Array,
+            Value::Object(_) => JsonKind::Object,
+            _ => JsonKind::Null,
+        }
     }
 
     fn object(
@@ -741,6 +778,24 @@ impl JsonSource for ValueReader {
         Err(error::type_error(&format!(
             "JSON.parse found nothing at {}, where the program's types say there is a value",
             path.trim_start_matches('.')
+        )))
+    }
+
+    fn expected<T>(&self, what: &str) -> Completion<T> {
+        let path = self.path.concat();
+        let place = if path.is_empty() {
+            String::new()
+        } else {
+            format!(" at {}", path.trim_start_matches('.'))
+        };
+        let found = match &self.value {
+            Value::Undefined => "nothing".to_owned(),
+            Value::Object(_) if is_array(&self.value)? => "an array".to_owned(),
+            Value::Object(_) => "an object".to_owned(),
+            value => error::describe(value),
+        };
+        Err(error::type_error(&format!(
+            "JSON.parse found {found}{place}, where the program's types say {what}"
         )))
     }
 }

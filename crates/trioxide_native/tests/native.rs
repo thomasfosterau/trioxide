@@ -108,6 +108,7 @@ fn translated_programs() {
         "values",
         "unions",
         "mixed",
+        "parsed",
         "shapes",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();

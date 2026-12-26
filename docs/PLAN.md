@@ -1180,8 +1180,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, and
-  `??=`, `||=` and `&&=` of what a getter returns.
+  over a call keeps these objects dynamic. So do a union that closures share, and `??=`, `||=` and
+  `&&=` of what a getter returns. Of a Boolean, the analysis knows whether it can only be `false`
+  or only `true`, so `if (retry)` leaves the object in `false | { times: number }`.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1241,12 +1242,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
+  A type is described once and then referred to by its number, so types can contain themselves
+  (`{tag:s,children:[(s^0.)]}`), and what reads such a part is a function.
   TypeScript doesn't check what is in the text. So it is checked here, and what doesn't have the
   type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
   with the wrong value. A property that the program tests itself (`typeof`, comparisons with
-  `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
-  themselves, unions, and everything without `strictNullChecks`. A union of objects is one struct
-  with the properties of all of them, which are `undefined` where an object lacks them.
+  `null`, `??`, `?.`, `!`, default values) can be any value, as can unions of only primitive types or
+  of arrays and objects, and everything without `strictNullChecks`. A union of objects is one struct
+  with the properties of all of them, which are `undefined` where an object lacks them. As a
+  text has no `undefined`, `"error" in result` then asks for that. A union of primitive types and one
+  array or object is a `js::Mixed`, read by what the next value starts with.
 - A variable that is declared to be a Number, String or Boolean, or gets that type from its context,
   has that Rust type even if its value comes from code that isn't typed, such as the parameters of
   a callback. What isn't of the type throws a `TypeError` where it would be stored; `undefined`

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use trioxide_common::{ModuleId, NodeId, NodeRef, Severity, Span};
 use trioxide_types::{
-    Interval, NumberType, OracleInput, RebuildPolicy, Shape, Signature, SourceText, TsrsOracle,
-    Type, TypeOracle, TypedArrayKind,
+    Declaration, DeclaredPart, DeclaredType, Interval, NumberType, OracleInput, RebuildPolicy,
+    Shape, Signature, SourceText, TsrsOracle, Type, TypeOracle, TypedArrayKind,
 };
 
 const ROOT: &str = "/__trioxide_tests__/project";
@@ -489,27 +489,52 @@ fn the_shared_view_answers_like_the_oracle_from_many_threads() {
 }
 
 #[test]
-fn declared_types_of_annotations() {
+fn declarations_of_annotations() {
     let mut fixture = Fixture::new(&[(
         "a.ts",
-        "export interface Point { x: number; tree?: Tree }\n\
-         interface Tree { next: Tree }\n\
+        "export interface Point { x: number; tree?: Tree | string }\n\
+         interface Tree { next: Tree[] | null }\n\
          export let one: Point;\n\
-         export let more: Point[];\n",
+         export let more: Point[];\n\
+         export let mixed: false | true[];\n",
     )]);
-    let point = |oracle: &mut TsrsOracle, span| oracle.declared_type_at(module(0), span, 8);
+    let ty = |rest, parts: &[usize]| DeclaredType {
+        rest,
+        only: None,
+        parts: parts.to_vec(),
+    };
+    let object = |properties: Vec<(&str, DeclaredType)>| {
+        let own = |(name, ty): (&str, _)| (name.to_owned(), ty);
+        DeclaredPart::Object(properties.into_iter().map(own).collect())
+    };
     // The name of a type has the same place in the text as the type.
     let span = fixture.span(0, "Point", 1);
-    let Some(one) = point(&mut fixture.oracle, span) else {
-        panic!("no type");
+    let one = fixture.oracle.declaration_at(module(0), span);
+    let text = Type::union([Type::String, Type::Undefined]);
+    let expected = Declaration {
+        ty: ty(Type::Never, &[0]),
+        parts: vec![
+            object(vec![("x", ty(Type::NUMBER, &[])), ("tree", ty(text, &[1]))]),
+            object(vec![("next", ty(Type::Null, &[2]))]),
+            DeclaredPart::Array(ty(Type::Never, &[1])),
+        ],
     };
-    let Type::Object(shape) = &one else {
-        panic!("{one:?}");
-    };
-    let names: Vec<_> = shape.properties.iter().map(|(name, _)| &**name).collect();
-    assert_eq!(names, ["x", "tree"]);
-    assert_eq!(shape.properties[0].1, Type::NUMBER);
+    assert_eq!(one, Some(expected));
     let span = fixture.span(0, "Point[]", 0);
-    let more = point(&mut fixture.oracle, span);
-    assert_eq!(more, Some(Type::Array(one.into())));
+    let more = fixture.oracle.declaration_at(module(0), span).unwrap();
+    assert_eq!(more.parts[0], DeclaredPart::Array(ty(Type::Never, &[1])));
+    let span = fixture.span(0, "false | true[]", 0);
+    let mixed = fixture.oracle.declaration_at(module(0), span).unwrap();
+    assert_eq!((mixed.ty.rest, mixed.ty.only), (Type::Boolean, Some(false)));
+}
+
+#[test]
+fn declarations_without_an_end() {
+    let mut fixture = Fixture::new(&[(
+        "a.ts",
+        "interface Deep<T> { value: T; next: Deep<T[]> }\n\
+         export let deep: Deep<number>;\n",
+    )]);
+    let span = fixture.span(0, "Deep<number>", 0);
+    assert_eq!(fixture.oracle.declaration_at(module(0), span), None);
 }

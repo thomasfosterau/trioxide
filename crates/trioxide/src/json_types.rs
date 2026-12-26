@@ -5,7 +5,7 @@
 //! reviver that isn't a function has no effect. `trioxide_translate::declared` reads these
 //! descriptions.
 
-use std::sync::Arc;
+use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -18,12 +18,9 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
 use trioxide_common::ModuleId;
-use trioxide_types::{Shape, Type, TypeOracle};
+use trioxide_types::{Declaration, DeclaredPart, DeclaredType, Type, TypeOracle};
 
-/// How deep the types go that are described. What is deeper can be anything.
-const MAX_DEPTH: usize = 12;
-
-/// The longest description, for types that have the same parts again and again.
+/// The longest description.
 const MAX_LENGTH: usize = 4096;
 
 /// The source of a module with descriptions of the types that its `JSON.parse` calls are declared
@@ -48,15 +45,12 @@ pub(crate) fn describe_parsed(
     let mut done = 0;
     finder.found.sort_unstable_by_key(|(end, _)| *end);
     for (end, declared) in finder.found {
-        let Some(ty) = oracle.declared_type_at(module, declared, MAX_DEPTH) else {
+        let Some(declaration) = oracle.declaration_at(module, declared) else {
             continue;
         };
-        let mut text = String::new();
-        describe(&ty, &mut text);
-        // Nothing else has a representation of its own.
-        if !text.contains(['[', '{']) || text.len() > MAX_LENGTH {
+        let Some(text) = Describer::describe(&declaration) else {
             continue;
-        }
+        };
         out.push_str(&source[done..end]);
         out.push_str(", \"trioxide:");
         out.push_str(&text);
@@ -176,92 +170,171 @@ impl<'a> Visit<'a> for Finder {
     }
 }
 
-/// Adds the description of a type.
-fn describe(ty: &Type, out: &mut String) {
-    match ty {
-        Type::Number(_) => out.push('n'),
-        Type::Boolean => out.push('b'),
-        Type::String => out.push('s'),
-        Type::Array(element) => {
-            out.push('[');
-            describe(element, out);
-            out.push(']');
-        }
-        // Everything is an `{}`.
-        Type::Object(shape)
-            if !shape.properties.is_empty()
-                && shape.properties.iter().all(|(name, _)| is_plain(name)) =>
-        {
-            let mut separator = '{';
-            for (name, ty) in &shape.properties {
-                out.push(separator);
-                out.push_str(name);
-                out.push(':');
-                describe(ty, out);
-                separator = ',';
-            }
-            out.push('}');
-        }
-        Type::Union(members) => {
-            let has = |nullish: &Type| members.contains(nullish);
-            let mut others = members
-                .iter()
-                .filter(|it| !matches!(it, Type::Null | Type::Undefined));
-            let mut merged = None;
-            let other = match (others.next(), others.next()) {
-                (Some(other), None) => other,
-                (Some(_), Some(_)) => match merge_objects(members) {
-                    Some(all) => merged.insert(all),
-                    None => return out.push('*'),
-                },
-                (None, _) => return out.push('*'),
-            };
-            let start = out.len();
-            describe(other, out);
-            if &out[start..] == "*" {
-                return;
-            }
-            if has(&Type::Null) {
-                out.push('~');
-            }
-            if has(&Type::Undefined) {
-                out.push('?');
-            }
-        }
-        _ => out.push('*'),
-    }
+/// Writes the description of a type.
+struct Describer<'d> {
+    parts: &'d [DeclaredPart],
+    /// The arrays and objects so far, by what tells them apart.
+    numbers: Vec<Numbered>,
+    out: String,
 }
 
-/// One type for all objects in a union, with the properties of all of them. Those that some of the
-/// objects don't have are optional. `None` if anything else is in the union.
-fn merge_objects(members: &[Type]) -> Option<Type> {
-    let mut shapes = Vec::new();
-    for member in members {
-        match member {
-            Type::Null | Type::Undefined => {}
-            Type::Object(shape) => shapes.push(shape),
-            _ => return None,
+/// What tells arrays and objects of different types apart.
+#[derive(PartialEq)]
+enum Numbered {
+    /// An array of these elements.
+    Array(DeclaredType),
+    /// An object of any of these types.
+    Object(Vec<usize>),
+}
+
+impl<'d> Describer<'d> {
+    /// The description of a type, if anything in it has a representation of its own.
+    fn describe(declaration: &'d Declaration) -> Option<String> {
+        let mut describer = Self {
+            parts: &declaration.parts,
+            numbers: Vec::new(),
+            out: String::new(),
+        };
+        describer.add(&declaration.ty);
+        let has_parts = !describer.numbers.is_empty();
+        (has_parts && describer.out.len() <= MAX_LENGTH).then_some(describer.out)
+    }
+
+    /// Adds the description of a type.
+    fn add(&mut self, ty: &DeclaredType) {
+        let mut letters = String::new();
+        let mut suffix = String::new();
+        for member in ty.rest.members() {
+            match member {
+                Type::Never => {}
+                Type::Number(_) => letters.push('n'),
+                Type::Boolean => letters.push('b'),
+                Type::String => letters.push('s'),
+                Type::Null => suffix.push('~'),
+                Type::Undefined => suffix.push('?'),
+                _ => return self.out.push('*'),
+            }
+        }
+        // They are in the other order in the union.
+        let suffix: String = suffix.chars().rev().collect();
+        let Ok(part) = self.part(&ty.parts) else {
+            return self.out.push('*');
+        };
+        if let Some(only) = ty.only.filter(|_| part.is_some()) {
+            letters = letters.replace('b', if only { "t" } else { "f" });
+        }
+        match (part, letters.len()) {
+            (Some(part), 0) => self.add_part(part),
+            (Some(part), _) => {
+                self.out.push('(');
+                self.out.push_str(&letters);
+                self.add_part(part);
+                self.out.push(')');
+            }
+            (None, 1) => self.out.push_str(&letters),
+            (None, _) => return self.out.push('*'),
+        }
+        self.out.push_str(&suffix);
+    }
+
+    /// The one array or object that stands for all of these, if there are any. There is none for
+    /// arrays and objects together, and for those that have no representation of their own.
+    fn part(&self, parts: &[usize]) -> Result<Option<Numbered>, ()> {
+        let parts_of = parts.iter().map(|part| &self.parts[*part]);
+        let mut arrays = Vec::new();
+        for part in parts_of {
+            match part {
+                DeclaredPart::Array(element) => arrays.push(element),
+                // Everything is an `{}`.
+                DeclaredPart::Object(properties) => {
+                    if properties.is_empty() || !properties.iter().all(|(name, _)| is_plain(name)) {
+                        return Err(());
+                    }
+                }
+            }
+        }
+        match &arrays[..] {
+            [] if parts.is_empty() => Ok(None),
+            [] => Ok(Some(Numbered::Object(parts.to_vec()))),
+            [first, others @ ..] => {
+                let is_same = arrays.len() == parts.len() && others.iter().all(|it| it == first);
+                let array = Numbered::Array((*first).clone());
+                is_same.then_some(Some(array)).ok_or(())
+            }
         }
     }
-    let mut names = Vec::new();
-    for (name, _) in shapes.iter().flat_map(|it| &it.properties) {
-        if !names.contains(&name) {
-            names.push(name);
+
+    fn add_part(&mut self, part: Numbered) {
+        if let Some(number) = self.numbers.iter().position(|it| *it == part) {
+            let _ = write!(self.out, "^{number}.");
+            return;
+        }
+        // Types that are too long can take long as well.
+        if self.out.len() > MAX_LENGTH {
+            return;
+        }
+        let content = match &part {
+            Numbered::Array(element) => Ok(element.clone()),
+            Numbered::Object(parts) => Err(self.merged(parts)),
+        };
+        self.numbers.push(part);
+        match content {
+            Ok(element) => {
+                self.out.push('[');
+                self.add(&element);
+                self.out.push(']');
+            }
+            Err(properties) => {
+                let mut separator = '{';
+                for (name, ty) in &properties {
+                    self.out.push(separator);
+                    self.out.push_str(name);
+                    self.out.push(':');
+                    self.add(ty);
+                    separator = ',';
+                }
+                self.out.push('}');
+            }
         }
     }
-    let properties = names.into_iter().map(|name| {
-        let types = shapes.iter().map(|shape| {
-            let mut own = shape.properties.iter();
-            let own = own.find(|(own, _)| own == name);
-            own.map_or(Type::Undefined, |(_, ty)| ty.clone())
-        });
-        let ty = Type::union(types);
-        (name.clone(), ty)
-    });
-    Some(Type::Object(Arc::new(Shape {
-        properties: properties.collect(),
-        exact: false,
-    })))
+
+    /// The properties of all of these objects. Those that some of them don't have are optional.
+    fn merged(&self, parts: &[usize]) -> Vec<(&'d str, DeclaredType)> {
+        let mut merged: Vec<(&str, DeclaredType)> = Vec::new();
+        for (index, part) in parts.iter().enumerate() {
+            let DeclaredPart::Object(properties) = &self.parts[*part] else {
+                continue;
+            };
+            let optional = |rest: &Type| Type::union([rest.clone(), Type::Undefined]);
+            for (name, ty) in &mut merged {
+                if !properties.iter().any(|(own, _)| own == name) {
+                    ty.rest = optional(&ty.rest);
+                }
+            }
+            for (name, own) in properties {
+                if let Some((_, ty)) = merged.iter_mut().find(|(known, _)| known == name) {
+                    let has_boolean =
+                        |it: &DeclaredType| it.rest.members().contains(&Type::Boolean);
+                    ty.only = match (has_boolean(ty), has_boolean(own)) {
+                        (true, true) => ty.only.filter(|it| Some(*it) == own.only),
+                        (true, false) => ty.only,
+                        (false, _) => own.only,
+                    };
+                    ty.rest = Type::union([ty.rest.clone(), own.rest.clone()]);
+                    ty.parts.extend(&own.parts);
+                    ty.parts.sort_unstable();
+                    ty.parts.dedup();
+                } else {
+                    let mut ty = own.clone();
+                    if index > 0 {
+                        ty.rest = optional(&ty.rest);
+                    }
+                    merged.push((name, ty));
+                }
+            }
+        }
+        merged
+    }
 }
 
 /// Whether a property's name needs no quotes.
