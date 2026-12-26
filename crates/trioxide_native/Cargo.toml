@@ -29,4 +29,5 @@ syn.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+tempfile.workspace = true
 trioxide = { workspace = true, features = ["tsrs"] }

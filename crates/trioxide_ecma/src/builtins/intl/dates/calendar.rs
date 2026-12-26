@@ -5,7 +5,7 @@ use icu_calendar::{AnyCalendar, AnyCalendarKind, Date, cal::Julian, types::RataD
 use super::super::data::{self, Pack};
 
 /// The calendars, by their names in BCP 47, with ICU4X's names.
-const CALENDARS: [(&str, AnyCalendarKind); 18] = [
+const CALENDARS: [(&str, AnyCalendarKind); 16] = [
     ("gregory", AnyCalendarKind::Gregorian),
     ("iso8601", AnyCalendarKind::Gregorian),
     ("buddhist", AnyCalendarKind::Gregorian),
@@ -16,10 +16,7 @@ const CALENDARS: [(&str, AnyCalendarKind); 18] = [
     ("ethiopic", AnyCalendarKind::Ethiopian),
     ("hebrew", AnyCalendarKind::Hebrew),
     ("indian", AnyCalendarKind::Indian),
-    // See `moon.rs`.
-    ("islamic", AnyCalendarKind::HijriUmmAlQura),
     ("islamic-civil", AnyCalendarKind::HijriTabularTypeIIFriday),
-    ("islamic-rgsa", AnyCalendarKind::HijriUmmAlQura),
     ("islamic-tbla", AnyCalendarKind::HijriTabularTypeIIThursday),
     ("islamic-umalqura", AnyCalendarKind::HijriUmmAlQura),
     ("japanese", AnyCalendarKind::Gregorian),
@@ -80,20 +77,6 @@ pub fn day(name: &str, days: i64) -> Day {
             weekday,
         };
         return with_era(name, own);
-    }
-    if matches!(name, "islamic" | "islamic-rgsa") {
-        let (year, month, day) = super::moon::date(days);
-        return Day {
-            era: Some(0),
-            year,
-            related_year: year,
-            cyclic_year: None,
-            month,
-            is_leap_month: false,
-            is_leap_year: false,
-            number: day,
-            weekday,
-        };
     }
     let calendar = AnyCalendar::new(kind);
     let date = Date::from_rata_die(rata_die, icu_calendar::Ref(&calendar));
@@ -157,9 +140,8 @@ fn with_era(name: &str, mut day: Day) -> Day {
             day.era = Some(years.div_euclid(60) + 1);
             day.year = years.rem_euclid(60) + 1;
         }
-        "coptic" if day.year < 1 => {
-            // CLDR has no name for the years before.
-            (day.era, day.year) = (None, 1 - day.year);
+        "islamic-civil" | "islamic-tbla" | "islamic-umalqura" if day.year < 1 => {
+            (day.era, day.year) = (Some(1), 1 - day.year);
         }
         "ethiopic" => {
             (day.era, day.year) = if day.year > 0 {

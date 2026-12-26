@@ -258,6 +258,13 @@ defineClone(Request, null);
 
 export { stateOf as requestOf };
 
+/** The public object of a request that something else has checked. */
+export function createRequest(method, url, headers, redirect, body) {
+  const { signal } = new AbortController();
+  const state = { ...createState(new URL(url)), method, headers, redirect, signal, body };
+  return new Request(INTERNAL, { state, guard: 'immutable' });
+}
+
 function createState(url) {
   return {
     url,

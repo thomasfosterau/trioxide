@@ -51,6 +51,8 @@ jobs:
         run: cargo clippy -p trioxide_rt --target wasm32-unknown-unknown --features std -- -D warnings
       - name: Clippy trioxide_ui for wasm32
         run: cargo clippy -p trioxide_ui --target wasm32-unknown-unknown -- -D warnings
+      - name: Clippy the runtime of Workers for wasm32
+        run: cargo clippy -p trioxide_ecma -p trioxide_host --no-default-features --features trioxide_host/workers --target wasm32-unknown-unknown -- -D warnings
 
   test:
     name: cargo test + pnpm test
@@ -204,6 +206,34 @@ jobs:
       - run: pnpm --filter trioxide-example-sveltekit-node check
       - run: pnpm --filter trioxide-example-sveltekit-node test
 
+  workers:
+    name: Cloudflare Workers, compiled against the original
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml, includes wasm32)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: workers
+          cache-directories: tests/workers/.out/tools
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the Worker as users' are (slower)
+        if: github.event_name != 'pull_request'
+        run: rm tests/workers/.cargo/config.toml
+      - run: pnpm --filter trioxide-workers-tests check
+      - run: pnpm --filter trioxide-workers-tests test
+
   # Every 100th test of Test262. The Test262 workflow runs them all.
   test262:
     name: Test262 sample
@@ -256,7 +286,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [lint, test, differential, native, sveltekit-node, test262, nextjs]
+    needs: [lint, test, differential, native, sveltekit-node, workers, test262, nextjs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

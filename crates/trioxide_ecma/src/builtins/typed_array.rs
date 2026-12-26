@@ -735,7 +735,7 @@ fn kind(element: Element) -> (Object, Object) {
 }
 
 /// The most bytes a buffer can have.
-const LARGEST_BUFFER: usize = 1 << 40;
+const LARGEST_BUFFER: usize = (usize::MAX >> if usize::BITS > 32 { 24 } else { 2 }) + 1;
 
 /// `AllocateArrayBuffer`.
 fn allocate(length: usize) -> Completion<Vec<u8>> {

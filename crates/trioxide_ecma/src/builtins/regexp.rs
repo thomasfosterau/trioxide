@@ -878,15 +878,30 @@ pub fn regexp_test_in(
         && let Slots::RegExp(regexp) = object.slots()
         && object.has_only_first(&intrinsics().regexp_prototype)
     {
-        let text = to_string(argument)?;
+        let made;
+        let text = if let Value::String(text) = argument {
+            text
+        } else {
+            made = to_string(argument)?;
+            &made
+        };
         let regexp = regexp.borrow();
-        if !regexp.is_global && !regexp.is_sticky {
-            last_index(object)?;
-            return Ok(regexp.test(&text, is_remembered).into());
+        let start = last_index(object)?;
+        let keeps_index = regexp.is_global || regexp.is_sticky;
+        if !keeps_index {
+            return Ok(regexp.test(text, is_remembered).into());
         }
-        return Ok(find(object, &regexp, &text, is_remembered)?
-            .is_some()
-            .into());
+        // Where the match ends is enough here.
+        if !is_remembered
+            && start <= text.len()
+            && let Some((matcher, units)) = regexp.matcher(text)
+        {
+            let found = (matcher.find)(units, start, regexp.is_sticky, &mut []);
+            set_last_index(object, found.map_or(0, |(_, end)| end))?;
+            return Ok(found.is_some().into());
+        }
+        let found = find(object, &regexp, text, is_remembered)?;
+        return Ok(found.is_some().into());
     }
     Method::member(object, site)?.call(std::slice::from_ref(argument), source)
 }
@@ -1051,6 +1066,15 @@ fn last_index(object: &Object) -> Completion<usize> {
     if matches!(object.slots(), Slots::RegExp(_))
         && let Some(index) = object.first_number()
     {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "compared with what it was"
+        )]
+        let whole = index as u32;
+        if f64::from(whole).to_bits() == index.to_bits() {
+            return Ok(whole as usize);
+        }
         return to_length(&index.into());
     }
     to_length(&object.read(site!("lastIndex"))?)

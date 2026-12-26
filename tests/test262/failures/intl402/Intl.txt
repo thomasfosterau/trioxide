@@ -1,9 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-getCanonicalLocales/non-iana-canon.js | wrong
-getCanonicalLocales/transformed-ext-canonical.js | wrong
-getCanonicalLocales/unicode-ext-canonicalize-timezone.js | wrong
-getCanonicalLocales/unicode-ext-canonicalize-yes-to-true.js | wrong
-supportedValuesOf/calendars-required-by-intl-era-monthcode.js | wrong
-supportedValuesOf/collations-accepted-by-Collator.js | wrong
-supportedValuesOf/currencies-accepted-by-DisplayNames.js | wrong
-supportedValuesOf/timeZones-include-non-continental.js | wrong
