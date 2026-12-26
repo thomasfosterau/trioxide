@@ -72,6 +72,7 @@ mod string;
 mod table;
 mod tag;
 mod text;
+mod thin;
 mod thread;
 mod trace;
 mod value;

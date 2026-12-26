@@ -132,8 +132,9 @@ struct Page {
     next_freed_elsewhere: Cell<*mut Page>,
 }
 
-/// Where a page's blocks start.
-const HEADER: usize = size_of::<Page>().next_multiple_of(GRANULE);
+/// Where a page's blocks start. That is where the processor's cache lines do too, so blocks of 64
+/// and 128 bytes are in as few as possible.
+const HEADER: usize = size_of::<Page>().next_multiple_of(64);
 
 const _: () = assert!(size_of::<Block>() <= GRANULE);
 

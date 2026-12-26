@@ -94,13 +94,16 @@ fn forget_chains() {
     VERSION.set(VERSION.get() + 1);
 }
 
+/// With its reference counts, all that reading a property needs is in the first 64 bytes, which is
+/// what processors read from memory at a time.
+#[repr(C)]
 pub(crate) struct Data {
     header: Header,
+    properties: RefCell<Properties>,
+    slots: Kept,
     /// `[[Prototype]]`.
     prototype: Prototype,
-    properties: RefCell<Properties>,
     rare: OnceCell<Box<RefCell<Rare>>>,
-    slots: Kept,
 }
 
 impl Data {
@@ -111,9 +114,10 @@ impl Data {
     }
 }
 
-/// Objects are the most common allocation, so what every one has should stay small.
+/// Objects are the most common allocation, so what every one has should stay small: 128 bytes with
+/// the reference counts.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Data>() <= 128);
+const _: () = assert!(size_of::<Data>() + size_of::<[usize; 2]>() <= 128);
 
 /// What an object inherits from. No reference to it leaves here, so that takes no space to count
 /// them.
