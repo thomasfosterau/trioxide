@@ -20,7 +20,15 @@ pub enum Target {
 /// The globals that the engine provides in a Worker, and the modules that define them.
 const WORKERS: &[(&str, &str)] = &[
     ("Crypto", "global:internal/workers/crypto"),
+    ("FixedLengthStream", "global:internal/workers/globals"),
     ("HTMLRewriter", "global:internal/workers/globals"),
+    ("IdentityTransformStream", "global:internal/workers/globals"),
+    ("WebSocket", "global:internal/workers/globals"),
+    ("WebSocketPair", "global:internal/workers/globals"),
+    (
+        "WebSocketRequestResponsePair",
+        "global:internal/workers/globals",
+    ),
     ("caches", "global:internal/workers/globals"),
     ("crypto", "global:internal/workers/crypto"),
     ("fetch", "global:internal/workers/fetch"),
@@ -28,9 +36,10 @@ const WORKERS: &[(&str, &str)] = &[
     ("scheduler", "global:internal/workers/globals"),
 ];
 
-/// The modules of `trioxide_host` that need an operating system, and the library's own modules
-/// that a Worker has instead.
+/// The library's own modules for what only a Worker can import, and in the place of modules of
+/// `trioxide_host` that need an operating system.
 const WORKERS_MODULES: &[(&str, &str)] = &[
+    ("cloudflare:workers", "global:internal/workers/module"),
     ("native:os", "internal/workers/os"),
     ("native:process", "internal/workers/process"),
 ];

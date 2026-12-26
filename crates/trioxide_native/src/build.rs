@@ -256,6 +256,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/regexp.rs"),
     ),
     (
+        "builtins/shadow_realm.rs",
+        include_str!("../../trioxide_ecma/src/builtins/shadow_realm.rs"),
+    ),
+    (
         "builtins/shared_memory.rs",
         include_str!("../../trioxide_ecma/src/builtins/shared_memory.rs"),
     ),

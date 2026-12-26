@@ -1,10 +1,1 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Array/from/iterator-method-emulates-undefined.js | wrong
-Object/is/emulates-undefined.js | wrong
-String/prototype/match/custom-matcher-emulates-undefined.js | wrong
-String/prototype/matchAll/custom-matcher-emulates-undefined.js | wrong
-String/prototype/replace/custom-replacer-emulates-undefined.js | wrong
-String/prototype/replaceAll/custom-replacer-emulates-undefined.js | wrong
-String/prototype/search/custom-searcher-emulates-undefined.js | wrong
-String/prototype/split/custom-splitter-emulates-undefined.js | wrong
-TypedArrayConstructors/from/iterator-method-emulates-undefined.js | wrong
