@@ -1,7 +1,7 @@
 //! `ArrayBuffer`, `DataView` and the typed arrays (ECMA-262 §23.2, §25.1, §25.3).
 
 use std::{
-    cell::{Cell, OnceCell, RefCell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     ops::{Deref, DerefMut, Range},
     ptr::{self, NonNull},
     sync::{Arc, atomic::Ordering},
@@ -16,7 +16,7 @@ use crate::{
     length_of_array_like, number_to_uint32,
     object::version,
     operations::{Method, get_method_at},
-    realm::{Intrinsics, intrinsics},
+    realm::{Intrinsics, intrinsics, is_original},
     relative_index, site,
     site::{Site, symbol_site},
     species_constructor, string_to_number, to_bigint, to_boolean, to_index, to_integer_or_infinity,
@@ -451,7 +451,11 @@ impl TypedArray {
             buffer: NonNull::from(buffer(&view.buffer)),
             count,
             end,
-            home: kind(element).0.address(),
+            home: if intrinsics().is_first() {
+                kind(element).0.address()
+            } else {
+                0
+            },
             view,
         }))
     }
@@ -716,22 +720,20 @@ pub(crate) fn numeric_index(key: &PropertyKey) -> Option<usize> {
 }
 
 thread_local! {
-    /// Each element type's prototype and constructor.
-    static KINDS: OnceCell<Vec<(Object, Object)>> = const { OnceCell::new() };
-    /// The getter that every typed array inherits its `length` from.
-    static LENGTH: OnceCell<Object> = const { OnceCell::new() };
-    /// For each element type, the `version` when its arrays were last known to inherit that.
+    /// For each element type, the `version` when its arrays of the first realm were last known to
+    /// inherit the `length` that the language gives them.
     static LENGTHS: [Cell<u64>; 12] = const { [const { Cell::new(u64::MAX) }; 12] };
 }
 
 /// Whether a getter is the one that every typed array inherits its `length` from.
 #[inline]
 pub(crate) fn is_length_getter(getter: &Value) -> bool {
-    matches!(getter, Value::Object(getter) if LENGTH.with(|it| it.get() == Some(getter)))
+    is_original(&intrinsics().originals.typed_array_length, getter)
 }
 
 fn kind(element: Element) -> (Object, Object) {
-    KINDS.with(|kinds| kinds.get().expect("set up with the realm")[element as usize].clone())
+    let kinds = intrinsics().typed_arrays.get();
+    kinds.expect("set up with the realm")[element as usize].clone()
 }
 
 /// The most bytes a buffer can have.
@@ -1475,8 +1477,6 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
         }
         kinds.push((prototype, constructor));
     }
-    KINDS.with(|cell| cell.set(kinds).expect("set up once"));
-
     base.methods(&[
         ("from", 1, |call| {
             let Some(constructor) = call.this.as_constructor() else {
@@ -1535,14 +1535,13 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
         .get(&key!("toString"), &Value::Undefined)
         .expect("just defined");
     base_prototype.define(key!("toString"), to_string, Attributes::HIDDEN);
-    set_up_own_methods(base_prototype);
+    set_up_own_methods(realm);
     base.settle();
-    KINDS.with(|kinds| {
-        for (prototype, constructor) in kinds.get().expect("set above") {
-            prototype.settle();
-            constructor.settle();
-        }
-    });
+    for (prototype, constructor) in &kinds {
+        prototype.settle();
+        constructor.settle();
+    }
+    realm.typed_arrays.set(kinds).expect("set up once");
 }
 
 /// A typed array that `ValidateTypedArray` finds nothing wrong with.
@@ -1569,13 +1568,14 @@ impl array::Receiver for Validated {
 }
 
 /// The element type and prototype methods that differ from arrays'.
-fn set_up_own_methods(prototype: &Object) {
+fn set_up_own_methods(realm: &Intrinsics) {
     fn this<'v>(call: &Call<'v>) -> Completion<&'v TypedArray> {
         match call.this.as_object().map(Object::slots) {
             Some(Slots::TypedArray(array)) => Ok(array),
             _ => Err(incompatible_receiver("TypedArray.prototype", call.this)),
         }
     }
+    let prototype = &realm.typed_array_prototype;
     prototype.getter(key!("buffer"), |call| Ok((&this(call)?.view.buffer).into()));
     prototype.getter(key!("byteLength"), |call| {
         let array = this(call)?;
@@ -1589,7 +1589,7 @@ fn set_up_own_methods(prototype: &Object) {
         Ok(this(call)?.length().unwrap_or(0).into())
     });
     let length = prototype.own_getter(&key!("length"));
-    LENGTH.with(|cell| cell.set(length).expect("set up once"));
+    let _ = realm.originals.typed_array_length.set(length);
     prototype.getter(Symbol::to_string_tag(), |call| {
         Ok(this(call).ok().map(|array| array.element.name()).into())
     });

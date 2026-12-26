@@ -5,7 +5,7 @@
 //! return `Pending`, and resuming polls the future again with a completion.
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     collections::VecDeque,
     fmt,
     future::{Future, poll_fn},
@@ -21,7 +21,7 @@ use crate::{
     function::too_deep,
     function_result, get_v_at, hooks,
     promise::{self, Capability},
-    realm::intrinsics,
+    realm::{Entered, Intrinsics, intrinsics},
     site,
     site::symbol_site,
     to_boolean,
@@ -273,6 +273,19 @@ async fn run_called<T>(body: impl Future<Output = Completion<T>>) -> (Completion
     .await
 }
 
+/// A body that runs in a realm other than the thread's first.
+#[cold]
+fn in_realm(
+    realm: &'static Intrinsics,
+    body: impl Future<Output = StatementCompletion<Value>> + 'static,
+) -> Body {
+    let mut body = Box::pin(body);
+    Box::pin(poll_fn(move |cx| {
+        let _entered = Entered::new(realm);
+        body.as_mut().poll(cx)
+    }))
+}
+
 type Body = Pin<Box<dyn Future<Output = StatementCompletion<Value>>>>;
 
 /// A function body that can suspend, and its state.
@@ -299,8 +312,15 @@ impl Suspended {
         F: Future<Output = StatementCompletion<Value>> + 'static,
     {
         let channel = Coroutine::default();
+        let body = body(channel.clone());
+        let realm = intrinsics();
+        let body: Body = if realm.is_first() {
+            Box::pin(body)
+        } else {
+            in_realm(realm, body)
+        };
         Self {
-            body: RefCell::new(Some(Box::pin(body(channel.clone())))),
+            body: RefCell::new(Some(body)),
             channel,
             started: Cell::new(false),
         }
@@ -314,6 +334,7 @@ impl Suspended {
         let Some(body) = &mut *slot else {
             unreachable!("only suspended bodies are resumed");
         };
+        let _entered = Entered::first();
         match body.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(completion) => {
                 *slot = None;
@@ -455,15 +476,9 @@ pub(crate) fn generator_next(generator: &Suspended) -> Completion<Next> {
     }
 }
 
-thread_local!(static ORIGINAL_NEXT: OnceCell<Object> = const { OnceCell::new() });
-
 /// Whether a function is the generators' original `next`.
 pub(crate) fn is_original_next(function: &Object) -> bool {
-    ORIGINAL_NEXT.with(|next| next.get() == Some(function))
-}
-
-pub(crate) fn set_original_next(function: Object) {
-    ORIGINAL_NEXT.with(|original| original.set(function).expect("set up once"));
+    intrinsics().originals.generator_next.get() == Some(function)
 }
 
 /// `GeneratorResume` and `GeneratorResumeAbrupt`.

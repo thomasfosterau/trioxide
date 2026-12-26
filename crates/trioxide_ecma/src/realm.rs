@@ -1,6 +1,11 @@
-//! The realm: the built-in objects (ECMA-262 §9.3, §6.1.7.4). There is one per thread.
+//! Realms: the built-in objects (ECMA-262 §9.3, §6.1.7.4).
+//!
+//! A thread starts with one, which all compiled code belongs to. A program that makes more pays
+//! for them, and others don't: functions of another realm say so in what they do when they are
+//! called, and while one runs, every call of a function finds out by the check of the stack's
+//! limit that it may have to go back to the first realm.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use crate::{
     Attributes, JsString, Object, Property, PropertyKey, PropertyValue, Symbol, Value, array,
@@ -26,6 +31,16 @@ macro_rules! intrinsics {
             pub(crate) string_prototype: Object,
             $(pub(crate) $name: Object,)*
             pub(crate) global: Object,
+            /// Where the realm is, unless it is the thread's first.
+            place: Option<Place>,
+            /// The original functions that fast paths look for.
+            pub(crate) originals: Originals,
+            /// What `RegExp.$1` and the like are about.
+            pub(crate) legacy_regexp: builtins::regexp::Legacy,
+            /// Each element type's prototype and constructor.
+            pub(crate) typed_arrays: OnceCell<Vec<(Object, Object)>>,
+            #[cfg(feature = "intl")]
+            pub(crate) intl: OnceCell<Box<builtins::intl::Prototypes>>,
             /// The library's global object, if it has globals that the program doesn't.
             host_global: OnceCell<HostGlobal>,
             pub(crate) throw_type_error: Object,
@@ -33,13 +48,19 @@ macro_rules! intrinsics {
         }
 
         impl Intrinsics {
-            fn create() -> Self {
+            fn create(place: Option<Place>) -> Self {
                 let $object_prototype = Object::create(None);
-                let $function_prototype = function::function_prototype($object_prototype.clone());
+                let $function_prototype = function::function_prototype($object_prototype.clone(), place);
                 let array_prototype = array::array_prototype($object_prototype.clone());
                 $(let $name = Object::create(Some($parent.clone()));)*
                 let primitive = |slots| Object::with_slots(Some($object_prototype.clone()), slots);
                 Self {
+                    place,
+                    originals: Originals::default(),
+                    legacy_regexp: builtins::regexp::Legacy::default(),
+                    typed_arrays: OnceCell::new(),
+                    #[cfg(feature = "intl")]
+                    intl: OnceCell::new(),
                     boolean_prototype: primitive(Slots::Boolean(false)),
                     number_prototype: primitive(Slots::Number(0.0)),
                     string_prototype: primitive(Slots::String(JsString::empty())),
@@ -47,7 +68,7 @@ macro_rules! intrinsics {
                     host_global: OnceCell::new(),
                     throw_type_error: Object::with_slots(
                         Some($function_prototype.clone()),
-                        function::throw_type_error(),
+                        function::throw_type_error(place),
                     ),
                     $object_prototype,
                     $function_prototype,
@@ -77,6 +98,25 @@ macro_rules! intrinsics {
                 ];
                 objects.extend(functions.into_iter().flatten());
                 objects
+            }
+
+            /// The prototypes that constructors give their objects, in the same order in every
+            /// realm.
+            fn prototypes(&self) -> Vec<&Object> {
+                let mut prototypes = vec![
+                    &self.object_prototype,
+                    &self.function_prototype,
+                    &self.array_prototype,
+                    &self.boolean_prototype,
+                    &self.number_prototype,
+                    &self.string_prototype,
+                    $(&self.$name,)*
+                ];
+                let typed_arrays = self.typed_arrays.get().into_iter().flatten();
+                prototypes.extend(typed_arrays.map(|(prototype, _)| prototype));
+                #[cfg(feature = "intl")]
+                prototypes.extend(self.intl.get().into_iter().flat_map(|it| it.all()));
+                prototypes
             }
         }
 
@@ -163,7 +203,44 @@ struct HostGlobal {
     hidden: &'static [&'static str],
 }
 
-thread_local!(static REALM: Cell<Option<&'static Intrinsics>> = const { Cell::new(None) });
+/// Where a realm that isn't the thread's first will be, once it is set up. Its functions refer to
+/// this.
+pub(crate) type Place = &'static OnceCell<Intrinsics>;
+
+/// The original functions that fast paths look for, which only do so in the realm that is
+/// current: they are never wrong about others, only slower.
+#[derive(Default)]
+pub(crate) struct Originals {
+    /// `next` of the built-in iterators, by their [`Brand`](builtins::iterator::Brand).
+    pub(crate) iterators: [OnceCell<Object>; builtins::iterator::Brand::COUNT],
+    /// `next` of generators.
+    pub(crate) generator_next: OnceCell<Object>,
+    /// `Function.prototype.apply`.
+    pub(crate) apply: OnceCell<Object>,
+    /// `Function.prototype.call`.
+    pub(crate) call: OnceCell<Object>,
+    /// `Function.prototype[Symbol.hasInstance]`.
+    pub(crate) has_instance: OnceCell<Object>,
+    /// `RegExp.prototype.exec`.
+    pub(crate) exec: OnceCell<Object>,
+    /// The getter that every typed array inherits its `length` from.
+    pub(crate) typed_array_length: OnceCell<Object>,
+}
+
+/// Whether a value is the function that [`Originals`] has in a field.
+#[inline]
+pub(crate) fn is_original(function: &OnceCell<Object>, value: &Value) -> bool {
+    matches!(value, Value::Object(object) if function.get() == Some(object))
+}
+
+thread_local! {
+    /// The current realm.
+    static REALM: Cell<Option<&'static Intrinsics>> = const { Cell::new(None) };
+    /// The thread's first realm.
+    static FIRST: Cell<Option<&'static Intrinsics>> = const { Cell::new(None) };
+    /// The others.
+    static OTHERS: RefCell<Vec<&'static Intrinsics>> = const { RefCell::new(Vec::new()) };
+}
 
 /// The current realm's intrinsics, set up at the first use.
 #[inline]
@@ -174,19 +251,145 @@ pub(crate) fn intrinsics() -> &'static Intrinsics {
 /// `InitializeHostDefinedRealm`. The realm lives as long as its thread.
 #[cold]
 fn initialize() -> &'static Intrinsics {
-    let intrinsics: &'static Intrinsics = Box::leak(Box::new(Intrinsics::create()));
+    let intrinsics: &'static Intrinsics = Box::leak(Box::new(Intrinsics::create(None)));
     REALM.set(Some(intrinsics));
-    builtins::set_up(intrinsics);
-    for object in intrinsics.objects() {
-        object.settle();
-    }
+    FIRST.set(Some(intrinsics));
+    intrinsics.set_up();
     crate::heap::start();
     intrinsics
 }
 
+/// Another realm of this thread, with the same globals as the first except for the ones that the
+/// library's modules and the program define.
+#[derive(Debug, Clone, Copy)]
+pub struct Realm(&'static Intrinsics);
+
+impl Realm {
+    /// `InitializeHostDefinedRealm`. The realm lives as long as the thread.
+    #[expect(clippy::new_without_default, reason = "it is never freed")]
+    pub fn new() -> Self {
+        let first = first();
+        let place: Place = Box::leak(Box::default());
+        let realm = crate::heap::outside(|| {
+            let realm = place.get_or_init(|| Intrinsics::create(Some(place)));
+            let _entered = Entered::new(realm);
+            realm.set_up();
+            realm
+        });
+        for name in first.host_global.get().map_or(&[][..], |it| it.hidden) {
+            let deleted = realm.global.delete(&(*name).into());
+            deleted.expect("the global object is ordinary");
+        }
+        OTHERS.with_borrow_mut(|others| others.push(realm));
+        Self(realm)
+    }
+
+    /// The current realm.
+    pub fn current() -> Self {
+        Self(intrinsics())
+    }
+
+    /// The realm's global object.
+    pub fn global(self) -> Value {
+        (&self.0.global).into()
+    }
+
+    /// Runs code of the runtime with this as the current realm.
+    pub fn run<T>(self, run: impl FnOnce() -> T) -> T {
+        let _entered = Entered::new(self.0);
+        run()
+    }
+}
+
+/// The thread's first realm, which compiled code belongs to.
+pub(crate) fn first() -> &'static Intrinsics {
+    FIRST.get().unwrap_or_else(initialize)
+}
+
+/// Another realm is current until this is dropped.
+pub(crate) struct Entered {
+    before: Option<&'static Intrinsics>,
+}
+
+impl Entered {
+    #[cold]
+    pub(crate) fn new(realm: &'static Intrinsics) -> Self {
+        let before = REALM.replace(Some(realm));
+        crate::heap::check_calls(!realm.is_first());
+        Self { before }
+    }
+
+    /// Goes back to the first realm, for compiled code that isn't called as a function is.
+    #[inline]
+    pub(crate) fn first() -> Option<Self> {
+        (!intrinsics().is_first()).then(|| Self::new(first()))
+    }
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        REALM.set(self.before);
+        crate::heap::check_calls(self.before.is_some_and(|realm| !realm.is_first()));
+    }
+}
+
+impl std::fmt::Debug for Intrinsics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Intrinsics").finish_non_exhaustive()
+    }
+}
+
+impl Intrinsics {
+    fn set_up(&'static self) {
+        builtins::set_up(self);
+        for object in self.objects() {
+            object.settle();
+        }
+    }
+
+    /// Whether this is the thread's first realm.
+    #[inline]
+    pub(crate) fn is_first(&self) -> bool {
+        self.place.is_none()
+    }
+
+    /// Where the realm is, unless it is the thread's first.
+    #[inline]
+    pub(crate) fn place(&self) -> Option<Place> {
+        self.place
+    }
+
+    /// What this realm has in the place of a prototype that the current one gives objects.
+    pub(crate) fn counterpart(&self, prototype: &Object) -> Object {
+        #[cfg(feature = "intl")]
+        builtins::intl::prototypes_of(self);
+        let current = intrinsics().prototypes();
+        let position = current.iter().position(|own| *own == prototype);
+        let own = position.and_then(|position| self.prototypes().get(position).copied());
+        own.unwrap_or(prototype).clone()
+    }
+}
+
+/// Whether some realm's intrinsic object, which `select` chooses, is this one.
+#[inline]
+pub(crate) fn is_intrinsic(object: &Object, select: impl Fn(&Intrinsics) -> &Object) -> bool {
+    select(intrinsics()) == object || is_intrinsic_elsewhere(object, select)
+}
+
+#[inline(never)]
+fn is_intrinsic_elsewhere(object: &Object, select: impl Fn(&Intrinsics) -> &Object) -> bool {
+    OTHERS.with_borrow(|others| {
+        let realms = others.iter().copied().chain(FIRST.get());
+        !others.is_empty() && realms.into_iter().any(|realm| select(realm) == object)
+    })
+}
+
 /// Frees the objects of a thread that ends. None can be used afterwards.
 pub(crate) fn tear_down() {
-    crate::heap::tear_down(&intrinsics().objects());
+    let others = OTHERS.with_borrow(Clone::clone);
+    let realms = std::iter::once(first()).chain(others);
+    let objects: Vec<_> = realms.flat_map(Intrinsics::objects).collect();
+    crate::heap::tear_down(&objects);
 }
 
 /// Takes globals away from the program, before any of it runs. The library's modules, which use
@@ -365,5 +568,61 @@ impl Intrinsics {
     /// Defines a property of the global object.
     pub(crate) fn define_global(&self, name: &str, value: Value) {
         self.global.define(name, value, Attributes::HIDDEN);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Realm, intrinsics};
+    use crate::{Completion, FunctionKind, Object, Value, call, function_create, get_v, heap};
+
+    fn global(realm: Realm, name: &str) -> Value {
+        get_v(&realm.global(), &name.into()).unwrap()
+    }
+
+    /// `Function.prototype.call` of another realm runs there, and what it calls in its own.
+    #[test]
+    fn functions_run_in_their_realm() {
+        heap::set_stack_start();
+        let first = Realm::current();
+        let other = Realm::new();
+        let compiled = function_create(
+            FunctionKind::Method,
+            &"f".into(),
+            0,
+            [],
+            |_| -> Completion { Ok(intrinsics().is_first().into()) },
+        );
+        let map = get_v(&global(other, "Array"), &"prototype".into()).unwrap();
+        let map = get_v(&map, &"map".into()).unwrap();
+        let list = crate::create_array_from_list([Value::Null]).into();
+        let result = call(&map, &list, &[(&compiled).into()]).unwrap();
+        assert!(matches!(
+            get_v(&result, &0.0.to_string().as_str().into()).unwrap(),
+            Value::Boolean(is_first) if is_first.get()
+        ));
+        let error = call(&map, &list, &[]).unwrap_err().into_value();
+        assert!(is_instance_of(&error, &global(other, "TypeError")));
+        assert!(!is_instance_of(&error, &global(first, "TypeError")));
+        assert!(intrinsics().is_first() && !heap::is_stack_full());
+    }
+
+    fn is_instance_of(error: &Value, constructor: &Value) -> bool {
+        crate::instanceof_operator(error, constructor).unwrap()
+    }
+
+    /// A constructor without a `prototype` that is an object gives its own realm's.
+    #[test]
+    fn prototypes_come_from_the_constructors_realm() {
+        let other = Realm::new();
+        let map = global(Realm::current(), "Map");
+        let target = global(other, "Function");
+        let bound = get_v(&target, &"bind".into()).unwrap();
+        let new_target = call(&bound, &global(other, "Map"), &[]).unwrap();
+        let (Value::Object(map), Value::Object(new_target)) = (map, new_target) else {
+            unreachable!("both are functions");
+        };
+        let created: Object = map.construct(&[], &new_target).unwrap();
+        assert!(created.inherits_from(&other.0.map_prototype));
     }
 }

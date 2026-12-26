@@ -33,7 +33,7 @@ use crate::{
     list::OptionalString,
     literal,
     operations::{set, species_constructor, to_length},
-    realm::{Intrinsics, intrinsics},
+    realm::{Intrinsics, intrinsics, is_original},
     same_value, site,
     site::Site,
     string::Units,
@@ -530,16 +530,19 @@ fn units_of(text: &JsString) -> Rc<[u16]> {
 
 fn slots(value: &Value) -> Option<Rc<RegExp>> {
     match value {
-        Value::Object(object) if let Slots::RegExp(regexp) = object.slots() => {
+        Value::Object(object) if let Slots::RegExp(regexp, _) = object.slots() => {
             Some(regexp.borrow().clone())
         }
         _ => None,
     }
 }
 
-/// `RegExpAlloc` and `RegExpInitialize`.
-fn allocate(prototype: Object, regexp: Rc<RegExp>) -> Object {
-    let object = Object::with_slots(Some(prototype), Slots::RegExp(RefCell::new(regexp)));
+/// `RegExpAlloc` and `RegExpInitialize`. `is_usual` is whether the realm's own `RegExp` makes it, not
+/// a subclass.
+fn allocate(prototype: Object, regexp: Rc<RegExp>, is_usual: bool) -> Object {
+    let recompiles_in = is_usual.then(intrinsics);
+    let slots = Slots::RegExp(RefCell::new(regexp), recompiles_in);
+    let object = Object::with_slots(Some(prototype), slots);
     let attributes = Attributes {
         writable: true,
         enumerable: false,
@@ -551,7 +554,7 @@ fn allocate(prototype: Object, regexp: Rc<RegExp>) -> Object {
 
 /// Evaluates a regular expression literal: each time to a new object.
 pub fn regexp_create(regexp: &Rc<RegExp>) -> Value {
-    allocate(intrinsics().regexp_prototype.clone(), regexp.clone()).into()
+    allocate(intrinsics().regexp_prototype.clone(), regexp.clone(), true).into()
 }
 
 /// Compiles the pattern of a literal. The compiler has checked its syntax, and mostly wrote a
@@ -802,7 +805,7 @@ pub fn regexp_test_in(
     is_remembered: bool,
 ) -> Completion {
     if let Value::Object(object) = object
-        && let Slots::RegExp(regexp) = object.slots()
+        && let Slots::RegExp(regexp, _) = object.slots()
         && object.has_only_first(&intrinsics().regexp_prototype)
     {
         let text = to_string(argument)?;
@@ -906,7 +909,8 @@ fn construct(call: &Call<'_>) -> Completion {
         (text(&source)?, text(&flags)?)
     };
     let prototype = get_prototype_from_constructor(&new_target, &intrinsics().regexp_prototype)?;
-    Ok(allocate(prototype, RegExp::compile(&source, &flags)?).into())
+    let is_usual = new_target == intrinsics().regexp();
+    Ok(allocate(prototype, RegExp::compile(&source, &flags)?, is_usual).into())
 }
 
 /// `EscapeRegExpPattern`.
@@ -963,7 +967,7 @@ fn advance(text: &JsString, index: usize, is_unicode: bool) -> usize {
 /// The object's expression, if every property that the methods of `RegExp.prototype` use is as
 /// it was made: what they would look up is known then, and calls nothing of the program's.
 fn unpatched(object: &Object) -> Option<Rc<RegExp>> {
-    let Slots::RegExp(regexp) = object.slots() else {
+    let Slots::RegExp(regexp, _) = object.slots() else {
         return None;
     };
     let prototype = &intrinsics().regexp_prototype;
@@ -975,7 +979,7 @@ fn unpatched(object: &Object) -> Option<Rc<RegExp>> {
 
 fn last_index(object: &Object) -> Completion<usize> {
     // It is the first property of a regular expression for good, as it isn't configurable.
-    if matches!(object.slots(), Slots::RegExp(_))
+    if matches!(object.slots(), Slots::RegExp(..))
         && let Some(index) = object.first_number()
     {
         return to_length(&index.into());
@@ -985,7 +989,7 @@ fn last_index(object: &Object) -> Completion<usize> {
 
 fn set_last_index(object: &Object, index: usize) -> Completion<()> {
     #[expect(clippy::cast_precision_loss, reason = "lengths are under 2^53")]
-    if matches!(object.slots(), Slots::RegExp(_)) && object.set_first_number(index as f64) {
+    if matches!(object.slots(), Slots::RegExp(..)) && object.set_first_number(index as f64) {
         return Ok(());
     }
     set(object, &key!("lastIndex"), index.into())
@@ -1000,10 +1004,12 @@ struct LastMatch {
     last_group: Option<Range>,
 }
 
-thread_local! {
-    static LAST_MATCH: RefCell<Option<LastMatch>> = const { RefCell::new(None) };
+/// What `RegExp`'s own properties are about.
+#[derive(Default)]
+pub(crate) struct Legacy {
+    last_match: RefCell<Option<LastMatch>>,
     /// `RegExp.input`: the last match's text, or what the program set it to since.
-    static LAST_INPUT: RefCell<JsString> = RefCell::new(JsString::empty());
+    input: RefCell<Option<JsString>>,
 }
 
 impl LastMatch {
@@ -1019,20 +1025,28 @@ impl LastMatch {
         }
     }
 
-    /// Part of the last match's text; empty before anything has matched.
-    fn part(select: impl FnOnce(&Self) -> Option<Range>) -> Value {
-        LAST_MATCH.with_borrow(|last| {
-            let part = last.as_ref().and_then(|last| {
-                select(last).map(|range| last.text.substring(range.start, range.end))
-            });
-            part.unwrap_or_else(JsString::empty).into()
-        })
+    /// `GetLegacyRegExpStaticProperty`: part of the last match's text, or nothing before anything
+    /// has matched.
+    fn part(call: &Call<'_>, select: impl FnOnce(&Self) -> Option<Range>) -> Completion {
+        let last = legacy(call)?.last_match.borrow();
+        let part = last
+            .as_ref()
+            .and_then(|last| select(last).map(|range| last.text.substring(range.start, range.end)));
+        Ok(part.unwrap_or_else(JsString::empty).into())
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
-    fn group<const N: usize>(_: &Call<'_>) -> Completion {
-        Ok(Self::part(|last| last.ranges[N].clone()))
+    fn group<const N: usize>(call: &Call<'_>) -> Completion {
+        Self::part(call, |last| last.ranges[N].clone())
     }
+}
+
+/// What the properties of the realm's `RegExp` are about. Others don't have them.
+fn legacy(call: &Call<'_>) -> Completion<&'static Legacy> {
+    let realm = intrinsics();
+    if *call.this != realm.regexp() {
+        return Err(super::incompatible_receiver("RegExp", call.this));
+    }
+    Ok(&realm.legacy_regexp)
 }
 
 /// `RegExp.$1` to `$9`, `lastMatch` and the others.
@@ -1040,49 +1054,51 @@ fn set_up_last_match(constructor: &Object) {
     fn matched(last: &LastMatch) -> Range {
         last.ranges[0].clone().unwrap_or_default()
     }
-    let ignore: function::Code = |_| Ok(Value::Undefined);
-    let input: function::Code = |_| Ok(LAST_INPUT.with_borrow(JsString::clone).into());
+    let input: function::Code = |call| {
+        let input = legacy(call)?.input.borrow().clone();
+        Ok(input.unwrap_or_else(JsString::empty).into())
+    };
     let set_input: function::Code = |call| {
-        LAST_INPUT.set(to_string(call.borrowed(0))?);
+        let legacy = legacy(call)?;
+        legacy.input.replace(Some(to_string(call.borrowed(0))?));
         Ok(Value::Undefined)
     };
-    let last_group: function::Code = |_| Ok(LastMatch::part(|last| last.last_group.clone()));
-    let left: function::Code = |_| Ok(LastMatch::part(|last| Some(0..matched(last).start)));
-    let right: function::Code = |_| {
-        Ok(LastMatch::part(|last| {
-            Some(matched(last).end..last.text.len())
-        }))
-    };
-    for (name, get, set) in [
-        ("input", input, set_input),
-        ("$_", input, set_input),
-        ("lastMatch", LastMatch::group::<0>, ignore),
-        ("$&", LastMatch::group::<0>, ignore),
-        ("lastParen", last_group, ignore),
-        ("$+", last_group, ignore),
-        ("leftContext", left, ignore),
-        ("$`", left, ignore),
-        ("rightContext", right, ignore),
-        ("$'", right, ignore),
-        ("$1", LastMatch::group::<1>, ignore),
-        ("$2", LastMatch::group::<2>, ignore),
-        ("$3", LastMatch::group::<3>, ignore),
-        ("$4", LastMatch::group::<4>, ignore),
-        ("$5", LastMatch::group::<5>, ignore),
-        ("$6", LastMatch::group::<6>, ignore),
-        ("$7", LastMatch::group::<7>, ignore),
-        ("$8", LastMatch::group::<8>, ignore),
-        ("$9", LastMatch::group::<9>, ignore),
-    ] as [(&str, function::Code, function::Code); 19]
+    let last_group: function::Code = |call| LastMatch::part(call, |last| last.last_group.clone());
+    let left: function::Code = |call| LastMatch::part(call, |last| Some(0..matched(last).start));
+    let right: function::Code =
+        |call| LastMatch::part(call, |last| Some(matched(last).end..last.text.len()));
+    for name in ["input", "$_"] {
+        constructor.accessor(name, input, Some(set_input));
+    }
+    for (name, get) in [
+        ("lastMatch", LastMatch::group::<0>),
+        ("$&", LastMatch::group::<0>),
+        ("lastParen", last_group),
+        ("$+", last_group),
+        ("leftContext", left),
+        ("$`", left),
+        ("rightContext", right),
+        ("$'", right),
+        ("$1", LastMatch::group::<1>),
+        ("$2", LastMatch::group::<2>),
+        ("$3", LastMatch::group::<3>),
+        ("$4", LastMatch::group::<4>),
+        ("$5", LastMatch::group::<5>),
+        ("$6", LastMatch::group::<6>),
+        ("$7", LastMatch::group::<7>),
+        ("$8", LastMatch::group::<8>),
+        ("$9", LastMatch::group::<9>),
+    ] as [(&str, function::Code); 17]
     {
-        constructor.accessor(name, get, Some(set));
+        constructor.getter(name, get);
     }
 }
 
 /// Makes `found` what `RegExp.$1` and the like are about.
 fn remember(text: &JsString, found: &Found) {
-    LAST_MATCH.set(Some(LastMatch::new(text, found)));
-    LAST_INPUT.set(text.clone());
+    let legacy = &intrinsics().legacy_regexp;
+    legacy.last_match.replace(Some(LastMatch::new(text, found)));
+    legacy.input.replace(Some(text.clone()));
 }
 
 /// The start of `RegExpBuiltinExec`: matches, and updates `lastIndex`.
@@ -1182,13 +1198,8 @@ fn exec(object: &Object, text: &JsString) -> Completion {
     }
 }
 
-thread_local!(static ORIGINAL_EXEC: std::cell::OnceCell<Object> = const { std::cell::OnceCell::new() });
-
 fn is_original_exec(method: &Value) -> bool {
-    ORIGINAL_EXEC.with(|exec| match (exec.get(), method) {
-        (Some(exec), Value::Object(method)) => exec == method,
-        _ => false,
-    })
+    is_original(&intrinsics().originals.exec, method)
 }
 
 fn this_object<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Object> {
@@ -1710,7 +1721,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         builtin_exec(object, &regexp, &to_string(call.borrowed(0))?)
     });
     prototype.define("exec", (&exec_method).into(), Attributes::HIDDEN);
-    ORIGINAL_EXEC.with(|original| original.set(exec_method).expect("set up once"));
+    let _ = realm.originals.exec.set(exec_method);
 
     let getters: [(&str, function::Code); 8] = [
         ("dotAll", |call| flag(call, 's', "dotAll")),
@@ -1754,12 +1765,17 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     call.this,
                 ));
             };
-            let Slots::RegExp(slot) = object.slots() else {
+            let Slots::RegExp(slot, recompiles_in) = object.slots() else {
                 return Err(super::incompatible_receiver(
                     "RegExp.prototype.compile",
                     call.this,
                 ));
             };
+            if !recompiles_in.is_some_and(|realm| std::ptr::eq(realm, intrinsics())) {
+                return Err(error::type_error(
+                    "RegExp.prototype.compile was called on an expression of a subclass or another realm",
+                ));
+            }
             let text = |value: Value| match value {
                 Value::Undefined => Ok(JsString::empty()),
                 value => to_string(&value),

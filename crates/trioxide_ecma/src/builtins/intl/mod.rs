@@ -19,8 +19,6 @@ mod plural;
 mod relative_time;
 mod segmenter;
 
-use std::cell::OnceCell;
-
 use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer, extensions::unicode};
 
 use self::locales::LOCALES;
@@ -71,8 +69,8 @@ impl Trace for IntlSlots {
     }
 }
 
-/// The prototypes of `Intl`'s classes.
-struct Prototypes {
+/// The prototypes of `Intl`'s classes in a realm.
+pub(crate) struct Prototypes {
     collator: Object,
     #[cfg(feature = "intl-dates")]
     date_time: Object,
@@ -88,30 +86,51 @@ struct Prototypes {
     segment_iterator: Object,
 }
 
-thread_local!(static PROTOTYPES: OnceCell<&'static Prototypes> = const { OnceCell::new() });
-
-/// The prototypes, which live as long as the realm.
+/// The current realm's prototypes.
 fn prototypes() -> &'static Prototypes {
-    PROTOTYPES.with(|own| {
-        *own.get_or_init(|| {
-            let new = || Object::create(Some(intrinsics().object_prototype.clone()));
-            Box::leak(Box::new(Prototypes {
-                collator: new(),
-                #[cfg(feature = "intl-dates")]
-                date_time: new(),
-                #[cfg(feature = "intl-names")]
-                display_names: new(),
-                list: new(),
-                locale: new(),
-                number: new(),
-                plural: new(),
-                relative_time: new(),
-                segmenter: new(),
-                segments: new(),
-                segment_iterator: Object::create(Some(intrinsics().iterator_prototype.clone())),
-            }))
+    prototypes_of(intrinsics())
+}
+
+/// A realm's prototypes, which are made at the first use.
+pub(crate) fn prototypes_of(realm: &Intrinsics) -> &Prototypes {
+    realm.intl.get_or_init(|| {
+        let new = || Object::create(Some(realm.object_prototype.clone()));
+        Box::new(Prototypes {
+            collator: new(),
+            #[cfg(feature = "intl-dates")]
+            date_time: new(),
+            #[cfg(feature = "intl-names")]
+            display_names: new(),
+            list: new(),
+            locale: new(),
+            number: new(),
+            plural: new(),
+            relative_time: new(),
+            segmenter: new(),
+            segments: new(),
+            segment_iterator: Object::create(Some(realm.iterator_prototype.clone())),
         })
     })
+}
+
+impl Prototypes {
+    /// Those that constructors give their objects.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &Object> {
+        [
+            &self.collator,
+            #[cfg(feature = "intl-dates")]
+            &self.date_time,
+            #[cfg(feature = "intl-names")]
+            &self.display_names,
+            &self.list,
+            &self.locale,
+            &self.number,
+            &self.plural,
+            &self.relative_time,
+            &self.segmenter,
+        ]
+        .into_iter()
+    }
 }
 
 /// A service with data of its own for only some locales.

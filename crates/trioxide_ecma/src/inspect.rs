@@ -410,7 +410,7 @@ pub fn object_kind(value: &Value) -> Option<&'static str> {
         Slots::Number(_) => "Number",
         Slots::Promise(_) => "Promise",
         Slots::Proxy(_) => "Proxy",
-        Slots::RegExp(_) => "RegExp",
+        Slots::RegExp(..) => "RegExp",
         Slots::Set(_) => "Set",
         Slots::String(_) => "String",
         Slots::Symbol(_) => "Symbol",
@@ -919,7 +919,7 @@ impl Inspector {
                             return "[Arguments] {}".into();
                         }
                     }
-                    Slots::Date(_) | Slots::RegExp(_) => {
+                    Slots::Date(_) | Slots::RegExp(..) => {
                         let (name, text) = match slots {
                             Slots::Date(time) => (
                                 "Date",
