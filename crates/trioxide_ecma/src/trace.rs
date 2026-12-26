@@ -16,7 +16,9 @@
 use std::{cell::RefCell, collections::VecDeque};
 
 use crate::{
-    Abrupt, Binding, Object, Property, PropertyValue, Throw, Value, heap::Header, instance::Counted,
+    Abrupt, Binding, Object, Property, PropertyValue, Throw, Value,
+    heap::{Header, Members},
+    instance::Counted,
 };
 
 /// Something that can hold counted references.
@@ -45,25 +47,46 @@ impl<'a> Reference<'a> {
 pub(crate) enum Tracer<'a> {
     /// Reporting references.
     Visit(&'a mut dyn FnMut(Reference<'_>)),
+    /// Accounting for references, which is most of what the collector does.
+    Count(&'a mut Members),
     /// Emptying every [`RefCell`].
     Clear,
 }
 
 impl Tracer<'_> {
-    pub(crate) fn instance(&mut self, instance: &impl Counted) {
-        self.reference(Reference::instance(instance));
+    #[inline]
+    pub(crate) fn is_clearing(&self) -> bool {
+        matches!(self, Self::Clear)
     }
 
+    #[inline]
+    pub(crate) fn instance(&mut self, instance: &impl Counted) {
+        match self {
+            Self::Visit(visit) => visit(Reference::instance(instance)),
+            Self::Count(members) => {
+                members.explain(instance.header(), |members| {
+                    members.add(Reference::instance(instance));
+                });
+            }
+            Self::Clear => {}
+        }
+    }
+
+    #[inline]
     fn reference(&mut self, reference: Reference<'_>) {
-        if let Self::Visit(visit) = self {
-            visit(reference);
+        match self {
+            Self::Visit(visit) => visit(reference),
+            Self::Count(members) => {
+                members.explain(reference.header(), |members| members.add(reference));
+            }
+            Self::Clear => {}
         }
     }
 
     /// Traces what a cell holds, or drops it. A cell that is borrowed is left alone: whatever
     /// borrows it keeps its object alive.
     pub(crate) fn cell<T: Trace + Default>(&mut self, cell: &RefCell<T>) {
-        if let Self::Visit(_) = self {
+        if !self.is_clearing() {
             if let Ok(value) = cell.try_borrow() {
                 value.trace(self);
             }
