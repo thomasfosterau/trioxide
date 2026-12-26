@@ -53,7 +53,7 @@ jobs:
         run: cargo clippy -p trioxide_ui --target wasm32-unknown-unknown -- -D warnings
 
   test:
-    name: cargo test + pnpm test + differential
+    name: cargo test + pnpm test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -98,6 +98,29 @@ jobs:
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
         run: pnpm --filter trioxide-example-sveltekit check && pnpm --filter trioxide-example-sveltekit test
+
+  differential:
+    name: Differential suite and conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml, includes wasm32)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: native
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cargo build -p trioxide_cli
       - name: Differential suite
         env:
           TRIOXIDE_BIN: ${{ github.workspace }}/target/debug/trioxide
@@ -187,7 +210,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [lint, test, native, sveltekit-node]
+    needs: [lint, test, differential, native, sveltekit-node]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
