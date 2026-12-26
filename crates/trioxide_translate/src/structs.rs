@@ -554,7 +554,8 @@ pub struct Field {
     pub ty: Type,
     /// Whether it can lead back to the instance it is in.
     pub is_link: bool,
-    /// Whether it only ever holds texts that are literals in the program, or `undefined`.
+    /// Whether it only ever holds texts that are literals in the program, or `undefined`, and
+    /// keeps the number of one of those.
     pub is_tag: bool,
     /// Whether nothing assigns it once its object is made, or for a list, nothing adds elements.
     pub is_fixed: bool,
@@ -597,8 +598,10 @@ pub enum Assigned<'a> {
 pub struct Structs {
     /// Those of the whole program.
     pub all: Rc<Vec<Struct>>,
-    /// The texts that the fields that are tags hold.
+    /// The texts that are literals and may be in what holds a tag.
     pub tags: Rc<Vec<String>>,
+    /// The variables and functions that only hold and return those, or `undefined`.
+    pub texts: Texts,
     /// The variables of the module's classes that are structs.
     pub classes: FxHashSet<SymbolId>,
     /// For each class that is one the struct, and its number among the struct's classes.
@@ -636,6 +639,16 @@ pub struct Structs {
     pub functions: FxHashSet<NodeId>,
     /// The calls of `JSON.parse` that make structs.
     pub parsed: FxHashMap<NodeId, Parsed>,
+}
+
+/// The variables and the functions of a module that only hold and return texts that are literals
+/// in the program, or `undefined`.
+#[derive(Debug, Default)]
+pub struct Texts {
+    pub variables: FxHashSet<SymbolId>,
+    pub results: FxHashSet<NodeId>,
+    /// All of these texts, in the first of the modules that they are in.
+    pub literals: FxHashSet<String>,
 }
 
 /// What a call of `JSON.parse` makes.
@@ -817,9 +830,12 @@ impl Kinds {
     const NONE: Self = Self(0);
     const NUMBER: Self = Self(1);
     const BOOLEAN: Self = Self(2);
-    const STRING: Self = Self(4);
+    /// A String that is one of the literals in the program.
+    const TEXT: Self = Self(4);
+    /// Any String.
+    const STRING: Self = Self(4 | 8);
     /// Anything.
-    const ANY: Self = Self(15);
+    const ANY: Self = Self(31);
 
     fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -851,6 +867,7 @@ impl Ty {
     const NUMBER: Self = Self::of(Kinds::NUMBER);
     const BOOLEAN: Self = Self::of(Kinds::BOOLEAN);
     const STRING: Self = Self::of(Kinds::STRING);
+    const TEXT: Self = Self::of(Kinds::TEXT);
     const UNDEFINED: Self = Self {
         undefined: true,
         null: false,
@@ -891,9 +908,19 @@ impl Ty {
         match self.others {
             Kinds::NUMBER => Some(Primitive::Number),
             Kinds::BOOLEAN => Some(Primitive::Boolean),
-            Kinds::STRING => Some(Primitive::String),
+            Kinds::STRING | Kinds::TEXT => Some(Primitive::String),
             _ => None,
         }
+    }
+
+    /// Whether it is a String.
+    fn is_string(self) -> bool {
+        !self.undefined && self.primitive() == Some(Primitive::String)
+    }
+
+    /// Whether it is always a literal of the program or `undefined`.
+    fn is_text(self) -> bool {
+        self.others == Kinds::TEXT && self.primitive().is_some()
     }
 
     /// The type that a list or collection stores for it, if it isn't an instance.
@@ -957,7 +984,7 @@ impl Ty {
         if left == Self::default() || right == Self::default() {
             return Self::default();
         }
-        if operator == Some(BinaryOperator::Addition) && [left, right].contains(&Self::STRING) {
+        if operator == Some(BinaryOperator::Addition) && (left.is_string() || right.is_string()) {
             return Self::STRING;
         }
         let is_number = match operator {
@@ -1797,6 +1824,10 @@ struct Walker<'w, 'c, 'a> {
     evaluated: Vec<usize>,
     /// In what order the literals of each kind give their objects properties.
     orders: Vec<(usize, Vec<Given>)>,
+    /// The texts of the literals in the program.
+    texts: RefCell<FxHashSet<String>>,
+    /// The slots that are given something this knows nothing of.
+    doubtful: FxHashSet<Slot>,
     /// The object literals that are evaluated.
     objects: Vec<Made>,
     /// The kinds of objects that `next()` of an iterator makes.
@@ -1897,6 +1928,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             known: RefCell::default(),
             evaluated: Vec::new(),
             orders: Vec::new(),
+            texts: RefCell::default(),
+            doubtful: FxHashSet::default(),
             objects: Vec::new(),
             firsts: Vec::new(),
             unordered: Vec::new(),
@@ -2654,6 +2687,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let it = &mut all[ty.of.0];
             it.is_shared |= it.module != module;
         };
+        if let Some(module) = self.modules.first() {
+            found[*module].0.texts.literals = self.texts.take();
+        }
+        let is_text = |slot: &Slot| self.is_text(*slot);
+        for slot in self.slots.keys().filter(|slot| is_text(slot)) {
+            match slot {
+                Slot::Variable((module, symbol)) => {
+                    found[*module].0.texts.variables.insert(*symbol);
+                }
+                Slot::Result((module, function)) => {
+                    found[*module].0.texts.results.insert(*function);
+                }
+                Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
+            }
+        }
         for (slot, ty) in &self.slots {
             let Some(ty) = instance(*ty) else { continue };
             match slot {
@@ -2730,7 +2778,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 },
                 ty: ty.and_then(&instance).map_or(Type::Unknown, Type::Instance),
                 is_link: false,
-                is_tag: false,
+                is_tag: self.is_text(Slot::Field(root, index)),
                 is_fixed: false,
                 is_nested: false,
                 range: None,
@@ -2787,7 +2835,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             name: name.to_owned(),
             ty: instance(self.slot(slot)).map_or(other, Type::Instance),
             is_link: false,
-            is_tag: false,
+            is_tag: self.is_text(slot),
             is_fixed: match slot {
                 Slot::Field(_, name) => !self.changed.contains(&(kind, name)),
                 Slot::Element(_) if form == Form::List => !self.changed.contains(&(kind, ELEMENTS)),
@@ -2832,6 +2880,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_written: self.written.contains(&kind),
             is_shown: self.shown.contains(&kind),
         }
+    }
+
+    /// Whether a slot only ever holds texts that are literals in the program, or `undefined`.
+    fn is_text(&self, slot: Slot) -> bool {
+        self.slot(slot).is_text() && !self.doubtful.contains(&slot)
     }
 
     /// What the literals of a kind of object give it, if nothing else makes such objects.
@@ -3138,6 +3191,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         let ty = self.ty(expression);
+        self.flow_as(expression, slot, ty);
+    }
+
+    /// `expression`'s value is looked for among those that `slot` holds. So any String will do for
+    /// those that are literals.
+    fn seek(&mut self, expression: &Expression<'a>, slot: Slot) {
+        let mut ty = self.ty(expression);
+        if ty.is_string() {
+            ty.others = Kinds::TEXT;
+        }
+        self.flow_as(expression, slot, ty);
+    }
+
+    /// `expression`'s value goes to `slot`, as one of type `ty`.
+    fn flow_as(&mut self, expression: &Expression<'a>, slot: Slot, ty: Ty) {
         self.join(slot, ty);
         self.walk(expression);
         if self.is_checking {
@@ -3147,6 +3215,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // Something this knows nothing of, as nothing calls what it depends on.
             if ty == Ty::default() {
+                self.doubtful.insert(slot);
                 self.drop_class(holds.class);
                 if let Slot::Element(kind) | Slot::Key(kind) = slot {
                     self.drop_class(Some(kind));
@@ -3433,6 +3502,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             match (self.here().primitive)(expression) {
                 Some(Primitive::Number) => Ty::NUMBER,
                 Some(Primitive::Boolean) => Ty::BOOLEAN,
+                Some(Primitive::String) if ty.is_text() => Ty::TEXT,
                 Some(Primitive::String) => Ty::STRING,
                 None => ty,
             }
@@ -3453,7 +3523,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::NumericLiteral(_) => Ty::NUMBER,
-            Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Ty::STRING,
+            Expression::StringLiteral(it) => {
+                let Some(text) = it.value.as_str().filter(|text| text.is_ascii()) else {
+                    return Ty::STRING;
+                };
+                let mut texts = self.texts.borrow_mut();
+                if !texts.contains(text) {
+                    texts.insert(text.to_owned());
+                }
+                Ty::TEXT
+            }
+            Expression::TemplateLiteral(_) => Ty::STRING,
             Expression::Identifier(id) => match self.symbol(id) {
                 Some(symbol) if self.is_tracked(symbol) => self.slot(Slot::Variable(symbol)),
                 None if id.name == "undefined" => Ty::UNDEFINED,
@@ -3680,7 +3760,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         match self.element(it) {
             Some(list) => self.slot(Slot::Element(list)).join(Ty::UNDEFINED),
-            None if self.ty(&it.object) == Ty::STRING && !it.optional => {
+            None if self.ty(&it.object).is_string() && !it.optional => {
                 match self.ty(&it.expression) {
                     Ty::NUMBER => Ty::STRING.join(Ty::UNDEFINED),
                     index if index == Ty::default() => index,
@@ -4274,8 +4354,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             _ => vec![Slot::Key(kind)],
         };
         for (argument, slot) in it.arguments.iter().zip(slots) {
-            if let Some(argument) = argument.as_expression() {
-                self.flow(argument, slot);
+            match (argument.as_expression(), method) {
+                (Some(argument), MapMethod::Set | MapMethod::Add) => self.flow(argument, slot),
+                (Some(argument), _) => self.seek(argument, slot),
+                (None, _) => {}
             }
         }
     }
@@ -4561,6 +4643,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                             if self.ty(argument).undefined {
                                 self.join(Slot::Element(list), Ty::UNDEFINED);
                             }
+                        } else if matches!(method, ListMethod::IndexOf | ListMethod::Includes) {
+                            self.seek(argument, Slot::Element(list));
                         } else if method.takes_elements()
                             || method == ListMethod::Concat
                             || method == ListMethod::Splice && index >= first_item
@@ -5382,11 +5466,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         let symbols = variables.iter().flat_map(LoopVariables::symbols).flatten();
         let module = self.module;
         for symbol in symbols.map(|symbol| (module, symbol)) {
-            if ty == Ty::STRING
+            if ty.is_string()
                 && !self.context.changes.strings
                 && matches!(variables, Some(LoopVariables::Item(_)))
             {
-                self.join(Slot::Variable(symbol), ty);
+                self.join(Slot::Variable(symbol), Ty::STRING);
             } else if ty.class.is_some() || ty.has_others() {
                 self.join(Slot::Variable(symbol), Ty::OTHER);
             } else if self.is_checking {
@@ -5566,6 +5650,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::String
         | Type::OptionalString
         | Type::Tag
+        | Type::OptionalTag
         | Type::Integer => None,
     };
     let captured = structs.iter().enumerate();

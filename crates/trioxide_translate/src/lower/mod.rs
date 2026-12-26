@@ -404,9 +404,18 @@ impl Ex {
         (self.code == "js::Value::Undefined").then(|| undefined(Type::Tag).to_owned())
     }
 
+    /// The same for something to look for among values of that type, which it needn't be one of.
+    fn sought_as(&self, ty: Type) -> String {
+        if !matches!(ty, Type::Tag | Type::OptionalTag) || self.as_tag().is_some() {
+            return self.represented_as(ty);
+        }
+        let text = self.represented_as(Type::OptionalString);
+        format!("js::Tag::sought(&crate::TAGS, &{text})")
+    }
+
     fn represented_as(&self, ty: Type) -> String {
         match (ty, self.ty) {
-            (Type::Tag, _) => self.as_tag().unwrap_or_else(|| {
+            (Type::Tag | Type::OptionalTag, _) => self.as_tag().unwrap_or_else(|| {
                 let text = self.represented_as(Type::OptionalString);
                 format!("js::Tag::of_string(&crate::TAGS, &{text})")
             }),
@@ -463,7 +472,7 @@ fn undefined(ty: Type) -> &'static str {
         Type::OptionalNumber => "js::OptionalNumber::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
-        Type::Tag => "js::Tag::UNDEFINED",
+        Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }
 }
@@ -695,11 +704,15 @@ pub fn program(
     for module in &graph.0 {
         let _ = writeln!(main, "mod {};", module.name);
     }
+    let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
     let _ = write!(
         main,
         "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
     );
+    if !texts.is_empty() {
+        main.push_str("js::name_tags(&TAGS);\n");
+    }
     if !missing.is_empty() {
         let _ = writeln!(main, "js::hide_globals(&{missing:?});");
     }
@@ -928,7 +941,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let name = self.name(Capture::Symbol(symbol));
         let is_reference = self.module.analysis.by_reference.contains(&symbol)
             || self.borrowed.contains(&symbol)
-            || variable.frame != self.frame && !variable.ty.is_copied();
+            || variable.frame != self.frame && !variable.stored().is_copied();
         if variable.is_held() && is_reference {
             return Ex {
                 ty: variable.ty,
@@ -962,6 +975,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     ..Ex::known_whole(name)
                 },
                 Storage::Shared | Storage::Static => Ex::known_whole(format!("{name}.number()")),
+            };
+        }
+        if matches!(variable.stored(), Type::Tag | Type::OptionalTag) {
+            let code = match variable.storage {
+                Storage::Cell => format!("{name}.get()"),
+                _ => name,
+            };
+            return Ex {
+                is_pure: is_pure && variable.storage != Storage::Cell,
+                ..structs::tag_as(variable.ty, code)
             };
         }
         match variable.storage {

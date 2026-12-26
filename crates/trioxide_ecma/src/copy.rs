@@ -152,4 +152,9 @@ macro_rules! optional {
     };
 }
 
-optional!(OptionalNumber, OptionalBoolean, OptionalString);
+optional!(
+    OptionalNumber,
+    OptionalBoolean,
+    OptionalString,
+    crate::tag::Tag
+);

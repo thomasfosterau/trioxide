@@ -120,7 +120,7 @@ impl<'a> Lowerer<'_, 'a> {
         let _ = match variable.storage {
             Storage::Constant => Ok(()),
             Storage::Local if self.is_hoisted(symbol) => {
-                writeln!(out, "{name} = {};", value.represented_as(variable.ty))
+                writeln!(out, "{name} = {};", value.represented_as(variable.stored()))
             }
             Storage::Local if let Some(unit) = self.held_as_unit(symbol, variable, value) => {
                 self.units.insert(symbol, unit.or_empty);
@@ -203,7 +203,10 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether a variable can hold a reference to `value` instead of a copy.
     fn can_borrow(&self, symbol: SymbolId, variable: Variable, value: &Ex) -> bool {
-        value.ty == variable.ty && self.is_lasting(value) && self.is_private(symbol)
+        value.ty == variable.ty
+            && !variable.is_tag
+            && self.is_lasting(value)
+            && self.is_private(symbol)
     }
 
     /// Whether this is a reference that is valid as long as what is in scope now. That is one to a

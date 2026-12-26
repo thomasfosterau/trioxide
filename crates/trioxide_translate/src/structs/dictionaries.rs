@@ -209,7 +209,7 @@ impl<'a> Walker<'_, '_, 'a> {
             undefined: false,
             ..self.ty(it)
         };
-        ty == Ty::STRING || ty == Ty::NUMBER || ty == Ty::default()
+        ty.is_string() || ty == Ty::NUMBER || ty == Ty::default()
     }
 
     /// Whether this is `record.name`.
@@ -446,7 +446,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let (text, separator) = split_call(it)?;
         let list = self.made(it.node_id.get())?;
         let changes = self.context.changes;
-        let is_text = |it: &Expression<'a>| self.ty(it) == Ty::STRING;
+        let is_text = |it: &Expression<'a>| self.ty(it).is_string();
         let is_known = match &separator {
             Separator::Text(it) => is_text(it),
             Separator::Pattern(_) => !changes.patterns,

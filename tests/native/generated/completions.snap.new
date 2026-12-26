@@ -1,0 +1,220 @@
+---
+source: crates/trioxide_native/tests/native.rs
+assertion_line: 39
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod completions;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        completions::instantiate();
+        completions::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 9] = [
+    js::StaticText::new(""),
+    js::StaticText::new("a"),
+    js::StaticText::new("b"),
+    js::StaticText::new("c"),
+    js::StaticText::new("none"),
+    js::StaticText::new("one"),
+    js::StaticText::new("stop"),
+    js::StaticText::new("two"),
+    js::StaticText::new("x"),
+];
+
+//- completions.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::Value>,
+}
+impl js::List for List {
+    type Element = js::Value;
+    fn holding(elements: js::Elements<js::Value>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Value> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    {
+        let mut iterator = rows.clone().iterate();
+        'l1: while let Some(value) = iterator.next() {
+            let row = value;
+            {
+                let mut iterator_2 = js::iterate(&row, "row")?;
+                while let Some(value_2) = iterator_2.step_value()? {
+                    let cell = js::into_string(value_2.clone());
+                    let completion = (|| -> js::StatementCompletion {
+                        match (|| -> js::StatementCompletion {
+                            if cell.is("") {
+                                return Err(js::Abrupt::Continue(1));
+                            }
+                            if cell == wanted.text(&crate::TAGS).known_string() {
+                                return Err(js::Abrupt::Return(row.clone()));
+                            }
+                            if cell.is("stop") {
+                                return Err(js::Abrupt::Break(1));
+                            }
+                            Ok(())
+                        })() {
+                            Ok(()) => {}
+                            Err(js::Abrupt::Throw(error_2)) => {
+                                let error = error_2;
+                                return Err(
+                                    js::Throw(
+                                            js::evaluate_new(
+                                                &js::global_at(js::site!("Error"))?,
+                                                &[
+                                                    js::Value::String(
+                                                        js::concat(
+                                                            &[
+                                                                js::Part::ascii("failed: "),
+                                                                js::Part::text(&js::to_string(&error)?),
+                                                            ],
+                                                        )?,
+                                                    ),
+                                                    js::Value::Object(
+                                                        js::object_literal(
+                                                            js::literal![js::key!("cause"),],
+                                                            [error.clone()],
+                                                        ),
+                                                    ),
+                                                ],
+                                                "Error",
+                                            )?,
+                                        )
+                                        .into(),
+                                );
+                            }
+                            Err(js::Abrupt::Return(result)) => {
+                                return Err(js::Abrupt::Return(result));
+                            }
+                            Err(js::Abrupt::Break(1)) => {
+                                return Err(js::Abrupt::Break(1));
+                            }
+                            Err(js::Abrupt::Continue(1)) => {
+                                return Err(js::Abrupt::Continue(1));
+                            }
+                            Err(_) => unreachable!(),
+                        }
+                        Ok(())
+                    })();
+                    {
+                        js::Method::member(
+                                &js::global_at(js::site!("console"))?,
+                                js::site!("log"),
+                            )?
+                            .call(&[js::Value::String(cell.clone())], "console.log")?;
+                    }
+                    match completion {
+                        Ok(()) => {}
+                        Err(js::Abrupt::Throw(error)) => {
+                            return Err(js::Throw(error).into());
+                        }
+                        Err(js::Abrupt::Return(result)) => {
+                            let result = result;
+                            iterator_2.close()?;
+                            return Ok(result);
+                        }
+                        Err(js::Abrupt::Break(1)) => {
+                            iterator_2.close()?;
+                            break 'l1;
+                        }
+                        Err(js::Abrupt::Continue(1)) => {
+                            iterator_2.close()?;
+                            continue 'l1;
+                        }
+                        Err(_) => unreachable!(),
+                    }
+                }
+            }
+        }
+    }
+    return Ok(js::Value::Null);
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    {
+        let discriminant = 'chain2: {
+            js::OptionalNumber::declared(
+                &js::get_v_at(
+                    &{
+                        let base = self::search_direct(
+                            &self::list_new([
+                                js::Value::Object(
+                                    js::create_array_from_list([js::string!("a")]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!(""),
+                                        js::string!("x"),
+                                    ]),
+                                ),
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::string!("b"),
+                                        js::string!("c"),
+                                    ]),
+                                ),
+                            ]),
+                            const { js::Tag::of(&crate::TAGS, "b") },
+                        )?;
+                        if base.is_nullish() {
+                            break 'chain2 js::OptionalNumber::UNDEFINED;
+                        }
+                        base
+                    },
+                    js::site!("length"),
+                )?,
+            )?
+        };
+        's1: {
+            let case = if discriminant == 1.0 {
+                0
+            } else if discriminant == 2.0 {
+                1
+            } else {
+                2
+            };
+            if case <= 0 {
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(&[js::string!("one")], "console.log")?;
+            }
+            if case <= 1 {
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(&[js::string!("two")], "console.log")?;
+                break 's1;
+            }
+            if case <= 2 {
+                js::Method::member(
+                        &js::global_at(js::site!("console"))?,
+                        js::site!("log"),
+                    )?
+                    .call(&[js::string!("none")], "console.log")?;
+            }
+        }
+    }
+    Ok(())
+}

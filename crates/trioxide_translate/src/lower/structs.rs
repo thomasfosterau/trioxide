@@ -384,6 +384,7 @@ pub(super) fn stored_element(ty: Type) -> Type {
     match ty {
         Type::Number => Type::OptionalNumber,
         Type::Boolean => Type::OptionalBoolean,
+        Type::Tag => Type::OptionalTag,
         ty => stored(ty),
     }
 }
@@ -850,8 +851,8 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(element) = self.module.analysis.string_length(it) {
             let (object, access) = self.element_access(element)?;
-            let element = access.read(&object.operand());
-            let length = format!("{element}.length()?");
+            let element = access.get(&object.operand());
+            let length = format!("{}.length()?", element.code);
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
         self.module.analysis.list(&it.object)?;
@@ -927,7 +928,12 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(Ex::instance(code, list_type));
         }
         let values = if method.takes_elements() {
-            self.list_values(&arguments, element)
+            match (method, &arguments[..]) {
+                (ListMethod::IndexOf | ListMethod::Includes, [sought]) => {
+                    self.expression(sought).sought_as(element)
+                }
+                _ => self.list_values(&arguments, element),
+            }
         } else {
             String::new()
         };
@@ -1103,7 +1109,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
-            Type::Tag => "js::Tag".to_owned(),
+            Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
             Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
     }

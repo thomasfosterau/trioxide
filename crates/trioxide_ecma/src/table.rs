@@ -52,7 +52,7 @@ impl<T: ListElement> TableValue for T {
 
 /// Mixes the bits of a hash, as the lowest ones choose the place.
 #[inline]
-fn mix(bits: u64) -> u32 {
+pub(crate) fn mix(bits: u64) -> u32 {
     (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
 }
 
