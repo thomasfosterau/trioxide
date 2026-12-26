@@ -26,6 +26,7 @@
 mod awaiting;
 mod borrowed;
 mod boxing;
+mod claims;
 mod class_values;
 mod dictionaries;
 mod errors;
@@ -74,6 +75,7 @@ use self::{
     narrowing::Allowed,
 };
 pub use self::{
+    claims::{Claim, Uses},
     dictionaries::{
         INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
         object_items, own_test, plain_name, split_call,
@@ -228,6 +230,9 @@ pub struct StructClass {
     /// The same if some come later, when each does. Only if the struct's instances can be in any
     /// value.
     pub shown: Vec<Shown>,
+    /// The names of its methods, and inherited ones, that code may replace for one instance, which
+    /// all calls allow for.
+    pub replaceable: Vec<String>,
     /// Whether making an instance checks that the class is declared: another module in a cycle of
     /// imports could do it before.
     pub is_checked: bool,
@@ -748,7 +753,9 @@ pub struct InstanceTypes {
     all: FxHashMap<NodeId, InstanceType>,
     /// Those whose instances are put in objects right away. So they evaluate to any value.
     boxed: FxHashSet<NodeId>,
-    /// The one of those of which the lowering needs the instance now.
+    /// Those that give any value, which has to be an object that stands for an instance.
+    claimed: FxHashMap<NodeId, (Claim, InstanceType)>,
+    /// The one of those of which the lowering needs the instance now, or the value.
     open: Cell<Option<NodeId>>,
 }
 
@@ -758,7 +765,14 @@ pub struct InstanceTypes {
 )]
 impl InstanceTypes {
     pub fn get(&self, node: &NodeId) -> Option<&InstanceType> {
-        self.all.get(node).filter(|_| !self.is_boxed(*node))
+        let own = || self.all.get(node).filter(|_| !self.is_boxed(*node));
+        self.claim(*node).map(|(_, ty)| ty).or_else(own)
+    }
+
+    /// What an expression has to be an instance of, if it gives any value.
+    pub fn claim(&self, node: NodeId) -> Option<(&Claim, &InstanceType)> {
+        let (claim, ty) = self.claimed.get(&node)?;
+        (self.open.get() != Some(node)).then_some((claim, ty))
     }
 
     pub fn contains_key(&self, node: &NodeId) -> bool {
@@ -925,6 +939,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
+    /// What [`find`] finds out about the uses of private names.
+    pub claims: Uses,
 }
 
 /// What is known of the rest of a module.
@@ -1094,10 +1110,14 @@ impl Kinds {
     /// Any String.
     const STRING: Self = Self(4 | 8);
     const BIGINT: Self = Self(64);
+    /// Anything except an object that stands for an instance: what the program makes itself.
+    const MADE: Self = Self(127);
     /// Anything.
-    const ANY: Self = Self(127);
-    /// What only [`Self::ANY`] has.
+    const ANY: Self = Self(255);
+    /// What only [`Self::ANY`] and [`Self::MADE`] have.
     const UNKNOWN: Self = Self(16);
+    /// An object that stands for an instance of a class.
+    const FACE: Self = Self(128);
 
     fn has(self, other: Self) -> bool {
         self.0 & other.0 != 0
@@ -1153,6 +1173,8 @@ impl Ty {
         is_mixed: false,
         others: Kinds::ANY,
     };
+    /// An object or function of the program that isn't an instance.
+    const MADE: Self = Self::of(Kinds::MADE);
     const NUMBER: Self = Self::of(Kinds::NUMBER);
     const BOOLEAN: Self = Self::of(Kinds::BOOLEAN);
     const STRING: Self = Self::of(Kinds::STRING);
@@ -1878,6 +1900,7 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
+    context.claims = Uses::find(&context.modules, &context.candidates);
     context.has_plain_classes = class_values::stay_as_declared(&context.modules);
     let mut all = Vec::new();
     let mut found = Vec::new();
@@ -2511,6 +2534,14 @@ struct Walker<'w, 'c, 'a> {
     others: Vec<(usize, NodeId, usize, Lacking)>,
     /// The `in`s with a constant name, with the classes for which they are `true`.
     names_in: Vec<(usize, NodeId, Vec<usize>)>,
+    /// What [`InstanceTypes::claim`] has, with the module.
+    claims: Vec<(usize, NodeId, claims::Use)>,
+    /// An expression that isn't taken for what the private name used on it says.
+    unclaimed: Option<NodeId>,
+    /// The uses of private names on what nothing is known to give a value, and those among them
+    /// that [`Self::settle_claims`] has settled.
+    valueless: FxHashSet<(usize, NodeId)>,
+    settled: FxHashSet<(usize, NodeId)>,
     /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
     searched: Vec<(usize, NodeId, usize, &'a str)>,
     /// The calls of `JSON.parse` in each module.
@@ -2616,6 +2647,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             dispatches: Vec::new(),
             others: Vec::new(),
             names_in: Vec::new(),
+            claims: Vec::new(),
+            unclaimed: None,
+            valueless: FxHashSet::default(),
+            settled: FxHashSet::default(),
             searched: Vec::new(),
             parses: Vec::new(),
             boxes: Boxes::default(),
@@ -2636,7 +2671,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.join_names();
             if self.has_merged.take() {
                 self.merge_slots();
-            } else if !self.has_changed && !self.fill_empty() {
+            } else if !self.has_changed && !self.fill_empty() && !self.settle_claims() {
                 break;
             }
         }
@@ -2649,11 +2684,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
-        if !self.has_dropped {
-            for list in std::mem::take(&mut self.mixed) {
-                self.drop_literal(list);
-            }
-        }
+        self.drop_mixed();
         for (kind, name) in std::mem::take(&mut self.doubts) {
             if self.parsed.contains(&kind) && !self.is_doubted(kind, name) {
                 self.doubted.push((kind, name));
@@ -2666,6 +2697,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if !self.has_dropped {
             self.check_written();
+            self.drop_mixed();
+        }
+    }
+
+    /// Drops lists of instances and other things, unless something else is dropped first.
+    fn drop_mixed(&mut self) {
+        if !self.has_dropped {
+            for list in std::mem::take(&mut self.mixed) {
+                self.drop_literal(list);
+            }
         }
     }
 
@@ -3617,6 +3658,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[module].0.tests.insert(node, test);
         }
+        for &(module, node, it) in &self.claims {
+            if let Some(&of) = ids.get(&families.root(it.class)) {
+                let claim = self.claim(it, of, number);
+                let ty = InstanceType {
+                    of,
+                    is_nullable: it.ty().undefined,
+                };
+                found[module].0.types.claimed.insert(node, (claim, ty));
+            }
+        }
         for &(module, node, class) in &self.early {
             if let Some(of) = ids.get(&families.root(class)) {
                 found[module].0.early.insert(node, (*of, number(class)));
@@ -3850,6 +3901,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 } else {
                     Vec::new()
                 },
+                replaceable: self.replaceable(class),
                 is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
@@ -4240,7 +4292,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The type of what a slot holds, if values of a type go there. Any that isn't what the program
     /// declares throws.
     fn held(&self, slot: Slot, ty: Ty) -> Ty {
-        if ty.others != Kinds::ANY {
+        if !ty.others.has(Kinds::UNKNOWN) {
             return ty;
         }
         let name = match slot {
@@ -4548,6 +4600,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         let class = self.ty(property.object).only()?;
         candidates.get(class)?;
+        if self.may_replace(class, property.key) {
+            return None;
+        }
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
@@ -4676,7 +4731,34 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.can_construct(class, &it.arguments).then_some(class)
     }
 
+    /// The type of what `new` makes, if it isn't an instance.
+    fn ty_of_object(&self, it: &NewExpression<'a>) -> Ty {
+        let Expression::Identifier(id) = &it.callee else {
+            return Ty::OTHER;
+        };
+        let is_made = match self.symbol(id) {
+            // Candidates have no constructors that return something else.
+            Some(symbol) => {
+                let mut candidates = self.context.candidates.iter().enumerate();
+                candidates
+                    .any(|(class, it)| (it.module, it.symbol) == symbol && self.dropped[class])
+            }
+            None => matches!(
+                &*id.name,
+                "Array" | "Error" | "Map" | "RangeError" | "Set" | "SyntaxError" | "TypeError"
+            ),
+        };
+        if is_made { Ty::MADE } else { Ty::OTHER }
+    }
+
     fn ty(&self, expression: &Expression<'a>) -> Ty {
+        let ty = self.own_ty(expression);
+        let claim = self.claimed(expression, ty);
+        claim.map_or(ty, claims::Use::ty)
+    }
+
+    /// The type of an expression, whatever code does with it.
+    fn own_ty(&self, expression: &Expression<'a>) -> Ty {
         let is_chain = matches!(
             expression,
             Expression::StaticMemberExpression(_)
@@ -4823,14 +4905,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::ComputedMemberExpression(it) => self.ty_of_element(it),
             Expression::ArrayExpression(it) => {
-                self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
+                self.made(it.node_id.get()).map_or(Ty::MADE, Ty::instance)
             }
-            Expression::ObjectExpression(it) => {
-                self.made(it.node_id.get()).map_or(Ty::OTHER, Ty::instance)
-            }
+            Expression::ObjectExpression(it) => match self.made(it.node_id.get()) {
+                Some(kind) => Ty::instance(kind),
+                None if self.can_borrow(it) => Ty::OTHER,
+                None => Ty::MADE,
+            },
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
                 let kind = self.made(expression.node_id());
-                kind.map_or(Ty::OTHER, Ty::instance)
+                kind.map_or(Ty::MADE, Ty::instance)
             }
             Expression::CallExpression(it) => self.ty_of_call(it),
             Expression::AwaitExpression(it) => {
@@ -4839,14 +4923,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 // Awaiting a primitive value gives that.
                 let ty = self.ty(&it.argument);
-                let is_primitive = ty.class.is_none() && ty.others != Kinds::ANY;
+                let is_primitive = ty.class.is_none() && !ty.others.has(Kinds::UNKNOWN);
                 if is_primitive { ty } else { Ty::OTHER }
             }
             Expression::NewExpression(it) => self
                 .constructed(it)
                 .or_else(|| self.new_list(it))
                 .or_else(|| self.new_collection(it).map(|(kind, _)| kind))
-                .map_or(Ty::OTHER, Ty::instance),
+                .map_or_else(|| self.ty_of_object(it), Ty::instance),
             Expression::ChainExpression(it) => match &it.expression {
                 ChainElement::StaticMemberExpression(it) => {
                     self.ty_of_member(Some(Self::public(it)))
@@ -5121,6 +5205,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Goes through an expression whose value is used in a way that instances allow.
     fn walk(&mut self, expression: &Expression<'a>) {
+        if let Some(claim) = self.claimed(expression, self.own_ty(expression)) {
+            self.walk_claimed(expression, claim);
+            return;
+        }
         if self.is_checking {
             let ty = self.ty(expression);
             if ty.class.is_some() || self.is_narrowed(expression) {
@@ -5609,6 +5697,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let node = it.node_id.get();
         let is_known = self.private(it).is_some_and(|it| self.walk_read(node, it));
         if !is_known {
+            self.note_valueless(&it.object);
             self.checks_private(&it.field);
             walk::walk_private_field_expression(self, it);
         }
@@ -5820,6 +5909,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             if item == Ty::default() {
                 self.drop_class(Some(kind));
+            } else if self.kept(item).is_none()
+                && item
+                    .class
+                    .is_some_and(|it| it < self.context.candidates.len())
+            {
+                // It holds any value, and the objects that stand for its instances.
+                self.hand_out(item);
             } else if self.kept(item).is_none() && !item.is_value() {
                 // Its instances then go into an ordinary array, which hands them out.
                 self.drop_class(Some(kind));
@@ -6378,7 +6474,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// If `is_given`, checks that what has type `ty` stays an instance in `slot`.
     fn check_fits(&mut self, ty: Ty, slot: Slot, is_given: bool) {
         if is_given && self.is_checking && !self.fits(ty, self.slot(slot)) {
-            self.drop_class(ty.class);
+            if self.kept(ty).is_none() {
+                // It is any value already.
+                self.hand_out(ty);
+            } else {
+                self.drop_class(ty.class);
+            }
         }
     }
 

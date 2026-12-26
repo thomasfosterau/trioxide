@@ -60,3 +60,6 @@ tests/native/.out/
 
 # written by the native tests of trace events
 node_trace.*.log
+
+# Workers suite output
+tests/workers/.out/

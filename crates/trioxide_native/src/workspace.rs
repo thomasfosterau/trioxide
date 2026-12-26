@@ -66,6 +66,9 @@ pub fn write_islands(
     runtime: &Path,
 ) -> Result<String, BuildError> {
     let islands = staging.join("islands");
+    if sources.is_empty() && !islands.exists() {
+        return Ok(String::new());
+    }
     std::fs::create_dir_all(&islands).map_err(|e| io(&islands, &e))?;
     // Another program's crates.
     for entry in std::fs::read_dir(&islands)

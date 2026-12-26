@@ -2,4 +2,3 @@
 ctor-custom-get-prototype-poison-throws.js | wrong
 ctor-custom-prototype.js | wrong
 proto-from-ctor-realm.js | wrong
-prototype/of/type-language-valid.js | wrong

@@ -33,6 +33,8 @@ pub(super) struct Borrows<'a> {
     taken: FxHashSet<&'a str>,
     /// Those that it gives objects which copy the others of another object.
     replaced: FxHashSet<&'a str>,
+    /// The names of the methods of object literals.
+    methods: FxHashSet<&'a str>,
     /// Whether an object can inherit from one that no class made, or be a proxy for it, or a `with`
     /// statement can read any property.
     inherits: bool,
@@ -91,20 +93,8 @@ impl<'a> Finder<'_, 'a> {
     }
 
     fn replace(&mut self, it: &ObjectExpression<'a>) {
-        for property in &it.properties {
-            let key = match property {
-                ObjectPropertyKind::ObjectProperty(it) => &it.key,
-                ObjectPropertyKind::MethodProperty(it) => &it.key,
-                ObjectPropertyKind::SpreadProperty(_) => continue,
-            };
-            match key {
-                PropertyKey::StaticIdentifier(it) => {
-                    self.found.replaced.insert(it.name.as_str());
-                }
-                PropertyKey::StringLiteral(it) => self.found.replaced.extend(it.value.as_str()),
-                _ => {}
-            }
-        }
+        let names = it.properties.iter().filter_map(name_of);
+        self.found.replaced.extend(names);
     }
 }
 
@@ -158,6 +148,11 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     fn visit_object_expression(&mut self, it: &ObjectExpression<'a>) {
         if it.properties.iter().any(ObjectPropertyKind::is_spread) {
             self.replace(it);
+        }
+        for property in &it.properties {
+            if is_method(property) {
+                self.found.methods.extend(name_of(property));
+            }
         }
         walk::walk_object_expression(self, it);
     }
@@ -227,7 +222,43 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     }
 }
 
+/// The name of a property, if the literal says it.
+fn name_of<'a>(it: &ObjectPropertyKind<'a>) -> Option<&'a str> {
+    let key = match it {
+        ObjectPropertyKind::ObjectProperty(it) => &it.key,
+        ObjectPropertyKind::MethodProperty(it) => &it.key,
+        ObjectPropertyKind::SpreadProperty(_) => return None,
+    };
+    match key {
+        PropertyKey::StaticIdentifier(it) => Some(it.name.as_str()),
+        PropertyKey::StringLiteral(it) => it.value.as_str(),
+        _ => None,
+    }
+}
+
+/// Whether a property is a function that the literal has.
+fn is_method(it: &ObjectPropertyKind<'_>) -> bool {
+    match it {
+        ObjectPropertyKind::MethodProperty(_) => true,
+        ObjectPropertyKind::ObjectProperty(it) => {
+            matches!(it.value, Expression::FunctionExpression(_))
+        }
+        ObjectPropertyKind::SpreadProperty(_) => false,
+    }
+}
+
 impl Walker<'_, '_, '_> {
+    /// Whether an object that a literal makes can get a method of another literal, and so become
+    /// an object of that kind.
+    pub(super) fn can_borrow(&self, it: &ObjectExpression<'_>) -> bool {
+        let methods = &self.literals.borrows.methods;
+        !methods.is_empty()
+            && it.properties.iter().any(|it| {
+                it.is_spread()
+                    || !is_method(it) && name_of(it).is_some_and(|name| methods.contains(name))
+            })
+    }
+
     /// The properties of a kind of object that hold functions of a kind.
     fn holding(&self, object: usize, function: usize) -> impl Iterator<Item = usize> {
         let names = self.names(object).unwrap_or_default().into_iter();

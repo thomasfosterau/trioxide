@@ -3,5 +3,9 @@ packages:
   - tests/differential
   - tests/conformance
   - tests/native
+  - tests/workers
   - benchmarks
   - examples/*
+# Their scripts only look for binaries, which are packages of their own.
+allowBuilds:
+  workerd: false

@@ -2149,7 +2149,7 @@ impl Object {
     /// returns false. Neither is something the collector has to know of.
     #[inline]
     pub(crate) fn set_number_at(&self, site: &Site, new: f64) -> bool {
-        if !matches!(self.slots(), Slots::Ordinary) {
+        if !matches!(self.slots(), Slots::Ordinary | Slots::RegExp(_)) {
             return false;
         }
         let mut properties = self.0.properties.borrow_mut();

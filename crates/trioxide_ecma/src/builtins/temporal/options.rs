@@ -13,7 +13,7 @@ use temporal_rs::{
 use super::{
     TemporalSlots, calendar_of, check,
     fields::{Fields, Names},
-    get, provider, slots, string, to_integer_with_truncation,
+    get, provider, slots, string_with_calendar, to_integer_with_truncation,
 };
 use crate::{Completion, Value, error, to_string};
 
@@ -268,7 +268,7 @@ pub fn relative_to(options: &Value) -> Completion<Option<RelativeTo>> {
         return Ok(None);
     }
     if value.as_object().is_none() {
-        let text = string(&value, "relativeTo")?;
+        let text = string_with_calendar(&value, "relativeTo")?;
         return check(RelativeTo::try_from_str_with_provider(
             &text,
             provider::zones(),
@@ -283,7 +283,7 @@ pub fn relative_to(options: &Value) -> Completion<Option<RelativeTo>> {
     }
     let calendar = calendar_of(&value)?;
     let fields = Fields::read(&calendar, &value, Names::ZONED, Some(&[]))?;
-    let calendar_fields = fields.calendar();
+    let calendar_fields = fields.whole(true)?;
     let time = fields.time(Overflow::Constrain)?;
     let relative = if fields.time_zone.is_some() {
         let mut partial = PartialZonedDateTime::new()

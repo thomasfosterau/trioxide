@@ -3123,7 +3123,7 @@ impl Ex {
 }
 
 /// A pattern for the numbers of classes.
-fn numbers(classes: &[usize]) -> String {
+pub(super) fn numbers(classes: &[usize]) -> String {
     let classes: Vec<String> = classes.iter().map(usize::to_string).collect();
     classes.join(" | ")
 }

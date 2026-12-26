@@ -330,6 +330,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             late = format!(".with_late(::std::vec![{late}])");
         }
+        let replaceable = &structure.classes[number].replaceable;
+        if !replaceable.is_empty() {
+            let keys = replaceable.iter();
+            let keys: Vec<String> = keys.map(|it| format!("js::key!({})", quote(it))).collect();
+            let _ = write!(late, ".with_replaceable(::std::vec![{}])", keys.join(", "));
+        }
         let _ = write!(
             self.items,
             "\n::std::thread_local! {{

@@ -228,7 +228,7 @@ pub(super) struct Formatter {
     currency: String,
     /// Texts around the number for units and named currencies.
     outer: Option<(Kind, Plural)>,
-    plurals: Plurals,
+    pub plurals: Plurals,
     percent_kind: Kind,
     scale: i32,
 }
@@ -514,6 +514,38 @@ impl Formatter {
         (own, least, shift)
     }
 
+    /// The category of a rounded number.
+    fn plural_category(
+        &self,
+        own: &Decimal,
+        (whole, fraction): (&[u8], &[u8]),
+        shift: i32,
+    ) -> &'static str {
+        if shift < 0 {
+            // The rules are for the number in full.
+            let mut own = own.clone();
+            own.scale(shift);
+            self.plurals.select(&own.whole(), &own.fraction(), 0)
+        } else {
+            self.plurals.select(whole, fraction, shift)
+        }
+    }
+
+    /// `ResolvePlural`: the category that a number has as it is written.
+    pub fn category(&self, amount: &Amount) -> &'static str {
+        let Amount::Finite(number) = amount else {
+            return "other";
+        };
+        let (own, least, shift) = self.round(number);
+        let (whole, fraction) = self.settings.digits.digits(&own, least);
+        self.plural_category(&own, (&whole, &fraction), shift)
+    }
+
+    /// With other rules for categories than those of cardinal numbers.
+    pub fn with_plurals(self, plurals: Plurals) -> Self {
+        Self { plurals, ..self }
+    }
+
     fn sign(&self, amount: &Amount) -> Sign {
         let (is_negative, is_zero) = match amount {
             Amount::NaN => (false, true),
@@ -549,14 +581,7 @@ impl Formatter {
                     number.push(("fraction", self.digits(&fraction)));
                 }
                 let is_compact = self.settings.notation == "compact";
-                category = if shift < 0 {
-                    // The rules are for the number in full.
-                    let mut own = own.clone();
-                    own.scale(shift);
-                    self.plurals.select(&own.whole(), &own.fraction(), 0)
-                } else {
-                    self.plurals.select(&whole, &fraction, shift)
-                };
+                category = self.plural_category(&own, (&whole, &fraction), shift);
                 if is_compact {
                     let category = self.plurals.select(&whole, &fraction, 0);
                     let step = self
