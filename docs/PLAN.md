@@ -1387,7 +1387,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
   wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
-  Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
+  Node's scanner finds in the source. The strict file that the program starts with runs at once, so its
+  code is at the top of the second one, unless it has something there that only a function can (`return`,
+  `arguments`, `new.target`): its functions and classes are then analysed like those of an ES module, and its classes can be
+  structs. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
   required runs then, not before. A file without `'use strict'` is sloppy
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in

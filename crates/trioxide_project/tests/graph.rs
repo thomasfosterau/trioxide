@@ -259,3 +259,38 @@ fn commonjs_files_become_modules_when_packages_are_included() {
     assert_eq!(found.file, Some(root.join("node_modules/pkg/own.js")));
     assert_eq!(found.labels[0].span, Span::sized(36, 2));
 }
+
+#[test]
+fn a_commonjs_entry_has_its_code_at_the_top() {
+    let source_of = |code: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        write(&root, &[("main.js", code)]);
+        let mut graph = ModuleGraph::new(GraphOptions {
+            root: root.clone(),
+            tsconfig: None,
+        });
+        graph.include_packages();
+        graph.add_entries(&["main.js".into()]).unwrap();
+        let id = graph.get(&root.join("main.js")).unwrap();
+        graph.module(id).source.to_string()
+    };
+    let is_at_top = |code: &str| source_of(code).contains(code);
+    assert!(is_at_top(
+        "'use strict';\nclass A {}\nexports.a = [() => { return 1; }];"
+    ));
+    assert!(
+        source_of("'use strict';\nthis.a = function () { return this; };")
+            .contains("$ths.a = function () { return this; };")
+    );
+    // What isn't strict, only a function can have, or has names of the module's.
+    for code in [
+        "exports.a = 1;",
+        "'use strict';\nif (exports.a) return;",
+        "'use strict';\nexports.a = () => arguments;",
+        "'use strict';\nvar module = module;",
+        "'use strict';\nexports.$exports = 1;",
+    ] {
+        assert!(!is_at_top(code), "{code}");
+    }
+}
