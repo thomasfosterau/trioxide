@@ -1,3 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-prototype/setFromBase64/throws-when-target-is-backed-by-immutable-arraybuffer.js | wrong
-prototype/setFromHex/throws-when-target-is-backed-by-immutable-arraybuffer.js | wrong

@@ -3,6 +3,7 @@
 
 mod backtracking;
 mod pattern;
+mod rewrite;
 mod simple;
 
 use std::{
@@ -16,6 +17,7 @@ use rustc_hash::FxHashMap;
 
 use self::{
     backtracking::{Names, Program, Slots as Groups, UNSET},
+    rewrite::rewrite,
     simple::{First, Simple},
 };
 
@@ -179,12 +181,14 @@ impl Engines {
         } else {
             source.to_units().into_iter().map(u32::from).collect()
         };
-        let regex = Regex::from_unicode(points.into_iter(), flags).map_err(|problem| {
+        let invalid = |problem: &str| {
             error::syntax_error(&format!(
-                "Invalid regular expression: /{source}/{flags}: {}",
-                problem.text
+                "Invalid regular expression: /{source}/{flags}: {problem}"
             ))
-        })?;
+        };
+        let points = rewrite(&points, flags).map_err(invalid)?.unwrap_or(points);
+        let regex = Regex::from_unicode(points.into_iter(), flags)
+            .map_err(|problem| invalid(&problem.text))?;
         let simple = Simple::new(source, flags);
         Ok(Self {
             // Under these flags some characters outside ASCII match ones in it.
@@ -434,7 +438,33 @@ impl RegExp {
     }
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
-    fn find(&self, text: &JsString, start: usize) -> Option<Found> {
+    fn find(&self, text: &JsString, mut start: usize) -> Option<Found> {
+        let mut found = self.find_from(text, start)?;
+        // A reference to a group that matched half a pair can end in the middle of a character.
+        while self.is_unicode()
+            && found.end() > 0
+            && let Some((0x10000.., 2)) = text.code_point_at(found.end() - 1)
+        {
+            if self.is_sticky {
+                return None;
+            }
+            start = advance(text, found.start(), true);
+            if start > text.len() {
+                return None;
+            }
+            found = self.find_from(text, start)?;
+        }
+        Some(found)
+    }
+
+    fn find_from(&self, text: &JsString, mut start: usize) -> Option<Found> {
+        // In the middle of a character, it starts with that.
+        if start > 0
+            && self.is_unicode()
+            && let Some((0x10000.., 2)) = text.code_point_at(start - 1)
+        {
+            start -= 1;
+        }
         if let Some((matcher, units)) = self.matcher(text) {
             return self.run_matcher(matcher, units, start, self.is_sticky);
         }
@@ -970,33 +1000,31 @@ fn construct(call: &Call<'_>) -> Completion {
     };
     let (source, flags) = if let Some(regexp) = slots(&pattern) {
         let flags = if flags.is_undefined() {
-            regexp.flags.clone()
+            regexp.flags.clone().into()
         } else {
-            to_string(&flags)?
+            flags
         };
-        (regexp.source.clone(), flags)
+        (regexp.source.clone().into(), flags)
+    } else if is_pattern_regexp {
+        let source = get_v_at(&pattern, site!("source"))?;
+        let flags = if flags.is_undefined() {
+            get_v_at(&pattern, site!("flags"))?
+        } else {
+            flags
+        };
+        (source, flags)
     } else {
-        let (source, flags) = if is_pattern_regexp {
-            let source = get_v_at(&pattern, site!("source"))?;
-            let flags = if flags.is_undefined() {
-                get_v_at(&pattern, site!("flags"))?
-            } else {
-                flags
-            };
-            (source, flags)
-        } else {
-            (pattern, flags)
-        };
-        let text = |value: &Value| {
-            if value.is_undefined() {
-                Ok(JsString::empty())
-            } else {
-                to_string(value)
-            }
-        };
-        (text(&source)?, text(&flags)?)
+        (pattern, flags)
     };
     let prototype = get_prototype_from_constructor(&new_target, &intrinsics().regexp_prototype)?;
+    let text = |value: &Value| {
+        if value.is_undefined() {
+            Ok(JsString::empty())
+        } else {
+            to_string(value)
+        }
+    };
+    let (source, flags) = (text(&source)?, text(&flags)?);
     let is_usual = new_target == intrinsics().regexp();
     Ok(allocate(prototype, RegExp::compile(&source, &flags)?, is_usual).into())
 }
@@ -1206,6 +1234,12 @@ fn find(
     is_remembered: bool,
 ) -> Completion<Option<Found>> {
     let start = last_index(object)?;
+    // Converting `lastIndex` can have run code that called `compile`.
+    let changed = match object.slots() {
+        Slots::RegExp(slot, _) => Some(slot.borrow().clone()),
+        _ => None,
+    };
+    let regexp = changed.as_deref().unwrap_or(regexp);
     let keeps_index = regexp.is_global || regexp.is_sticky;
     let start = if keeps_index { start } else { 0 };
     let found = if start > text.len() {
@@ -1638,7 +1672,7 @@ fn split(call: &Call<'_>) -> Completion {
     let mut index = 0;
     while index < text.len() {
         // Without its own `exec`, the splitter can skip to where it next matches.
-        if let Some(next) = next_match(&splitter, &text, index)? {
+        if let Some(next) = next_match(&splitter, &text, index) {
             index = next;
             if index >= text.len() {
                 break;
@@ -1725,24 +1759,19 @@ fn parts(regexp: &RegExp, text: &JsString, is_remembered: bool) -> Vec<OptionalS
     parts
 }
 
-/// Where an unmodified expression matches at or after `index`; the text's length if nowhere.
-fn next_match(object: &Object, text: &JsString, index: usize) -> Completion<Option<usize>> {
-    let this: Value = object.into();
-    if !is_original_exec(&object.read(site!("exec"))?) {
-        return Ok(None);
-    }
-    Ok(slots(&this).map(|regexp| {
-        let mut found = None;
-        regexp.find_each(text, index, |first| {
-            found = Some(first);
-            false
-        });
-        match found {
-            Some(found) => found.start(),
-            None if regexp.is_unicode() => index,
-            None => text.len(),
-        }
-    }))
+/// Where an [`unpatched`] expression matches at or after `index`; the text's length if nowhere.
+fn next_match(object: &Object, text: &JsString, index: usize) -> Option<usize> {
+    let regexp = unpatched(object)?;
+    let mut found = None;
+    regexp.find_each(text, index, |first| {
+        found = Some(first);
+        false
+    });
+    Some(match found {
+        Some(found) => found.start(),
+        None if regexp.is_unicode() => index,
+        None => text.len(),
+    })
 }
 
 /// `RegExp.escape`.
@@ -1878,6 +1907,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 value => to_string(&value),
             };
             let compiled = match slots(call.borrowed(0)) {
+                Some(_) if !call.borrowed(1).is_undefined() => {
+                    return Err(error::type_error("Invalid flags"));
+                }
                 Some(regexp) => regexp,
                 None => RegExp::compile(&text(call.argument(0))?, &text(call.argument(1))?)?,
             };
