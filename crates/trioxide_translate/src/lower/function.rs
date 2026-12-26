@@ -597,15 +597,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, _) if variable.is_tag => {
                     writeln!(out, "let mut {name} = js::Tag::UNDEFINED;")
                 }
-                (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
-                (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
-                (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
-                (Storage::Local, ty) if ty.is_optional() => {
-                    writeln!(
-                        out,
-                        "let mut {name} = {};",
-                        super::undefined(variable.stored())
-                    )
+                (Storage::Local, ty) if ty.is_optional() || ty.is_copied() => {
+                    writeln!(out, "let mut {name} = {};", super::blank(variable.stored()))
                 }
                 (Storage::Local, Type::String) => {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
