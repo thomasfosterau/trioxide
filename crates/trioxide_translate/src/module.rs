@@ -32,7 +32,7 @@ use crate::{
     bound_methods::{self, Methods},
     class_variables, commonjs, comparisons, default_exports, keys,
     names::Names,
-    patterns,
+    parameter_scopes, patterns,
     statics::is_hidden_export,
 };
 
@@ -291,6 +291,7 @@ pub fn analyse<'a>(
     } else {
         FxHashMap::default()
     };
+    parameter_scopes::find(&mut scoping, &nodes);
     block_variables::find(&mut scoping, &nodes);
     let mut parsed = Parsed {
         module,

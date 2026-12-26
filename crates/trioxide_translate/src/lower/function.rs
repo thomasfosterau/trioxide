@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, Declaration, ExportDefaultDeclarationKind,
-    Expression, FormalParameters, Function, Statement,
+    Expression, FormalParameter, FormalParameters, Function, Statement,
 };
 use oxc_semantic::SymbolFlags;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
@@ -210,10 +210,22 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     ) -> String {
         let mut start = String::new();
         self.prologue(own_name, &mut start);
+        // Parameters with expressions can use `arguments`, and aren't tied to it.
+        let has_expressions = params.is_some_and(|it| {
+            let is_plain = |it: &FormalParameter<'a>| {
+                it.initializer.is_none() && it.pattern.is_binding_identifier()
+            };
+            it.rest.is_some() || !it.items.iter().all(is_plain)
+        });
+        if has_expressions {
+            self.create_arguments(&mut start);
+        }
         if let Some(params) = params {
             self.parameters(params, &mut start);
         }
-        self.create_arguments(&mut start);
+        if !has_expressions {
+            self.create_arguments(&mut start);
+        }
         let mut run = String::new();
         self.hoist_variables(&mut run, None);
         match code {
@@ -689,13 +701,19 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 continue;
             };
             let name = self.name(Capture::Symbol(symbol));
+            let scoping = &self.module.scoping;
             let _ = match self.variable(symbol).map(|variable| variable.storage) {
                 Some(Storage::Static) => {
                     let out = statics.as_deref_mut().unwrap_or(&mut *out);
                     writeln!(out, "{name}.initialize({object}.into());")
                 }
                 Some(Storage::Shared) => writeln!(out, "{name}.initialize({object}.into());"),
-                _ if self.module.scoping.symbol_is_unused(symbol) => Ok(()),
+                // A `var` with its name could assign it.
+                _ if scoping.symbol_is_unused(symbol)
+                    && scoping.symbol_redeclarations(symbol).is_empty() =>
+                {
+                    Ok(())
+                }
                 _ => writeln!(out, "let mut {name} = js::Value::Object({object});"),
             };
         }

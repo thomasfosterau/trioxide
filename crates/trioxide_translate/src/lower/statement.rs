@@ -443,9 +443,10 @@ impl<'a> Lowerer<'_, 'a> {
                                 && self
                                     .variable(symbol)
                                     .is_some_and(|variable| variable.storage == Storage::Shared)
-                                && self.module.scoping.symbol_is_mutated(symbol)
                             {
-                                shared.push(self.name(Capture::Symbol(symbol)));
+                                if self.module.scoping.symbol_is_mutated(symbol) {
+                                    shared.push(self.name(Capture::Symbol(symbol)));
+                                }
                                 if self.variable(symbol).is_some_and(|it| it.is_early) {
                                     let _ = writeln!(
                                         init,

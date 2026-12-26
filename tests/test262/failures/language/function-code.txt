@@ -26,7 +26,5 @@
 10.4.3-1-83gs.js | wrong
 10.4.3-1-84-s.js | wrong
 10.4.3-1-84gs.js | wrong
-S10.2.1_A2.js | rust
-S10.2.1_A3.js | rust
 eval-param-env-with-computed-key.js | unsupported: eval can't be compiled ahead of time
 eval-param-env-with-prop-initializer.js | unsupported: eval can't be compiled ahead of time

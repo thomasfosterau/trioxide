@@ -18,11 +18,11 @@ import-attributes/text-string.js | unsupported: "./text-string_FIXTURE" can't be
 import-attributes/text-via-namespace.js | unsupported: "./text-via-namespace_FIXTURE" can't be compiled to Rust: only modules with source in the program can be imported
 import-bytes/bytes-from-empty.js | unsupported: "./bytes-from-empty_FIXTURE.bin" can't be compiled to Rust: only modules with source in the program can be imported
 import-bytes/bytes-from-js.js | unsupported: "./bytes-from-js_FIXTURE.js" does not provide an export for this name
-import-bytes/bytes-from-json.js | rust
+import-bytes/bytes-from-json.js | unsupported: this runner has no trioxide_host
 import-bytes/bytes-from-png.js | unsupported: "./bytes-from-png_FIXTURE.png" can't be compiled to Rust: only modules with source in the program can be imported
 import-bytes/bytes-from-txt.js | unsupported: "./bytes-from-txt_FIXTURE.txt" can't be compiled to Rust: only modules with source in the program can be imported
 import-defer/deferred-namespace-object/identity.js | wrong
-import-defer/deferred-namespace-object/json-module.js | rust
+import-defer/deferred-namespace-object/json-module.js | unsupported: this runner has no trioxide_host
 import-defer/deferred-namespace-object/reexport-deferred-ns-evaluation.js | wrong
 import-defer/deferred-namespace-object/to-string-tag.js | wrong
 import-defer/errors/get-other-while-dep-evaluating-async/main.js | wrong

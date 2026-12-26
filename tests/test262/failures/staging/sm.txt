@@ -21,7 +21,7 @@ Function/10.2.1.1.6.js | unsupported: with can't be compiled to Rust
 Function/Function-prototype.js | wrong
 Function/Function-with-eval.js | wrong
 Function/arguments-iterator.js | wrong
-Function/arguments-parameter-shadowing.js | rust
+Function/arguments-parameter-shadowing.js | wrong
 Function/arrow-has-duplicated.js | unsupported: eval can't be compiled ahead of time
 Function/builtin-no-construct.js | wrong
 Function/builtin-no-prototype.js | wrong
@@ -38,7 +38,6 @@ Function/function-name-method.js | unsupported: eval can't be compiled ahead of 
 Function/function-name-property.js | unsupported: eval can't be compiled ahead of time
 Function/function-toString-builtin-name.js | wrong
 Function/function-toString-builtin.js | wrong
-Function/has-instance-jitted.js strict | rust
 Function/implicit-this-in-parameter-expression.js | unsupported: eval can't be compiled ahead of time
 Function/invalid-parameter-list.js | unsupported: eval can't be compiled ahead of time
 Function/line-terminator-before-arrow.js | unsupported: eval can't be compiled ahead of time
@@ -297,7 +296,7 @@ lexical-environment/block-scoped-functions-deprecated-redecl.js | unsupported: e
 lexical-environment/const-declaration-in-for-loop.js | wrong
 lexical-environment/eval-has-lexical-environment.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/for-loop-with-bindings-added-at-runtime.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/for-loop.js | rust
+lexical-environment/for-loop.js | wrong
 lexical-environment/implicit-this-in-with.js | unsupported: with can't be compiled to Rust
 lexical-environment/unscopables-basics.js | unsupported: with can't be compiled to Rust
 lexical-environment/unscopables-closures.js | unsupported: with can't be compiled to Rust
