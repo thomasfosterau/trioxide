@@ -73,13 +73,7 @@ fn list_new_3<const N: usize>(
 fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let list = self::list_new([js::string!("b"), js::string!("a")]);
-    list.push(
-        js::call_function(
-            &js::global_at(js::site!("String"))?,
-            js::only(count),
-            "String",
-        )?,
-    )?;
+    list.push(js::Value::String(js::string_of(count)?))?;
     {
         let index = 4.0;
         let current = (&list).at(index);

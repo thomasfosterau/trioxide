@@ -72,6 +72,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/date.rs"),
     ),
     (
+        "builtins/direct.rs",
+        include_str!("../../trioxide_ecma/src/builtins/direct.rs"),
+    ),
+    (
         "builtins/disposable.rs",
         include_str!("../../trioxide_ecma/src/builtins/disposable.rs"),
     ),

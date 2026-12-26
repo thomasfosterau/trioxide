@@ -1,0 +1,92 @@
+//! Built-in functions that Rust code calls itself, where the program can't have changed them.
+
+pub use super::object::object_names;
+use super::object::{own_enumerable, own_keys, to_string_method};
+use crate::{
+    Completion, JsString, Object, Value, create_array_from_list, key, realm::intrinsics, to_object,
+    to_property_key, to_string,
+};
+
+/// `Object.prototype`.
+#[inline]
+pub fn object_prototype() -> Value {
+    intrinsics().object_prototype.clone().into()
+}
+
+/// `Object.keys(value)`.
+pub fn object_keys(value: &Value) -> Completion {
+    super::object::keys(value)
+}
+
+/// `Object.values(value)`.
+pub fn object_values(value: &Value) -> Completion {
+    own_enumerable(value, |_, value| value)
+}
+
+/// `Object.entries(value)`.
+pub fn object_entries(value: &Value) -> Completion {
+    own_enumerable(value, |key, value| {
+        create_array_from_list([key.to_value(), value]).into()
+    })
+}
+
+/// `Object.getOwnPropertyNames(value)`.
+pub fn object_own_names(value: &Value) -> Completion {
+    own_keys(value, false)
+}
+
+/// `Object.getOwnPropertySymbols(value)`.
+pub fn object_own_symbols(value: &Value) -> Completion {
+    own_keys(value, true)
+}
+
+/// `Object.getPrototypeOf(value)`.
+pub fn object_prototype_of(value: &Value) -> Completion {
+    let prototype = match value {
+        Value::Object(object) => object.get_prototype_of()?,
+        value => to_object(value)?.get_prototype_of()?,
+    };
+    Ok(prototype.map_or(Value::Null, Value::Object))
+}
+
+/// `Object.hasOwn(value, key)`.
+pub fn object_has_own(value: &Value, key: &Value) -> Completion<bool> {
+    match value {
+        Value::Object(object) => has_own(object, key),
+        value => has_own(&to_object(value)?, key),
+    }
+}
+
+fn has_own(object: &Object, key: &Value) -> Completion<bool> {
+    Ok(object.get_own_property(&to_property_key(key)?)?.is_some())
+}
+
+/// `Object.prototype.hasOwnProperty.call(value, key)`.
+pub fn has_own_property(value: &Value, key: &Value) -> Completion<bool> {
+    if !intrinsics().function_prototype.is_as_set_up() {
+        let function = intrinsics()
+            .object_prototype
+            .read(crate::site!("hasOwnProperty"))?;
+        let arguments = [value.clone(), key.clone()];
+        return Ok(crate::to_boolean(&crate::invoke(
+            &function,
+            &key!("call"),
+            &arguments,
+        )?));
+    }
+    let key = to_property_key(key)?;
+    Ok(to_object(value)?.get_own_property(&key)?.is_some())
+}
+
+/// `Object.prototype.toString.call(value)`.
+pub fn object_to_string(value: &Value) -> Completion<JsString> {
+    let text = if intrinsics().function_prototype.is_as_set_up() {
+        to_string_method(value)?
+    } else {
+        let function = intrinsics()
+            .object_prototype
+            .read(crate::site!("toString"))?;
+        crate::invoke(&function, &key!("call"), std::slice::from_ref(value))?
+    };
+    to_string(&text)
+}
