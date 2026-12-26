@@ -101,6 +101,7 @@ macro_rules! intrinsics {
                 let mut objects = vec![
                     self.host_global(),
                     &self.global,
+                    &self.object_prototype,
                     &self.function_prototype,
                     &self.array_prototype,
                     $(&self.$name,)*

@@ -400,7 +400,10 @@ pub(crate) fn relative_index(value: &Value, length: usize, default: usize) -> Co
 
 /// `Number::toString` with radix 10.
 pub fn number_to_string(value: f64) -> JsString {
-    JsString::from_latin1(&[NumberText::new(value).as_bytes()])
+    match NumberText::new(value).as_bytes() {
+        [digit] => JsString::from_unit((*digit).into()),
+        text => JsString::from_latin1(&[text]),
+    }
 }
 
 /// The two digits of each number below 100.

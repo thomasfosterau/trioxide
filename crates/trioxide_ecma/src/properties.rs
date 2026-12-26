@@ -415,6 +415,12 @@ impl Properties {
         Some(names)
     }
 
+    /// Whether there are few properties and no key is a Symbol.
+    pub(crate) fn has_no_symbols(&self) -> bool {
+        let entries = self.entries();
+        entries.len() <= 2 * MAX_SEARCH && !entries.iter().any(|(key, _)| key.is_symbol())
+    }
+
     /// Whether a property is enumerable and has a String as its key.
     pub(crate) fn has_enumerable(&self) -> bool {
         let mut entries = self.entries().iter();

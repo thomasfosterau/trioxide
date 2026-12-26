@@ -377,6 +377,12 @@ pub(super) fn own_enumerable(
 }
 
 pub(super) fn own_keys(value: &Value, symbols: bool) -> Completion {
+    if symbols
+        && let Value::Object(object) = value
+        && object.is_without_symbols()
+    {
+        return Ok(create_array_from_list([]).into());
+    }
     let keys = object_for(value)?.own_property_keys()?;
     Ok(create_array_from_list(
         keys.into_iter()
