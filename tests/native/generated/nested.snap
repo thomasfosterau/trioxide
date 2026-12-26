@@ -55,18 +55,15 @@ fn later_direct(label: &js::Value) -> js::Completion {
 fn kept_direct(label: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let passed = js::Value::Object(
-        js::with_values(
-            js::function_create(
-                js::FunctionKind::Method,
-                &js::key!("passed"),
-                0,
-                [],
-                |call| {
-                    let [label] = call.values();
-                    Ok(label.clone())
-                },
-            ),
-            [label],
+        js::function_create(
+            js::FunctionKind::Method,
+            &js::key!("passed"),
+            0,
+            js::captured([], [label], []),
+            |call| {
+                let [label] = call.values();
+                Ok(label.clone())
+            },
         ),
     );
     return Ok(

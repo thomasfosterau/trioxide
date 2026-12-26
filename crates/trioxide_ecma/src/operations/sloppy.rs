@@ -4,9 +4,8 @@ use super::{
     Operand, assign_script_variable, is_script_variable, object::put_value as put_strictly,
 };
 use crate::{
-    Attributes, Completion, Object, Property, PropertyKey, PropertyValue, Run, Site, Value,
-    environment::Binding, name, object::create_arguments_object, realm::intrinsics, site::put_all,
-    to_object,
+    Completion, Object, PropertyKey, Run, Site, Value, environment::Binding, name,
+    object::create_arguments_object, realm::intrinsics, site::put_all, to_object,
 };
 
 /// The `this` of a sloppy function (`OrdinaryCallBindThis`): always an object.
@@ -129,13 +128,5 @@ pub fn create_mapped_arguments_object(
 ) -> Object {
     let mapped = parameters.iter().take(arguments.len());
     let mapped: Vec<_> = mapped.map(|it| it.cloned()).collect();
-    let object = create_arguments_object(arguments, mapped);
-    object.store(
-        &crate::key!("callee"),
-        Property {
-            value: PropertyValue::Data(function.into()),
-            attributes: Attributes::HIDDEN,
-        },
-    );
-    object
+    create_arguments_object(arguments, mapped, Some(function.clone()))
 }

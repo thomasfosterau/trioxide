@@ -8,6 +8,7 @@ mod callbacks;
 mod class;
 mod closures;
 mod collections;
+mod constants;
 mod expression;
 mod faces;
 mod function;
@@ -1093,6 +1094,9 @@ pub fn program(
     let mut own_names = Vec::new();
     for module in &graph.0 {
         let mut items = crate::names::Names::default();
+        for own in ["instantiate", "evaluate", "namespace"] {
+            items.unique(own.to_owned());
+        }
         let (direct, new) = function::direct_names(&module.analysis, &mut items);
         names.direct.push(direct);
         own_names.push((items, new));
@@ -1582,20 +1586,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
-    /// `function` with those of its captures that are values.
-    fn with_values(&self, function: String, captures: &[Capture]) -> String {
-        let mut function = function;
-        for (values, with) in [
-            (self.captured_values(captures), "with_values"),
-            (self.captured_instances(captures), "with_instances"),
-        ] {
-            if !values.is_empty() {
-                function = format!("js::{with}({function}, [{}])", values.join(", "));
-            }
-        }
-        function
-    }
-
     /// The `&js::Value`s that a function made here captures.
     fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|it| self.is_fixed(**it));
@@ -1658,8 +1648,24 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         captures.collect()
     }
 
-    /// The `&js::Binding`s a function made here captures.
+    /// What a function made here captures: a `js::Capturing`.
     fn captures(&self, captures: &[Capture]) -> String {
+        let bindings = self.captured_bindings(captures);
+        let values = self.captured_values(captures);
+        let instances = self.captured_instances(captures);
+        if values.is_empty() && instances.is_empty() {
+            return if bindings == "[]" {
+                bindings
+            } else {
+                format!("js::bindings({bindings})")
+            };
+        }
+        let (values, instances) = (values.join(", "), instances.join(", "));
+        format!("js::captured({bindings}, [{values}], [{instances}])")
+    }
+
+    /// The `&js::Binding`s of those.
+    fn captured_bindings(&self, captures: &[Capture]) -> String {
         let list: Vec<String> = captures
             .iter()
             .filter(|capture| !self.is_fixed(**capture))

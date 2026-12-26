@@ -58,6 +58,22 @@ function loops(): void {
   for (const key in { x: 1, y: 2 }) actions.push(() => key);
   for (var shared = 0; shared < 2; shared++) actions.push(() => shared);
   console.log(run());
+  // Each round has its own copy, which only what is before and after its body changes.
+  for (let i = 0, text = "", half: number | undefined; i++ < 3; text += i, half = i / 2) {
+    actions.push(() => [i, text, half], () => () => text + i);
+    if (i === 2) continue;
+    [i].forEach((it) => actions.push(() => it + i));
+  }
+  for (let [i, end] = [0, 3]; i < end; [i, end] = [i + 2, end + 1]) actions.push(() => [i, end], () => new (class { at = i })().at);
+  // These see changes: one made in the body, and one made by a function of the head.
+  for (let i = 0; i < 4; i++) {
+    actions.push(() => i);
+    if (i === 1) i++;
+  }
+  for (let i = 0, next = () => i++; i < 3; next(), i++) actions.push(() => i);
+  // Functions of the head hold the first copy.
+  for (let i = 0, first = () => i; i < 2; i++) actions.push(() => i, first);
+  console.log(run().map((it) => (typeof it === "function" ? it() : it)));
 }
 
 function early(): void {

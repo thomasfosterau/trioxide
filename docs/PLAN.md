@@ -1021,6 +1021,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
   (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
   (`trioxide_translate`'s `forwards.rs`).
+- `Object.defineProperty(this, "size", { …, value: 0 })` and `__publicField(this, "size", 0)`, which
+  TypeScript and esbuild write for a field for those targets, become fields again before anything
+  else, and so do private members: `__classPrivateFieldGet(this, _Queue_items, "f")` is
+  `this.#items` again, without a `WeakMap` (`older_fields.rs`). If anything else uses the
+  `WeakMap`, or a property isn't made like a field's, that stays as it is.
 - A field that only code outside the class assigns, and that TypeScript erased, is a late field too.
   If two classes that extend one have it, it moves to that one.
 - Functions among the arguments of `super(…)` may use `this`, which they see once it returns.
