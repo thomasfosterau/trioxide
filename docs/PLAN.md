@@ -1327,6 +1327,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
   any object with the same members stand in for others, a name that no other class of the program
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
+  A function that is declared to return such instances says so in a directive
+  (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared

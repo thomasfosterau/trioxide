@@ -4155,25 +4155,32 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if ty.others != Kinds::ANY {
             return ty;
         }
-        let name = match slot {
+        let nullable = |class| Ty {
+            undefined: true,
+            null: true,
+            ..Ty::instance(class)
+        };
+        let (module, name) = match slot {
             Slot::Variable((module, symbol)) => {
-                self.context.modules[module].scoping.symbol_name(symbol)
+                let scoping = self.context.modules[module].scoping;
+                (module, scoping.symbol_name(symbol))
             }
             // The passes keep the names of private ones only.
             Slot::Field(root, field) if root < self.context.candidates.len() => {
                 match self.context.families.fields(root).get(field) {
-                    Some((Key::Private(_), name)) => *name,
+                    Some((Key::Private(_), name)) => (self.context.candidates[root].module, *name),
                     _ => return ty,
                 }
             }
+            Slot::Result(place) => {
+                let declared = self.direct(place).and_then(|it| it.declared.as_deref());
+                let class = declared.and_then(|name| self.class_named(place.0, name));
+                return class.map_or(ty, nullable);
+            }
             _ => return ty,
         };
-        if let Some(class) = self.declared_class(name) {
-            return Ty {
-                undefined: true,
-                null: true,
-                ..Ty::instance(class)
-            };
+        if let Some(class) = self.declared_class(module, name) {
+            return nullable(class);
         }
         if ty.class.is_some() || !matches!(slot, Slot::Variable(_)) {
             return ty;
@@ -4189,16 +4196,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The class whose instances what has a name is declared to hold, if they are structs. One in any
     /// value is its object then.
-    fn declared_class(&self, name: &str) -> Option<usize> {
+    fn declared_class(&self, module: usize, name: &str) -> Option<usize> {
         let (class, original) = declared_class(name)?;
-        let named = |name: &str| {
-            let mut candidates = self.context.candidates.iter();
-            candidates.position(|it| {
-                let id = it.class.and_then(|it| it.id.as_ref());
-                id.is_some_and(|it| it.name == name)
-            })
-        };
-        let class = named(class).or_else(|| named(original?))?;
+        self.class_named(module, class)
+            .or_else(|| self.class_named(module, original?))
+    }
+
+    /// The class that a module means by this name, if its instances are structs. Only classes of
+    /// the same module can have the name of another.
+    fn class_named(&self, module: usize, name: &str) -> Option<usize> {
+        let candidates = self.context.candidates.iter().enumerate();
+        let named = candidates.filter(|(_, it)| {
+            let id = it.class.and_then(|it| it.id.as_ref());
+            id.is_some_and(|it| it.name == name)
+        });
+        let (class, _) = named.max_by_key(|(_, it)| it.module == module)?;
         let is_struct = !self.dropped[class] && !self.is_boxable(class);
         is_struct.then_some(class)
     }
