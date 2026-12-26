@@ -46,7 +46,7 @@ class Stopped extends Error {
 
 const isCell = predicate('Cell', Cell);
 const isCounter = predicate('Counter', Counter);
-const arrays = (globalThis as any).Array?.prototype;
+const references = (globalThis as any).WeakRef?.prototype;
 
 // A guard that a function makes, whose parameter gets instances and other values.
 function having(name: string): (it: any) => boolean {
@@ -84,7 +84,7 @@ export function main() {
     marks,
     has: ['isMarkedCell' in counter, 'count' in counter, 'isMarkedCell' in plain, (cell as any).isMarkedCell],
     stopped: stop('done'),
-    arrays: typeof arrays.map,
+    references: typeof references.deref,
     label: isCell(values[1]) ? values[1].label : '',
   });
 }
