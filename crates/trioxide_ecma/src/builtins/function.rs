@@ -1,6 +1,8 @@
 //! `Function` (ECMA-262 §20.2) and the prototypes of the other kinds of functions
 //! (§27.3-27.7).
 
+use std::cell::RefCell;
+
 use crate::{
     Abrupt, Attributes, Object, Symbol, Value,
     builtins::Slots,
@@ -11,6 +13,16 @@ use crate::{
     realm::Intrinsics,
     site,
 };
+
+thread_local! {
+    static HAS_INSTANCE: RefCell<Option<Object>> = const { RefCell::new(None) };
+}
+
+/// Whether this is `Function.prototype[Symbol.hasInstance]`.
+pub(crate) fn is_has_instance(value: &Value) -> bool {
+    matches!(value, Value::Object(object)
+        if HAS_INSTANCE.with_borrow(|own| own.as_ref() == Some(object)))
+}
 
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.function_prototype;
@@ -104,6 +116,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let has_instance = builtin(Symbol::has_instance(), 1, |call| {
         Ok(ordinary_has_instance(call.this, call.borrowed(0))?.into())
     });
+    HAS_INSTANCE.with(|it| it.replace(Some(has_instance.clone())));
     prototype.define(
         Symbol::has_instance(),
         has_instance.into(),

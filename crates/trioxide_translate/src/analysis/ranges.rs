@@ -361,7 +361,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     How::Value(it) => self.or_proven(module, it)?,
                     How::Compound(it) => {
                         let operator = it.operator.to_binary_operator()?;
-                        let right = self.or_proven(module, &it.right)?;
+                        let right = self.or_proven(module, &it.right);
                         analysis.compound_range(it, operator, current, right)?.1
                     }
                     How::Update(it) => analysis.update_range(it, current).1.rounded()?,

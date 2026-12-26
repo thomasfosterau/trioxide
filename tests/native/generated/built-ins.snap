@@ -108,8 +108,10 @@ fn sum_direct(bytes: &js::Value) -> js::Completion<i64> {
                 total = i64::from(
                     ((total
                         + i64::from(
-                            js::ViewMethod::member(&view, js::site!("getInt32"))?
-                                .read_int32((index as f64), true, "view.getInt32")?,
+                            js::view_read!(
+                                & view, index, true, i32, read_int32, "getInt32",
+                                "view.getInt32"
+                            )?,
                         )) as i32) | (0_i32),
                 );
             }
