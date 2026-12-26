@@ -28,9 +28,10 @@ const WORKERS: &[(&str, &str)] = &[
     ("scheduler", "global:internal/workers/globals"),
 ];
 
-/// The modules of `trioxide_host` that need an operating system, and the library's own modules
-/// that a Worker has instead.
+/// The library's own modules for what only a Worker can import, and in the place of modules of
+/// `trioxide_host` that need an operating system.
 const WORKERS_MODULES: &[(&str, &str)] = &[
+    ("cloudflare:workers", "global:internal/workers/module"),
     ("native:os", "internal/workers/os"),
     ("native:process", "internal/workers/process"),
 ];

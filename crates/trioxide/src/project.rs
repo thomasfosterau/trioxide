@@ -1170,6 +1170,7 @@ fn ecma_program(program: trioxide_translate::Program) -> NativeProgram {
         features: program.features,
         main: program.main,
         modules: program.modules,
+        script: program.script,
         host: program.host,
         warnings: program.warnings,
         untyped_because: Vec::new(),

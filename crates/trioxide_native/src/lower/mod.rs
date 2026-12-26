@@ -207,6 +207,7 @@ pub fn lower(input: &Input<'_>) -> Result<NativeProgram, Vec<Diagnostic>> {
         runtime: crate::Runtime::Node,
         features: Vec::new(),
         host: Vec::new(),
+        script: None,
         untyped_because: Vec::new(),
         warnings: Vec::new(),
         modules: Vec::new(),

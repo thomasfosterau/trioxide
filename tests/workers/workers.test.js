@@ -15,7 +15,7 @@ import { FormData, Miniflare, Response } from 'miniflare';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
-const source = path.join(here, 'worker/src');
+const source = path.join(here, 'worker');
 const project = path.join(here, '.out/worker');
 
 /** What both answer. */
@@ -77,6 +77,18 @@ const REQUESTS = [
   '/node/text',
   '/node/assert',
   '/node/others',
+  '/object',
+  '/object/again',
+  '/object/sql',
+  '/object/fetch',
+  '/object/error',
+  '/object/callback',
+  '/object/alarm',
+  '/object/id',
+  '/entrypoint',
+  '/entrypoint/fetch',
+  '/entrypoint/exports',
+  '/stub',
 ];
 
 function multipart() {
@@ -104,18 +116,19 @@ function workerBuild() {
   return program;
 }
 
-/** The modules in a directory, as Miniflare takes them. `read` gives their text. */
-function modulesIn(root, read) {
-  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((file) => file.isFile());
+/** The modules in directories of `root`, as Miniflare takes them. `read` gives their text. */
+function modulesIn(root, directories, read) {
+  const files = directories.flatMap((own) =>
+    readdirSync(path.join(root, own), { recursive: true, withFileTypes: true }));
   const modules = {};
-  for (const { parentPath, name } of files) {
+  for (const { parentPath, name } of files.filter((file) => file.isFile())) {
     const file = path.join(parentPath, name);
     const own = path.relative(root, file);
-    if (own.startsWith('.tmp')) continue;
+    if (own.includes('.tmp')) continue;
     if (name.endsWith('.wasm')) modules[own] = { type: 'wasm', contents: new Uint8Array(readFileSync(file)) };
     else if (/\.(ts|m?js)$/.test(name)) modules[own.replace(/\.ts$/, '.js')] = { type: 'esm', contents: read(file) };
   }
-  return { mainModule: 'index.js', modulesRoot: root, modules };
+  return { mainModule: 'src/index.js', modulesRoot: root, modules };
 }
 
 /** What `fetch` reaches. */
@@ -156,7 +169,10 @@ function run(manifest) {
             DB: { type: 'd1', id: 'db' },
             QUEUE: { type: 'queue', name: 'messages' },
             OTHER: { type: 'worker', worker: 'other' },
+            COUNTER: { type: 'durable-object', worker: 'worker', exportName: 'Counter' },
+            ACCOUNTS: { type: 'worker', worker: 'worker', exportName: 'Accounts' },
           },
+          exports: { Counter: { type: 'durable-object', storage: 'sqlite' } },
           triggers: [{ type: 'queue', name: 'messages', maxBatchTimeout: 0.05 }],
         },
         dev: { outboundService: { type: 'fetcher', handler: upstream } },
@@ -177,12 +193,12 @@ let compiled;
 
 before(async () => {
   rmSync(project, { recursive: true, force: true });
-  execFileSync(trioxide, ['native', '--target', 'workers', path.join(source, 'index.ts'), '-o', project], { stdio: 'inherit' });
+  execFileSync(trioxide, ['native', '--target', 'workers', path.join(source, 'src/index.ts'), '-o', project], { stdio: 'inherit' });
   // Outside of the project, so that cargo's directory survives the next run.
   const env = { ...process.env, CARGO_TARGET_DIR: path.join(here, '.out/target') };
   execFileSync(workerBuild(), ['--release'], { cwd: project, env, stdio: ['ignore', 'ignore', 'inherit'] });
-  original = run(modulesIn(source, (file) => execFileSync(trioxide, ['strip', file], { encoding: 'utf8' })));
-  compiled = run(modulesIn(path.join(project, 'build'), (file) => readFileSync(file, 'utf8')));
+  original = run(modulesIn(source, ['src'], (file) => execFileSync(trioxide, ['strip', file], { encoding: 'utf8' })));
+  compiled = run(modulesIn(project, ['src', 'build'], (file) => readFileSync(file, 'utf8')));
   await Promise.all([original.ready, compiled.ready]);
 });
 

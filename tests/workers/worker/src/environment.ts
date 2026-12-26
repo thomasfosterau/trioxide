@@ -1,3 +1,5 @@
+import type { Accounts, Counter } from "./objects.js";
+
 /** What the Worker is configured with. */
 export interface Env {
   NAME: string;
@@ -7,6 +9,8 @@ export interface Env {
   DB: D1Database;
   QUEUE: Queue<Message>;
   OTHER: Fetcher;
+  COUNTER: DurableObjectNamespace<Counter>;
+  ACCOUNTS: Service<Accounts>;
 }
 
 export interface Message {

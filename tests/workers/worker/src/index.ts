@@ -3,6 +3,7 @@ import { bodies } from "./bodies.js";
 import { cryptography } from "./cryptography.js";
 import type { Env, Message, Route } from "./environment.js";
 import { node } from "./node.js";
+import { objects } from "./objects.js";
 import { requests } from "./requests.js";
 import { runtime } from "./runtime.js";
 import { streams } from "./streams.js";
@@ -12,10 +13,13 @@ const routes: Record<string, Route> = {
   ...bodies,
   ...cryptography,
   ...node,
+  ...objects,
   ...requests,
   ...runtime,
   ...streams,
 };
+
+export { Accounts, Counter } from "./objects.js";
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {

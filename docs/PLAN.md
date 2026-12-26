@@ -1423,18 +1423,23 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
-  modules when an isolate starts and exports a function for each handler that the program names. The
-  program's graph starts with a module that isn't on disk and passes the entry's exports to
-  `lib/internal/workers/entry.js`. The engine around the module runs the event loop
+  modules when an isolate starts. The program's graph starts with a module that isn't on disk and
+  passes the entry's exports to `lib/internal/workers/entry.js`. `src/index.js`, which has their names,
+  waits for the evaluation and exports to workerd what that makes of them: an object with a function
+  for each handler, or a class. The engine around the module runs the event loop
   (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
   engine's promises are left, and each timer is one of the engine's, so that workerd knows which
   request it belongs to.
 - The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
   between them as `structuredClone` would, and makes requests, responses and streams anew, without
   their data passing through the program if it doesn't look at it. Everything else, such as bindings,
-  is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
-  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
-  Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
+  is a proxy, the same one each time, so none needs code of its own. A class that the program
+  exports has a counterpart of the engine's, which extends workerd's own class (`DurableObject`,
+  `WorkerEntrypoint`, `WorkflowEntrypoint` or `RpcTarget`), as calls between Workers need that. Its
+  methods and accessors are those of the program's class and all that it extends, and call an
+  instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
+  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` other
+  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, `FixedLengthStream` and the like, BYOB readers of the engine's
   streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract

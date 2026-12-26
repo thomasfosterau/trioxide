@@ -86,10 +86,11 @@ builds the program with counters first, runs `./load.sh`, which finds that binar
 
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry
-exports its handlers by default, as Workers do. `wrangler dev` and `wrangler deploy` build the
+exports its handlers by default, and Durable Objects and other entrypoints by name, as Workers do. `wrangler dev` and `wrangler deploy` build the
 project in that directory; its `wrangler.toml` is yours to add bindings to, and trioxide leaves it as
 it is from then on. Node's modules are there as far as Workers have them and they need no files,
-sockets or processes. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
+sockets or processes. WebSockets and imports from `cloudflare:` other than `cloudflare:workers`
+don't work yet.
 
 For native programs, `environment` says which globals and Node modules there are, so a program
 meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`, `"workers"`
