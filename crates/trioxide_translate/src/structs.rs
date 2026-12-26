@@ -855,6 +855,9 @@ pub struct ModuleContext<'c, 'a> {
     pub imports: FxHashMap<SymbolId, Variable>,
     /// The variables whose every value is in the source, where this sees it.
     pub tracked: Box<dyn Fn(SymbolId) -> bool + 'c>,
+    /// Those that code could read before they have a value, which throws. Only a variable for
+    /// instances of one kind knows that it has none yet.
+    pub needs_instance: Box<dyn Fn(SymbolId) -> bool + 'c>,
     pub direct: &'c FxHashMap<NodeId, Direct>,
     pub direct_calls: &'c FxHashMap<NodeId, NodeId>,
     pub imported_calls: &'c FxHashMap<NodeId, FunctionPlace>,
@@ -4021,7 +4024,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn widen_lacking(&mut self, slot: Slot, ty: Ty) {
         let current = self.slot(slot);
         // What it is held to has to come first, so that types only ever get wider.
-        let joined = self.either(current, self.held(slot, ty));
+        let mut joined = self.either(current, self.held(slot, ty));
+        if let Slot::Variable((module, symbol)) = slot
+            && joined != Ty::default()
+            && joined
+                .class
+                .is_none_or(|class| joined != Ty::instance(class))
+            && (self.context.modules[module].needs_instance)(symbol)
+        {
+            joined = joined.join(Ty::OTHER);
+        }
         if joined != current {
             self.has_changed = true;
             self.slots.insert(slot, joined);

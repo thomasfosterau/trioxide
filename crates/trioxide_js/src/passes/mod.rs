@@ -35,6 +35,8 @@
 //!   identity can't be seen are created once.
 //! - [`Params`] (`"params"`): with `passes.specialize`, parameters every caller passes the
 //!   same literal leave the signature and the calls.
+//! - [`FunctionValues`] (`"function-values"`, only for native code): declared functions that an
+//!   object literal gives away are written in it.
 //! - [`InlineFn`] (`"inline-fn"`, pass 5, off by default): calls of small or single-call-site
 //!   functions and methods become their bodies.
 //!
@@ -77,6 +79,7 @@ mod closure_hoist;
 mod dce;
 mod fold;
 mod for_of;
+mod function_values;
 mod hidden_class;
 mod imports;
 mod inline;
@@ -100,6 +103,7 @@ pub use closure_hoist::ClosureHoist;
 pub use dce::Dce;
 pub use fold::Fold;
 pub use for_of::ForOf;
+pub use function_values::FunctionValues;
 pub use hidden_class::HiddenClass;
 pub use imports::{KeepImports, RecordImports};
 pub use inline::Inline;
@@ -146,7 +150,7 @@ use util::Query;
 /// cleanup. `is_native` is [`PassOptions::is_native`](crate::PassOptions::is_native).
 pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
     let imports = Rc::new(RefCell::new(imports::Guard::default()));
-    vec![
+    let mut groups = vec![
         PassGroup {
             name: "foundation",
             passes: vec![
@@ -176,7 +180,14 @@ pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
             passes: vec![Box::new(Simplify), Box::new(KeepImports::new(imports))],
             fixpoint: true,
         },
-    ]
+    ];
+    if is_native {
+        // Before `inline-fn`, which can then write the functions that these call in them.
+        let foundation = &mut groups[0].passes;
+        let place = foundation.len() - 2;
+        foundation.insert(place, Box::new(FunctionValues));
+    }
+    groups
 }
 
 /// Decisions a pass made during one traversal, flushed into the [`ModuleLog`] afterwards.
