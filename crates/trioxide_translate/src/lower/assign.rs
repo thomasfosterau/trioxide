@@ -491,11 +491,7 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(symbol_text) = compound_operator(it.operator)
             && self.type_of(&it.right) == Type::Number
             && !self.assigns(&it.right, Some(symbol))
-            && !self
-                .module
-                .scoping
-                .symbol_flags(symbol)
-                .intersects(SymbolFlags::ConstVariable)
+            && !self.is_constant(symbol)
         {
             let right = self.expression(&it.right);
             let name = self.name(Capture::Symbol(symbol));
@@ -723,6 +719,12 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Whether assigning a variable throws.
+    fn is_constant(&self, symbol: SymbolId) -> bool {
+        let flags = self.module.scoping.symbol_flags(symbol);
+        flags.intersects(SymbolFlags::ConstVariable)
+    }
+
     /// `++` and `--`. If the value isn't used, the result is a statement without its `;`.
     pub(super) fn update(&mut self, it: &UpdateExpression<'a>, is_used: bool) -> Ex {
         let (operator, function) = match it.operator {
@@ -731,8 +733,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let mut code = "{ ".to_owned();
         let place = self.place(it.node_id.get(), &it.argument, &[], true, &mut code);
+        let is_constant = matches!(place, Place::Variable(symbol) if self.is_constant(symbol));
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && !is_constant
             && variable.ty == Type::Number
             && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
         {
@@ -740,6 +744,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && !is_constant
             && variable.storage == Storage::Local
             && variable.ty == Type::Number
         {

@@ -3222,16 +3222,19 @@ fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     if params.rest.is_some() {
         return None;
     }
-    params
-        .items
-        .iter()
-        .map(|item| match &item.pattern {
-            BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
-                id.symbol_id.get()
-            }
-            _ => None,
-        })
-        .collect()
+    let mut found = Vec::with_capacity(params.items.len());
+    for item in &params.items {
+        let BindingPattern::BindingIdentifier(id) = &item.pattern else {
+            return None;
+        };
+        let symbol = id.symbol_id.get()?;
+        // Sloppy code can have two with the same name.
+        if item.initializer.is_some() || found.contains(&symbol) {
+            return None;
+        }
+        found.push(symbol);
+    }
+    Some(found)
 }
 
 /// Whether statements never complete normally. False where that isn't obvious.

@@ -1,5 +1,6 @@
 //! Rust names for JavaScript's.
 
+use oxc_syntax::identifier::{is_identifier_part, is_identifier_start};
 use rustc_hash::FxHashSet;
 
 use crate::declared::untyped_name;
@@ -120,7 +121,7 @@ pub fn snake_case(name: &str) -> String {
     let mut out = String::new();
     let characters: Vec<char> = name.chars().collect();
     for (index, &character) in characters.iter().enumerate() {
-        if !character.is_alphanumeric() {
+        if !character.is_alphanumeric() || !is_identifier_part(character) {
             if !out.is_empty() && !out.ends_with('_') {
                 out.push('_');
             }
@@ -145,7 +146,7 @@ pub fn snake_case(name: &str) -> String {
     if trimmed.is_empty() {
         return "value".to_owned();
     }
-    if trimmed.starts_with(|character: char| character.is_numeric()) {
+    if !trimmed.starts_with(is_identifier_start) {
         return format!("n{trimmed}");
     }
     trimmed.to_owned()
@@ -165,6 +166,8 @@ mod tests {
         assert_eq!(names.constant("parseHTMLText"), "PARSE_HTML_TEXT");
         assert_eq!(names.constant("module"), "MODULE_");
         assert_eq!(names.variable("_1"), "n1");
+        // A mark can't start a name.
+        assert_eq!(names.variable("_\u{8d4}"), "n\u{8d4}");
         assert_eq!(names.temporary("foo_bar"), "foo_bar_");
     }
 }

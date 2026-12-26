@@ -413,6 +413,10 @@ impl<'a> Visit<'a> for Mentions<'_> {
 /// `arguments`, `eval`, or a `var` or function with the name of one.
 struct Body<'n> {
     names: &'n FxHashSet<String>,
+    /// What the parameters mention, which can't be moved to where the body has its own.
+    mentioned: FxHashSet<String>,
+    /// Whether this is in the parameters.
+    is_before: bool,
     depth: usize,
     found: bool,
 }
@@ -420,6 +424,14 @@ struct Body<'n> {
 impl<'a> Visit<'a> for Body<'_> {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         self.found |= matches!(it.name.as_str(), "arguments" | "eval");
+        if self.is_before {
+            self.mentioned.insert(it.name.to_string());
+        }
+    }
+
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        let can_hide = !self.is_before && self.depth == 0;
+        self.found |= can_hide && self.mentioned.contains(it.name.as_str());
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -436,6 +448,9 @@ impl<'a> Visit<'a> for Body<'_> {
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         let id = it.id.as_ref().filter(|_| it.is_declaration());
         self.found |= id.is_some_and(|id| self.names.contains(id.name.as_str()));
+        if let Some(id) = id {
+            self.visit_binding_identifier(id);
+        }
         self.depth += 1;
         walk::walk_function(self, it, flags);
         self.depth -= 1;
@@ -450,12 +465,15 @@ fn is_hidden_from(it: &FormalParameters<'_>, visit: impl FnOnce(&mut Body<'_>)) 
         .collect();
     let mut body = Body {
         names: &names,
+        mentioned: FxHashSet::default(),
+        is_before: true,
         depth: 0,
         found: false,
     };
     for item in &it.items {
         body.visit_formal_parameter(item);
     }
+    body.is_before = false;
     visit(&mut body);
     !body.found
 }

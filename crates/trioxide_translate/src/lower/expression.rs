@@ -84,9 +84,10 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NewTarget(_) => {
                 if self.is_shared(Capture::NewTarget) {
                     Ex::value("new_target.value()")
-                } else if self.module.analysis.frames[self.own_frame().0].kind
-                    == FrameKind::ClassElement
-                {
+                } else if matches!(
+                    self.module.analysis.frames[self.own_frame().0].kind,
+                    FrameKind::ClassElement | FrameKind::Program
+                ) {
                     Ex::undefined()
                 } else {
                     Ex::value("call.new_target()")
@@ -138,8 +139,9 @@ impl<'a> Lowerer<'_, 'a> {
                     )]),
                     _ => None,
                 };
+                let has_tags = !self.module.analysis.structs.tags.is_empty();
                 let tag = match (consequent.as_tag(), alternate.as_tag()) {
-                    (Some(one), Some(other)) => {
+                    (Some(one), Some(other)) if has_tags => {
                         Some(format!("(if {test} {{ {one} }} else {{ {other} }})"))
                     }
                     _ => None,
