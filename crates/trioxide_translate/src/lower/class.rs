@@ -126,6 +126,13 @@ impl<'a> Lowerer<'_, 'a> {
     /// `ClassDefinitionEvaluation`, as a block. `key` is code for the name of a class without
     /// one.
     pub(super) fn class(&mut self, it: &Class<'a>, key: &str) -> Ex {
+        let is_in_class = std::mem::replace(&mut self.is_in_class, true);
+        let class = self.class_definition(it, key);
+        self.is_in_class = is_in_class;
+        class
+    }
+
+    fn class_definition(&mut self, it: &Class<'a>, key: &str) -> Ex {
         let mut out = "{ ".to_owned();
         let symbol = it.id.as_ref().and_then(|id| id.symbol_id.get());
         let binding = symbol.filter(|symbol| {

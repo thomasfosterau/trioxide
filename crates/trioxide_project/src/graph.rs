@@ -1,19 +1,25 @@
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Statement, TSModuleReference};
+use oxc_ast::ast::{Expression, ImportExpression, Program, Statement, TSModuleReference};
+use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_resolver::{
     ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
 };
 use oxc_span::{SourceType, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::{Diagnostic, ModuleId, relative_path, sloppy::is_sloppy};
+use trioxide_common::{
+    Diagnostic, IMPORT_TYPES, ModuleId, Severity, import_call_type, relative_path,
+    sloppy::is_sloppy, typed_specifier,
+};
 
+use crate::call_targets::throw_later;
 use crate::{
     ContentHash, ProjectError,
     commonjs::{self, Required, Virtual},
@@ -164,6 +170,8 @@ pub struct Module {
 struct Packages {
     imports: Resolver,
     requires: Resolver,
+    /// Whether an import `with { type: "json" }` gives the object that `require` does.
+    shares_json: bool,
 }
 
 impl Packages {
@@ -180,6 +188,7 @@ impl Packages {
         Self {
             imports: resolver("import"),
             requires: resolver("require"),
+            shares_json: true,
         }
     }
 }
@@ -271,6 +280,14 @@ impl ModuleGraph {
     /// path that ES modules import, which runs it.
     pub fn include_packages(&mut self) {
         self.packages = Some(Packages::new());
+    }
+
+    /// For programs that can't `require`, after [`Self::include_packages`]: JSON that is imported
+    /// `with { type: "json" }` then needs nothing of Node's.
+    pub fn leave_out_require(&mut self) {
+        if let Some(packages) = &mut self.packages {
+            packages.shares_json = false;
+        }
     }
 
     /// Points a diagnostic about a module that the graph made at the file it was made from.
@@ -375,6 +392,68 @@ impl ModuleGraph {
             self.load(&path);
             self.shaken.push(path);
         }
+    }
+
+    /// Makes each `import()` of a module with one of `errors` fail, if the program only gets to
+    /// those with `import()`: engines find out about them once they load the module. This makes
+    /// the errors warnings. Otherwise nothing changes and this gives `None`.
+    pub fn fail_later(
+        &mut self,
+        roots: &[ModuleId],
+        errors: &[Diagnostic],
+    ) -> Option<Vec<Diagnostic>> {
+        let mut failing: FxHashMap<ModuleId, &Diagnostic> = FxHashMap::default();
+        for error in errors {
+            let id = *self.by_path.get(error.file.as_deref()?)?;
+            failing.entry(id).or_insert(error);
+        }
+        let imports = |id: ModuleId| {
+            let imports = self.modules[id.index()].imports.iter();
+            imports.filter_map(|import| match import.target {
+                ImportTarget::Module(id) if import.kind == ImportKind::Static => Some(id),
+                _ => None,
+            })
+        };
+        // A module fails with those that it imports.
+        let mut has_changed = true;
+        while has_changed {
+            has_changed = false;
+            for module in &self.modules {
+                if !failing.contains_key(&module.id)
+                    && let Some(error) = imports(module.id).find_map(|it| failing.get(&it).copied())
+                {
+                    failing.insert(module.id, error);
+                    has_changed = true;
+                }
+            }
+        }
+        if roots.iter().any(|root| failing.contains_key(root)) {
+            return None;
+        }
+        let sources: Vec<(PathBuf, String)> = failing
+            .iter()
+            .map(|(id, error)| {
+                let message = serde_json::Value::from(&*error.message);
+                let source = if error.message.starts_with("Cannot find") {
+                    format!(
+                        "throw Object.assign(new Error({message}), \
+                         {{ code: \"ERR_MODULE_NOT_FOUND\" }});\nexport {{}};\n"
+                    )
+                } else {
+                    format!("throw new SyntaxError({message});\nexport {{}};\n")
+                };
+                (self.modules[id.index()].path.clone(), source)
+            })
+            .collect();
+        for (path, source) in sources {
+            self.set_source(&path, Some(source));
+        }
+        let warnings = errors.iter().cloned();
+        let warnings = warnings.map(|error| Diagnostic {
+            severity: Severity::Warning,
+            ..error
+        });
+        Some(warnings.collect())
     }
 
     /// Sets (`Some`) or clears (`None`) the in-memory source of `path`, which need not exist on
@@ -605,15 +684,19 @@ impl ModuleGraph {
         if let Some(source) = self.overrides.get(path) {
             // What was made of a `CommonJS` file is an ES module.
             let is_made = self.packages.is_some() && source_type.is_commonjs();
+            let source = match throw_later(source, source_type) {
+                Cow::Owned(changed) if self.packages.is_some() => changed.into(),
+                _ => Arc::clone(source),
+            };
             return Loaded {
-                source: Arc::clone(source),
-                source_type: if is_sloppy(source) {
+                source_type: if is_sloppy(&source) {
                     source_type.with_commonjs(true)
                 } else if is_made {
                     source_type.with_module(true)
                 } else {
                     source_type
                 },
+                source,
                 origin: None,
             };
         }
@@ -622,10 +705,37 @@ impl ModuleGraph {
             Some(Virtual::Marked(file)) if self.packages.is_some() => (Some(file), true),
             _ => (None, false),
         };
+        if let Some(Virtual::Typed(kind, file)) = commonjs::virtual_path(path)
+            && let Some(packages) = &self.packages
+        {
+            // `require` gives the same object.
+            if packages.shares_json && kind == "json" && is_json(&file) {
+                return Loaded {
+                    source: commonjs::same_default(&file.to_string_lossy()).into(),
+                    source_type: source_type.with_module(true),
+                    origin: Some((file, 0)),
+                };
+            }
+            let content = std::fs::read(&file).unwrap_or_else(|error| {
+                diagnostics.push(
+                    Diagnostic::error(format!("cannot read {}: {error}", file.display()))
+                        .with_code("trioxide(read)")
+                        .with_file(&file),
+                );
+                Vec::new()
+            });
+            return Loaded {
+                origin: Some((file, 0)),
+                source: commonjs::typed(kind, &content).into(),
+                source_type: source_type.with_module(true),
+            };
+        }
         let from = file.as_deref().unwrap_or(path);
         let source = match std::fs::read_to_string(from) {
             Ok(source) if self.packages.is_some() => {
-                name_evals(&source, source_type_of(from)).into_owned()
+                let source_type = source_type_of(from);
+                let source = name_evals(&source, source_type);
+                throw_later(&source, source_type).into_owned()
             }
             Ok(source) => source,
             Err(error) => {
@@ -863,11 +973,25 @@ impl ModuleGraph {
         }
         requests.sort_by_key(|(span, ..)| span.start);
         requests.dedup_by_key(|(span, ..)| *span);
+        let types = if self.packages.is_some() {
+            import_types(&parsed.program)
+        } else {
+            FxHashMap::default()
+        };
 
         requests
             .into_iter()
             .map(|(span, specifier, kind)| {
-                let target = match self.resolve(path, &specifier, false) {
+                let attribute = types.get(&span);
+                let mut found = self.resolve(path, &specifier, false);
+                let specifier = match attribute {
+                    Some(kind) => {
+                        found = found.map(|path| commonjs::typed_path(&path, kind));
+                        typed_specifier(kind, &specifier)
+                    }
+                    None => specifier,
+                };
+                let target = match found {
                     Some(path) => ImportTarget::External { path: Some(path) },
                     None if specifier.starts_with('.') || specifier.starts_with('/') => {
                         diagnostics.push(
@@ -888,6 +1012,40 @@ impl ModuleGraph {
                 }
             })
             .collect()
+    }
+}
+
+/// The attribute `type` of the imports that have one, by where their specifiers are.
+fn import_types(program: &Program<'_>) -> FxHashMap<Span, &'static str> {
+    let imports = program.body.iter().filter_map(|statement| {
+        let (source, attributes) = match statement {
+            Statement::ImportDeclaration(it) => (&it.source, &it.with_clause),
+            Statement::ExportAllDeclaration(it) => (&it.source, &it.with_clause),
+            Statement::ExportFromDeclaration(it) => (&it.source, &it.with_clause),
+            _ => return None,
+        };
+        let mut attributes = attributes.as_ref()?.with_entries.iter();
+        let kind = attributes.find(|it| it.key.as_js_str().as_str() == Some("type"))?;
+        let kind = IMPORT_TYPES
+            .into_iter()
+            .find(|known| *known == kind.value.value.as_str().unwrap_or_default())?;
+        Some((source.span, kind))
+    });
+    let mut calls = ImportCalls(imports.collect());
+    calls.visit_program(program);
+    calls.0
+}
+
+struct ImportCalls(FxHashMap<Span, &'static str>);
+
+impl<'a> Visit<'a> for ImportCalls {
+    fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
+        if let Expression::StringLiteral(specifier) = &it.source
+            && let Some(kind) = import_call_type(it, specifier.value.as_str().unwrap_or_default())
+        {
+            self.0.insert(specifier.span, kind);
+        }
+        walk::walk_import_expression(self, it);
     }
 }
 

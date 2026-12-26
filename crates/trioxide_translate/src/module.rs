@@ -8,7 +8,8 @@ use oxc_ast::{
     AstKind,
     ast::{
         Declaration, ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier,
-        ModuleDeclaration, ModuleExportName, Program, StringLiteral,
+        ImportExpression, ImportPhase, ModuleDeclaration, ModuleExportName, Program, StringLiteral,
+        WithClause,
     },
 };
 use oxc_parser::{ParseOptions, Parser};
@@ -21,20 +22,21 @@ use oxc_syntax::{
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
-    Diagnostic, ModuleId,
+    Diagnostic, IMPORT_TYPES, ModuleId, import_call_type,
     sloppy::{is_own_error, is_script, is_sloppy},
+    typed_specifier,
 };
 
 use crate::{
-    CODE, SourceModule,
+    CODE, LINK_CODE, SourceModule,
     analysis::Analysis,
-    annotations, block_functions, block_variables,
+    annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
     class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
     older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
-    with_statements,
+    tail_calls, with_statements,
 };
 
 /// What a name of a module refers to.
@@ -48,6 +50,8 @@ pub enum ExportEntry {
     Indirect(String, String),
     /// Another module's namespace object.
     Namespace(String),
+    /// The one of `import defer`.
+    DeferredNamespace(String),
 }
 
 /// What an imported name refers to.
@@ -56,6 +60,7 @@ pub enum Resolved {
     Variable(ModuleId, SymbolId),
     Default(ModuleId),
     Namespace(ModuleId),
+    DeferredNamespace(ModuleId),
 }
 
 /// The runtime's function for a helper that the TypeScript transform imports.
@@ -87,7 +92,7 @@ pub struct Module<'a> {
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
-    pub order: Vec<ModuleId>,
+    pub order: Vec<ModuleRequest>,
     /// The specifiers of `import()`s.
     pub dynamic: Vec<String>,
     pub imports: FxHashMap<SymbolId, (String, ImportName)>,
@@ -102,6 +107,7 @@ pub struct Module<'a> {
     pub has_export_assignment: bool,
     /// Whether it uses `await` outside functions.
     pub is_async: bool,
+    pub is_typescript: bool,
 }
 
 impl Module<'_> {
@@ -133,11 +139,17 @@ impl Module<'_> {
     }
 }
 
+/// The start of the specifiers of what `import defer` requests, which can be requested without
+/// `defer` too.
+pub const DEFER: &str = "defer:";
+
 /// What an import takes from its module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportName {
     Named(String),
     Namespace,
+    /// `import defer * as`: the namespace object that runs the module once it is used.
+    DeferredNamespace,
     /// What `require` gives: the value of the module's `export =`, or its namespace object.
     /// [`Graph::resolve_required`] turns it into one of the others.
     Required,
@@ -145,6 +157,14 @@ pub enum ImportName {
 
 /// A variable of the module at this place in the [`Graph`].
 pub type Variable = (usize, SymbolId);
+
+/// A module that another one imports, statically.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleRequest {
+    pub id: ModuleId,
+    /// `import defer`.
+    pub is_deferred: bool,
+}
 
 /// How a module's variables are tied to those of others.
 #[derive(Debug, Default)]
@@ -226,6 +246,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
+    trioxide_js::keep_anonymous(allocator, program);
     let commonjs = commonjs::lower(allocator, program);
     let mut scoping = trioxide_js::rebuild_scoping(program);
     let (is_changed, errors) = trioxide_js::lower_namespace_variables(allocator, program, &scoping);
@@ -236,7 +257,8 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    if is_changed {
+    let has_loops = tail_calls::lower(allocator, program, &scoping);
+    if is_changed || has_loops {
         scoping = trioxide_js::rebuild_scoping(program);
     }
     if assigned.is_none() {
@@ -257,6 +279,10 @@ pub fn parse<'a>(
         scripts::lower(allocator, program, module.source);
     }
     with_statements::lower(allocator, program);
+    // Strict code can't assign it.
+    if is_sloppy(module.source) && module.source.contains("arguments") {
+        arguments::lower(allocator, program);
+    }
     keys::unquote(allocator, program);
     comparisons::turn(program);
     methods::lower(allocator, program);
@@ -363,6 +389,18 @@ pub fn constant_specifier(source: &Expression<'_>) -> Option<String> {
     }
 }
 
+/// What the module that an `import()` loads is requested by.
+pub fn requested_by(it: &ImportExpression<'_>, specifier: &str) -> String {
+    let specifier = match import_call_type(it, specifier) {
+        Some(kind) => typed_specifier(kind, specifier),
+        None => specifier.to_owned(),
+    };
+    match it.phase {
+        Some(ImportPhase::Defer) => format!("{DEFER}{specifier}"),
+        _ => specifier,
+    }
+}
+
 impl Parsed<'_> {
     fn collect(&mut self, diagnostics: &mut Vec<Diagnostic>) {
         for statement in &self.program.body {
@@ -374,6 +412,7 @@ impl Parsed<'_> {
         for node in self.nodes.iter() {
             if let AstKind::ImportExpression(it) = node.kind()
                 && let Some(specifier) = constant_specifier(&it.source)
+                && let specifier = requested_by(it, &specifier)
                 && !self.dynamic.contains(&specifier)
             {
                 self.spans.entry(specifier.clone()).or_insert(it.span);
@@ -382,8 +421,46 @@ impl Parsed<'_> {
         }
     }
 
-    fn request(&mut self, source: &StringLiteral<'_>) -> String {
-        let specifier = source.value.display().to_string();
+    fn request(
+        &mut self,
+        source: &StringLiteral<'_>,
+        attributes: Option<&WithClause<'_>>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> String {
+        self.request_as(source, attributes, "", diagnostics)
+    }
+
+    /// Requests a module by its specifier after `prefix`.
+    fn request_as(
+        &mut self,
+        source: &StringLiteral<'_>,
+        attributes: Option<&WithClause<'_>>,
+        prefix: &str,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> String {
+        let mut specifier = source.value.display().to_string();
+        for attribute in attributes.iter().flat_map(|it| &it.with_entries) {
+            let (key, value) = (attribute.key.as_js_str(), attribute.value.value);
+            let kind = IMPORT_TYPES
+                .into_iter()
+                .find(|it| value.as_str() == Some(it));
+            match kind {
+                Some(kind) if key.as_str() == Some("type") => {
+                    specifier = typed_specifier(kind, &specifier);
+                }
+                _ => diagnostics.push(
+                    Diagnostic::error(format!(
+                        "import attribute \"{}\" with value \"{}\" is not supported",
+                        key.display(),
+                        value.display()
+                    ))
+                    .with_code(LINK_CODE)
+                    .with_file(self.module.path)
+                    .with_label(attribute.span, None),
+                ),
+            }
+        }
+        specifier.insert_str(0, prefix);
         if !self.specifiers.contains(&specifier) {
             self.specifiers.push(specifier.clone());
             self.spans.entry(specifier.clone()).or_insert(source.span);
@@ -407,7 +484,13 @@ impl Parsed<'_> {
                 }
             }
             ModuleDeclaration::ImportDeclaration(it) => {
-                let specifier = self.request(&it.source);
+                let is_deferred = it.phase == Some(ImportPhase::Defer);
+                let specifier = self.request_as(
+                    &it.source,
+                    it.with_clause.as_deref(),
+                    if is_deferred { DEFER } else { "" },
+                    diagnostics,
+                );
                 for import in it.specifiers.iter().flatten() {
                     let (name, local) = match import {
                         ImportDeclarationSpecifier::ImportSpecifier(it) => {
@@ -422,7 +505,12 @@ impl Parsed<'_> {
                             (name, &it.local)
                         }
                         ImportDeclarationSpecifier::ImportNamespaceSpecifier(it) => {
-                            (ImportName::Namespace, &it.local)
+                            let name = if is_deferred {
+                                ImportName::DeferredNamespace
+                            } else {
+                                ImportName::Namespace
+                            };
+                            (name, &it.local)
                         }
                     };
                     if let Some(symbol) = local.symbol_id.get() {
@@ -431,7 +519,7 @@ impl Parsed<'_> {
                 }
             }
             ModuleDeclaration::ExportAllDeclaration(it) => {
-                let specifier = self.request(&it.source);
+                let specifier = self.request(&it.source, it.with_clause.as_deref(), diagnostics);
                 match &it.exported {
                     Some(name) => self
                         .exports
@@ -440,7 +528,7 @@ impl Parsed<'_> {
                 }
             }
             ModuleDeclaration::ExportFromDeclaration(it) => {
-                let specifier = self.request(&it.source);
+                let specifier = self.request(&it.source, it.with_clause.as_deref(), diagnostics);
                 for export in &it.specifiers {
                     let entry =
                         ExportEntry::Indirect(specifier.clone(), export_name(&export.local));
@@ -508,6 +596,9 @@ impl Parsed<'_> {
             Some((specifier, ImportName::Namespace | ImportName::Required)) => {
                 ExportEntry::Namespace(specifier.clone())
             }
+            Some((specifier, ImportName::DeferredNamespace)) => {
+                ExportEntry::DeferredNamespace(specifier.clone())
+            }
         };
         self.exports.push((name, entry));
     }
@@ -567,7 +658,9 @@ impl<'a> Graph<'a> {
             }
             let dynamic = module.dynamic.iter();
             let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
-                ExportEntry::Namespace(specifier) => Some(specifier),
+                ExportEntry::Namespace(specifier) | ExportEntry::DeferredNamespace(specifier) => {
+                    Some(specifier)
+                }
                 _ => None,
             });
             let specifiers = dynamic.chain(exports);
@@ -610,6 +703,47 @@ impl<'a> Graph<'a> {
         links
     }
 
+    /// Says which imports and exports name what a module doesn't export, or what is ambiguous.
+    /// TypeScript's can be types.
+    pub fn unresolved(&self) -> Vec<Diagnostic> {
+        let mut found = Vec::new();
+        for module in &self.0 {
+            if module.is_library || module.is_typescript {
+                continue;
+            }
+            let imports = module.imports.iter();
+            let imports = imports.filter_map(|(symbol, (specifier, name))| {
+                let ImportName::Named(name) = name else {
+                    return None;
+                };
+                Some((specifier, name, module.scoping.symbol_span(*symbol)))
+            });
+            let exports = module.exports.iter().filter_map(|(_, entry)| match entry {
+                ExportEntry::Indirect(specifier, name) => Some((specifier, name, Span::default())),
+                _ => None,
+            });
+            for (specifier, name, span) in imports.chain(exports) {
+                let target = module.requests.get(specifier).map(|id| self.module(*id));
+                let is_known = target.is_none_or(|target| {
+                    target.is_library
+                        || target.has_export_assignment
+                        || self.resolve_export(target.id, name).is_some()
+                });
+                if !is_known {
+                    found.push(
+                        Diagnostic::error(format!(
+                            "\"{specifier}\" does not provide an export named \"{name}\""
+                        ))
+                        .with_code(LINK_CODE)
+                        .with_file(module.path)
+                        .with_label(span, None),
+                    );
+                }
+            }
+        }
+        found
+    }
+
     /// Whether a module, or one that it imports, has a top-level `await`.
     pub fn waits(&self, id: ModuleId) -> bool {
         let mut seen = FxHashSet::default();
@@ -620,7 +754,35 @@ impl<'a> Graph<'a> {
                 if module.is_async {
                     return true;
                 }
-                next.extend(&module.order);
+                next.extend(module.order.iter().map(|request| request.id));
+            }
+        }
+        false
+    }
+
+    /// Whether the modules don't simply run one after the other: some are deferred, or some don't
+    /// depend on one before them that has a top-level `await`, so they don't wait for it.
+    pub fn has_other_orders(&self) -> bool {
+        let is_deferred = |module: &Module<'_>| module.order.iter().any(|it| it.is_deferred);
+        self.0.iter().any(is_deferred)
+            || self.0.iter().enumerate().any(|(place, module)| {
+                module.is_async
+                    && self.0[place + 1..]
+                        .iter()
+                        .any(|later| !self.depends_on(later.id, module.id))
+            })
+    }
+
+    /// Whether a module imports another one, maybe through others.
+    fn depends_on(&self, id: ModuleId, on: ModuleId) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            if id == on {
+                return true;
+            }
+            if seen.insert(id) {
+                next.extend(self.module(id).order.iter().map(|request| request.id));
             }
         }
         false
@@ -674,6 +836,9 @@ impl<'a> Graph<'a> {
                 ExportEntry::Local(symbol) => Some(Resolved::Variable(id, *symbol)),
                 ExportEntry::Default => Some(Resolved::Default(id)),
                 ExportEntry::Namespace(specifier) => request(specifier).map(Resolved::Namespace),
+                ExportEntry::DeferredNamespace(specifier) => {
+                    request(specifier).map(Resolved::DeferredNamespace)
+                }
                 ExportEntry::Indirect(specifier, name) => {
                     self.resolve(request(specifier)?, name, seen)
                 }

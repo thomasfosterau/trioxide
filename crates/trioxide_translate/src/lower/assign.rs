@@ -552,8 +552,15 @@ impl<'a> Lowerer<'_, 'a> {
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
             Place::Class(_) => format!("let _ = {owned}; js::assign_to_constant::<()>()?;"),
+            Place::Global(name) if self.is_sloppy() => {
+                format!(
+                    "js::sloppy::put_global(&js::key!({}), {owned})?;",
+                    quote(name)
+                )
+            }
             Place::Global(name) => {
-                format!("{js}::put_global(&js::key!({}), {owned})?;", quote(name))
+                let key = format!("&js::key!({})", quote(name));
+                format!("js::put_global({key}, js::has_global({key})?, {owned})?;")
             }
             Place::Property(object, site) if value.ty == Type::Number && value.boxed.is_none() => {
                 format!("{js}::put_number_at({object}, {site}, {})?;", value.code)
@@ -681,10 +688,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> Ex {
         let Some(operator) = it.operator.to_binary_operator() else {
             return match target {
-                // Not `(name) = …`.
-                SimpleAssignmentTarget::AssignmentTargetIdentifier(id)
-                    if it.span.start == id.span.start =>
-                {
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
                 }
                 target if let Some(scoped) = ScopedName::of_target(target) => {

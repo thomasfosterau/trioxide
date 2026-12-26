@@ -227,7 +227,11 @@ impl<'a, 's> Compiler<'a, 's> {
         };
         Ok(Code {
             name: name.clone(),
-            kind,
+            kind: if kind == FunctionKind::Normal && !self.is_strict {
+                FunctionKind::Sloppy
+            } else {
+                kind
+            },
             length,
             is_strict: self.is_strict,
             is_arrow: self.is_arrow,

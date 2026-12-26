@@ -211,6 +211,11 @@ impl Coroutine {
                 Err(Abrupt::Return(value)) => {
                     let method = crate::get_method_at(target, site!("return"))?;
                     if method.is_undefined() {
+                        let value = if is_async {
+                            self.await_value(value).await?
+                        } else {
+                            value
+                        };
                         return Err(Abrupt::Return(value));
                     }
                     (settle(crate::call(&method, target, &[value])?).await?, true)

@@ -1,41 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-ambiguous-export-bindings/error-export-from-named-as.js | wrong
-ambiguous-export-bindings/error-export-from-named.js | wrong
-ambiguous-export-bindings/error-import-named-as.js | wrong
-ambiguous-export-bindings/error-import-named.js | wrong
-ambiguous-export-bindings/namespace-unambiguous-if-import-source-and-export.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-import-attributes/allow-nlt-before-with.js | wrong
-import-attributes/import-attribute-key-identifiername.js | wrong
-import-attributes/import-attribute-key-string-double.js | wrong
-import-attributes/import-attribute-key-string-single.js | wrong
-import-attributes/import-attribute-many.js | wrong
-import-attributes/import-attribute-newlines.js | wrong
-import-attributes/import-attribute-trlng-comma.js | wrong
-import-attributes/import-attribute-value-string-double.js | wrong
-import-attributes/import-attribute-value-string-single.js | wrong
-instn-iee-err-circular-as.js | wrong
-instn-iee-err-circular.js | wrong
-instn-iee-err-dflt-thru-star-as.js | wrong
-instn-iee-err-dflt-thru-star.js | wrong
-instn-iee-err-not-found-as.js | wrong
-instn-iee-err-not-found.js | wrong
-instn-named-bndng-dflt-cls.js | wrong
-instn-named-bndng-dflt-expr.js | wrong
-instn-named-bndng-dflt-named.js | wrong
-instn-named-bndng-dflt-star.js | wrong
-instn-named-err-dflt-thru-star-as.js | wrong
-instn-named-err-dflt-thru-star-dflt.js | wrong
-instn-named-err-not-found-as.js | wrong
-instn-named-err-not-found-dflt.js | wrong
-instn-named-err-not-found.js | wrong
-instn-star-err-not-found.js | wrong
-namespace/internals/define-own-property.js | wrong
-namespace/internals/get-str-found-uninit.js | wrong
-source-phase-import/reexport-source-binding-named-import.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-source-phase-import/reexport-source-binding-namespace-get.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-top-level-await/async-module-does-not-block-sibling-modules.js | wrong
-top-level-await/fulfillment-order.js | wrong
-top-level-await/module-self-import-async-resolution-ticks.js | wrong
-top-level-await/rejection-order.js | wrong
-top-level-await/syntax/await-expr-dyn-import.js | unsupported: "foo" can't be compiled to Rust: only modules with source in the program can be imported
-top-level-await/unobservable-global-async-evaluation-count-reset.js | wrong
+ambiguous-export-bindings/namespace-unambiguous-if-import-source-and-export.js | rejected
+source-phase-import/reexport-source-binding-named-import.js | rejected
+source-phase-import/reexport-source-binding-namespace-get.js | rejected

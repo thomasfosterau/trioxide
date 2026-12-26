@@ -667,6 +667,7 @@ impl<'a> Compiler<'a, '_> {
                 return self.unsupported();
             };
             self.emit(Op::GetSlot(function));
+            self.emit(Op::SuperConstructor);
             self.emit(Op::GetSlot(target));
             self.argument_list(&it.arguments);
             self.emit(Op::SuperCall(this));

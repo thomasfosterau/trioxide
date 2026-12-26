@@ -48,8 +48,6 @@ use std::{
     rc::Rc,
 };
 
-use rustc_hash::FxHashMap;
-
 pub(crate) use self::{
     array::push,
     function::{is_apply, is_call, is_has_instance},
@@ -62,6 +60,7 @@ use crate::{
     create_data_property_or_throw, error,
     face::FacedInstance,
     function::{BoundFunction, Function, get_prototype_from_constructor},
+    object::Namespace,
     promise::Promise,
     proxy::Proxy,
     realm::Intrinsics,
@@ -103,8 +102,7 @@ pub(crate) enum Slots {
     Intl(Box<intl::IntlSlots>),
     Iterator(Box<iterator::BuiltinIterator>),
     Map(collections::Table),
-    /// A module namespace's exports.
-    Namespace(FxHashMap<PropertyKey, Binding>),
+    Namespace(Namespace),
     Number(f64),
     Promise(Promise),
     Proxy(Proxy),
@@ -230,7 +228,7 @@ impl Slots {
             Self::Intl(slots) => slots.trace(tracer),
             Self::Iterator(iterator) => iterator.trace(tracer),
             Self::Map(table) | Self::Set(table) => table.trace(tracer),
-            Self::Namespace(exports) => exports.values().for_each(|export| export.trace(tracer)),
+            Self::Namespace(it) => it.exports.values().for_each(|export| export.trace(tracer)),
             Self::Promise(promise) => promise.trace(tracer),
             Self::Proxy(proxy) => proxy.trace(tracer),
             Self::TypedArray(array) => array.trace(tracer),

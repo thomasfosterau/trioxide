@@ -160,7 +160,7 @@ fn namespace(graph: &Graph<'_>, module: &Module<'_>, it: &Expression<'_>) -> Opt
             match name {
                 ImportName::Namespace => return Some(target),
                 ImportName::Named(name) => graph.resolve_export(target, name)?,
-                ImportName::Required => return None,
+                ImportName::Required | ImportName::DeferredNamespace => return None,
             }
         }
         Expression::StaticMemberExpression(it) if !it.optional => {

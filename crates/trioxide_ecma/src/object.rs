@@ -7,13 +7,14 @@ use std::{
     cell::{Cell, OnceCell, RefCell, UnsafeCell},
     fmt,
     rc::{Rc, Weak},
+    thread::LocalKey,
 };
 
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Binding, Call, Completion, JsString, Literal, Property, PropertyKey, PropertyValue,
-    Symbol, Throw, Value,
+    Attributes, Binding, Call, Completion, JsString, Literal, ModuleRecord, Property, PropertyKey,
+    PropertyValue, Symbol, Throw, Value,
     array::{Array, Elements},
     builtins::{Slots, typed_array},
     class::{ClassElements, PrivateElement, PrivateName},
@@ -209,6 +210,7 @@ impl Drop for Data {
             forget_chains();
         }
         if heap::is_stack_deep() {
+            self.header.leave();
             heap::free_later(heap::Freed::Contents(Contents {
                 _prototype: self.prototype.replace(None),
                 _properties: self.properties.take(),
@@ -1529,9 +1531,9 @@ impl Object {
                     return Ok(Some(property));
                 }
             }
-            Slots::Namespace(exports) => {
-                if !key.is_symbol() {
-                    let Some(binding) = exports.get(key) else {
+            Slots::Namespace(namespace) => {
+                if !namespace.has_ordinary(key) {
+                    let Some(binding) = namespace.exports()?.get(key) else {
                         return Ok(None);
                     };
                     return Ok(Some(Property::data(
@@ -1615,7 +1617,7 @@ impl Object {
                     return self.array_set_length(array, descriptor);
                 }
             }
-            Slots::Namespace(_) if !key.is_symbol() => {
+            Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
                 let Some(current) = self.get_own_property(key)? else {
                     return Ok(false);
                 };
@@ -1800,8 +1802,8 @@ impl Object {
         loop {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::has_property(proxy, key),
-                Slots::Namespace(exports) if !key.is_symbol() => {
-                    return Ok(exports.contains_key(key));
+                Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
+                    return Ok(namespace.exports()?.contains_key(key));
                 }
                 Slots::TypedArray(array) => {
                     if let Some(index) = typed_array::numeric_index(key) {
@@ -2740,8 +2742,8 @@ impl Object {
     pub fn delete(&self, key: &PropertyKey) -> Completion<bool> {
         match self.slots() {
             Slots::Proxy(proxy) => return proxy::delete(proxy, key),
-            Slots::Namespace(exports) if !key.is_symbol() => {
-                return Ok(!exports.contains_key(key));
+            Slots::Namespace(namespace) if !namespace.has_ordinary(key) => {
+                return Ok(!namespace.exports()?.contains_key(key));
             }
             Slots::Array(array) => {
                 if let PropertyKey::Index(index) = key
@@ -2798,8 +2800,8 @@ impl Object {
                 keys.extend_from_slice(&own[split..]);
                 return Ok(keys);
             }
-            Slots::Namespace(exports) => {
-                let mut keys: Vec<_> = exports.keys().cloned().collect();
+            Slots::Namespace(namespace) => {
+                let mut keys: Vec<_> = namespace.exports()?.keys().cloned().collect();
                 keys.sort_by_key(PropertyKey::to_js_string);
                 keys
             }
@@ -2903,12 +2905,59 @@ fn unsupported_change(key: &PropertyKey, change: &str) -> Throw {
     ))
 }
 
+/// What a module namespace object has besides its properties for symbols.
+#[derive(Debug)]
+pub struct Namespace {
+    pub(crate) exports: FxHashMap<PropertyKey, Binding>,
+    /// The module that has to run before its exports can be used, for `import defer`.
+    deferred: Option<&'static LocalKey<ModuleRecord>>,
+}
+
+impl Namespace {
+    /// `IsSymbolLikeNamespaceKey`: whether the property would be one that any object has. A promise
+    /// that is resolved with the namespace looks for `then`, which must not run the module.
+    fn has_ordinary(&self, key: &PropertyKey) -> bool {
+        key.is_symbol() || self.deferred.is_some() && *key == key!("then")
+    }
+
+    /// `GetModuleExportsList`.
+    fn exports(&self) -> Completion<&FxHashMap<PropertyKey, Binding>> {
+        if let Some(module) = self.deferred {
+            crate::module::evaluate_deferred(module)?;
+        }
+        Ok(&self.exports)
+    }
+}
+
 /// `ModuleNamespaceCreate`, with each export's name and binding.
 pub fn module_namespace_create(
     exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
 ) -> Object {
-    let namespace = Object::with_slots(None, Slots::Namespace(exports.into_iter().collect()));
-    namespace.define(Symbol::to_string_tag(), "Module".into(), Attributes::NONE);
+    namespace_create(exports, None)
+}
+
+/// The same for `import defer` of `module`.
+pub fn deferred_namespace_create(
+    exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
+    module: &'static LocalKey<ModuleRecord>,
+) -> Object {
+    namespace_create(exports, Some(module))
+}
+
+fn namespace_create(
+    exports: impl IntoIterator<Item = (PropertyKey, Binding)>,
+    deferred: Option<&'static LocalKey<ModuleRecord>>,
+) -> Object {
+    let exports = exports.into_iter().collect();
+    let namespace = Object::with_slots(None, Slots::Namespace(Namespace { exports, deferred }));
+    let tag = if deferred.is_some() {
+        "Deferred Module"
+    } else {
+        "Module"
+    };
+    namespace.define(Symbol::to_string_tag(), tag.into(), Attributes::NONE);
+    // An ordinary object's never fails.
+    let _ = namespace.prevent_extensions();
     namespace
 }
 

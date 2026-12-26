@@ -21,9 +21,9 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable, is_var, nameless,
     },
+    arguments,
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
-    direct_evals,
     names::Names,
     stack::is_leaf,
     statics::function_name,
@@ -232,7 +232,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         params: &FormalParameters<'a>,
         code: &str,
     ) -> String {
-        let captures = &self.module.analysis.frames[frame.0].captures;
+        let frame = &self.module.analysis.frames[frame.0];
+        let captures = &frame.captures;
+        let kind = if frame.is_sloppy && kind == "Normal" {
+            "Sloppy"
+        } else {
+            kind
+        };
         format!(
             "js::function_create(js::FunctionKind::{kind}, &{key}, {}, {}, {code})",
             length(params),
@@ -352,7 +358,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let mut code = code;
         if let Code::Statements(statements) = code {
-            let made = statements.iter().take_while(|it| makes_scope(it)).count();
+            // Parameters use these too.
+            let is_first =
+                |it: &&Statement<'a>| arguments::makes_scope(it) || arguments::makes_own(it);
+            let made = statements.iter().take_while(is_first).count();
             let (scopes, rest) = statements.split_at(made);
             if !scopes.is_empty() {
                 self.hoist_block(scopes, &mut start, None);
@@ -430,11 +439,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Whether a function's statements obviously don't complete normally.
     pub(super) fn is_left(statements: &[Statement<'a>]) -> bool {
         let last = statements.last();
-        let leaves = |it| {
+        let leaves = |it: &_| {
             matches!(
                 it,
-                &Statement::ReturnStatement(_) | &Statement::ThrowStatement(_)
-            )
+                Statement::ReturnStatement(_) | Statement::ThrowStatement(_)
+            ) || crate::tail_calls::is_loop(it)
         };
         last.is_some_and(leaves) && !Self::has_using(statements)
     }
@@ -1383,13 +1392,4 @@ fn extended(operands: &[Ex], list: &str) -> String {
     }
     let _ = write!(code, "{list} }}");
     code
-}
-
-/// Whether a statement makes the object for what `eval` declares, which parameters use too.
-fn makes_scope(it: &Statement<'_>) -> bool {
-    let Statement::VariableDeclaration(it) = it else {
-        return false;
-    };
-    let value = it.declarations.first().and_then(|it| it.init.as_ref());
-    matches!(value, Some(Expression::CallExpression(call)) if direct_evals::makes_scope(call))
 }

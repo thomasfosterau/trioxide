@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, ComputedMemberExpression, Expression, IdentifierReference, ImportExpression,
-    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectMethodProperty,
-    ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral,
-    UnaryExpression, YieldExpression,
+    ImportPhase, LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind,
+    ObjectMethodProperty, ObjectPropertyKind, PropertyKey as AstPropertyKey,
+    TaggedTemplateExpression, TemplateLiteral, UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
@@ -29,7 +29,7 @@ use crate::{
     direct_evals,
     keys::is_name,
     members::namespace_member,
-    module::constant_specifier,
+    module::{DEFER, constant_specifier, requested_by},
     scripts::ScriptCall,
     structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
@@ -345,11 +345,25 @@ impl<'a> Lowerer<'_, 'a> {
         let target = |specifier: &str| {
             let id = self.module.requests.get(specifier)?;
             let name = &self.graph.module(*id).name;
-            Some(format!("&crate::{name}::MODULE, crate::{name}::namespace"))
+            let namespace = if specifier.starts_with(DEFER) {
+                "deferred_namespace"
+            } else {
+                "namespace"
+            };
+            Some(format!(
+                "&crate::{name}::MODULE, crate::{name}::{namespace}"
+            ))
+        };
+        let is_deferred = it.phase == Some(ImportPhase::Defer);
+        let import = match it.phase {
+            Some(ImportPhase::Defer) => "import_deferred_module",
+            Some(ImportPhase::Source) => "import_module_source",
+            None => "import_module",
         };
         if let Some(specifier) = constant_specifier(&it.source)
             && it.options.is_none()
-            && let Some(target) = target(&specifier)
+            && it.phase != Some(ImportPhase::Source)
+            && let Some(target) = target(&requested_by(it, &specifier))
         {
             if specifier.starts_with(crate::library::REQUIRE) {
                 let id = self.module.requests[&specifier];
@@ -359,21 +373,26 @@ impl<'a> Lowerer<'_, 'a> {
                     format!("js::require_module({target})?")
                 });
             }
-            return Ex::value(format!("js::import_module({target})?"));
+            return Ex::value(format!("js::{import}({target})?"));
         }
         let known: Vec<String> = self
             .module
             .dynamic
             .iter()
-            .filter_map(|specifier| Some(format!("({}, {})", quote(specifier), target(specifier)?)))
+            .filter_map(|specifier| {
+                let own = specifier.strip_prefix(DEFER);
+                let is_wanted = own.is_some() == is_deferred;
+                let own = own.unwrap_or(specifier);
+                is_wanted.then_some(format!("({}, {})", quote(own), target(specifier)?))
+            })
             .collect();
         let source = self.expression(&it.source).owned();
         let options = match &it.options {
-            Some(options) => format!("{};", self.expression(options).code),
-            None => String::new(),
+            Some(options) => format!("Some({})", self.expression(options).by_ref()),
+            None => "None".to_owned(),
         };
         Ex::value(format!(
-            "{{ let specifier = {source}; {options} js::import_call(&specifier, &[{}])? }}",
+            "js::import_call(&{source}, {options}, &[{}], js::{import})?",
             known.join(", ")
         ))
     }
@@ -1424,7 +1443,7 @@ impl<'a> Lowerer<'_, 'a> {
             "call.new_target()"
         };
         Ex::value(format!(
-            "js::evaluate_super_call(&{function}, &{arguments}, &{new_target}, &this)?"
+            "js::evaluate_super_call(&{function}, &js::super_constructor(&{function})?, &{arguments}, &{new_target}, &this)?"
         ))
     }
 
@@ -1911,7 +1930,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether the code isn't strict.
     pub(super) fn is_sloppy(&self) -> bool {
-        self.module.analysis.frames[self.frame.0].is_sloppy
+        !self.is_in_class && self.module.analysis.frames[self.frame.0].is_sloppy
     }
 
     /// `delete name`.

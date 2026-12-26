@@ -213,13 +213,16 @@ impl Finder<'_, '_> {
 }
 
 /// Whether nothing after this statement runs once it did.
-fn leaves(it: &Statement<'_>) -> bool {
+pub fn leaves(it: &Statement<'_>) -> bool {
     match it {
         Statement::ReturnStatement(_)
         | Statement::ThrowStatement(_)
         | Statement::BreakStatement(_)
         | Statement::ContinueStatement(_) => true,
         Statement::BlockStatement(it) => it.body.last().is_some_and(leaves),
+        Statement::IfStatement(it) => {
+            leaves(&it.consequent) && it.alternate.as_ref().is_some_and(leaves)
+        }
         _ => false,
     }
 }

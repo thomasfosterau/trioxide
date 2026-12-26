@@ -447,7 +447,7 @@ fn is_written(nodes: &oxc_semantic::AstNodes<'_>, member: NodeId) -> bool {
 fn exposed_modules(world: &World<'_>, links: &Links) -> FxHashSet<ModuleId> {
     let mut pending: Vec<ModuleId> = Vec::new();
     for (_, target) in links.imports() {
-        if let Target::Namespace(module) = target {
+        if let Target::Namespace(module) | Target::DeferredNamespace(module) = target {
             pending.push(module);
         }
     }

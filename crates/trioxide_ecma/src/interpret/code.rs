@@ -315,7 +315,9 @@ pub(super) enum Op {
     /// A direct `eval`, if the function is the original one.
     Evaluate(u16, u32),
     EvaluateList(u32),
-    /// function new.target → object; the arguments are in a list, and `this` goes to the slot
+    /// function → function parent, which `super(…)` constructs
+    SuperConstructor,
+    /// function parent new.target → object; the arguments are in a list, and `this` goes to the slot
     SuperCall(Place),
     /// specifier [options] → promise
     Import {

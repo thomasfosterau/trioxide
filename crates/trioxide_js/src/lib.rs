@@ -12,11 +12,13 @@
 
 mod comments;
 mod emit;
+mod names;
 mod namespaces;
 mod pass;
 pub mod passes;
 
 pub use emit::{EmitOptions, EmitOutput, emit, emit_with, transform_options};
+pub use names::keep_anonymous;
 pub use namespaces::lower_namespace_variables;
 pub use pass::{
     FactSource, Keep, Pass, PassContext, PassGroup, PassManager, PassOptions, rebuild_scoping,
