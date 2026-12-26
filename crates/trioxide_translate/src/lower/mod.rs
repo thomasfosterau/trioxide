@@ -788,6 +788,8 @@ struct Lowerer<'g, 'a> {
     /// Whether there are globals only the library can use.
     has_hidden_globals: bool,
     frame: FrameId,
+    /// Concatenations that the function returns, and the variable that each starts with.
+    consumed: Vec<(NodeId, SymbolId)>,
     body: Body,
     jumps: Vec<Jump>,
     chains: Vec<Chain>,
@@ -1004,6 +1006,7 @@ pub fn program(
             is_dynamic,
             has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
+            consumed: Vec::new(),
             body: Body {
                 is_async: module.is_async,
                 ..Body::PLAIN

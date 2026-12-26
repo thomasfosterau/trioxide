@@ -27,9 +27,9 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         .slice(::std::option::Option::Some(8.0), ::std::option::Option::Some(-1.0));
     if js::is_array(value)? {
         return Ok(
-            js::concat(
+            js::appended(
+                type_,
                 &[
-                    js::Part::text(&type_),
                     js::Part::ascii("["),
                     js::Part::text(&js::to_string(&js::get_length(value)?)?),
                     js::Part::ascii("]"),
@@ -66,9 +66,9 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         }
     }
     return Ok(
-        js::concat(
+        js::appended(
+            type_,
             &[
-                js::Part::text(&type_),
                 js::Part::ascii(" "),
                 js::Part::boolean(is_plain),
                 js::Part::ascii(" "),

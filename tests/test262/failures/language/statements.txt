@@ -127,13 +127,9 @@ class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/method-static/dflt-params-ref-later.js strict | wrong
 class/name-binding/const.js | wrong
 class/restricted-properties.js | wrong
-class/scope-meth-paramsbody-var-open.js | wrong
 class/scope-name-lex-close.js | wrong
 class/scope-name-lex-open-heritage.js | wrong
 class/scope-name-lex-open-no-heritage.js | wrong
-class/scope-setter-paramsbody-var-open.js | wrong
-class/scope-static-meth-paramsbody-var-open.js | wrong
-class/scope-static-setter-paramsbody-var-open.js | wrong
 class/strict-mode/arguments-callee.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
 class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js | wrong

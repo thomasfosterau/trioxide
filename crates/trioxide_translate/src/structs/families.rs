@@ -58,9 +58,14 @@ pub fn find<'a>(
                     Some(parent)
                 }
             };
-            let private_id = &modules[candidate.module].private_id;
-            let has_definite =
-                candidate.find_definite(parent.map(|it| &candidates[it]), private_id);
+            let module = &modules[candidate.module];
+            let inherits = parent.is_some_and(|it| families.native(&candidates, it).is_some());
+            let has_definite = candidate.find_definite(
+                parent.map(|it| &candidates[it]),
+                inherits || candidate.native.is_some(),
+                &module.private_id,
+                module.scoping,
+            );
             candidate.add_assigned(|key| {
                 let mut ancestors = parent.into_iter().flat_map(|it| families.line(it));
                 ancestors
@@ -68,6 +73,7 @@ pub fn find<'a>(
             });
             if has_definite
                 && candidate.has_plain_keys()
+                && (candidate.native.is_none() || candidate.fits_errors(&[]))
                 && parent.is_none_or(|it| families.fits(&candidates, it, &candidate))
             {
                 let index = candidates.len();
@@ -100,6 +106,12 @@ impl<'a> Families<'a> {
 
     /// Whether a class can extend `parent`: a property is a field in both or a method in both.
     fn fits(&self, all: &[Candidate<'a>], parent: usize, candidate: &Candidate<'a>) -> bool {
+        if self.native(all, parent).is_some() {
+            let line: Vec<&Candidate<'a>> = self.line(parent).map(|it| &all[it]).collect();
+            if !candidate.fits_errors(&line) {
+                return false;
+            }
+        }
         self.line(parent).all(|ancestor| {
             let ancestor = &all[ancestor];
             let own = candidate.fields.iter();

@@ -14,17 +14,10 @@ use crate::{
 fn create(call: &Call<'_>, default: &Object, message: usize, options: usize) -> Completion<Object> {
     let new_target = call.new_target.unwrap_or(call.function);
     let prototype = get_prototype_from_constructor(new_target, default)?;
-    let error = Object::with_slots(Some(prototype), Slots::Error);
-    let message = match call.argument(message) {
-        Value::Undefined => None,
-        message => Some(to_string(&message)?),
-    };
-    let text = message
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    error::install_stack(&error, &error::header_of(&error, &text));
-    if let Some(message) = message {
+    let error = error::without_message(prototype);
+    let message = call.argument(message);
+    if !message.is_undefined() {
+        let message = to_string(&message)?;
         error.define(key!("message"), message.into(), Attributes::HIDDEN);
     }
     if let Value::Object(options) = call.argument(options)
@@ -50,8 +43,11 @@ pub(super) fn set_up(realm: &Intrinsics) {
     base.methods(&[
         ("captureStackTrace", 2, |call| {
             if let Value::Object(object) = call.argument(0) {
-                let message = to_string(&get_v_at(&(&object).into(), site!("message"))?)?;
-                error::install_stack(&object, &error::header_of(&object, &message.to_string()));
+                if matches!(object.slots(), Slots::Error(_)) {
+                    error::expect_stack(&object);
+                } else {
+                    error::install_stack(&object, &error::header(&object));
+                }
             }
             Ok(Value::Undefined)
         }),

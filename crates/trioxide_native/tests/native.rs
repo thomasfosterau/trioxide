@@ -155,6 +155,13 @@ fn unsupported_programs() {
     diagnostics(&dir, compile(&dir.join("input.ts")).unwrap_err());
 }
 
+/// Errors in a program's regular expressions.
+#[test]
+fn invalid_regular_expressions() {
+    let dir = repo().join("tests/native/invalid-regexps");
+    diagnostics(&dir, compile(&dir.join("input.ts")).unwrap_err());
+}
+
 /// What a program uses that its environment doesn't have.
 #[test]
 fn unavailable_apis() {
