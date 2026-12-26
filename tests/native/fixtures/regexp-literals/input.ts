@@ -54,8 +54,17 @@ function direct(text: string): void {
   );
 }
 
+/** Patterns that are only matched with one kind of text, or written out differently at run time. */
+function rare(): void {
+  const longest = /(?<digit>\d)(?:(-)(x)?){600}/.exec('a1' + '-'.repeat(600));
+  console.log(longest?.length, longest?.[1], longest?.[2], longest?.[3], longest?.groups?.digit);
+  console.log(/[^\u0430-\u0432]+/i.exec('\u0410\u0431vw\u0412')?.[0], /[^\u00e0-\u0148]/gi[Symbol.replace]('a\u00c9\u0147b', '.'));
+  console.log(/(?<first>\u0436)(?<second>.)?/iu.exec('a\u0416')?.groups, /(\u01c4)\1/i.test('\u01c5\u01c6'));
+}
+
 export function main(): void {
   for (const text of TEXTS) direct(text);
+  rare();
   show(/^([a-z0-9_.+-]+)@([a-z0-9-]+)\.([a-z]{2,})$/i);
   show(/^\d{4}-(\d{2})-(\d{2})$/);
   show(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i);
