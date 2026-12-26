@@ -121,7 +121,7 @@ pub use self::{
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
         set_literal_prototype, show_static, super_base, super_call, template_object,
     },
-    closure::{Captures, Kept},
+    closure::{Captures, Kept, Lending},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
@@ -202,7 +202,8 @@ pub use self::{
         known_string, string_of, surround, to_text, unit_of,
     },
     thread::{
-        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
+        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
+        start_worker,
     },
     value::{Boolean, Number, Symbol, Value, bigint_literal},
 };

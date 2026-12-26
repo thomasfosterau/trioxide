@@ -14,7 +14,7 @@ use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
-    closure::{Kept, trace_kept},
+    closure::Kept,
     error, heap, key,
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
@@ -296,7 +296,7 @@ pub(crate) struct Function {
     captures: Box<[Binding]>,
     /// The captured variables that keep the value they had when the function was made.
     values: OnceCell<Box<[Value]>>,
-    /// The same for those that hold instances.
+    /// The same for instances.
     instances: OnceCell<Box<[Kept]>>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
@@ -321,8 +321,8 @@ impl Trace for Function {
         if let Some(values) = self.values.get() {
             values.trace(tracer);
         }
-        if let (Tracer::Visit(_), Some(instances)) = (&*tracer, self.instances.get()) {
-            trace_kept(instances, tracer);
+        for instance in self.instances.get().into_iter().flatten() {
+            instance.trace(tracer);
         }
         tracer.cell(&self.home_object);
         tracer.cell(&self.class);
@@ -600,20 +600,20 @@ fn function_create_with(
     Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
 }
 
+/// Gives a function that was just made the instances that it captures, which are what variables
+/// that never change hold.
+pub fn with_instances<const N: usize>(function: Object, instances: [Kept; N]) -> Object {
+    if let Slots::Function(slots) = function.slots() {
+        let _ = slots.instances.set(Box::new(instances));
+    }
+    function
+}
+
 /// Gives a function that was just made the variables it captures whose values don't change.
 pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Object {
     if let Slots::Function(slots) = function.slots() {
         let values = values.into_iter().cloned().collect();
         let _ = slots.values.set(values);
-    }
-    function
-}
-
-/// Gives a function that was just made the variables it captures that hold instances and don't
-/// change.
-pub fn with_instances<const N: usize>(function: Object, instances: [Kept; N]) -> Object {
-    if let Slots::Function(slots) = function.slots() {
-        let _ = slots.instances.set(Box::new(instances));
     }
     function
 }

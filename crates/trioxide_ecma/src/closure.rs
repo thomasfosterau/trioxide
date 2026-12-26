@@ -3,122 +3,102 @@
 //! Such a function has no object. What calls it knows the types of its parameters and of what it
 //! returns, and calls its code through a pointer that the struct holds, next to its [`Captures`].
 
-use std::{any::TypeId, marker::PhantomData, mem::ManuallyDrop};
+use std::{any::Any, marker::PhantomData, mem::ManuallyDrop, ops::Deref, rc::Rc};
 
 use crate::{
     Completion, Value,
     environment::Binding,
     instance::{Cyclic, Instance, Links, Nullable},
     operations::not_a_function,
-    trace::Tracer,
+    trace::{Trace, Tracer},
 };
 
-/// The instance in a variable that a function captured and nothing changes, or `null` or
-/// `undefined`. Only the function's code knows of what class it is.
-pub struct Kept {
-    /// A `Nullable` of the type that `class` is for, with its count.
-    instance: ManuallyDrop<Nullable<()>>,
-    class: &'static KeptClass,
-}
+/// An instance that a function captured, or `null` or `undefined` instead of one, from a variable
+/// whose value doesn't change.
+#[derive(Debug, Clone)]
+pub struct Kept(What);
 
-struct KeptClass {
-    id: TypeId,
-    /// Gives back the count. The instance must be of this class.
-    release: unsafe fn(&mut ManuallyDrop<Nullable<()>>),
-    /// Reports the instance, which must be of this class.
-    trace: unsafe fn(&Nullable<()>, &mut Links<'_, '_>),
-}
-
-/// Makes the [`KeptClass`] of `T`.
-struct KeptAs<T>(PhantomData<T>);
-
-impl<T: 'static> KeptAs<T> {
-    const PLAIN: &'static KeptClass = &KeptClass {
-        id: TypeId::of::<T>(),
-        release: Self::release,
-        trace: |_, _| {},
-    };
-
-    unsafe fn release(instance: &mut ManuallyDrop<Nullable<()>>) {
-        // SAFETY: the caller says that this is a `Nullable<T>`, and it isn't used again.
-        unsafe {
-            std::ptr::from_mut(instance)
-                .cast::<Nullable<T>>()
-                .drop_in_place();
-        }
-    }
-}
-
-impl<T: Cyclic> KeptAs<T> {
-    const CYCLIC: &'static KeptClass = &KeptClass {
-        id: TypeId::of::<T>(),
-        release: Self::release,
-        trace: Self::trace,
-    };
-
-    unsafe fn trace(instance: &Nullable<()>, links: &mut Links<'_, '_>) {
-        // SAFETY: the caller says that this is a `Nullable<T>`.
-        links.instance(unsafe { instance.cast::<T>() });
-    }
+#[derive(Debug, Clone)]
+enum What {
+    Nullish(Value),
+    /// The instance of a class that can't lead back to the function.
+    Instance(Rc<dyn Any>),
+    /// One that can.
+    Cyclic(Rc<dyn Cyclic>),
 }
 
 impl Kept {
-    fn with<T>(instance: &Nullable<T>, class: &'static KeptClass) -> Self {
-        let instance = ManuallyDrop::new(instance.clone());
-        Self {
-            // SAFETY: it is only used as a `Nullable<T>` again, which `class` is for.
-            instance: ManuallyDrop::new(unsafe { std::ptr::read(instance.cast::<()>()) }),
-            class,
+    /// One of a class whose instances can't lead back to the function.
+    pub fn of<T: 'static>(value: &Nullable<T>) -> Self {
+        Self(match value.object() {
+            Some(instance) => What::Instance(instance.clone().into_rc()),
+            None => What::Nullish(value.nullish()),
+        })
+    }
+
+    /// One of a class whose instances can.
+    pub fn of_cyclic<T: Cyclic>(value: &Nullable<T>) -> Self {
+        Self(match value.object() {
+            Some(instance) => What::Cyclic(instance.clone().into_rc()),
+            None => What::Nullish(value.nullish()),
+        })
+    }
+
+    fn known<T: 'static>(&self) -> Option<&T> {
+        let instance: &dyn Any = match &self.0 {
+            What::Nullish(_) => return None,
+            What::Instance(instance) => &**instance,
+            What::Cyclic(instance) => &**instance,
+        };
+        let instance = instance.downcast_ref();
+        Some(instance.expect("the compiler knows the class of what it captured"))
+    }
+
+    /// The instance, which is always there.
+    #[inline]
+    pub fn instance<T: 'static>(&self) -> Lending<'_, Instance<T>> {
+        let instance = self.known().expect("compiled code captured an instance");
+        // SAFETY: it is in an `Rc`, whose count stays with `self`.
+        Lending::new(Instance::from_rc(unsafe { Rc::from_raw(instance) }))
+    }
+
+    /// The same for one that could be `null` or `undefined`.
+    #[inline]
+    pub fn nullable<T: 'static>(&self) -> Lending<'_, Nullable<T>> {
+        Lending::new(match (self.known(), &self.0) {
+            // SAFETY: as above.
+            (Some(it), _) => Nullable::of(Instance::from_rc(unsafe { Rc::from_raw(it) })),
+            (None, What::Nullish(value)) => Nullable::from_nullish(value),
+            (None, _) => Nullable::UNDEFINED,
+        })
+    }
+}
+
+impl Trace for Kept {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let What::Cyclic(instance) = &self.0 {
+            tracer.instance(instance);
         }
     }
+}
 
-    /// An instance that can't lead back to the function.
+/// A reference to an instance that isn't counted, as something else has one for as long.
+#[derive(Debug)]
+pub struct Lending<'k, T>(ManuallyDrop<T>, PhantomData<&'k ()>);
+
+impl<T> Lending<'_, T> {
     #[inline]
-    pub fn new<T: 'static>(instance: &Nullable<T>) -> Self {
-        Self::with(instance, KeptAs::<T>::PLAIN)
-    }
-
-    /// One that can.
-    #[inline]
-    pub fn cyclic<T: Cyclic>(instance: &Nullable<T>) -> Self {
-        Self::with(instance, KeptAs::<T>::CYCLIC)
-    }
-
-    /// The instance, `null` or `undefined`.
-    #[inline]
-    pub fn nullable<T: 'static>(&self) -> &Nullable<T> {
-        assert!(
-            self.class.id == TypeId::of::<T>(),
-            "the compiler knows the variable's class"
-        );
-        // SAFETY: it is of that class.
-        unsafe { self.instance.cast::<T>() }
-    }
-
-    /// The instance in a variable that always holds one.
-    #[inline]
-    pub fn known<T: 'static>(&self) -> &Instance<T> {
-        self.nullable().known_ref()
-    }
-
-    fn trace(&self, links: &mut Links<'_, '_>) {
-        // SAFETY: `class` is that of the instance.
-        unsafe { (self.class.trace)(&self.instance, links) }
+    fn new(value: T) -> Self {
+        Self(ManuallyDrop::new(value), PhantomData)
     }
 }
 
-impl Drop for Kept {
-    fn drop(&mut self) {
-        // SAFETY: `class` is that of the instance, and nothing uses it after this.
-        unsafe { (self.class.release)(&mut self.instance) }
-    }
-}
+impl<T> Deref for Lending<'_, T> {
+    type Target = T;
 
-/// Reports what a function kept to the collector.
-pub(crate) fn trace_kept(kept: &[Kept], tracer: &mut Tracer<'_>) {
-    let mut links = Links::new(tracer);
-    for instance in kept {
-        instance.trace(&mut links);
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
     }
 }
 
@@ -127,7 +107,7 @@ pub struct Captures {
     bindings: Box<[Binding]>,
     /// Those that keep the value they had when the function was made.
     values: Box<[Value]>,
-    /// The same for those that hold instances.
+    /// The same for instances.
     instances: Box<[Kept]>,
 }
 
@@ -141,7 +121,7 @@ impl Captures {
         Self {
             bindings: bindings.into_iter().cloned().collect(),
             values: values.into_iter().cloned().collect(),
-            instances: Box::new(instances),
+            instances: instances.into_iter().collect(),
         }
     }
 
@@ -179,7 +159,7 @@ impl Links<'_, '_> {
                 self.any(value);
             }
             for instance in &captures.instances {
-                instance.trace(self);
+                instance.trace(self.tracer());
             }
         }
     }

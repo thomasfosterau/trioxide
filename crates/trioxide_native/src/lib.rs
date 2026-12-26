@@ -69,6 +69,8 @@ pub struct NativeProgram {
     pub main: String,
     /// The other files in `src`: path and contents.
     pub modules: Vec<(String, String)>,
+    /// `src/index.js`, if a JavaScript engine runs the program.
+    pub script: Option<String>,
     /// The modules of `trioxide_host` it calls. Only with [`Runtime::Ecma`].
     pub host: Vec<String>,
     /// Why a server doesn't fit [`Runtime::Node`]'s subset, which is faster.

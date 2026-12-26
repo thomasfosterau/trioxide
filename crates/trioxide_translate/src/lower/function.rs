@@ -383,12 +383,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if captures.is_empty() || self.body.is_direct {
             return String::new();
         }
-        let (fixed, bindings): (Vec<&Capture>, Vec<&Capture>) = captures
+        let (instances, others): (Vec<&Capture>, Vec<&Capture>) = captures
             .iter()
-            .partition(|capture| self.is_fixed(**capture));
-        let (instances, values): (Vec<&Capture>, Vec<&Capture>) = fixed
+            .partition(|capture| self.captured_instance(**capture).is_some());
+        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = others
             .into_iter()
-            .partition(|capture| self.kept_type(**capture).is_some());
+            .partition(|capture| self.is_fixed(**capture));
         let mut list = String::new();
         for (captures, method) in [
             (bindings, "captures"),
@@ -402,6 +402,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         for capture in captures {
+            if let Some(ty) = self.captured_instance(*capture) {
+                let name = self.captured_name(*capture);
+                let method = if ty.is_nullable {
+                    "nullable"
+                } else {
+                    "instance"
+                };
+                let of = self.type_name(ty.of);
+                let _ = writeln!(list, "let {name} = &*{name}.{method}::<{of}>();");
+                continue;
+            }
             if let Capture::Symbol(symbol) = capture
                 && let Some(variable) = self.variable(*symbol)
                 && variable.storage == Storage::Fixed
@@ -409,11 +420,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             {
                 let name = self.captured_name(*capture);
                 let value = match variable.ty {
-                    Type::Instance(ty) => {
-                        let of = self.type_name(ty.of);
-                        let get = if ty.is_nullable { "nullable" } else { "known" };
-                        format!("{name}.{get}::<{of}>()")
-                    }
                     Type::Number => format!("js::known_number({name})"),
                     Type::Boolean => format!("js::known_boolean({name})"),
                     Type::String => format!("js::known_string({name})"),
@@ -459,26 +465,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         for shared in &frame.shared {
             let (name, value) = match shared {
                 Capture::This if self.is_fixed(Capture::This) => continue,
-                Capture::This if self.body.receiver.is_some() => ("this", "this.clone()"),
-                Capture::This if !frame.is_derived_constructor => ("this", "call.this.clone()"),
+                Capture::This if self.receiver_of(self.frame).is_some() => {
+                    // Functions among the arguments of `super(…)` can hold it already.
+                    out.push_str("let own_this = this; let this = js::Binding::uninitialized();\n");
+                    continue;
+                }
                 Capture::NewTarget => ("new_target", "call.new_target()"),
                 Capture::HomeObject => ("home_object", "call.home_object()"),
                 Capture::ActiveFunction => ("active_function", "call.function.into()"),
                 _ => continue,
             };
-            if *shared == Capture::This
-                && let Some(ty) = self.receiver_of(self.frame)
-            {
-                if frame.is_derived_constructor {
-                    // Functions among the arguments of `super(…)` can hold it already.
-                    out.push_str("let own_this = this; let this = js::Binding::uninitialized();\n");
-                    continue;
-                }
-                let holding = self.holding(ty.of, "holding");
-                let value = format!("js::Nullable::of({value})");
-                let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
-                continue;
-            }
             let _ = writeln!(out, "let {name} = js::Binding::new({value});");
         }
         if let Some(symbol) = own_name

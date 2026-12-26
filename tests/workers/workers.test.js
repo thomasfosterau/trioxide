@@ -15,7 +15,7 @@ import { FormData, Miniflare, Response } from 'miniflare';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
-const source = path.join(here, 'worker/src');
+const source = path.join(here, 'worker');
 const project = path.join(here, '.out/worker');
 
 /** What both answer. */
@@ -77,6 +77,23 @@ const REQUESTS = [
   '/node/text',
   '/node/assert',
   '/node/others',
+  '/object',
+  '/object/again',
+  '/object/sql',
+  '/object/fetch',
+  '/object/error',
+  '/object/callback',
+  '/object/alarm',
+  '/object/id',
+  '/entrypoint',
+  '/entrypoint/fetch',
+  '/entrypoint/exports',
+  '/stub',
+  '/socket',
+  '/socket/client',
+  '/socket/status',
+  '/stream/fixed',
+  ['/stream/identity', { method: 'POST', body: 'unchanged' }],
 ];
 
 function multipart() {
@@ -104,18 +121,19 @@ function workerBuild() {
   return program;
 }
 
-/** The modules in a directory, as Miniflare takes them. `read` gives their text. */
-function modulesIn(root, read) {
-  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((file) => file.isFile());
+/** The modules in directories of `root`, as Miniflare takes them. `read` gives their text. */
+function modulesIn(root, directories, read) {
+  const files = directories.flatMap((own) =>
+    readdirSync(path.join(root, own), { recursive: true, withFileTypes: true }));
   const modules = {};
-  for (const { parentPath, name } of files) {
+  for (const { parentPath, name } of files.filter((file) => file.isFile())) {
     const file = path.join(parentPath, name);
     const own = path.relative(root, file);
-    if (own.startsWith('.tmp')) continue;
+    if (own.includes('.tmp')) continue;
     if (name.endsWith('.wasm')) modules[own] = { type: 'wasm', contents: new Uint8Array(readFileSync(file)) };
     else if (/\.(ts|m?js)$/.test(name)) modules[own.replace(/\.ts$/, '.js')] = { type: 'esm', contents: read(file) };
   }
-  return { mainModule: 'index.js', modulesRoot: root, modules };
+  return { mainModule: 'src/index.js', modulesRoot: root, modules };
 }
 
 /** What `fetch` reaches. */
@@ -156,6 +174,13 @@ function run(manifest) {
             DB: { type: 'd1', id: 'db' },
             QUEUE: { type: 'queue', name: 'messages' },
             OTHER: { type: 'worker', worker: 'other' },
+            COUNTER: { type: 'durable-object', worker: 'worker', exportName: 'Counter' },
+            ROOM: { type: 'durable-object', worker: 'worker', exportName: 'Room' },
+            ACCOUNTS: { type: 'worker', worker: 'worker', exportName: 'Accounts' },
+          },
+          exports: {
+            Counter: { type: 'durable-object', storage: 'sqlite' },
+            Room: { type: 'durable-object', storage: 'sqlite' },
           },
           triggers: [{ type: 'queue', name: 'messages', maxBatchTimeout: 0.05 }],
         },
@@ -177,12 +202,12 @@ let compiled;
 
 before(async () => {
   rmSync(project, { recursive: true, force: true });
-  execFileSync(trioxide, ['native', '--target', 'workers', path.join(source, 'index.ts'), '-o', project], { stdio: 'inherit' });
+  execFileSync(trioxide, ['native', '--target', 'workers', path.join(source, 'src/index.ts'), '-o', project], { stdio: 'inherit' });
   // Outside of the project, so that cargo's directory survives the next run.
   const env = { ...process.env, CARGO_TARGET_DIR: path.join(here, '.out/target') };
   execFileSync(workerBuild(), ['--release'], { cwd: project, env, stdio: ['ignore', 'ignore', 'inherit'] });
-  original = run(modulesIn(source, (file) => execFileSync(trioxide, ['strip', file], { encoding: 'utf8' })));
-  compiled = run(modulesIn(path.join(project, 'build'), (file) => readFileSync(file, 'utf8')));
+  original = run(modulesIn(source, ['src'], (file) => execFileSync(trioxide, ['strip', file], { encoding: 'utf8' })));
+  compiled = run(modulesIn(project, ['src', 'build'], (file) => readFileSync(file, 'utf8')));
   await Promise.all([original.ready, compiled.ready]);
 });
 
@@ -203,6 +228,65 @@ for (const request of REQUESTS) {
     assert.deepEqual(actual, expected);
   });
 }
+
+/** A client of a WebSocket, and what it hears. */
+async function connect(worker, url) {
+  const { status, headers, webSocket } = await worker.dispatchFetch(`https://worker.example${url}`, {
+    headers: { upgrade: 'websocket' },
+  });
+  assert.ok(webSocket, `${url} answered ${status} without a socket`);
+  const heard = [status, headers.get('x-socket')];
+  let wake;
+  const hear = (line) => {
+    heard.push(line);
+    wake?.();
+  };
+  webSocket.addEventListener('message', ({ data }) => hear(typeof data === 'string' ? data : [...new Uint8Array(data)]));
+  webSocket.addEventListener('close', ({ code, reason }) => hear(`closed ${code} ${reason}`));
+  webSocket.accept();
+  return {
+    heard,
+    webSocket,
+    async until(count) {
+      while (heard.length < count) {
+        await new Promise((resolve, reject) => {
+          wake = resolve;
+          setTimeout(reject, 5000, new Error(`heard only ${JSON.stringify(heard)}`)).unref();
+        });
+      }
+    },
+  };
+}
+
+/** Has both do something and compares what that returns. */
+async function compare(action) {
+  const [expected, actual] = await Promise.all([action(original), action(compiled)]);
+  assert.deepEqual(actual, expected);
+}
+
+test('a WebSocket', () => compare(async (worker) => {
+  const { heard, until, webSocket } = await connect(worker, '/socket');
+  webSocket.send('hello');
+  webSocket.send(Uint8Array.of(1, 2, 3));
+  await until(4);
+  webSocket.send('bye');
+  await until(6);
+  return heard;
+}));
+
+test('WebSockets of a Durable Object', () => compare(async (worker) => {
+  const ada = await connect(worker, '/socket/room?name=ada');
+  const bob = await connect(worker, '/socket/room?name=bob');
+  ada.webSocket.send('hello');
+  await Promise.all([ada.until(3), bob.until(3)]);
+  bob.webSocket.send(new Uint8Array(10));
+  await Promise.all([ada.until(4), bob.until(4)]);
+  bob.webSocket.send('ping');
+  await bob.until(5);
+  bob.webSocket.close(4000, 'enough');
+  await ada.until(5);
+  return [ada.heard, bob.heard.slice(0, 5)];
+}));
 
 test('an error that nothing catches', async () => {
   // Miniflare answers with the error and its stack.

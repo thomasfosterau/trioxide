@@ -28,6 +28,8 @@ mod object;
 mod promise;
 mod reflect;
 pub(crate) mod regexp;
+#[cfg(feature = "interpret")]
+mod shadow_realm;
 mod shared_memory;
 pub(crate) mod string;
 pub(crate) mod structured_clone;
@@ -218,6 +220,8 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     atomics::set_up(realm);
     disposable::set_up(realm);
     global::set_up(realm);
+    #[cfg(feature = "interpret")]
+    shadow_realm::set_up(realm);
     structured_clone::set_up(realm);
     events::set_up(realm);
     web::set_up(realm);

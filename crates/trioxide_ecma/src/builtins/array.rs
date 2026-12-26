@@ -1,6 +1,10 @@
 //! `Array` (ECMA-262 §23.1).
 
-use std::{borrow::Cow, cell::RefCell, ops::Range};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, PropertyKey, StringBuilder, Symbol, Value,
@@ -21,6 +25,24 @@ use crate::{
 };
 
 const MAX_LENGTH: u64 = 9_007_199_254_740_991;
+
+/// Throws for a length that no array-like object can have.
+fn check_array_like_length(length: usize) -> Completion<()> {
+    if u64::try_from(length).is_ok_and(|it| it > MAX_LENGTH) {
+        return Err(error::type_error(&format!(
+            "An array-like of length {length} is disallowed by ECMA-262"
+        )));
+    }
+    Ok(())
+}
+
+/// Throws for a length that no array can have, as `ArrayCreate` does.
+fn check_array_length(length: usize) -> Completion<()> {
+    if u32::try_from(length).is_err() {
+        return Err(error::range_error("Invalid array length"));
+    }
+    Ok(())
+}
 
 /// `Array.prototype.push`.
 pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
@@ -213,6 +235,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("sort", 1, |call| {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
+            if length <= 1 {
+                return Ok(object.into_owned().into());
+            }
             let mut values = Vec::new();
             for_each_present(&object, length, |_, value| {
                 values.push(value);
@@ -223,34 +248,30 @@ pub(super) fn set_up(realm: &Intrinsics) {
                 set(&object, &PropertyKey::from_index(index), value)?;
             }
             for index in count..length {
-                if present(&object, index)?.is_some() {
-                    delete_property_or_throw(&object, &PropertyKey::from_index(index))?;
-                }
+                delete_property_or_throw(&object, &PropertyKey::from_index(index))?;
             }
             Ok(object.into_owned().into())
         }),
         ("splice", 2, splice),
         ("toReversed", 0, |call| {
             let (object, length) = this_array_like(call)?;
-            check_length(length)?;
+            check_array_length(length)?;
             let values: Completion<Vec<_>> = (0..length).rev().map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(values?).into())
         }),
         ("toSorted", 1, |call| {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
-            check_length(length)?;
+            check_array_length(length)?;
             let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(sort(values?, &comparator)?).into())
         }),
         ("toSpliced", 2, |call| {
             let (object, length) = this_array_like(call)?;
             let (start, skip) = splice_range(call, length)?;
-            let new_length = length + call.arguments.len().saturating_sub(2) - skip;
-            if new_length as u64 > MAX_LENGTH {
-                return Err(error::type_error("Invalid array length"));
-            }
-            check_length(new_length)?;
+            let new_length = length - skip + call.arguments.len().saturating_sub(2);
+            check_array_like_length(new_length)?;
+            check_array_length(new_length)?;
             let mut values = Vec::new();
             for index in 0..start {
                 values.push(at(&object, index)?);
@@ -278,6 +299,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             });
             if inserted.is_none() {
                 if count > 0 {
+                    check_array_like_length(length + count)?;
                     for index in (0..length).rev() {
                         let value = present(&object, index)?;
                         put_or_delete(&object, index + count, value)?;
@@ -304,11 +326,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     crate::number_to_string(relative)
                 )));
             }
-            check_length(length)?;
-            let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
-            let mut values = values?;
-            values[crate::number_to_index(index)] = call.argument(1);
-            Ok(create_array_from_list(values).into())
+            check_array_length(length)?;
+            let replaced = crate::number_to_index(index);
+            let values: Completion<Vec<_>> = (0..length)
+                .map(|index| {
+                    if index == replaced {
+                        Ok(call.argument(1))
+                    } else {
+                        at(&object, index)
+                    }
+                })
+                .collect();
+            Ok(create_array_from_list(values?).into())
         }),
     ]);
     let values = crate::function::builtin("values", 0, |call| {
@@ -355,8 +384,10 @@ pub(super) enum Items {
 
 /// `CreateArrayIterator`.
 pub(super) fn array_iterator(object: Object, items: Items) -> Value {
-    let mut index = 0;
-    iterator::create(iterator::Brand::Array, move || {
+    let next = Cell::new(0);
+    iterator::create_shared(iterator::Brand::Array, move || {
+        // Finding the length can call this again.
+        let index = next.get();
         let length = match object.slots() {
             Slots::TypedArray(array) => array.length().ok_or_else(|| {
                 error::type_error(
@@ -368,14 +399,11 @@ pub(super) fn array_iterator(object: Object, items: Items) -> Value {
         if index >= length {
             return Ok(None);
         }
-        let current = index;
-        index += 1;
+        next.set(index + 1);
         Ok(Some(match items {
-            Items::Keys => current.into(),
-            Items::Values => at(&object, current)?,
-            Items::Entries => {
-                create_array_from_list([current.into(), at(&object, current)?]).into()
-            }
+            Items::Keys => index.into(),
+            Items::Values => at(&object, index)?,
+            Items::Entries => create_array_from_list([index.into(), at(&object, index)?]).into(),
         }))
     })
 }
@@ -496,7 +524,7 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
         ("reduce", 1, |call| reduce::<R>(call, false)),
         ("reduceRight", 1, |call| reduce::<R>(call, true)),
         ("reverse", 0, |call| {
-            let (object, length) = R::receiver(call)?;
+            let (object, length) = R::writable(call)?;
             if with_dense(&object, |elements| elements.reverse()).is_some() {
                 return Ok(object.into());
             }
@@ -504,6 +532,9 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
                 let upper = length - lower - 1;
                 let low = present(&object, lower)?;
                 let high = present(&object, upper)?;
+                if low.is_none() && high.is_none() {
+                    continue;
+                }
                 put_or_delete(&object, lower, high)?;
                 put_or_delete(&object, upper, low)?;
             }
@@ -528,6 +559,11 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
 pub(super) trait Receiver {
     /// The object that `this` is, and its length.
     fn receiver(call: &Call<'_>) -> Completion<(Object, usize)>;
+
+    /// The same for a method that writes to it.
+    fn writable(call: &Call<'_>) -> Completion<(Object, usize)> {
+        Self::receiver(call)
+    }
 
     /// The element that a callback gets for `index`. `None` if it gets no call.
     fn element(object: &Object, index: usize) -> Completion<Option<Value>>;
@@ -661,6 +697,9 @@ fn with_dense<R>(object: &Object, change: impl FnOnce(&mut Vec<Option<Value>>) -
         elements,
         length_writable,
     } = object.as_array()?;
+    if !object.inherits_no_elements() {
+        return None;
+    }
     object.add_candidate();
     match &mut *elements.borrow_mut() {
         Elements::Dense(elements)
@@ -775,9 +814,7 @@ fn from_async(call: &Call<'_>) -> Completion {
     };
     crate::async_function_start(|coroutine| async move {
         let mapper = mapper?;
-        let is_iterable = !get_method_at(&items, symbol_site!(async_iterator))?.is_undefined()
-            || !get_method_at(&items, symbol_site!(iterator))?.is_undefined();
-        if !is_iterable {
+        let Some(mut iterator) = crate::get_async_iterator_if_any(&items)? else {
             let source = to_object(&items)?;
             let length = length_of_array_like(&source)?;
             let array = construct_or_create(&this, Some(length))?;
@@ -791,8 +828,7 @@ fn from_async(call: &Call<'_>) -> Completion {
             }
             set_length(&array, length)?;
             return Ok(array.into());
-        }
-        let mut iterator = crate::get_async_iterator(&items, "")?;
+        };
         let array = construct_or_create(&this, None)?;
         let mut index = 0;
         loop {
@@ -833,11 +869,13 @@ fn concat(call: &Call<'_>) -> Completion {
             && spreadable
         {
             let length = length_of_array_like(source)?;
+            check_array_like_length(count + length)?;
             for_each_present(source, length, |index, value| {
                 append(&result, count + index, value)
             })?;
             count += length;
         } else {
+            check_array_like_length(count + 1)?;
             append(&result, count, item.clone())?;
             count += 1;
         }
@@ -1119,6 +1157,7 @@ fn splice(call: &Call<'_>) -> Completion {
     let (object, length) = this_array_like(call)?;
     let (start, removed) = splice_range(call, length)?;
     let items = call.arguments.get(2..).unwrap_or(&[]);
+    check_array_like_length(length - removed + items.len())?;
     let result = array_species_create(&object, removed)?;
     let spliced = with_dense(&object, |elements| {
         (elements.len() == length).then(|| {

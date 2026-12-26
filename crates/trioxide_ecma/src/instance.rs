@@ -112,6 +112,12 @@ impl<T> Nullable<T> {
     /// `undefined`.
     pub const UNDEFINED: Self = Self(None, PhantomData);
 
+    /// The same as [`Instance::as_nullable`], which it already is.
+    #[inline]
+    pub fn as_nullable(&self) -> &Self {
+        self
+    }
+
     /// `null`. An instance is behind the counts of its `Rc`, so never at this address.
     pub const NULL: Self = Self(
         Some(NonNull::without_provenance(NonZero::<usize>::MIN)),
@@ -211,17 +217,6 @@ impl<T> Nullable<T> {
             Some(instance) => instance,
             None => unreachable!("the compiler proved this to be an instance"),
         }
-    }
-
-    /// The same with another type for the instance.
-    ///
-    /// # Safety
-    ///
-    /// The result may only be used, dropped or cloned if the instance is a `U`.
-    #[inline]
-    pub(crate) unsafe fn cast<U>(&self) -> &Nullable<U> {
-        // SAFETY: both types are only the pointer.
-        unsafe { &*std::ptr::from_ref(self).cast::<Nullable<U>>() }
     }
 
     /// The value of one that isn't an instance.
@@ -629,11 +624,7 @@ impl std::fmt::Debug for dyn Cyclic {
 /// Goes through an instance's [`Link`]s for the collector.
 pub struct Links<'a, 't>(&'a mut Tracer<'t>);
 
-impl<'a, 't> Links<'a, 't> {
-    pub(crate) fn new(tracer: &'a mut Tracer<'t>) -> Self {
-        Self(tracer)
-    }
-
+impl<'t> Links<'_, 't> {
     /// Whether this reports what the instance refers to, and doesn't clear it.
     pub(crate) fn is_visiting(&self) -> bool {
         matches!(self.0, Tracer::Visit(_))
