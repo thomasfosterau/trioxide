@@ -63,6 +63,7 @@ impl Array {
     }
 
     /// The element at `index`, if it is here.
+    #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<Value> {
         match &*self.elements.borrow() {
             Elements::Dense(elements) => elements.get(index as usize).cloned().flatten(),

@@ -261,8 +261,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         !self.module.keeps_source && !self.module.analysis.direct.contains_key(&id)
     }
 
-    /// Lowers a function for which [`Self::can_visit`] is true to a `js::Visitor`. If its code needs
-    /// the function's object, that is the error.
+    /// Lowers a function for which [`Self::can_visit`] is true to a `js::Visitor` and its code. If that
+    /// needs the function's object, that is the error.
     pub(super) fn visitor(&mut self, it: &Expression<'a>) -> Result<String, String> {
         let (kind, frame, name, params, code) = match it.get_inner_expression() {
             Expression::ArrowFunctionExpression(it) => {
@@ -299,7 +299,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let bindings = self.captured_bindings(captures);
         let instances = self.captured_instances(captures).join(", ");
         Ok(format!(
-            "js::Visitor {{ kind: js::FunctionKind::{kind}, name: &{key}, length: {}, captures: {}, values: {}, instances: &[{instances}], code: {code} }}",
+            "js::Visitor {{ kind: js::FunctionKind::{kind}, name: &{key}, length: {}, captures: {}, values: {}, instances: &[{instances}] }}, {code}",
             length(params),
             lend("lend_bindings", bindings.trim_matches(['[', ']'])),
             lend("lend_values", &self.captured_values(captures).join(", ")),
@@ -698,6 +698,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     let _ = writeln!(out, "let {name} = call.borrowed({index});");
                     continue;
                 }
+                value = Ex::reference(format!("call.borrowed({index})"));
                 if let Some(default) = &item.initializer {
                     let key = format!("js::key!({})", quote(&id.name));
                     value = self.with_default(&value, default, &key);

@@ -589,6 +589,15 @@ impl Ex {
             (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), Kind::Reference) => {
                 self.code.clone()
             }
+            // Many are Numbers, which needn't be dropped.
+            (Type::Any | Type::Unknown, Kind::Owned)
+                if self.code.ends_with([')', '?', '}'])
+                    && !["js::Value::", "js::passed("]
+                        .iter()
+                        .any(|it| self.code.starts_with(it)) =>
+            {
+                format!("&*js::passing({})", self.code)
+            }
             (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), _) => {
                 format!("&{}", self.code)
             }
