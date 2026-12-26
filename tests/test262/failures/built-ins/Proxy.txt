@@ -1,9 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-apply/arguments-realm.js | wrong
-construct/arguments-realm.js | wrong
-construct/trap-is-undefined-proto-from-cross-realm-newtarget.js | wrong
-construct/trap-is-undefined-proto-from-newtarget-realm.js | wrong
 create-target-is-not-a-constructor.js | wrong
-get-fn-realm-recursive.js | wrong
-get-fn-realm.js | wrong
-revocable/tco-fn-realm.js | wrong

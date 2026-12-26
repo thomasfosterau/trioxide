@@ -47,6 +47,7 @@ use crate::{
     bigints::Width,
     bounds,
     declared::{declared_elements, declared_primitive, declared_result},
+    direct_evals,
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
@@ -58,7 +59,8 @@ use crate::{
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
-        LoopVariables, MapMethod, Others, Primitive, Results, Struct, StructId, Structs,
+        LoopVariables, MapMethod, NamedWrites, Others, Primitive, Results, Struct, StructId,
+        Structs,
     },
 };
 
@@ -2864,6 +2866,8 @@ impl Analysis {
                 && !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_))
                 && !mapped.contains(symbol)
                 && !collector.parameters.contains(symbol)
+                // Parameters use it, before the others exist.
+                && !collector.scoping.symbol_name(*symbol).starts_with(direct_evals::SCOPE)
                 && self.is_declared_once(
                     *symbol,
                     variable.frame,
@@ -3050,7 +3054,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
-        named_writes: FxHashSet::default(),
+        named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
     })
 }

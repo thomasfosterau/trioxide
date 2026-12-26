@@ -244,6 +244,21 @@ fn diagnostics(dir: &Path, diagnostics: Vec<Diagnostic>) {
     snapshot(dir, "diagnostics", &text);
 }
 
+/// What requests to a server share, which decides whether several threads can answer them.
+#[test]
+fn shared_state() {
+    let dir = repo().join("tests/native/shared");
+    let compile = |name: &str| compile(&dir.join(name)).unwrap();
+    let independent = compile("independent.ts");
+    assert!(independent.is_independent(), "{:?}", independent.shared);
+    let typed = compile("typed.ts");
+    assert_eq!(typed.runtime, Runtime::Node);
+    let translated = compile("translated.ts");
+    assert_eq!(translated.runtime, Runtime::Ecma);
+    assert!(!translated.is_independent());
+    diagnostics(&dir, [typed.shared, translated.shared].concat());
+}
+
 /// Trioxide and the programs it makes should be built with the Rust toolchain alone: no other
 /// crate may compile C or look for a library of the system.
 #[test]

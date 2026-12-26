@@ -220,6 +220,11 @@ impl<'a> Lowerer<'_, 'a> {
             "let ({}, {}) = js::class_create(&{key}, {superclass}, {code})?;",
             parts.constructor, parts.prototype
         );
+        if self.module.keeps_source {
+            let name = &parts.constructor;
+            let class = self.with_source(name.clone(), it.span);
+            let _ = writeln!(out, "let {name} = {class};");
+        }
         if let Some(decoration) = &parts.decoration {
             let _ = writeln!(
                 out,

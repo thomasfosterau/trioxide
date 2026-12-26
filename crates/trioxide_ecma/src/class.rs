@@ -8,7 +8,9 @@ use crate::{
     PropertyValue, Symbol, Throw, Value,
     builtins::Slots,
     environment::{DerivedThis, OwnThis},
-    error, function_create, instance_behind, key, make_method,
+    error,
+    function::function_create_here,
+    instance_behind, key, make_method,
     properties::Shape,
     realm::intrinsics,
     trace::{Trace, Tracer},
@@ -350,7 +352,7 @@ pub fn class_create(
         }
     };
     let prototype = Object::create(prototype_parent);
-    let constructor = function_create(kind, name, length, captures, code);
+    let constructor = function_create_here(kind, name, length, captures, code);
     if constructor_parent.is_some() {
         constructor.set_prototype_of(constructor_parent)?;
     }
@@ -528,6 +530,25 @@ pub fn define_method(
             },
         ),
     )
+}
+
+/// Gives a class the property for a static member that the compiler keeps in a variable. Assigning
+/// to it throws, as nothing would assign the variable.
+pub fn show_static(
+    class: &Value,
+    key: &PropertyKey,
+    value: Value,
+    enumerable: bool,
+) -> Completion<()> {
+    let Value::Object(class) = class else {
+        return Ok(());
+    };
+    let attributes = Attributes {
+        enumerable,
+        writable: false,
+        configurable: false,
+    };
+    crate::define_property_or_throw(class, key, PropertyDescriptor::data(value, attributes))
 }
 
 /// Defines a getter, as [`define_method`] does a method.
@@ -738,16 +759,21 @@ pub fn set_literal_prototype(object: &Object, value: &Value) -> Completion<()> {
 /// The template object of a tagged template (`GetTemplateObject`): `cooked` strings, `None`
 /// for invalid escapes, with a frozen `raw`.
 pub fn template_object(strings: &[(Option<JsString>, &str)]) -> Value {
+    let strings = strings.iter();
+    template_object_of(strings.map(|(cooked, raw)| (cooked.clone(), (*raw).into())))
+}
+
+/// [`template_object`] of any strings.
+pub(crate) fn template_object_of(
+    strings: impl IntoIterator<Item = (Option<JsString>, JsString)>,
+) -> Value {
+    let (cooked, raw): (Vec<_>, Vec<_>) = strings.into_iter().unzip();
     let freeze = |array: &Object| {
         crate::set_integrity_level(array, true).expect("arrays can be frozen");
     };
-    let raw = crate::create_array_from_list(strings.iter().map(|(_, raw)| Value::from(*raw)));
+    let raw = crate::create_array_from_list(raw.into_iter().map(Value::from));
     freeze(&raw);
-    let template = crate::create_array_from_list(
-        strings
-            .iter()
-            .map(|(cooked, _)| Value::from(cooked.clone())),
-    );
+    let template = crate::create_array_from_list(cooked.into_iter().map(Value::from));
     template.store(
         &key!("raw"),
         Property {

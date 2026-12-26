@@ -15,7 +15,7 @@ use std::{
     },
 };
 
-use crate::{Coroutine, StatementCompletion, Value, host, thread};
+use crate::{Coroutine, StatementCompletion, Value, host, parallel, thread};
 
 /// Sets how many copies there are when the program starts, for one that can have them.
 const THREADS_VARIABLE: &str = "TRIOXIDE_THREADS";
@@ -97,6 +97,8 @@ pub fn start_replicas(leave: fn()) {
     if replicas.has_started.swap(true, Ordering::SeqCst) {
         return;
     }
+    // The copies use the cores already.
+    parallel::use_one_thread();
     // Once the code has run that is running now, which may be the program's top level.
     host::queue_background_event(|| {
         for _ in 1..replicas.count {

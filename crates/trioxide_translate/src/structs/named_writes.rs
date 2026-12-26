@@ -12,43 +12,64 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Candidate, Key, ModuleContext};
 
-/// The assignment targets of each module that can't be a member of a class or an object literal.
-pub(super) fn find<'a>(
-    modules: &[ModuleContext<'_, 'a>],
-    candidates: &[Candidate<'a>],
-) -> FxHashSet<(usize, NodeId)> {
-    let mut names = FxHashSet::default();
-    let mut writes = Vec::new();
-    for (place, module) in modules.iter().enumerate() {
-        let mut finder = Finder {
-            module,
-            starts: FxHashMap::default(),
-            targets: Vec::new(),
-            names: &mut names,
-        };
-        finder.visit_program(module.program);
-        let Finder {
-            starts, targets, ..
-        } = finder;
-        writes.extend(targets.into_iter().filter_map(|(node, key)| {
-            let start = match key {
-                Start::Text(it) => it,
-                Start::Constant(symbol) => starts.get(&symbol).copied()?,
+/// What the program assigns to properties that aren't members of the classes it declares.
+#[derive(Debug, Default)]
+pub struct NamedWrites<'a> {
+    /// The assignment targets of each module that can't be a member of a class or an object
+    /// literal.
+    pub(super) targets: FxHashSet<(usize, NodeId)>,
+    /// How the names of those start.
+    starts: Vec<&'a str>,
+    /// The names of the properties that it assigns to a `prototype`.
+    prototypes: FxHashSet<&'a str>,
+}
+
+impl<'a> NamedWrites<'a> {
+    pub(super) fn find(modules: &[ModuleContext<'_, 'a>], candidates: &[Candidate<'a>]) -> Self {
+        let mut names = FxHashSet::default();
+        let mut prototypes = FxHashSet::default();
+        let mut writes = Vec::new();
+        for (place, module) in modules.iter().enumerate() {
+            let mut finder = Finder {
+                module,
+                starts: FxHashMap::default(),
+                targets: Vec::new(),
+                names: &mut names,
+                prototypes: &mut prototypes,
             };
-            Some(((place, node), start))
-        }));
+            finder.visit_program(module.program);
+            let Finder {
+                starts, targets, ..
+            } = finder;
+            writes.extend(targets.into_iter().filter_map(|(node, key)| {
+                let start = match key {
+                    Start::Text(it) => it,
+                    Start::Constant(symbol) => starts.get(&symbol).copied()?,
+                };
+                Some(((place, node), start))
+            }));
+        }
+        for candidate in candidates {
+            let methods = candidate.methods.iter().map(|(key, _)| key.property());
+            let keys = methods.chain(candidate.fields.iter().map(|it| it.key));
+            names.extend(keys.filter_map(|key| match key {
+                Key::Public(name) => Some(name),
+                _ => None,
+            }));
+        }
+        let is_new = |start: &str| !names.iter().any(|name| name.starts_with(start));
+        writes.retain(|(_, start)| is_new(start));
+        Self {
+            targets: writes.iter().map(|(target, _)| *target).collect(),
+            starts: writes.into_iter().map(|(_, start)| start).collect(),
+            prototypes,
+        }
     }
-    for candidate in candidates {
-        let methods = candidate.methods.iter().map(|(key, _)| key.property());
-        let keys = methods.chain(candidate.fields.iter().map(|it| it.key));
-        names.extend(keys.filter_map(|key| match key {
-            Key::Public(name) => Some(name),
-            _ => None,
-        }));
+
+    /// Whether instances could inherit a property with a name that their class doesn't declare.
+    pub(super) fn may_be_inherited(&self, name: &str) -> bool {
+        self.prototypes.contains(name) || self.starts.iter().any(|start| name.starts_with(start))
     }
-    let is_new = |start: &str| !names.iter().any(|name| name.starts_with(start));
-    let writes = writes.into_iter().filter(|(_, start)| is_new(start));
-    writes.map(|(target, _)| target).collect()
 }
 
 /// How the name of a property starts.
@@ -65,6 +86,7 @@ struct Finder<'f, 'c, 'a> {
     targets: Vec<(NodeId, Start<'a>)>,
     /// All names of properties in the source.
     names: &'f mut FxHashSet<&'a str>,
+    prototypes: &'f mut FxHashSet<&'a str>,
 }
 
 impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
@@ -91,6 +113,14 @@ impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
             };
             self.targets
                 .extend(start.map(|start| (it.node_id.get(), start)));
+        }
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it {
+            let name = it.property.name.as_str();
+            if matches!(&it.object, Expression::StaticMemberExpression(it)
+                if it.property.name == "prototype")
+            {
+                self.prototypes.insert(name);
+            }
         }
         walk::walk_simple_assignment_target(self, it);
     }

@@ -562,7 +562,10 @@ impl Object {
         if self.0.header.is_noted() {
             return;
         }
-        if let Value::Object(value) = value {
+        // It doesn't refer to itself yet.
+        if let Value::Object(value) = value
+            && value != self
+        {
             let birth = self.0.header.before();
             if value.is_from_before(birth) {
                 value.0.header.predate(birth);

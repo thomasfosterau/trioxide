@@ -107,10 +107,15 @@ impl Call<'_> {
 
     /// The function's `[[HomeObject]]`, which `super` starts from.
     pub fn home_object(&self) -> Value {
-        match self.function.slots() {
-            Slots::Function(function) => function.home_object.borrow().as_ref().into(),
-            _ => Value::Undefined,
-        }
+        home_object(self.function)
+    }
+}
+
+/// The object that `super` in a function starts from.
+pub(crate) fn home_object(function: &Object) -> Value {
+    match function.slots() {
+        Slots::Function(function) => function.home_object.borrow().as_ref().into(),
+        _ => Value::Undefined,
     }
 }
 
@@ -341,11 +346,39 @@ impl<const N: usize, const M: usize> Capturing for BindingsAndValues<'_, N, M> {
             home_object: rest.home_object,
             class: rest.class,
             initial: rest.initial,
+            #[cfg(feature = "interpret")]
+            source: rest.source,
             captured: Captured {
                 bindings: self.0.map(Binding::clone),
                 values: self.1.map(Value::clone),
             },
         }))
+    }
+}
+
+/// Those of an interpreted function, which has as many as there are scopes around it.
+#[cfg(feature = "interpret")]
+impl Capturing for Box<[Binding]> {
+    fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
+        FunctionSlots(Box::new(Function {
+            behaviour: rest.behaviour,
+            home_object: rest.home_object,
+            class: rest.class,
+            initial: rest.initial,
+            source: rest.source,
+            captured: self,
+        }))
+    }
+}
+
+#[cfg(feature = "interpret")]
+impl AnyCaptured for Box<[Binding]> {
+    fn bindings(&self) -> &[Binding] {
+        self
+    }
+
+    fn values(&self) -> &[Value] {
+        &[]
     }
 }
 
@@ -376,6 +409,9 @@ pub(crate) struct Function<C: ?Sized = dyn AnyCaptured> {
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
     /// The name and length, until they become properties.
     initial: Cell<Option<(PropertyKey, u32)>>,
+    /// `[[SourceText]]`, if the program keeps it.
+    #[cfg(feature = "interpret")]
+    source: Cell<Option<&'static str>>,
     /// In the same allocation, so that a closure takes no more.
     captured: C,
 }
@@ -438,6 +474,8 @@ impl Function<Captured<0, 0>> {
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
+            #[cfg(feature = "interpret")]
+            source: Cell::new(None),
             captured: Captured {
                 bindings: [],
                 values: [],
@@ -481,6 +519,8 @@ impl Function {
         let Some((name, length)) = self.initial.take() else {
             return;
         };
+        let is_elsewhere = matches!(self.behaviour, Behaviour::Elsewhere(_));
+        let _entered = is_elsewhere.then(|| Entered::new(self.behaviour.realm()));
         let name = initial_name(&name);
         let define = |key, value, attributes| {
             object.define_on_map(&key, Property::data(value, attributes));
@@ -565,7 +605,8 @@ impl Function {
         if heap::is_stack_full() {
             return self.construct_from_elsewhere(function, arguments, new_target);
         }
-        self.run_constructor(&self.behaviour, function, arguments, new_target)
+        let result = self.run_constructor(&self.behaviour, function, arguments, new_target);
+        result?.map_err(wrong_result)
     }
 
     /// [`call_from_elsewhere`](Self::call_from_elsewhere) for `[[Construct]]`.
@@ -577,17 +618,21 @@ impl Function {
         new_target: &Object,
     ) -> Completion<Object> {
         let _depth = Depth::enter()?;
-        let _entered = Entered::new(self.behaviour.realm());
-        self.run_constructor(self.behaviour.own(), function, arguments, new_target)
+        let entered = Entered::new(self.behaviour.realm());
+        let result = self.run_constructor(self.behaviour.own(), function, arguments, new_target);
+        drop(entered);
+        // These errors are those of the realm that made the call.
+        result?.map_err(wrong_result)
     }
 
+    /// The object, or what a derived class's constructor returned instead.
     fn run_constructor(
         &self,
         behaviour: &Behaviour,
         function: &Object,
         arguments: &[Value],
         new_target: &Object,
-    ) -> Completion<Object> {
+    ) -> Completion<Result<Object, Value>> {
         let (this, code) = match behaviour {
             Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
                 let prototype =
@@ -604,7 +649,9 @@ impl Function {
                 (Value::Undefined, code)
             }
             Behaviour::Elsewhere(_) => {
-                return self.construct_from_elsewhere(function, arguments, new_target);
+                return self
+                    .construct_from_elsewhere(function, arguments, new_target)
+                    .map(Ok);
             }
             Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Settling { .. } => {
                 return Err(error::type_error("not a constructor"));
@@ -616,12 +663,20 @@ impl Function {
             arguments,
             new_target: Some(new_target),
         })?;
-        match (result, this) {
+        Ok(match (result, this) {
             (Value::Object(object), _) | (_, Value::Object(object)) => Ok(object),
-            _ => Err(error::type_error(
-                "Derived constructors may only return object or undefined",
-            )),
-        }
+            (other, _) => Err(other),
+        })
+    }
+}
+
+/// The error for a derived class's constructor that returned this and has no `this`.
+#[cold]
+fn wrong_result(result: Value) -> Throw {
+    let this = Binding::uninitialized();
+    match derived_constructor_result(result, &this) {
+        Err(throw) => throw,
+        Ok(_) => unreachable!("neither is an object"),
     }
 }
 
@@ -649,6 +704,19 @@ pub fn function_create(
     compiled_function(kind, captures.put_into(Rest(rest)))
 }
 
+/// [`function_create`] in the realm that runs, for code that others than the program's can run in.
+pub(crate) fn function_create_here(
+    kind: FunctionKind,
+    name: &PropertyKey,
+    length: u32,
+    captures: impl Capturing,
+    code: Code,
+) -> Object {
+    let behaviour = Behaviour::Compiled(kind, code).here();
+    let rest = Function::new(behaviour, name.clone(), length);
+    compiled_function(kind, captures.put_into(Rest(rest)))
+}
+
 fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots) -> Object {
     let intrinsics = intrinsics();
     let prototype = match kind {
@@ -658,6 +726,15 @@ fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots)
         _ => &intrinsics.function_prototype,
     };
     Object::with_slots(Some(prototype.clone()), Slots::Function(function))
+}
+
+/// Gives a function that was just made its `[[SourceText]]`.
+#[cfg(feature = "interpret")]
+pub fn with_source(function: Object, source: &'static str) -> Object {
+    if let Slots::Function(slots) = function.slots() {
+        slots.source.set(Some(source));
+    }
+    function
 }
 
 /// `CreateBuiltinFunction`.
@@ -779,6 +856,17 @@ pub(crate) fn function_prototype(object_prototype: Object, place: Option<Place>)
     )
 }
 
+/// What a compiled function captured.
+#[cfg(feature = "interpret")]
+pub(crate) fn captures_of(function: &Object) -> Option<&[Binding]> {
+    match function.slots() {
+        Slots::Function(function) if function.kind().is_some() => {
+            Some(function.captured.bindings())
+        }
+        _ => None,
+    }
+}
+
 /// `MakeMethod`: gives a function the object `super` starts from.
 pub fn make_method(function: &Object, home_object: &Object) {
     if let Slots::Function(slots) = function.slots() {
@@ -880,10 +968,33 @@ pub(crate) fn function_name(function: &Object) -> String {
     }
 }
 
-/// `Function.prototype.toString`. The source text isn't available
-/// (`HostHasSourceTextAvailable`).
+/// `Function.prototype.toString`. The source text is only available
+/// (`HostHasSourceTextAvailable`) in programs that can run code from strings.
 pub(crate) fn function_to_string(function: &Object) -> JsString {
-    format!("function {}() {{ [native code] }}", function_name(function)).into()
+    #[cfg(feature = "interpret")]
+    {
+        if let Some(source) = crate::interpret::source_of(function) {
+            return source;
+        }
+        if let Slots::Function(slots) = function.slots()
+            && let Some(source) = slots.source.get()
+        {
+            return source.into();
+        }
+    }
+    let name = function_name(function);
+    let name = if is_native_name(&name) { &name } else { "" };
+    format!("function {name}() {{ [native code] }}").into()
+}
+
+/// Whether `NativeFunction` allows a name: `get size` and `[Symbol.iterator]`, but not `#field`.
+fn is_native_name(name: &str) -> bool {
+    let accessed = ["get ", "set "].iter().find_map(|it| name.strip_prefix(it));
+    let name = accessed.unwrap_or(name);
+    let symbol = name.strip_prefix("[Symbol.");
+    let name = symbol.and_then(|it| it.strip_suffix(']')).unwrap_or(name);
+    let is_part = |it: char| it.is_alphanumeric() || matches!(it, '_' | '$');
+    name.chars().all(is_part) && !name.starts_with(|it: char| it.is_numeric())
 }
 
 /// `%ThrowTypeError%`'s internal slots.

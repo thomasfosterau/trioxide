@@ -82,6 +82,8 @@ pub struct Module<'a> {
     pub name: String,
     /// Whether it is one of Node's.
     pub is_library: bool,
+    /// Whether its functions keep their source text.
+    pub keeps_source: bool,
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
@@ -247,16 +249,14 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    // Strict code has none.
-    if is_sloppy(module.source) {
-        if is_script(module.source) {
-            scripts::lower(allocator, program);
-        }
-        with_statements::lower(allocator, program);
+    if is_script(module.source) {
+        scripts::lower(allocator, program);
     }
+    with_statements::lower(allocator, program);
     keys::unquote(allocator, program);
     comparisons::turn(program);
     methods::lower(allocator, program);
+    class_variables::separate(allocator, program);
     class_variables::declare(allocator, program);
     let methods = assigned.map_or_else(Methods::default, |assigned| {
         bound_methods::lower(allocator, program, assigned)
