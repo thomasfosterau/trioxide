@@ -58,6 +58,11 @@ impl Call<'_> {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
     }
 
+    /// The same for one that needs no array.
+    pub fn rest_slice(&self, index: usize) -> &[Value] {
+        self.arguments.get(index..).unwrap_or_default()
+    }
+
     /// The bindings the function captured, in the order it was created with.
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
