@@ -2489,7 +2489,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(code, "_ => {},", Ex::undefined().represented_as(ty));
             }
             None if may_lack_method => {
-                let _ = write!(code, "_ => return Err(js::type_error({error})),");
+                let _ = write!(code, "_ => Err(js::type_error({error}))?,");
             }
             None => code.push_str("_ => unreachable!(),"),
         }

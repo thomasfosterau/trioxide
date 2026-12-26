@@ -995,8 +995,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing a method through such an object throws. A
   class and those that extend it share a struct, and have this together or not at all. Classes
-  with Symbol methods, with a public field that only some instances have, or that extend a
-  built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
+  with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
