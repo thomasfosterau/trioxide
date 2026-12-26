@@ -273,6 +273,16 @@ function numbers(): string {
   return text;
 }
 
+// Each call of the closure needs the variable of the function around it.
+function prefixed(names: string[], count: number): string {
+  const prefix = `${count}:`;
+  const doubled = names.map((name) => {
+    const twice = name + name;
+    return twice + prefix;
+  });
+  return names.map((name) => `${prefix}  ${name}`).join() + doubled.join();
+}
+
 export function main(): string {
   return [
     fields(400),
@@ -289,6 +299,7 @@ export function main(): string {
     deep(50_000),
     check(render(tree(6))),
     numbers(),
+    prefixed(NAMES, NAMES.length),
     NAMES.reduce((text, name) => text + name + '.', ''),
   ].join('\n');
 }

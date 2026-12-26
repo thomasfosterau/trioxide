@@ -333,9 +333,22 @@ impl<'a> Lowerer<'_, 'a> {
             && variable.storage == Storage::Local
             && variable.frame == self.frame
             && !variable.is_checked
+            && self.is_of_function(symbol, returned.node_id())
         {
             self.consumed.push((node, symbol));
         }
+    }
+
+    /// Whether a variable is one of the innermost function around a node. A closure can run several
+    /// times for one variable of the function around it.
+    fn is_of_function(&self, symbol: SymbolId, node: NodeId) -> bool {
+        let scoping = &self.module.scoping;
+        let function = |scope| {
+            let mut around = scoping.scope_ancestors(scope);
+            around.find(|it| scoping.scope_flags(*it).is_function())
+        };
+        function(scoping.symbol_scope_id(symbol))
+            == function(self.module.nodes.get_node(node).scope_id())
     }
 
     /// The value of a concatenation, which grows in the memory of the variable that it starts
