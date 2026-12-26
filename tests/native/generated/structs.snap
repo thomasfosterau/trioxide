@@ -162,10 +162,11 @@ fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let mut all = branch.reading("name")?.name.get().text(&crate::TAGS).known_string();
     {
-        let mut iterator = branch.reading("branches")?.branches.get().known().iterate();
+        let list = branch.reading("branches")?.branches.peek().known_ref();
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
             let next = value;
-            js::append(&mut all, &[js::Part::text(&self::names_direct(&next)?)])?;
+            js::append(&mut all, &[js::Part::text(&self::names_direct(next)?)])?;
         }
     }
     return Ok(all.clone());

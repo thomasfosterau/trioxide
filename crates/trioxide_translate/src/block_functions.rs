@@ -6,6 +6,8 @@ use oxc_semantic::{AstNodes, Reference, Scoping, SymbolFlags};
 use oxc_syntax::{node::NodeId, reference::ReferenceFlags, scope::ScopeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::parameter_scopes::resolve_outside;
+
 /// A function that is declared in a block or the like.
 struct BlockFunction<'n, 'a> {
     node: NodeId,
@@ -13,6 +15,8 @@ struct BlockFunction<'n, 'a> {
     symbol: SymbolId,
     /// Where its declaration is.
     scope: ScopeId,
+    /// Whether it is what an `if` runs, which is like a block with nothing else in it.
+    is_alone: bool,
 }
 
 fn block_functions<'n, 'a>(
@@ -49,15 +53,22 @@ fn block_functions<'n, 'a>(
                 function,
                 symbol,
                 scope,
+                is_alone: matches!(parent, Some(AstKind::IfStatement(_))),
             });
         }
     }
     found
 }
 
-/// Has the functions that share their symbol with the variable use one of their own.
-fn split(scoping: &mut Scoping, functions: &mut [BlockFunction<'_, '_>]) {
-    let nodes: FxHashSet<NodeId> = functions.iter().map(|it| it.node).collect();
+/// Has the functions that share their symbol with the variable use one of their own. Returns the
+/// variables that nothing else declares.
+fn split(
+    scoping: &mut Scoping,
+    nodes: &AstNodes<'_>,
+    functions: &mut [BlockFunction<'_, '_>],
+) -> FxHashSet<SymbolId> {
+    let mut only_functions = FxHashSet::default();
+    let own: FxHashSet<NodeId> = functions.iter().map(|it| it.node).collect();
     for it in functions {
         let variable = it.symbol;
         if !scoping
@@ -73,7 +84,7 @@ fn split(scoping: &mut Scoping, functions: &mut [BlockFunction<'_, '_>]) {
         it.symbol = scoping.create_symbol(id.span, id.name, flags, it.scope, it.node);
         id.symbol_id.set(Some(it.symbol));
         // What only the function itself can see, for `if (…) function f() {}`.
-        let block = if scoping.scope_flags(it.scope).is_var() {
+        let block = if it.is_alone || scoping.scope_flags(it.scope).is_var() {
             it.function.scope_id.get().unwrap_or(it.scope)
         } else {
             scoping.add_binding(it.scope, id.name, it.symbol);
@@ -88,13 +99,49 @@ fn split(scoping: &mut Scoping, functions: &mut [BlockFunction<'_, '_>]) {
             }
         }
         let others = scoping.symbol_redeclarations(variable).iter();
-        let others = others.filter(|it| !nodes.contains(&it.declaration));
-        let flags = others
-            .map(|it| it.flags)
-            .reduce(|all, flags| all | flags)
-            .unwrap_or(SymbolFlags::FunctionScopedVariable);
-        *scoping.symbol_flags_mut(variable) = flags;
+        let others = others.filter(|it| !own.contains(&it.declaration));
+        let flags = others.map(|it| it.flags).reduce(|all, flags| all | flags);
+        // There are no redeclarations if the symbol has a single one.
+        let declaration = scoping.symbol_declaration(variable);
+        if flags.is_none() && own.contains(&declaration) {
+            only_functions.insert(variable);
+        }
+        let is_var =
+            |it: SymbolFlags| it.is_function() || it.contains(SymbolFlags::FunctionScopedVariable);
+        if flags.is_some_and(|it| !is_var(it)) {
+            move_back(scoping, nodes, variable);
+        }
+        *scoping.symbol_flags_mut(variable) = flags.unwrap_or(SymbolFlags::FunctionScopedVariable);
     }
+    only_functions
+}
+
+/// Moves a `let` to its block, out of which oxc took it with a function of the same name in an `if`.
+fn move_back(scoping: &mut Scoping, nodes: &AstNodes<'_>, variable: SymbolId) {
+    let from = scoping.symbol_scope_id(variable);
+    let block = nodes
+        .get_node(scoping.symbol_declaration(variable))
+        .scope_id();
+    if block == from {
+        return;
+    }
+    scoping.move_binding_by_symbol_id(from, block, variable);
+    for reference in scoping.get_resolved_reference_ids(variable).to_vec() {
+        let scope = scoping.get_reference(reference).scope_id();
+        if !scoping.scope_ancestors(scope).any(|it| it == block) {
+            resolve_outside(scoping, nodes, variable, from, reference);
+        }
+    }
+}
+
+/// Removes a variable that no function assigns after all.
+fn remove(scoping: &mut Scoping, nodes: &AstNodes<'_>, variable: SymbolId) {
+    let scope = scoping.symbol_scope_id(variable);
+    for reference in scoping.get_resolved_reference_ids(variable).to_vec() {
+        resolve_outside(scoping, nodes, variable, scope, reference);
+    }
+    let name = scoping.symbol_name(variable).to_owned();
+    scoping.remove_binding(scope, name.as_str().into());
 }
 
 /// The variable that evaluating a function's declaration assigns, if there is one.
@@ -105,7 +152,7 @@ fn assigned_variable(
 ) -> Option<SymbolId> {
     let name = function.function.id.as_ref()?.name;
     let mut around = scoping.scope_ancestors(function.scope);
-    if !scoping.scope_flags(function.scope).is_var() {
+    if !function.is_alone && !scoping.scope_flags(function.scope).is_var() {
         around.next();
     }
     let variable = loop {
@@ -140,12 +187,13 @@ fn assigned_variable(
 /// always do.
 pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) -> FxHashMap<NodeId, SymbolId> {
     let mut functions = block_functions(scoping, nodes);
-    split(scoping, &mut functions);
+    let mut unassigned = split(scoping, nodes, &mut functions);
     let mut found = FxHashMap::default();
     for it in &functions {
         let Some(variable) = assigned_variable(scoping, nodes, it) else {
             continue;
         };
+        unassigned.remove(&variable);
         found.insert(it.node, variable);
         for (symbol, flags) in [
             (it.symbol, ReferenceFlags::Read),
@@ -155,6 +203,9 @@ pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) -> FxHashMap<NodeId, Sy
             let id = scoping.create_reference(reference);
             scoping.add_resolved_reference(symbol, id);
         }
+    }
+    for variable in unassigned {
+        remove(scoping, nodes, variable);
     }
     found
 }

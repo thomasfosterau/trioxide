@@ -13,8 +13,12 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan as _;
 
 use super::{
-    Destructured, Ex, Exits, Jump, Kind, Lowerer, collections::Iteration, expression::returned,
-    quote, strings::unit_as, structs::tag_as,
+    Destructured, Ex, Exits, Jump, Kind, Lender, Lowerer,
+    collections::Iteration,
+    expression::returned,
+    quote,
+    strings::unit_as,
+    structs::{lent, tag_as},
 };
 use crate::{
     analysis::{Capture, Storage, Type},
@@ -439,9 +443,10 @@ impl<'a> Lowerer<'_, 'a> {
                                 && self
                                     .variable(symbol)
                                     .is_some_and(|variable| variable.storage == Storage::Shared)
-                                && self.module.scoping.symbol_is_mutated(symbol)
                             {
-                                shared.push(self.name(Capture::Symbol(symbol)));
+                                if self.module.scoping.symbol_is_mutated(symbol) {
+                                    shared.push(self.name(Capture::Symbol(symbol)));
+                                }
                                 if self.variable(symbol).is_some_and(|it| it.is_early) {
                                     let _ = writeln!(
                                         init,
@@ -769,20 +774,32 @@ impl<'a> Lowerer<'_, 'a> {
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
         let is_text = self.module.analysis.iterates_text(&self.module.scoping, it);
-        let iteration = if is_text {
-            let text = self.expression(&it.right).string_owned();
-            Some(Iteration {
-                code: format!("js::Characters::new({text})"),
-                items: vec![Type::String],
-            })
-        } else {
-            self.iteration(&it.right)
-        };
-        let Some(Iteration { code, items }) = iteration else {
-            return;
-        };
         let iterator = self.unique("iterator");
-        let _ = write!(out, "{{ {head} let mut {iterator} = {code};");
+        let lent = if is_text { None } else { self.lent_list(it) };
+        let is_lent = lent.is_some();
+        let items = if let Some((Iteration { code, items }, check)) = lent {
+            let list = self.unique("list");
+            let _ = write!(
+                out,
+                "{{ {head} let {list} = {code}; let mut {iterator} = {list}{check}.lend();"
+            );
+            items
+        } else {
+            let iteration = if is_text {
+                let text = self.expression(&it.right).string_owned();
+                Some(Iteration {
+                    code: format!("js::Characters::new({text})"),
+                    items: vec![Type::String],
+                })
+            } else {
+                self.iteration(&it.right)
+            };
+            let Some(Iteration { code, items }) = iteration else {
+                return;
+            };
+            let _ = write!(out, "{{ {head} let mut {iterator} = {code};");
+            items
+        };
         let analysis = &self.module.analysis;
         let item = if is_text {
             Some(Type::String)
@@ -811,7 +828,7 @@ impl<'a> Lowerer<'_, 'a> {
                             .elements
                             .get(index)
                             .and_then(|it| it.as_binding_pattern());
-                        names.push(self.loop_item(element, *item, false, &mut code));
+                        names.push(self.loop_item(element, *item, false, false, &mut code));
                     }
                     format!("({})", names.join(", "))
                 }
@@ -820,7 +837,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let Type::Instance(ty) = items[0] else {
                         return;
                     };
-                    let _ = write!(code, "let {entry} = {entry}.known();");
+                    let known = if is_lent { "known_ref" } else { "known" };
+                    let _ = write!(code, "let {entry} = {entry}.{known}();");
                     for (index, element) in pattern.elements.iter().enumerate() {
                         if let Some(variable) = element.as_binding_pattern() {
                             let value = self.element_of(ty, &entry, index);
@@ -831,7 +849,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 (id, item) => {
                     let is_defined = matches!(item, Some(Type::Number | Type::String));
-                    self.loop_item(Some(id), items[0], is_defined, &mut code)
+                    self.loop_item(Some(id), items[0], is_defined, is_lent, &mut code)
                 }
             }
         } else {
@@ -847,12 +865,14 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Declares the variable that a loop gives an item, stored as `ty`, and returns its Rust name.
-    /// `is_defined` is whether a Number or String can't be `undefined`.
+    /// `is_defined` is whether a Number or String can't be `undefined`, and `is_lent` whether the
+    /// loop gets a reference to the item in its list.
     fn loop_item(
         &mut self,
         variable: Option<&BindingPattern<'a>>,
         ty: Type,
         is_defined: bool,
+        is_lent: bool,
         out: &mut String,
     ) -> String {
         let Some(variable) = variable else {
@@ -860,6 +880,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let value = self.unique("value");
         let bound = match ty {
+            ty if is_lent => Ex {
+                borrows: Some(Lender::Scope),
+                ..lent(if is_defined { ty.defined() } else { ty }, value.clone())
+            },
             Type::OptionalString if is_defined => {
                 Ex::string(format!("{value}.known_string()")).pure()
             }

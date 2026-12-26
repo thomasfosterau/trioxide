@@ -1,28 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-part-unicode-10.0.0-class-escaped.js sloppy | rust
-part-unicode-10.0.0-class.js sloppy | rust
-part-unicode-10.0.0-escaped.js sloppy | rust
-part-unicode-10.0.0.js sloppy | rust
-part-unicode-11.0.0-class-escaped.js sloppy | rust
-part-unicode-11.0.0-class.js sloppy | rust
-part-unicode-11.0.0-escaped.js sloppy | rust
-part-unicode-11.0.0.js sloppy | rust
-part-unicode-12.0.0-class-escaped.js sloppy | rust
-part-unicode-12.0.0-class.js sloppy | rust
-part-unicode-12.0.0-escaped.js sloppy | rust
-part-unicode-12.0.0.js sloppy | rust
-part-unicode-13.0.0-class-escaped.js sloppy | rust
-part-unicode-13.0.0-class.js sloppy | rust
-part-unicode-13.0.0-escaped.js sloppy | rust
-part-unicode-13.0.0.js sloppy | rust
-part-unicode-14.0.0-class-escaped.js sloppy | rust
-part-unicode-14.0.0-class.js sloppy | rust
-part-unicode-14.0.0-escaped.js sloppy | rust
-part-unicode-14.0.0.js sloppy | rust
-part-unicode-15.0.0-class-escaped.js sloppy | rust
-part-unicode-15.0.0-class.js sloppy | rust
-part-unicode-15.0.0-escaped.js sloppy | rust
-part-unicode-15.0.0.js sloppy | rust
 part-unicode-16.0.0-class-escaped.js | rejected
 part-unicode-16.0.0-class.js | rejected
 part-unicode-16.0.0-escaped.js | rejected
@@ -31,30 +7,6 @@ part-unicode-17.0.0-class-escaped.js | rejected
 part-unicode-17.0.0-class.js | rejected
 part-unicode-17.0.0-escaped.js | rejected
 part-unicode-17.0.0.js | rejected
-part-unicode-5.2.0-class-escaped.js sloppy | rust
-part-unicode-5.2.0-class.js sloppy | rust
-part-unicode-5.2.0-escaped.js sloppy | rust
-part-unicode-5.2.0.js sloppy | rust
-part-unicode-6.0.0-class-escaped.js sloppy | rust
-part-unicode-6.0.0-class.js sloppy | rust
-part-unicode-6.0.0-escaped.js sloppy | rust
-part-unicode-6.0.0.js sloppy | rust
-part-unicode-6.1.0-class-escaped.js sloppy | rust
-part-unicode-6.1.0-class.js sloppy | rust
-part-unicode-6.1.0-escaped.js sloppy | rust
-part-unicode-6.1.0.js sloppy | rust
-part-unicode-7.0.0-class-escaped.js sloppy | rust
-part-unicode-7.0.0-class.js sloppy | rust
-part-unicode-7.0.0-escaped.js sloppy | rust
-part-unicode-7.0.0.js sloppy | rust
-part-unicode-8.0.0-class-escaped.js sloppy | rust
-part-unicode-8.0.0-class.js sloppy | rust
-part-unicode-8.0.0-escaped.js sloppy | rust
-part-unicode-8.0.0.js sloppy | rust
-part-unicode-9.0.0-class-escaped.js sloppy | rust
-part-unicode-9.0.0-class.js sloppy | rust
-part-unicode-9.0.0-escaped.js sloppy | rust
-part-unicode-9.0.0.js sloppy | rust
 start-unicode-16.0.0-class-escaped.js | rejected
 start-unicode-16.0.0-class.js | rejected
 start-unicode-16.0.0-escaped.js | rejected

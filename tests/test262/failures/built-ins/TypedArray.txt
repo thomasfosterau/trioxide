@@ -2,8 +2,6 @@
 prototype/copyWithin/immutable-buffer.js | wrong
 prototype/fill/immutable-buffer.js | wrong
 prototype/filter/speciesctor-destination-backed-by-immutable-buffer.js | wrong
-prototype/findLast/resizable-buffer.js strict | rust
-prototype/findLastIndex/resizable-buffer.js strict | rust
 prototype/map/speciesctor-destination-backed-by-immutable-buffer.js | wrong
 prototype/reverse/immutable-buffer.js | wrong
 prototype/set/immutable-buffer.js | wrong

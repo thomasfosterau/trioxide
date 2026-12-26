@@ -137,7 +137,8 @@ pub struct PatternReplace<'e, 'a> {
     pub replacement: &'e Expression<'a>,
 }
 
-fn is_unresolved(scoping: &Scoping, id: &IdentifierReference<'_>) -> bool {
+/// Whether nothing in the module declares the variable.
+pub fn is_unresolved(scoping: &Scoping, id: &IdentifierReference<'_>) -> bool {
     let reference = id.reference_id.get();
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
 }

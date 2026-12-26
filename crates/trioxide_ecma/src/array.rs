@@ -70,6 +70,14 @@ impl Array {
         }
     }
 
+    /// Whether it has no such element, and its elements are here if it has any.
+    pub(crate) fn is_without(&self, index: u32) -> bool {
+        match &*self.elements.borrow() {
+            Elements::Dense(elements) => !matches!(elements.get(index as usize), Some(Some(_))),
+            Elements::Sparse(_) => false,
+        }
+    }
+
     /// The same, where it is stored. Nothing may change the array while the reference is used, as
     /// anything that runs or frees can.
     #[inline]

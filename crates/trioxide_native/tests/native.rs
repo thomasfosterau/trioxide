@@ -108,6 +108,7 @@ fn translated_programs() {
         "values",
         "unions",
         "mixed",
+        "borrows",
         "parsed",
         "older-code",
         "shapes",

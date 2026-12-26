@@ -5,6 +5,7 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod borrows;
 mod data_views;
 mod math_names;
 mod ranges;
@@ -538,6 +539,9 @@ pub struct Analysis {
     pub suspending: FxHashSet<NodeId>,
     /// See [`bounds::find`].
     pub inside: FxHashSet<NodeId>,
+    /// The member expressions whose value nothing changes where it is stored while the program uses
+    /// it, and the `for`-`of` loops that don't change the list they go through.
+    pub unchanged: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2041,6 +2045,7 @@ pub fn analyse(
     tags::find(&mut analyses);
     ranges::find(&mut analyses, &parts);
     variants::find(&mut analyses);
+    borrows::find(&mut analyses, &parts);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
@@ -2576,6 +2581,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.scoping,
                 collector.nodes,
             ),
+            unchanged: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -3226,16 +3232,19 @@ fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     if params.rest.is_some() {
         return None;
     }
-    params
-        .items
-        .iter()
-        .map(|item| match &item.pattern {
-            BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
-                id.symbol_id.get()
-            }
-            _ => None,
-        })
-        .collect()
+    let mut found = Vec::with_capacity(params.items.len());
+    for item in &params.items {
+        let BindingPattern::BindingIdentifier(id) = &item.pattern else {
+            return None;
+        };
+        let symbol = id.symbol_id.get()?;
+        // Sloppy code can have two with the same name.
+        if item.initializer.is_some() || found.contains(&symbol) {
+            return None;
+        }
+        found.push(symbol);
+    }
+    Some(found)
 }
 
 /// Whether statements never complete normally. False where that isn't obvious.

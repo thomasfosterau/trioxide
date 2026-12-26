@@ -11,10 +11,10 @@ use std::{
 };
 
 use crate::{
-    Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Value,
+    Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
-    error, key,
+    error, heap, key,
     realm::intrinsics,
     site,
     trace::{Trace, Tracer},
@@ -237,41 +237,25 @@ impl Trace for Function {
     }
 }
 
-/// How deep calls may nest: about as deep as Node's default stack allows.
-const MAX_DEPTH: u32 = 9000;
-
-thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
-
-/// A call that is running, for `Maximum call stack size exceeded`.
+/// A check that the stack has room for a call.
 #[derive(Debug)]
 pub struct Depth(());
 
 impl Depth {
-    /// Starts a call, which ends when this is dropped.
+    /// Throws if calls are nested too deeply. This only compares an address, as every call that
+    /// makes others pays for it.
     #[inline]
     pub fn enter() -> Completion<Self> {
-        let depth = DEPTH.get();
-        if depth >= MAX_DEPTH {
-            return Err(error::range_error("Maximum call stack size exceeded"));
+        if heap::is_stack_full() {
+            return Err(too_deep());
         }
-        DEPTH.set(depth + 1);
         Ok(Self(()))
-    }
-
-    /// Runs a call that enters by itself as the one that is running, so it isn't counted twice.
-    pub fn replace<T>(call: impl FnOnce() -> T) -> T {
-        DEPTH.set(DEPTH.get() - 1);
-        let result = call();
-        DEPTH.set(DEPTH.get() + 1);
-        result
     }
 }
 
-impl Drop for Depth {
-    #[inline]
-    fn drop(&mut self) {
-        DEPTH.set(DEPTH.get() - 1);
-    }
+#[cold]
+pub(crate) fn too_deep() -> Throw {
+    error::range_error("Maximum call stack size exceeded")
 }
 
 impl Function {

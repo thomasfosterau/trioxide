@@ -16,7 +16,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Chain, Ex, Integer, Kind, Lowerer, Unit,
+    Chain, Ex, Integer, Kind, Lender, Lowerer, Unit,
     integers::compared,
     js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess, tag_as},
@@ -84,9 +84,10 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NewTarget(_) => {
                 if self.is_shared(Capture::NewTarget) {
                     Ex::value("new_target.value()")
-                } else if self.module.analysis.frames[self.own_frame().0].kind
-                    == FrameKind::ClassElement
-                {
+                } else if matches!(
+                    self.module.analysis.frames[self.own_frame().0].kind,
+                    FrameKind::ClassElement | FrameKind::Program
+                ) {
                     Ex::undefined()
                 } else {
                     Ex::value("call.new_target()")
@@ -138,8 +139,9 @@ impl<'a> Lowerer<'_, 'a> {
                     )]),
                     _ => None,
                 };
+                let has_tags = !self.module.analysis.structs.tags.is_empty();
                 let tag = match (consequent.as_tag(), alternate.as_tag()) {
-                    (Some(one), Some(other)) => {
+                    (Some(one), Some(other)) if has_tags => {
                         Some(format!("(if {test} {{ {one} }} else {{ {other} }})"))
                     }
                     _ => None,
@@ -189,7 +191,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    let value = self.field_of(&it.object, it.optional, field);
+                    let value = self.field_of(it.node_id.get(), &it.object, it.optional, field);
                     return self.narrowed(value, node);
                 }
                 if let Some(value) = self.named_entry(it) {
@@ -259,7 +261,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) =
                     self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
                 {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());
@@ -468,6 +470,7 @@ impl<'a> Lowerer<'_, 'a> {
         match self.body.receiver {
             Some(ty) => Ex {
                 ty,
+                borrows: Some(Lender::Scope),
                 ..Ex::reference("this")
             },
             None => Ex::reference("call.this"),
@@ -538,8 +541,17 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
-    fn field_of(&mut self, object: &Expression<'a>, is_optional: bool, field: FieldAccess) -> Ex {
+    /// `node` is the member expression.
+    pub(super) fn field_of(
+        &mut self,
+        node: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        mut field: FieldAccess,
+    ) -> Ex {
         let object = self.object_of(object, is_optional);
+        field.is_lent =
+            !field.is_fixed && !field.is_copied() && self.module.analysis.unchanged.contains(&node);
         field.read(&object)
     }
 
@@ -583,7 +595,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return value;
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 if let Some(value) = self.named_entry(it) {
                     return value;
@@ -618,7 +630,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) =
                     self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
                 {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());
@@ -872,6 +884,9 @@ impl<'a> Lowerer<'_, 'a> {
                 function.by_ref()
             ));
         }
+        if let Some(call) = self.push_call(it) {
+            return call;
+        }
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
@@ -890,7 +905,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             let arguments = self.arguments(&it.arguments);
-            let call = view_method(it).unwrap_or("call");
+            let is_call = matches!(&it.callee, Expression::StaticMemberExpression(member)
+                if member.property.name == "call");
+            let call = view_method(it).unwrap_or(if is_call { "call_as" } else { "call" });
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
@@ -1001,6 +1018,30 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let binding = analysis.statics.get(&Capture::Symbol(symbol))?;
         Some(format!("{}.value()", self.item(home, binding)))
+    }
+
+    /// `object.push(value)`, where the object is an array more often than not.
+    fn push_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let [argument] = it.arguments.as_slice() else {
+            return None;
+        };
+        let argument = argument.as_expression()?;
+        let is_super = matches!(member.object, Expression::Super(_));
+        if it.optional || is_super || member.property.name != "push" {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let mut object = self.object_of(&member.object, member.optional);
+        self.keep(&mut object, &[argument]);
+        let object = object.by_ref();
+        let value = self.iterable(argument, false).owned();
+        let site = super::site("push");
+        Some(Ex::value(format!(
+            "js::Push::of({object}, {site})?.call({value}, {source})?"
+        )))
     }
 
     /// The function of a method call, as a `js::Method`.
@@ -1997,7 +2038,11 @@ impl<'a> Lowerer<'_, 'a> {
                     right.by_ref()
                 ));
             }
-            Op::Instanceof => return Ex::boolean(runtime("instanceof_operator")).simple(),
+            Op::Instanceof => {
+                let (left, right) = (left.by_ref(), right.by_ref());
+                let test = format!("js::instanceof_at({left}, {right}, js::instance_site!())?");
+                return Ex::boolean(test).simple();
+            }
             _ => {}
         }
         let ty = binary_type(operator, left.ty, right.ty);
