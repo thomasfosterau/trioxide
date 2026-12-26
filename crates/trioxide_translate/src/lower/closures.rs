@@ -27,9 +27,6 @@ impl<'a> Lowerer<'_, 'a> {
             }
             let (name, public) = (self.type_name(StructId(index)), public(it));
             let (types, returns) = self.signature(StructId(index));
-            let names: Vec<String> = (0..types.len()).map(|it| format!("it_{it}")).collect();
-            let named = names.iter().zip(&types);
-            let named: Vec<String> = named.map(|(it, ty)| format!("{it}: {ty}")).collect();
             let header = if it.is_cyclic {
                 format!("{public}header: js::Header,")
             } else {
@@ -41,16 +38,26 @@ impl<'a> Lowerer<'_, 'a> {
                     {header}
                     {public}captures: js::Captures,
                     {public}code: fn(&js::Captures, {types}) -> js::Completion<{returns}>,
-                }}
-                impl {name} {{
-                    {public}fn closure(&self) -> impl Fn({types}) -> js::Completion<{returns}> + '_ {{
-                        |{}| (self.code)(&self.captures, {})
-                    }}
                 }}\n",
-                named.join(", "),
-                names.join(", "),
                 types = types.join(", "),
             );
+            if self.is_passed_on(StructId(index)) {
+                let names = (0..types.len()).map(|it| format!("it_{it}"));
+                let names: Vec<String> = names.collect();
+                let named = names.iter().zip(&types);
+                let named: Vec<String> = named.map(|(it, ty)| format!("{it}: {ty}")).collect();
+                let _ = write!(
+                    out,
+                    "\nimpl {name} {{
+                        {public}fn closure(&self) -> impl Fn({}) -> js::Completion<{returns}> + '_ {{
+                            |{}| (self.code)(&self.captures, {})
+                        }}
+                    }}\n",
+                    types.join(", "),
+                    named.join(", "),
+                    names.join(", "),
+                );
+            }
             if it.is_cyclic {
                 let _ = write!(
                     out,
@@ -62,6 +69,15 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         out
+    }
+
+    /// Whether parameters whose functions stay on the stack are of a kind.
+    fn is_passed_on(&self, id: StructId) -> bool {
+        self.graph.0.iter().any(|module| {
+            let analysis = &module.analysis;
+            let mut parameters = analysis.on_stack.parameters.iter();
+            parameters.any(|it| analysis.variables[it].ty.structure() == Some(id))
+        })
     }
 
     /// The Rust types of what calls pass to a function of a kind, and of what it returns.
