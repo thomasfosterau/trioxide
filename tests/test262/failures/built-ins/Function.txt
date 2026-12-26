@@ -1,9 +1,6 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 15.3.5-1gs.js | wrong
 15.3.5-2gs.js | wrong
-15.3.5.4_2-10gs.js | wrong
-15.3.5.4_2-11gs.js | wrong
-15.3.5.4_2-13gs.js | wrong
 15.3.5.4_2-15gs.js | wrong
 15.3.5.4_2-17gs.js | wrong
 15.3.5.4_2-19gs.js | wrong
@@ -22,19 +19,5 @@
 15.3.5.4_2-50gs.js | wrong
 15.3.5.4_2-52gs.js | wrong
 15.3.5.4_2-54gs.js | wrong
-15.3.5.4_2-58gs.js | wrong
-15.3.5.4_2-59gs.js | wrong
 15.3.5.4_2-5gs.js | wrong
-15.3.5.4_2-77gs.js | wrong
-15.3.5.4_2-78gs.js | wrong
-15.3.5.4_2-7gs.js | wrong
-15.3.5.4_2-8gs.js | wrong
-15.3.5.4_2-95gs.js | wrong
-15.3.5.4_2-9gs.js | wrong
-S15.3_A3_T2.js | wrong
-S15.3_A3_T3.js | wrong
-S15.3_A3_T4.js | wrong
-S15.3_A3_T5.js | wrong
-S15.3_A3_T6.js | wrong
-StrictFunction_restricted-properties.js | wrong
 prototype/toString/method-computed-property-name.js | wrong
