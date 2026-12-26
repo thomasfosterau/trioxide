@@ -195,8 +195,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let name = bound_field(name);
                 let field = structure.fields.iter().position(|it| it.name == name);
                 if let Some(field) = field.filter(|it| structure.is_late(*it)) {
-                    let this = self.this().by_ref();
-                    let _ = writeln!(out, "js::appear({this}, {field});");
+                    let this = self.this().operand();
+                    let _ = writeln!(out, "{this}.appear({field});");
                 }
             }
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),

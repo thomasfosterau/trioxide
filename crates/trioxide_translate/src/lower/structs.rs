@@ -392,9 +392,7 @@ impl FieldAccess {
                 format!("{receiver}.{}.set({value});", self.name)
             };
             if let Some(field) = self.late {
-                // What may be nullish is a reference once it is checked.
-                let start = if self.object.is_nullable { "" } else { "&" };
-                let _ = write!(code, " js::appear({start}{receiver}, {field});");
+                let _ = write!(code, " {receiver}.appear({field});");
             }
             code
         };
