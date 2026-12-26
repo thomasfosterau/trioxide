@@ -31,7 +31,7 @@ use crate::{
 };
 
 /// The field with the enum.
-const VARIANT: &str = "variant";
+pub(super) const VARIANT: &str = "variant";
 
 /// Names that generated code or Rust's prelude gives a meaning.
 const TAKEN: &[&str] = &["Self", "Box", "Option", "Result", "String", "Vec"];
@@ -61,6 +61,8 @@ struct VariantNames {
     name: String,
     /// The function that makes an instance.
     new: String,
+    /// As `StructNames::objects`, for its objects.
+    objects: String,
 }
 
 /// The names of the functions of one of the classes that share a struct.
@@ -154,6 +156,7 @@ impl StructNames {
                 variants.push(VariantNames {
                     name: own.unique(name),
                     new: items.variable(&format!("{}_new_{snake}", structure.name)),
+                    objects: objects_name(&structure.name, items),
                 });
             }
         }
@@ -198,6 +201,8 @@ pub(super) struct FieldAccess {
     pub is_nested: bool,
     /// Whether nothing changes it while the program uses the value that is read here.
     pub is_lent: bool,
+    /// Whether some objects only get the property after their literal made them.
+    pub is_late: bool,
     pub range: Option<Range>,
     pub place: Place,
 }
@@ -368,6 +373,14 @@ impl FieldAccess {
                 format!("{receiver}.{link}(|it| &it.{}, {value});", self.name)
             } else {
                 format!("{receiver}.{}.set({value});", self.name)
+            }
+        };
+        let assign = |receiver: &str, value: &str| {
+            let code = assign(receiver, value);
+            if self.is_late {
+                format!("{code} {receiver}.got_late();")
+            } else {
+                code
             }
         };
         if !self.object.is_nullable {
@@ -1148,6 +1161,26 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
+    /// The same for the objects that literals make: the pattern that `kind` matches, the path of
+    /// that variable and the fields they have, for each of the variants or for all.
+    pub(super) fn literal_objects(&self, id: StructId) -> Vec<(String, String, Vec<usize>)> {
+        let (structure, names) = self.structure(id);
+        let item = |name: &str| self.item(structure.module, name);
+        if structure.variants.is_empty() {
+            return vec![(
+                "_".to_owned(),
+                item(&names.objects),
+                structure.given.clone(),
+            )];
+        }
+        let variants = structure.variants.iter().zip(&names.variants);
+        let variants = variants.map(|(variant, own)| {
+            let pattern = format!("{}::{} {{ .. }}", item(&names.kinds), own.name);
+            (pattern, item(&own.objects), variant.given.clone())
+        });
+        variants.collect()
+    }
+
     /// Declares the top-level variables that hold instances and functions use.
     pub(super) fn instance_variables(&self) -> String {
         let analysis = &self.module.analysis;
@@ -1329,6 +1362,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
             is_lent: false,
+            is_late: structure.late == Some(index),
             range: field.range,
             place: field.place,
         })
@@ -1562,6 +1596,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if structure.is_cyclic {
                     values.push_str("header: js::Header::new(),");
                 }
+                if structure.is_opened {
+                    values.push_str("face: ::std::default::Default::default(),");
+                }
                 // The object is newer than all it refers to, so the collector needs no note of that.
                 for index in self.given_fields(id, variant) {
                     let access = self.field_access(id, index);
@@ -1588,6 +1625,10 @@ impl<'a> Lowerer<'_, 'a> {
                         js::Instance::new({name} {{ {values} }})
                     }}\n"
                 );
+            }
+            if structure.is_opened {
+                out.push_str(&self.faced_struct(id));
+                out.push_str(&self.faced_literal(id));
             }
             if structure.is_written {
                 out.push_str(&self.write_json(id));
@@ -1616,6 +1657,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
             is_lent: false,
+            is_late: structure.late == Some(index),
             range: field.range,
             place: field.place,
         }
@@ -1990,7 +2032,8 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
-        self.faced_struct(id);
+        let faced = self.faced_struct(id);
+        self.items.push_str(&faced);
         self.faced_class(it, id, 0);
         let (signature, arguments) = self.passed_on(class, false);
         if let Some(constructor) = &class.constructor {
@@ -2023,7 +2066,8 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if number == 0 {
             self.items.push_str(&declaration);
-            self.faced_struct(id);
+            let faced = self.faced_struct(id);
+            self.items.push_str(&faced);
         }
         if !class.is_used {
             return;

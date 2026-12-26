@@ -2329,7 +2329,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
     /// `key` is Rust code for a `js::PropertyKey`.
     pub(super) fn named(&mut self, expression: &Expression<'a>, key: &str) -> Ex {
-        if let Some(function) = self.typed_function(expression) {
+        if let Some(function) = self.typed_function(expression, key) {
             return function;
         }
         match expression {

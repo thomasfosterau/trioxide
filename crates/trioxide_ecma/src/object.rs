@@ -501,6 +501,15 @@ impl Object {
         face
     }
 
+    /// Adds a property for a field to an instance's face, and returns its position.
+    pub(crate) fn append(&self, key: &PropertyKey) -> usize {
+        self.changed();
+        let property = Property::data(Value::Undefined, Attributes::ALL);
+        let mut properties = self.0.properties.borrow_mut();
+        properties.insert(key, property);
+        properties.position(key).unwrap_or_default()
+    }
+
     /// The field that a property of an instance's face stands for.
     fn field(&self, key: &PropertyKey) -> Option<(&FacedInstance, usize)> {
         let Slots::Instance(instance) = self.slots() else {
@@ -513,8 +522,14 @@ impl Object {
     /// were made again: it may only be the face of an instance.
     #[inline]
     pub(crate) fn will_matter(&self) {
-        if let Slots::Instance(instance) = self.slots() {
-            instance.hold(self);
+        match self.slots() {
+            Slots::Instance(instance) => instance.hold(self),
+            Slots::Function(function) => {
+                if let Some(behind) = function.behind() {
+                    behind.hold(self);
+                }
+            }
+            _ => {}
         }
     }
 

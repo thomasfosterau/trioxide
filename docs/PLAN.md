@@ -995,8 +995,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing a method through such an object throws. A
   class and those that extend it share a struct, and have this together or not at all. Classes
-  with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
+  with a public field that only some instances have, or that extend a built-in don't have this yet: they are objects as a whole then. If code copies the known properties of an instance
+  (`{ ...point }`) and other code may have added one, it is an object too. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- Object literals and the functions in them have this as well. One property may be assigned after an
+  object was made, and gets its place in the order of keys then. Unknown code can call such a
+  function with any arguments, so its parameters can be any value. A kind of object is an object as
+  a whole if no typed code uses it, or if unknown code may delete its properties.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class

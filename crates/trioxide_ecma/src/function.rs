@@ -14,7 +14,9 @@ use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
-    error, heap, key,
+    error,
+    face::FunctionBehind,
+    heap, key,
     realm::intrinsics,
     site,
     trace::{Trace, Tracer},
@@ -194,6 +196,8 @@ enum Behaviour {
     Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
     /// One whose state other threads can have too.
     Shared(SharedCode),
+    /// One that code which knows it calls without an object.
+    Faced(FunctionBehind),
 }
 
 /// The code of a function that threads share.
@@ -228,6 +232,9 @@ impl fmt::Debug for Function {
 impl Trace for Function {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // What a `Behaviour::Closure` captured can't be looked into.
+        if let Behaviour::Faced(behind) = &self.behaviour {
+            behind.trace(tracer);
+        }
         self.captures.trace(tracer);
         if let Some(values) = self.values.get() {
             values.trace(tracer);
@@ -271,19 +278,30 @@ impl Function {
     }
 
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
-        match self.behaviour {
-            Behaviour::Compiled(kind, _) => Some(kind),
+        match &self.behaviour {
+            Behaviour::Compiled(kind, _) => Some(*kind),
+            Behaviour::Faced(behind) => Some(behind.kind),
+            _ => None,
+        }
+    }
+
+    /// What the object stands for, if that is a function which code calls without an object.
+    #[inline]
+    pub(crate) fn behind(&self) -> Option<&FunctionBehind> {
+        match &self.behaviour {
+            Behaviour::Faced(behind) => Some(behind),
             _ => None,
         }
     }
 
     pub(crate) fn is_constructor(&self) -> bool {
-        match self.behaviour {
+        match &self.behaviour {
             Behaviour::Compiled(kind, _) => matches!(
                 kind,
                 FunctionKind::Normal | FunctionKind::Class | FunctionKind::DerivedClass
             ),
-            Behaviour::Builtin { constructor, .. } => constructor,
+            Behaviour::Faced(behind) => behind.kind == FunctionKind::Normal,
+            Behaviour::Builtin { constructor, .. } => *constructor,
             Behaviour::Closure(_) | Behaviour::Shared(_) => false,
         }
     }
@@ -339,6 +357,7 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
+            Behaviour::Faced(behind) => behind.call(call),
         }
     }
 
@@ -349,7 +368,16 @@ impl Function {
         new_target: &Object,
     ) -> Completion<Object> {
         let _depth = Depth::enter()?;
+        let code_behind: Code = |call| match call.function.slots() {
+            Slots::Function(it) => it.behind().map_or(Ok(Value::Undefined), |it| it.call(call)),
+            _ => Ok(Value::Undefined),
+        };
         let (this, code) = match &self.behaviour {
+            Behaviour::Faced(_) => {
+                let prototype =
+                    get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
+                (Object::create(Some(prototype)).into(), &code_behind)
+            }
             Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
                 let prototype =
                     get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
@@ -413,6 +441,13 @@ pub fn function_create<const N: usize>(
     let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
     function.captures = captures.into_iter().cloned().collect();
     Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
+}
+
+/// The object of a function that code which knows it calls without one.
+pub(crate) fn function_behind(behind: FunctionBehind, name: PropertyKey, length: u32) -> Object {
+    let function = Function::new(Behaviour::Faced(behind), name, length);
+    let prototype = intrinsics().function_prototype.clone();
+    Object::with_slots(Some(prototype), Slots::Function(Box::new(function)))
 }
 
 /// Gives a function that was just made the variables it captures whose values don't change.

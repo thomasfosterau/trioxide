@@ -8,7 +8,7 @@ use oxc_ast::ast::{CallExpression, Expression};
 use super::{
     Body, Ex, Kind, Lowerer,
     expression::{argument_expression, returned},
-    function::Code,
+    function::{Code, function_kind, length},
     quote,
     structs::public,
 };
@@ -32,11 +32,16 @@ impl<'a> Lowerer<'_, 'a> {
                 .map(|ty| self.passed_type(ty))
                 .collect();
             let returns = self.representation(it.fields[0].ty);
-            let header = if it.is_cyclic {
-                format!("{public}header: js::Header,")
-            } else {
-                String::new()
-            };
+            let mut header = String::new();
+            if it.is_cyclic {
+                let _ = write!(header, "{public}header: js::Header,");
+            }
+            if it.is_opened {
+                let _ = write!(
+                    header,
+                    "{public}face: js::Face, {public}about: &'static js::FunctionAbout,"
+                );
+            }
             let _ = write!(
                 out,
                 "\n{public}struct {name} {{
@@ -47,16 +52,64 @@ impl<'a> Lowerer<'_, 'a> {
                 parameters.join(", ")
             );
             if it.is_cyclic {
+                let face = if it.is_opened {
+                    "links.face(&self.face);"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     out,
                     "\nimpl js::Cyclic for {name} {{
                         fn header(&self) -> &js::Header {{ &self.header }}
-                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.captures(&self.captures); }}
+                        fn trace(&self, links: &mut js::Links<'_, '_>) {{ links.captures(&self.captures); {face} }}
                     }}\n"
                 );
             }
+            if it.is_opened {
+                out.push_str(&self.faced_function(StructId(index)));
+            }
         }
         out
+    }
+
+    /// Says how the objects of functions call those.
+    fn faced_function(&self, id: StructId) -> String {
+        let fields = &self.structure(id).0.fields;
+        let mut passed = String::new();
+        if let Some(Type::Instance(ty)) = Self::receiver_type(&fields[THIS]) {
+            let _ = write!(
+                passed,
+                ", &js::known_instance::<{}>(&call.this, \"the object of the method\")?",
+                self.type_name(ty.of)
+            );
+        }
+        for (index, field) in fields[parameter_field(0)..].iter().enumerate() {
+            let reference = if field.ty.is_copied() { "" } else { "&" };
+            let _ = match field.ty {
+                Type::Any | Type::Unknown => write!(passed, ", call.borrowed({index})"),
+                ty => write!(
+                    passed,
+                    ", {reference}js::fitting::<{}>(call.borrowed({index}), \"{index}\")?",
+                    self.representation(ty)
+                ),
+            };
+        }
+        let call = format!("(this.code)(&this.captures{passed})?");
+        let result = returned(fields[0].ty, call).handed().owned();
+        let name = self.type_name(id);
+        format!(
+            "\nimpl js::Standing for {name} {{
+                fn object(this: &js::Instance<Self>) -> js::Object {{ js::function_face(this) }}
+                fn behind(_: &js::Value) -> ::std::option::Option<js::Instance<Self>> {{ None }}
+            }}
+            impl js::FacedFunction for {name} {{
+                fn face(&self) -> &js::Face {{ &self.face }}
+                fn about(&self) -> &'static js::FunctionAbout {{ self.about }}
+                fn call(this: &js::Instance<Self>, call: &js::Call<'_>) -> js::Completion {{
+                    Ok({result})
+                }}
+            }}\n"
+        )
     }
 
     /// The type of the `this` that calls pass, if a function of the kind uses it.
@@ -71,14 +124,15 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// A function expression that has no object.
-    pub(super) fn typed_function(&mut self, it: &Expression<'a>) -> Option<Ex> {
+    /// `key` is code for its name.
+    pub(super) fn typed_function(&mut self, it: &Expression<'a>, key: &str) -> Option<Ex> {
         let code = Code::of(it)?;
         let analysis = &self.module.analysis;
         let (id, scoping) = (it.node_id(), &self.module.scoping);
         let ty = *analysis.structs.types.get(&id)?;
         let function = analysis.direct.get(&id)?;
         let (structure, _) = self.structure(ty.of);
-        let is_cyclic = structure.is_cyclic;
+        let (is_cyclic, is_opened) = (structure.is_cyclic, structure.is_opened);
         let receiver = Self::receiver_type(&structure.fields[THIS]);
         let uses_this = analysis.structs.receivers.contains_key(&id);
         let fields: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();
@@ -135,11 +189,27 @@ impl<'a> Lowerer<'_, 'a> {
         });
         let captures = &analysis.frames[frame.0].captures;
         let name = self.type_name(ty.of);
-        let header = if is_cyclic {
-            "header: js::Header::new(),"
-        } else {
-            ""
-        };
+        let mut header = String::new();
+        if is_cyclic {
+            header.push_str("header: js::Header::new(),");
+        }
+        if is_opened {
+            let (kind, length) = match it.get_inner_expression() {
+                Expression::FunctionExpression(it) => (
+                    function_kind(it, crate::methods::is_method(it)),
+                    length(&it.params),
+                ),
+                Expression::ArrowFunctionExpression(it) => ("Method", length(&it.params)),
+                _ => return None,
+            };
+            let _ = write!(
+                header,
+                "face: ::std::default::Default::default(),
+                about: const {{ &js::FunctionAbout {{
+                    kind: js::FunctionKind::{kind}, name: || {key}, length: {length},
+                }} }},"
+            );
+        }
         let code = format!(
             "js::Instance::new({name} {{ {header}
                 captures: js::Captures::new({}, [{}]),

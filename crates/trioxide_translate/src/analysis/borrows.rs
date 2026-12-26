@@ -291,6 +291,12 @@ impl Program {
             for field in classes.flat_map(|it| it.properties.iter().flatten()) {
                 opened.add(first + field);
             }
+            if structure.is_opened && structure.form == Form::Object {
+                let fields = structure.fields.iter().enumerate();
+                for (field, _) in fields.filter(|(_, it)| !it.is_fixed) {
+                    opened.add(first + field);
+                }
+            }
         }
         Self {
             first,

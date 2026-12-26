@@ -141,6 +141,12 @@ pub struct Struct {
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
     /// them.
     pub is_opened: bool,
+    /// The fields of an opened object that a literal makes, in the order of the properties, if all
+    /// have the same. Otherwise its variants say that.
+    pub given: Vec<usize>,
+    /// The field of a property that an opened object may get after the literal made it. It is
+    /// `undefined` until then.
+    pub late: Option<usize>,
     /// The fields that something assigns after the constructor of the instance is done, or that
     /// could, for a class.
     pub reassigned: Vec<usize>,
@@ -998,6 +1004,9 @@ struct FieldSource<'a> {
 
 /// Finds what an expression always evaluates to.
 type FindPrimitive<'c, 'a> = dyn Fn(&Expression<'a>) -> Option<Primitive> + 'c;
+
+/// A literal: its module, and its node there.
+type LiteralPlace = (usize, NodeId);
 
 /// A type of primitive values that lists store as a Rust type of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1924,8 +1933,8 @@ struct Literals<'a> {
     uses_this: Vec<bool>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
-    /// The array literals that are taken for tuples.
-    turned: Vec<usize>,
+    /// The literals that are taken for something else, with the form and names that each had.
+    turned: Vec<(usize, Form, Option<Vec<usize>>)>,
     /// The literals that stand for the arrays with a key and a value in those that hold them.
     entries: FxHashMap<usize, usize>,
     /// What each call of `JSON.parse` is declared to return, and the number of the first literal
@@ -2300,12 +2309,23 @@ struct Walker<'w, 'c, 'a> {
     written_names: FxHashMap<&'a str, Ty>,
     /// Whether such code may assign any property.
     writes_any: bool,
+    /// Whether it assigns one that no candidate and no literal has, or one named by a number.
+    writes_others: bool,
+    /// The kinds of objects and instances whose properties code copies by their known names.
+    copied: BTreeSet<usize>,
     /// The fields of candidates that something else than a constructor assigns.
     reassigned: BTreeSet<(usize, usize)>,
     /// The families with instances whose fields the program makes read-only.
     frozen: BTreeSet<usize>,
     /// The names of properties that such code deletes.
     deleted: FxHashSet<String>,
+    /// Whether it deletes some whose names it calculates.
+    deletes_any: bool,
+    /// Which properties of kinds of objects something assigns, and the literal that makes the
+    /// object, if that is known.
+    assigned: BTreeSet<(usize, usize, Option<LiteralPlace>)>,
+    /// The literals that make what variables always hold.
+    literal_in: FxHashMap<(usize, SymbolId), LiteralPlace>,
     /// The candidates whose instances code outside of the class uses, knowing what they are.
     known_uses: FxHashSet<usize>,
     /// What the target of the assignment that this goes into is given, if that is known.
@@ -2436,7 +2456,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
             writes_any: false,
+            writes_others: false,
+            copied: BTreeSet::new(),
             deleted: FxHashSet::default(),
+            deletes_any: false,
+            assigned: BTreeSet::new(),
+            literal_in: FxHashMap::default(),
             known_uses: FxHashSet::default(),
             reassigned: BTreeSet::new(),
             frozen: BTreeSet::new(),
@@ -3019,15 +3044,35 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let is_kind = |of: &usize| self.kind(*of) == kind;
         let mut others = self.parsed.iter().chain(&self.firsts);
         let mut objects = self.objects.iter().filter(|it| is_kind(&it.kind));
-        let is_changed = |name: &usize| {
-            let mut changed = self.changed.iter();
-            changed.any(|(of, other)| other == name && is_kind(of))
-        };
         !others.any(is_kind)
             && objects.all(|it| {
                 let mut lacking = names.iter().filter(|name| !it.names.contains(name));
-                self.given(it).is_some() && !lacking.any(is_changed)
+                self.given(it).is_some() && !lacking.any(|name| self.may_get(it, *name))
             })
+    }
+
+    /// Whether something can assign a property to the objects of a literal.
+    fn may_get(&self, made: &Made, name: usize) -> bool {
+        let mut assigned = self.assigned.iter();
+        assigned.any(|(of, other, literal)| {
+            *other == name
+                && self.kind(*of) == self.kind(made.kind)
+                && literal.is_none_or(|it| it == (made.module, made.node))
+        })
+    }
+
+    /// Notes that something assigns a field of `object`.
+    fn note_assignment(&mut self, object: Option<&Expression<'a>>, kind: usize, name: usize) {
+        self.changed.insert((kind, name));
+        if kind < self.context.candidates.len() {
+            return;
+        }
+        let variable = object.and_then(|it| match it {
+            Expression::Identifier(id) => self.symbol(id),
+            _ => None,
+        });
+        let literal = variable.and_then(|it| self.literal_in.get(&it).copied());
+        self.assigned.insert((kind, name, literal));
     }
 
     /// Whether the type that `JSON.parse` is declared to return has this property, and nothing else
@@ -3709,6 +3754,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             boxing: self.boxable.contains(&root).then(|| Boxing {
                 is_fixed: self.is_fixed(root),
             }),
+            given: Vec::new(),
+            late: None,
             is_opened: self.opened.contains(&root),
             reassigned: self
                 .reassigned
@@ -3741,7 +3788,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             numbers: None,
             place: Place::Struct,
         };
-        let fields: Vec<Field> = if let Some(names) = self.names(kind) {
+        let names = self.names(kind);
+        let reassigned = |(index, name): (usize, &usize)| {
+            let mut all = self.reassigned.iter();
+            all.any(|(of, other)| other == name && self.kind(*of) == kind)
+                .then_some(index)
+        };
+        let late = self.late_property(kind);
+        let late = late.and_then(|it| names.iter().flatten().position(|name| *name == it));
+        let fields: Vec<Field> = if let Some(names) = &names {
             let property = |&name: &usize| {
                 let slot = Slot::Field(kind, name);
                 field(self.literals.names[name], slot, Type::Unknown)
@@ -3777,8 +3832,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_shown: self.shown.contains(&kind),
             boxing: None,
             is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
-            is_opened: false,
-            reassigned: Vec::new(),
+            given: Vec::new(),
+            late,
+            is_opened: self.is_opened(kind),
+            reassigned: names
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter_map(reassigned)
+                .collect(),
         }
     }
 
@@ -5770,9 +5832,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         self.walk(target);
         self.walk(source);
+        self.copied.extend(from.class);
         for it in &slots {
             let (kind, field) = (self.kind(it.to.0), it.to.1);
-            self.changed.insert((kind, field));
+            self.note_assignment(None, kind, field);
             self.reassigned.insert((kind, field));
             if self.slot(Slot::Lacks(kind, field)) != Ty::default() {
                 self.unordered.push((kind, field));
@@ -5818,6 +5881,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         };
         self.walk(from);
+        self.copied.extend(ty.class);
         for (name, from_slot) in properties {
             let to = self.kind(to);
             self.has_property(to, name);
@@ -6030,7 +6094,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     // The value has everything that is printed.
                     Some((kind, _)) if self.is_boxable(kind) => self.visit_expression(value),
                     Some((kind, form))
-                        if matches!(form, Form::List | Form::Object | Form::Record)
+                        if matches!(form, Form::List | Form::Record)
+                            || form == Form::Object && !self.is_opened(kind)
                             || form == Form::Class
                                 && !self.is_opened(kind)
                                 && !(is_format && self.has_text_method(kind)) =>
@@ -6546,7 +6611,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             if let Some((class, field)) = self.field(member) {
                 self.note_changed(member, class);
-                self.changed.insert((class, field));
+                self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
@@ -6710,7 +6775,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             if let Some((class, field)) = self.field(member) {
                 self.note_changed(member, class);
-                self.changed.insert((class, field));
+                self.note_assignment(Some(member.object), class, field);
                 self.note_reassigned(member, class, field);
                 if self.slot(Slot::Lacks(class, field)) != Ty::default() {
                     self.unordered.push((class, field));
@@ -7055,6 +7120,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             && let Some(init) = &it.init
             && let Some(symbol) = id.symbol_id.get()
         {
+            if let Expression::ObjectExpression(literal) = init
+                && !self.here().scoping.symbol_is_mutated(symbol)
+            {
+                let place = (self.module, literal.node_id.get());
+                self.literal_in.insert((self.module, symbol), place);
+            }
             self.flow(init, Slot::Variable((self.module, symbol)));
         } else {
             if let BindingPattern::BindingIdentifier(id) = &it.id
