@@ -1180,12 +1180,9 @@ impl Ty {
         }
     }
 
-    /// The same with any value of the primitive types in it.
-    fn whole(self) -> Self {
-        Self {
-            others: self.others.whole(),
-            ..self
-        }
+    /// Any value of the primitive types in it.
+    fn primitives(self) -> Self {
+        Self::of(self.others.whole())
     }
 
     /// Whether it can be neither nullish nor an instance.

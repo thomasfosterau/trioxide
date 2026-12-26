@@ -8,12 +8,15 @@
 //!
 //! - Code reads the method by its name without calling it.
 //! - Objects can inherit from others that no class made, or be proxies for them.
+//!
+//! A copy that lacks some of the properties, which only code that calculates their names can make,
+//! gets an error when the method is called on it.
 
 use oxc_ast::ast::{
     Argument, AssignmentTargetPropertyIdentifier, AssignmentTargetPropertyProperty, BindingPattern,
     BindingProperty, CallExpression, ComputedMemberExpression, Declaration, ExportDeclaration,
     Expression, NewExpression, ObjectExpression, ObjectPropertyKind, Program, PropertyKey,
-    StaticMemberExpression,
+    StaticMemberExpression, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -30,7 +33,8 @@ pub(super) struct Borrows<'a> {
     taken: FxHashSet<&'a str>,
     /// Those that it gives objects which copy the others of another object.
     replaced: FxHashSet<&'a str>,
-    /// Whether an object can inherit from one that no class made, or be a proxy for it.
+    /// Whether an object can inherit from one that no class made, or be a proxy for it, or a `with`
+    /// statement can read any property.
     inherits: bool,
 }
 
@@ -137,6 +141,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             *self.calls.entry(symbol).or_default() += 1;
         }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
+        // Any name in there can read a method.
+        self.found.inherits = true;
+        walk::walk_with_statement(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {

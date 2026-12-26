@@ -266,11 +266,11 @@ impl<'a> Walker<'_, '_, 'a> {
             };
             if is_adopting {
                 // Others can have other texts, say, than any object of the literal.
-                let whole = match self.slot(slot) {
+                let given = match self.slot(slot) {
                     _ if self.is_replaced(name) => Ty::OTHER,
-                    ty => ty.whole(),
+                    ty => ty.primitives(),
                 };
-                self.join(slot, whole);
+                self.join(slot, given);
             }
             if let Some(ty) = written {
                 self.join(slot, ty);

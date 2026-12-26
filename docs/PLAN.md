@@ -1006,6 +1006,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   function with any arguments, so its parameters can be any value. A kind of object is an object as
   a whole if no typed code uses it, or if unknown code may delete its properties. If unknown code
   may assign any property, as `Object.assign(it, source)` does, its fields can hold any value.
+  A method that uses `this` can be called on a copy of its object, as `{ ...object }` makes: the copy
+  becomes an object of the same kind then (`js::method_receiver`). If the program could call it on
+  anything else, it is an ordinary function (`structs/borrowed.rs`).
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
