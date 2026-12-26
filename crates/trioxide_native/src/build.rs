@@ -386,6 +386,14 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     ("heap.rs", include_str!("../../trioxide_ecma/src/heap.rs")),
     ("host.rs", include_str!("../../trioxide_ecma/src/host.rs")),
     (
+        "callers.rs",
+        include_str!("../../trioxide_ecma/src/callers.rs"),
+    ),
+    (
+        "html_dda.rs",
+        include_str!("../../trioxide_ecma/src/html_dda.rs"),
+    ),
+    (
         "host/embedded.rs",
         include_str!("../../trioxide_ecma/src/host/embedded.rs"),
     ),

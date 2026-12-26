@@ -779,6 +779,26 @@ fn import_cycles(world: &World<'_>) -> Vec<usize> {
     component
 }
 
+/// The modules that a module's code only has the paths of, as texts: an `import()` whose path isn't
+/// written out, or one in a text that is run as code, may load them.
+fn loaded_by_path(module: &Module<'_>) -> impl Iterator<Item = ModuleId> {
+    let record = &module.record;
+    module
+        .imports
+        .iter()
+        .filter_map(move |(specifier, target)| {
+            let is_path = specifier.starts_with("./") || specifier.starts_with("../");
+            let is_written = |text: &str| text.trim_matches(['"', '\'']) == specifier;
+            let is_requested = !is_path
+                || record.requested_modules.keys().any(|it| *it == **specifier)
+                || record
+                    .dynamic_imports
+                    .iter()
+                    .any(|it| is_written(it.module_request.source_text(module.source)));
+            target.filter(|_| !is_requested)
+        })
+}
+
 /// The modules whose exports the host can use: the entries (or, without any, the modules no
 /// other module imports) and every module they re-export from, transitively.
 pub(crate) fn open_modules(world: &World<'_>, options: &AnalysisOptions) -> FxHashSet<ModuleId> {
@@ -802,6 +822,7 @@ pub(crate) fn open_modules(world: &World<'_>, options: &AnalysisOptions) -> FxHa
             roots.push(first.id);
         }
     }
+    roots.extend(world.modules.iter().flat_map(loaded_by_path));
     let mut open = FxHashSet::default();
     while let Some(module) = roots.pop() {
         if module.index() >= world.modules.len() || !open.insert(module) {

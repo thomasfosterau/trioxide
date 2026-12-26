@@ -19,7 +19,7 @@ use crate::{
     error,
     face::FunctionBehind,
     heap, key,
-    promise::{reject_promise, resolve_promise},
+    promise::{reject_promise, resolve_promise, turn, use_turn},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
     trace::{Trace, Tracer},
@@ -250,8 +250,7 @@ enum Behaviour {
     /// One of the two functions that resolve and reject a promise.
     Settling {
         promise: Object,
-        /// Whether either was called.
-        is_settled: Rc<Cell<bool>>,
+        turn: u32,
         rejects: bool,
     },
     /// A function of a realm that isn't the thread's first.
@@ -373,7 +372,7 @@ impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'
             home_object: rest.home_object,
             class: rest.class,
             initial: rest.initial,
-            #[cfg(feature = "interpret")]
+            #[cfg(feature = "source")]
             source: rest.source,
             captured: Captured {
                 bindings: self.bindings.map(Binding::clone),
@@ -449,7 +448,7 @@ pub(crate) struct Function<C: ?Sized = dyn AnyCaptured> {
     /// The name and length, until they become properties.
     initial: Cell<Option<(PropertyKey, u32)>>,
     /// `[[SourceText]]`, if the program keeps it.
-    #[cfg(feature = "interpret")]
+    #[cfg(feature = "source")]
     source: Cell<Option<&'static str>>,
     /// In the same allocation, so that a closure takes no more.
     captured: C,
@@ -500,6 +499,9 @@ pub(crate) fn too_deep() -> Throw {
     error::range_error("Maximum call stack size exceeded")
 }
 
+#[cfg(feature = "callers")]
+use crate::callers::Activation;
+
 /// The `name` of a function that is under `key`.
 fn initial_name(key: &PropertyKey) -> JsString {
     match key {
@@ -518,7 +520,7 @@ impl Function<Captured<0, 0, 0>> {
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
-            #[cfg(feature = "interpret")]
+            #[cfg(feature = "source")]
             source: Cell::new(None),
             captured: Captured {
                 bindings: [],
@@ -631,6 +633,8 @@ impl Function {
     }
 
     fn run(&self, behaviour: &Behaviour, call: &Call<'_>) -> Completion {
+        #[cfg(feature = "callers")]
+        let _activation = Activation::enter(call);
         match behaviour {
             Behaviour::Compiled(FunctionKind::Class | FunctionKind::DerivedClass, _) => {
                 Err(error::type_error(&format!(
@@ -644,10 +648,10 @@ impl Function {
             Behaviour::Faced(behind) => behind.call(call),
             Behaviour::Settling {
                 promise,
-                is_settled,
+                turn,
                 rejects,
             } => {
-                if !is_settled.replace(true) {
+                if use_turn(promise, *turn) {
                     let settle = if *rejects {
                         reject_promise
                     } else {
@@ -734,12 +738,15 @@ impl Function {
                 return Err(error::type_error("not a constructor"));
             }
         };
-        let result = code(&Call {
+        let call = Call {
             function,
             this: &this,
             arguments,
             new_target: Some(new_target),
-        })?;
+        };
+        #[cfg(feature = "callers")]
+        let _activation = Activation::enter(&call);
+        let result = code(&call)?;
         Ok(match (result, this) {
             (Value::Object(object), _) | (_, Value::Object(object)) => Ok(object),
             (other, _) => Err(other),
@@ -813,7 +820,7 @@ pub(crate) fn function_behind(behind: FunctionBehind, name: PropertyKey, length:
 }
 
 /// Gives a function that was just made its `[[SourceText]]`.
-#[cfg(feature = "interpret")]
+#[cfg(feature = "source")]
 pub fn with_source(function: Object, source: &'static str) -> Object {
     if let Slots::Function(slots) = function.slots() {
         slots.source.set(Some(source));
@@ -895,11 +902,11 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
 /// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
 /// first call counts.
 pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
-    let is_settled = Rc::new(Cell::new(false));
-    let settling = |is_settled, rejects| {
+    let turn = turn(promise);
+    let settling = |rejects| {
         let behaviour = Behaviour::Settling {
             promise: promise.clone(),
-            is_settled,
+            turn,
             rejects,
         };
         Object::with_slots(
@@ -907,8 +914,7 @@ pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
             Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
         )
     };
-    let resolve = settling(Rc::clone(&is_settled), false);
-    (resolve, settling(is_settled, true))
+    (settling(false), settling(true))
 }
 
 /// `CreateBuiltinFunction`, for an abstract closure with a name.
@@ -1053,13 +1059,14 @@ pub(crate) fn function_name(function: &Object) -> String {
 }
 
 /// `Function.prototype.toString`. The source text is only available
-/// (`HostHasSourceTextAvailable`) in programs that can run code from strings.
+/// (`HostHasSourceTextAvailable`) in programs that seem to ask for it.
 pub(crate) fn function_to_string(function: &Object) -> JsString {
     #[cfg(feature = "interpret")]
+    if let Some(source) = crate::interpret::source_of(function) {
+        return source;
+    }
+    #[cfg(feature = "source")]
     {
-        if let Some(source) = crate::interpret::source_of(function) {
-            return source;
-        }
         if let Slots::Function(slots) = function.slots()
             && let Some(source) = slots.source.get()
         {

@@ -8,11 +8,11 @@
 use oxc_allocator::{Allocator, ArenaVec, TakeIn as _};
 use oxc_ast::{
     ast::{
-        Argument, ArrowFunctionExpression, AssignmentOperator, AssignmentTarget, BinaryOperator,
-        BindingPattern, CallExpression, Class, Expression, Function, IdentifierReference,
-        LabelIdentifier, LogicalOperator, NewTarget, Program, Statement, Super,
-        TaggedTemplateExpression, ThisExpression, VariableDeclaration, VariableDeclarationKind,
-        VariableDeclarator,
+        Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentOperator,
+        AssignmentTarget, BinaryOperator, BindingIdentifier, BindingPattern, CallExpression, Class,
+        Expression, Function, IdentifierReference, LabelIdentifier, LogicalOperator, NewTarget,
+        Program, Statement, Super, TaggedTemplateExpression, ThisExpression, VariableDeclaration,
+        VariableDeclarationKind, VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -25,6 +25,7 @@ use rustc_hash::FxHashMap;
 
 use crate::bounds::leaves;
 
+const EVAL: &str = "eval";
 const LABEL: &str = ".tail";
 const CALLEE: &str = ".callee";
 const LEFT: &str = ".left";
@@ -36,7 +37,12 @@ pub fn is_loop(it: &Statement<'_>) -> bool {
 }
 
 /// Turns them into loops. Says whether there were any.
-pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, scoping: &Scoping) -> bool {
+pub fn lower<'a>(
+    allocator: &'a Allocator,
+    program: &mut Program<'a>,
+    scoping: &Scoping,
+    replaces_eval: bool,
+) -> bool {
     let mut aliases = Aliases {
         scoping,
         found: FxHashMap::default(),
@@ -46,6 +52,7 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, scoping: &
         ast: AstBuilder::from_program(allocator, program),
         scoping,
         aliases: aliases.found,
+        replaces_eval,
         current: None,
         has_changed: false,
     };
@@ -156,6 +163,8 @@ struct Lowering<'s, 'a> {
     ast: AstBuilder<'a>,
     scoping: &'s Scoping,
     aliases: FxHashMap<SymbolId, SymbolId>,
+    /// Whether `eval` may be a function of the program.
+    replaces_eval: bool,
     current: Option<Current<'a>>,
     has_changed: bool,
 }
@@ -180,8 +189,12 @@ impl<'a> Lowering<'_, 'a> {
         };
         let alias = match callee {
             Expression::Identifier(id) => {
-                if symbol_of(self.scoping, id) == Some(current.symbol) {
+                let symbol = symbol_of(self.scoping, id);
+                if symbol == Some(current.symbol) {
                     return Callee::Own;
+                }
+                if symbol.is_none() && self.replaces_eval && id.name == EVAL {
+                    return Callee::Maybe;
                 }
                 alias_of(id)
             }
@@ -360,6 +373,7 @@ impl<'a> Lowering<'_, 'a> {
         match it {
             Expression::CallExpression(it) => {
                 let is_own = self.call(&it) == Callee::Own;
+                let is_eval = matches!(&it.callee, Expression::Identifier(id) if id.name == EVAL);
                 let it = it.unbox();
                 let arguments = it.arguments.into_iter();
                 let values: Vec<_> = arguments.filter_map(|it| it.try_into().ok()).collect();
@@ -370,6 +384,8 @@ impl<'a> Lowering<'_, 'a> {
                 let call = |this: &Self, callee, values: Vec<Expression<'a>>| {
                     let values = values.into_iter().map(Argument::from);
                     let values = ArenaVec::from_iter_in(values, &this.ast);
+                    // Only with this name it is a direct `eval`.
+                    let callee = if is_eval { this.name(EVAL) } else { callee };
                     Expression::new_call_expression(it.span, callee, None, values, false, &this.ast)
                 };
                 self.restart_if_own(it.callee, values, call, out);
@@ -622,6 +638,60 @@ impl<'a> Lowering<'_, 'a> {
                 id.name = target;
             }
         }
+    }
+}
+
+/// Whether a program may have another function be `eval`, which strict functions can end by
+/// calling like themselves.
+pub fn replaces_eval(source: &str) -> bool {
+    let mut places = source.match_indices(EVAL);
+    places.any(|(start, _)| {
+        let rest = source[start + EVAL.len()..].trim_start();
+        rest.starts_with('=') && !rest.starts_with("==")
+    })
+}
+
+/// Gives the functions that are assigned to variables and call `eval` those names, so that they can
+/// be compared with it.
+pub fn name_functions<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+    Naming {
+        ast: AstBuilder::from_program(allocator, program),
+    }
+    .visit_program(program);
+}
+
+struct Naming<'a> {
+    ast: AstBuilder<'a>,
+}
+
+impl<'a> VisitMut<'a> for Naming<'a> {
+    fn visit_assignment_expression(&mut self, it: &mut AssignmentExpression<'a>) {
+        walk_mut::walk_assignment_expression(self, it);
+        let (
+            AssignmentTarget::AssignmentTargetIdentifier(target),
+            Expression::FunctionExpression(function),
+        ) = (&it.left, &mut it.right)
+        else {
+            return;
+        };
+        let mut names = Names::default();
+        names.visit_function(function, ScopeFlags::Function);
+        let is_wanted = function.id.is_none()
+            && names.0.iter().any(|it| *it == EVAL)
+            && !names.0.contains(&target.name);
+        if is_wanted {
+            function.id = Some(BindingIdentifier::new(SPAN, target.name, &self.ast));
+        }
+    }
+}
+
+/// The names that code uses.
+#[derive(Default)]
+struct Names<'a>(Vec<Ident<'a>>);
+
+impl<'a> Visit<'a> for Names<'a> {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.0.push(it.name);
     }
 }
 

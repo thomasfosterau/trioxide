@@ -2,10 +2,15 @@
 
 use oxc_ast::{
     AstKind,
-    ast::{Argument, Expression, MemberExpression},
+    ast::{
+        Argument, AssignmentTarget, Expression, MemberExpression, ObjectPropertyKind, PropertyKey,
+        StaticMemberExpression,
+    },
 };
-use oxc_semantic::AstNodes;
+use oxc_semantic::{AstNodes, Scoping};
 use oxc_span::GetSpan;
+use oxc_syntax::operator::BinaryOperator;
+use rustc_hash::FxHashSet;
 
 /// The runtime's features, each with the data it brings.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +21,10 @@ pub struct Features {
     /// Running code from strings.
     /// Whether it can run code from strings.
     pub interpret: bool,
+    /// Whether it asks sloppy functions for what called them, or for the arguments of their calls.
+    pub callers: bool,
+    /// Whether it uses the source text of functions.
+    pub source: bool,
     temporal: bool,
     /// Whether `toLocaleString` is written, which formats what `Temporal` makes.
     locale_string: bool,
@@ -24,14 +33,28 @@ pub struct Features {
 impl Features {
     /// What a module may need. `Intl` counts wherever it is written, since `globalThis.Intl` and
     /// `globalThis["Intl"]` are the same object.
-    pub fn of(nodes: &AstNodes<'_>) -> Self {
+    ///
+    /// Only the functions of sloppy code have a `caller` and `arguments`.
+    pub fn of(nodes: &AstNodes<'_>, scoping: &Scoping, is_sloppy: bool) -> Self {
         let mut own = Self::default();
+        let functions = function_names(nodes);
+        let mut has_text = false;
         for node in nodes.iter() {
+            own.source |= makes_text(nodes, scoping, node.kind());
             let name = match node.kind() {
                 AstKind::IdentifierReference(it) => &*it.name,
                 AstKind::IdentifierName(it) => &*it.name,
                 AstKind::BindingIdentifier(it) => &*it.name,
-                AstKind::StringLiteral(it) => it.value.as_str().unwrap_or_default(),
+                AstKind::StringLiteral(it) => {
+                    let text = it.value.as_str().unwrap_or_default();
+                    // It may be code, which is only run if there is an interpreter.
+                    has_text |= text.contains("caller");
+                    text
+                }
+                AstKind::StaticMemberExpression(member) => {
+                    own.callers |= is_sloppy && reads_call(member, &functions);
+                    continue;
+                }
                 AstKind::CallExpression(call) => {
                     if !call.arguments.is_empty()
                         && let Expression::StaticMemberExpression(member) =
@@ -70,6 +93,9 @@ impl Features {
                 _ => {}
             }
         }
+        own.callers |= own.interpret && has_text;
+        // Code that can make functions from texts is likely to use those of functions.
+        own.source |= own.interpret;
         own
     }
 
@@ -79,6 +105,8 @@ impl Features {
             dates: self.dates || other.dates,
             names: self.names || other.names,
             interpret: self.interpret || other.interpret,
+            callers: self.callers || other.callers,
+            source: self.source || other.source,
             temporal: self.temporal || other.temporal,
             locale_string: self.locale_string || other.locale_string,
         }
@@ -100,10 +128,124 @@ impl Features {
         if self.interpret {
             list.push("interpret");
         }
+        if self.source && !self.interpret {
+            list.push("source");
+        }
+        if self.callers {
+            list.push("callers");
+        }
         if self.temporal {
             list.push("temporal");
         }
         list
+    }
+}
+
+/// The names of variables and properties whose values are functions where they get them.
+fn function_names<'n>(nodes: &'n AstNodes<'_>) -> FxHashSet<&'n str> {
+    let is_function = |it: &Expression<'_>| {
+        matches!(
+            it.without_parentheses(),
+            Expression::FunctionExpression(_)
+                | Expression::ArrowFunctionExpression(_)
+                | Expression::ClassExpression(_)
+        )
+    };
+    let names = nodes.iter().filter_map(|node| match node.kind() {
+        AstKind::Function(it) => it.id.as_ref().map(|id| &*id.name),
+        AstKind::Class(it) => it.id.as_ref().map(|id| &*id.name),
+        AstKind::VariableDeclarator(it) if it.init.as_ref().is_some_and(is_function) => {
+            Some(&*it.id.get_binding_identifier()?.name)
+        }
+        AstKind::ObjectProperty(it) if is_function(&it.value) => match &it.key {
+            PropertyKey::StaticIdentifier(id) => Some(&*id.name),
+            _ => None,
+        },
+        AstKind::AssignmentExpression(it) if is_function(&it.right) => match &it.left {
+            AssignmentTarget::StaticMemberExpression(it) => Some(&*it.property.name),
+            AssignmentTarget::AssignmentTargetIdentifier(it) => Some(&*it.name),
+            _ => None,
+        },
+        _ => None,
+    });
+    names.collect()
+}
+
+/// Whether this makes a String of a function, as far as the code shows it.
+fn makes_text(nodes: &AstNodes<'_>, scoping: &Scoping, node: AstKind<'_>) -> bool {
+    let is_function = |it: &Expression<'_>| is_function(it, nodes, scoping);
+    match node {
+        AstKind::CallExpression(it) => match it.callee.without_parentheses() {
+            Expression::StaticMemberExpression(callee) => {
+                callee.property.name == "toString"
+                    && it.arguments.is_empty()
+                    && is_function(&callee.object)
+            }
+            Expression::Identifier(callee) => {
+                let argument = it.arguments.first().and_then(Argument::as_expression);
+                callee.name == "String" && argument.is_some_and(is_function)
+            }
+            _ => false,
+        },
+        AstKind::BinaryExpression(it) => {
+            it.operator == BinaryOperator::Addition
+                && (is_function(&it.left) || is_function(&it.right))
+        }
+        AstKind::TemplateLiteral(it) => it.expressions.iter().any(is_function),
+        AstKind::ObjectProperty(it) => it.key.as_expression().is_some_and(is_function),
+        _ => false,
+    }
+}
+
+/// Whether a value is a function that is written there, or a variable declared as one.
+fn is_function(it: &Expression<'_>, nodes: &AstNodes<'_>, scoping: &Scoping) -> bool {
+    let is_literal = |it: &Expression<'_>| {
+        matches!(
+            it.without_parentheses(),
+            Expression::FunctionExpression(_)
+                | Expression::ArrowFunctionExpression(_)
+                | Expression::ClassExpression(_)
+        )
+    };
+    let holds = |property: &ObjectPropertyKind<'_>, name: &str| {
+        matches!(property, ObjectPropertyKind::ObjectProperty(it)
+            if it.key.static_name().is_some_and(|key| key == name) && is_literal(&it.value))
+    };
+    match it.without_parentheses() {
+        Expression::Identifier(id) => {
+            let reference = id.reference_id.get();
+            let symbol = reference.and_then(|it| scoping.get_reference(it).symbol_id());
+            let declaration = symbol.map(|it| nodes.kind(scoping.symbol_declaration(it)));
+            match declaration {
+                Some(AstKind::Function(_) | AstKind::Class(_)) => true,
+                Some(AstKind::VariableDeclarator(it)) => it.init.as_ref().is_some_and(is_literal),
+                _ => false,
+            }
+        }
+        Expression::StaticMemberExpression(it) => match it.object.without_parentheses() {
+            Expression::ObjectExpression(object) => {
+                let name = &*it.property.name;
+                object.properties.iter().any(|it| holds(it, name))
+            }
+            _ => false,
+        },
+        other => is_literal(other),
+    }
+}
+
+/// Whether this reads the `caller` or the `arguments` of a function. Other objects often have
+/// `arguments` too, such as the nodes of syntax trees.
+fn reads_call(member: &StaticMemberExpression<'_>, functions: &FxHashSet<&str>) -> bool {
+    match &*member.property.name {
+        "caller" => true,
+        "arguments" => match member.object.without_parentheses() {
+            Expression::Identifier(it) => functions.contains(&*it.name),
+            Expression::StaticMemberExpression(it) => {
+                functions.contains(&*it.property.name) || it.property.name == "callee"
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }
 

@@ -1,3 +1,1 @@
 # Features of Test262 (its features.txt) that trioxide lacks entirely. Their tests are counted but not tried.
-# An object like `document.all` of browsers. Only hosts that have one should run these tests.
-IsHTMLDDA

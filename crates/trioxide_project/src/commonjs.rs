@@ -290,10 +290,10 @@ fn top_this(
 }
 
 /// Whether a file without anything of `CommonJS` obviously needs sloppy mode: it is no strict code,
-/// or makes global variables.
+/// makes global variables, or asks for what called a function, which strict ones don't say.
 fn needs_sloppy(source: &str, source_type: SourceType, scoping: &Scoping) -> bool {
     let mut unresolved = scoping.root_unresolved_references().values().flatten();
-    if unresolved.any(|id| scoping.get_reference(*id).is_write()) {
+    if unresolved.any(|id| scoping.get_reference(*id).is_write()) || source.contains(".caller") {
         return true;
     }
     has_target(source) || !is_module_code(source, source_type)

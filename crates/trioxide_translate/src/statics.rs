@@ -767,6 +767,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         // Those of static members are found when they are changed.
         self.has_uses |= !self.module.is_library
+            && !self.module.tracks_calls
             && named_callbacks::argument(it).is_some_and(|(function, most)| {
                 matches!(function, Expression::Identifier(id)
                     if named_function(self.graph, self.links, self.place, id)
@@ -989,6 +990,9 @@ impl<'a> Mover<'_, 'a> {
 
     /// How many parameters the function has that a call gives to a method of arrays by name.
     fn named_callback(&self, call: &CallExpression<'_>) -> Option<usize> {
+        if self.graph.0[self.place].tracks_calls {
+            return None;
+        }
         let (function, most) = named_callbacks::argument(call)?;
         let count = match (function, member(function)) {
             (Expression::Identifier(id), _) => {

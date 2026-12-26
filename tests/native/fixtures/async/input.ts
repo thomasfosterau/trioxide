@@ -59,7 +59,35 @@ async function replacing() {
   log(response, note, list);
 }
 
+/// Only the first call of a promise's two functions counts, also once it waits for another promise.
+async function settling() {
+  const outcome = (p: Promise<unknown>) => p.then((v) => ["ok", v], (e) => ["no", String(e)]);
+  log(await outcome(new Promise((ok, no) => { ok(1); ok(2); no(3); })));
+  log(await outcome(new Promise((ok, no) => { no(1); ok(2); no(3); })));
+  log(await outcome(new Promise((ok) => { ok("first"); throw new Error("ignored"); })));
+  log(await outcome(new Promise((ok, no) => { ok(sleep(1, "waited for")); no("late"); ok("late"); })));
+  const greedy = { then(ok: (v: unknown) => void, no: (e: unknown) => void) { ok("one"); no("two"); ok("three"); throw new Error("four"); } };
+  log(await outcome(new Promise((ok, no) => { ok(greedy); no("late"); })));
+  let kept: [(v: unknown) => void, (e: unknown) => void][] = [];
+  const slow = { then(ok: (v: unknown) => void, no: (e: unknown) => void) { kept.push([ok, no]); } };
+  const chained = new Promise((ok, no) => { kept.push([ok, no]); ok(slow); });
+  await null;
+  kept[0][0]("too late"); kept[0][1]("too late");
+  kept[1][0](slow);
+  await null;
+  kept[1][0]("too late"); kept[1][1]("too late");
+  kept[2][1]("third"); kept[2][0]("too late");
+  log(kept.length, await outcome(chained));
+  class Own<T> extends Promise<T> {}
+  log(await outcome(new Own((ok, no) => { ok(1); no(2); })), new Own(() => {}).then() instanceof Own);
+  let self: (v: unknown) => void;
+  const own: Promise<unknown> = new Promise((ok) => { self = ok; });
+  self!(own); self!(1);
+  log(await outcome(own));
+}
+
 export async function main() {
+  await settling();
   await replacing();
   await order();
   await sleep(5);

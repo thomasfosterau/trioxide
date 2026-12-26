@@ -63,14 +63,27 @@ pub(crate) struct Shape {
 }
 
 thread_local! {
-    /// The shape without properties.
-    static EMPTY: &'static Shape = lasting::keep(Shape::default());
+    /// The shape without properties, once something asked for it.
+    static EMPTY: Cell<Option<&'static Shape>> = const { Cell::new(None) };
     static SHAPES: Cell<usize> = const { Cell::new(0) };
     /// How many layouts of an object's own keys there were.
     static LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Shape {
+    /// The shape without properties.
+    #[inline]
+    fn empty() -> &'static Self {
+        #[cold]
+        #[inline(never)]
+        fn first() -> &'static Shape {
+            let shape = lasting::keep(Shape::default());
+            EMPTY.set(Some(shape));
+            shape
+        }
+        EMPTY.get().unwrap_or_else(first)
+    }
+
     #[inline]
     pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
         if self.keys.len() <= MAX_SEARCH {
@@ -111,7 +124,7 @@ impl Shape {
         if !heap::is_started() {
             return None;
         }
-        let mut shape = EMPTY.with(|shape| *shape);
+        let mut shape = Self::empty();
         for key in keys {
             if shape.position(key).is_some() {
                 return None;
@@ -329,9 +342,10 @@ impl OwnKeys {
 }
 
 impl Default for Properties {
+    #[inline]
     fn default() -> Self {
         Self {
-            keys: Keys::Shared(false, EMPTY.with(|shape| *shape)),
+            keys: Keys::Shared(false, Shape::empty()),
             slots: Vec::new(),
         }
     }
@@ -345,6 +359,7 @@ impl Trace for Properties {
 
 impl Properties {
     /// No properties. The objects of the realm are one of a kind, so they don't share keys.
+    #[inline]
     pub(crate) fn new() -> Self {
         if heap::is_started() {
             return Self::default();
@@ -741,7 +756,7 @@ mod tests {
         for i in 0..2 * super::MAX_NEXT {
             with(&[&format!("key {i}")]);
         }
-        let next = super::EMPTY.with(|shape| shape.next.borrow().len());
+        let next = super::Shape::empty().next.borrow().len();
         assert_eq!(next, super::MAX_NEXT);
     }
 }

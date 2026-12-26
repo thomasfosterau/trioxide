@@ -25,6 +25,7 @@
 
 mod analysis;
 mod declared_names;
+mod declared_properties;
 mod error;
 mod islands;
 mod json_types;
