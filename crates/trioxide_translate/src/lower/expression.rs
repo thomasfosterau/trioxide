@@ -1132,6 +1132,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.push_call(it) {
             return call;
         }
+        if let Some(call) = self.visiting_call(it) {
+            return call;
+        }
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
@@ -1288,6 +1291,49 @@ impl<'a> Lowerer<'_, 'a> {
         let site = super::site("push");
         Some(Ex::value(format!(
             "js::Push::of({object}, {site})?.call({value}, {source})?"
+        )))
+    }
+
+    /// `object.map((item) => …)` and the like. The function only needs an object if the method isn't
+    /// the language's own.
+    fn visiting_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (function, initial) = match it.arguments.as_slice() {
+            [function] => (function.as_expression()?, None),
+            [function, initial] => (function.as_expression()?, Some(initial.as_expression()?)),
+            _ => return None,
+        };
+        let is_super = matches!(member.object, Expression::Super(_));
+        let method = visiting_method(&member.property.name, initial.is_some())?;
+        if it.optional || is_super || !self.can_visit(function) {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let mut object = self.object_of(&member.object, member.optional);
+        let arguments: Vec<_> = std::iter::once(function).chain(initial).collect();
+        self.keep(&mut object, &arguments);
+        let object = object.by_ref();
+        let visitor = self.visitor(function);
+        let initial = initial.map(|it| self.expression(it).owned());
+        let site = super::site(&member.property.name);
+        let visitor = match visitor {
+            Ok(visitor) => visitor,
+            Err(function) => {
+                let initial = initial.map(|it| format!(", {it}")).unwrap_or_default();
+                return Some(Ex::value(format!(
+                    "js::Method::member({object}, {site})?.call(&[js::Value::Object({function}){initial}], {source})?"
+                )));
+            }
+        };
+        let initial = match (method, initial) {
+            (_, Some(initial)) => format!("Some({initial}), "),
+            ("reduce" | "reduce_right", None) => "None, ".to_owned(),
+            _ => String::new(),
+        };
+        Some(Ex::value(format!(
+            "js::Visited::of({object}, {site})?.{method}(&{visitor}, {initial}{source})?"
         )))
     }
 
@@ -2826,4 +2872,24 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Instance(ty) => Ex::instance(code, ty),
         ty => Ex::of(ty, code),
     }
+}
+
+/// The method of `js::Visited` for a method that calls a function for the elements of an array.
+fn visiting_method(name: &str, has_initial: bool) -> Option<&'static str> {
+    Some(match (name, has_initial) {
+        ("every", false) => "every",
+        ("filter", false) => "filter",
+        ("find", false) => "find",
+        ("findIndex", false) => "find_index",
+        ("findLast", false) => "find_last",
+        ("findLastIndex", false) => "find_last_index",
+        ("flatMap", false) => "flat_map",
+        ("forEach", false) => "for_each",
+        ("map", false) => "map",
+        ("reduce", _) => "reduce",
+        ("reduceRight", _) => "reduce_right",
+        ("some", false) => "some",
+        ("sort", false) => "sort",
+        _ => return None,
+    })
 }
