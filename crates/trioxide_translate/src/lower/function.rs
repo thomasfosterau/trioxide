@@ -918,9 +918,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let arguments = arguments.join(", ");
         if function.is_coroutine() {
-            return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
+            return format!("self::{name}_start({arguments})");
         }
-        let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
+        let call = format!("self::{name}({arguments})");
         match function.result() {
             Type::Any | Type::Unknown => call,
             ty => format!("Ok({})", returned(ty, format!("{call}?")).owned()),

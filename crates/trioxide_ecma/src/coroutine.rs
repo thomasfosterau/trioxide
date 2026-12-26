@@ -17,7 +17,9 @@ use std::{
 use crate::{
     Abrupt, Call, Completion, Depth, Object, StatementCompletion, Throw, Value,
     builtins::Slots,
-    context, create_iter_result_object, error, function_result, get_v_at, hooks,
+    context, create_iter_result_object, error,
+    function::too_deep,
+    function_result, get_v_at, hooks,
     promise::{self, Capability},
     realm::intrinsics,
     site,
@@ -228,13 +230,40 @@ impl Coroutine {
     }
 }
 
+/// How deep bodies that can suspend may be nested in each other: about as deep as Node's default
+/// stack allows. Going on with the innermost one goes through all of them, so with as many as the
+/// stack has room for that would take minutes.
+const MAX_NESTED: u32 = 9000;
+
+thread_local!(static NESTED: Cell<u32> = const { Cell::new(0) });
+
+/// Such a body, while it runs.
+struct Nested(());
+
+impl Nested {
+    fn enter() -> Completion<Self> {
+        let depth = NESTED.get();
+        if depth >= MAX_NESTED {
+            return Err(too_deep());
+        }
+        NESTED.set(depth + 1);
+        Ok(Self(()))
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTED.set(NESTED.get() - 1);
+    }
+}
+
 /// Runs the body of a function, and returns the async context in which its caller goes on: the one
 /// at the end of what it ran at once.
 async fn run_called<T>(body: impl Future<Output = Completion<T>>) -> (Completion<T>, Value) {
     let mut body = pin!(body);
     let mut caller = None;
     poll_fn(|cx| {
-        let polled = match Depth::enter() {
+        let polled = match Nested::enter() {
             Ok(_depth) => body.as_mut().poll(cx),
             Err(throw) => Poll::Ready(Err(throw)),
         };

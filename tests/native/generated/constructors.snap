@@ -85,11 +85,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| js::Depth::replace(|| self::point_constructor_direct(
+            |call| self::point_constructor_direct(
                 call.this,
                 &call.argument(0),
                 &call.argument(1),
-            )),
+            ),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
@@ -104,11 +104,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| js::Depth::replace(|| self::box_constructor_direct(
+            |call| self::box_constructor_direct(
                 call.this,
                 &call.argument(0),
                 &call.argument(1),
-            )),
+            ),
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
         fields_2.push(js::FieldDefinition::new(js::key!("items"), None).empty_array());
