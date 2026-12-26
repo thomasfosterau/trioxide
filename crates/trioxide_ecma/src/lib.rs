@@ -94,8 +94,8 @@ pub use self::{
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{
-            RegExp, regexp_create, regexp_exec_in, regexp_literal, regexp_match_all_in,
-            regexp_match_in, regexp_test_in,
+            Matcher, RegExp, is_at_edge, position_of, regexp_create, regexp_exec_in,
+            regexp_literal, regexp_match_all_in, regexp_match_in, regexp_test_in, unit_table,
         },
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{

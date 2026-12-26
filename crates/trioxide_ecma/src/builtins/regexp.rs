@@ -2,15 +2,20 @@
 //! in the `regress` crate, which also checks their syntax.
 
 mod backtracking;
+mod pattern;
 mod simple;
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
 use regress::{Match, Range, Regex};
 use rustc_hash::FxHashMap;
 
 use self::{
-    backtracking::{Names, Program, Slots as Groups},
+    backtracking::{Names, Program, Slots as Groups, UNSET},
     simple::{First, Simple},
 };
 
@@ -46,8 +51,18 @@ pub struct RegExp {
     program: Option<Program>,
     /// What the text has to start with, if a match is only possible there.
     first: Option<First>,
+    /// What runs instead of all of these for texts of one byte for each code unit.
+    matcher: Cell<Option<Matcher>>,
     is_ascii_safe: bool,
+    /// The flags `g` and `y`.
+    is_global: bool,
+    is_sticky: bool,
 }
+
+/// What the compiler writes for a pattern in a program: finds the first match at or after an index,
+/// or only one there if the third argument is true, and sets where each group starts and ends if
+/// there is room for that.
+pub type Matcher = fn(&[u8], usize, bool, &mut [usize]) -> Option<(usize, usize)>;
 
 impl fmt::Debug for RegExp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -179,6 +194,8 @@ impl RegExp {
         let simple = Simple::new(source, &text);
         Ok(Rc::new(Self {
             source: source.clone(),
+            is_global: text.contains('g'),
+            is_sticky: text.contains('y'),
             flags: String::from_iter(shown).into(),
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
@@ -188,6 +205,7 @@ impl RegExp {
             },
             simple,
             first: First::new(source, &text),
+            matcher: Cell::new(None),
             regex,
         }))
     }
@@ -209,6 +227,9 @@ impl RegExp {
 
     /// Whether one that isn't global or sticky matches anywhere.
     pub fn test(&self, text: &JsString, is_remembered: bool) -> bool {
+        if !is_remembered && let Some((matcher, units)) = self.matcher(text) {
+            return matcher(units, 0, false, &mut []).is_some();
+        }
         let found = self.find(text, 0);
         if is_remembered && let Some(found) = &found {
             remember(text, found);
@@ -238,7 +259,7 @@ impl RegExp {
     /// Passes the matches of a global one to `take`. If it is sticky, each has to start where the
     /// one before ends.
     fn each_in_turn(&self, text: &JsString, start: usize, mut take: impl FnMut(Found)) {
-        let is_sticky = self.has('y');
+        let is_sticky = self.is_sticky;
         let mut next = start;
         self.find_each(text, start, |found| {
             if is_sticky && found.start() != next {
@@ -252,7 +273,7 @@ impl RegExp {
 
     /// The same as [`Self::exec`], or all matches if it is global.
     pub fn matches(&self, text: &JsString, is_remembered: bool) -> Option<Vec<OptionalString>> {
-        if !self.has('g') {
+        if !self.is_global {
             return self.exec(text, is_remembered);
         }
         let mut matches = Vec::new();
@@ -280,7 +301,10 @@ impl RegExp {
             it if it.as_callable().is_some() => JsString::empty(),
             it => to_string(it)?,
         };
-        let matches = if self.has('g') {
+        if !is_remembered && replacement.as_callable().is_none() && !has_dollar(&template) {
+            return Ok(self.replace_plain(text, &template));
+        }
+        let matches = if self.is_global {
             self.find_all(text)
         } else {
             self.find(text, 0).into_iter().collect()
@@ -289,6 +313,44 @@ impl RegExp {
             remember(text, last);
         }
         substitute(matches, text, replacement, &template)
+    }
+
+    /// The same with a replacement that is only text.
+    fn replace_plain(&self, text: &JsString, replacement: &JsString) -> JsString {
+        let mut out = StringBuilder::default();
+        // Nothing is copied while the result is one part of the text.
+        let mut kept = 0..0;
+        let mut is_copied = false;
+        let mut next = 0;
+        let mut keep = |out: &mut StringBuilder, range: Range, after: Option<&JsString>| {
+            if !is_copied && kept.is_empty() {
+                kept = range;
+            } else if !range.is_empty() {
+                if !is_copied {
+                    out.push_range(text, kept.start, kept.end);
+                    is_copied = true;
+                }
+                out.push_range(text, range.start, range.end);
+            }
+            if let Some(after) = after.filter(|it| !it.is_empty()) {
+                if !is_copied {
+                    out.push_range(text, kept.start, kept.end);
+                    is_copied = true;
+                }
+                out.push(after);
+            }
+        };
+        self.find_each(text, 0, |found| {
+            keep(&mut out, next..found.start(), Some(replacement));
+            next = found.end();
+            self.is_global
+        });
+        keep(&mut out, next..text.len(), None);
+        if is_copied {
+            out.finish()
+        } else {
+            text.substring(kept.start, kept.end)
+        }
     }
 
     /// All matches.
@@ -303,7 +365,10 @@ impl RegExp {
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
-        if self.has('y')
+        if let Some((matcher, units)) = self.matcher(text) {
+            return self.run_matcher(matcher, units, start, self.is_sticky);
+        }
+        if self.is_sticky
             && let Some(program) = self.program(text)
         {
             return run(program, text, start, true);
@@ -313,7 +378,33 @@ impl RegExp {
             first = Some(found);
             false
         });
-        first.filter(|found| !self.has('y') || found.start() == start)
+        first.filter(|found| !self.is_sticky || found.start() == start)
+    }
+
+    /// The matcher that the compiler wrote, if it can match `text`.
+    #[inline]
+    fn matcher<'t>(&self, text: &'t JsString) -> Option<(Matcher, &'t [u8])> {
+        match (self.matcher.get(), text.units()) {
+            (Some(matcher), Units::Latin1(units)) => Some((matcher, units)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn run_matcher(
+        &self,
+        matcher: Matcher,
+        text: &[u8],
+        start: usize,
+        is_sticky: bool,
+    ) -> Option<Found> {
+        let Some(program) = &self.program else {
+            let (from, to) = matcher(text, start, is_sticky, &mut [])?;
+            return Some(Found::Simple(from..to));
+        };
+        let mut slots = Groups::from_elem(UNSET, program.group_slots());
+        let (from, to) = matcher(text, start, is_sticky, &mut slots)?;
+        Some(Found::Own(from..to, slots, program.names.clone()))
     }
 
     /// The program that can match `text`.
@@ -333,6 +424,32 @@ impl RegExp {
                     return;
                 }
             }
+        }
+        if self.program.is_none()
+            && let Some((matcher, units)) = self.matcher(text)
+        {
+            let mut next = start;
+            while next <= units.len()
+                && let Some((from, to)) = matcher(units, next, false, &mut [])
+            {
+                next = to + usize::from(from == to);
+                if !take(Found::Simple(from..to)) {
+                    return;
+                }
+            }
+            return;
+        }
+        if let Some((matcher, units)) = self.matcher(text) {
+            let mut next = start;
+            while next <= units.len()
+                && let Some(found) = self.run_matcher(matcher, units, next, false)
+            {
+                next = found.end() + usize::from(found.start() == found.end());
+                if !take(found) {
+                    return;
+                }
+            }
+            return;
         }
         if let Some(first) = &self.first
             && (start > 0 || !first.is_in(text))
@@ -437,18 +554,67 @@ pub fn regexp_create(regexp: &Rc<RegExp>) -> Value {
     allocate(intrinsics().regexp_prototype.clone(), regexp.clone()).into()
 }
 
-/// Compiles the pattern of a literal. The compiler has checked its syntax.
-pub fn regexp_literal(source: &str, flags: &str) -> Completion<Rc<RegExp>> {
-    RegExp::compile(&source.into(), &flags.into())
+/// Compiles the pattern of a literal. The compiler has checked its syntax, and mostly wrote a
+/// matcher for it.
+pub fn regexp_literal(
+    source: &str,
+    flags: &str,
+    matcher: Option<Matcher>,
+) -> Completion<Rc<RegExp>> {
+    let regexp = RegExp::compile(&source.into(), &flags.into())?;
+    if matcher.is_some() {
+        regexp.matcher.set(matcher);
+    }
+    Ok(regexp)
+}
+
+/// The next `unit` at or after `start`.
+#[inline]
+pub fn position_of(text: &[u8], start: usize, unit: u8) -> Option<usize> {
+    const NEAR: usize = 16;
+    let rest = &text[start..];
+    // The call takes longer than that.
+    let near = &rest[..rest.len().min(NEAR)];
+    if let Some(at) = near.iter().position(|it| *it == unit) {
+        return Some(start + at);
+    }
+    let far = &rest[near.len()..];
+    if far.is_empty() {
+        return None;
+    }
+    memchr::memchr(unit, far).map(|at| start + near.len() + at)
+}
+
+/// Whether a word starts or ends at `at`.
+#[inline]
+pub fn is_at_edge(text: &[u8], at: usize) -> bool {
+    let is_in_word = |unit: u8| unit.is_ascii_alphanumeric() || unit == b'_';
+    let is_before = at > 0 && is_in_word(text[at - 1]);
+    is_before != text.get(at).is_some_and(|unit| is_in_word(*unit))
+}
+
+/// Whether each unit is in one of the ranges.
+pub const fn unit_table(ranges: &[(u8, u8)]) -> [bool; 256] {
+    let mut table = [false; 256];
+    let mut index = 0;
+    while index < ranges.len() {
+        let (mut unit, last) = (ranges[index].0 as usize, ranges[index].1 as usize);
+        while unit <= last {
+            table[unit] = true;
+            unit += 1;
+        }
+        index += 1;
+    }
+    table
 }
 
 /// A regular expression literal, whose pattern is compiled once.
 #[macro_export]
 macro_rules! regexp {
-    ($source:literal, $flags:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         PATTERN.with(|pattern| match pattern {
             Ok(pattern) => Ok($crate::regexp_create(pattern)),
@@ -460,10 +626,10 @@ macro_rules! regexp {
 /// `text.split(/pattern/)`, as a `Vec` of `OptionalString`s, with the same last argument.
 #[macro_export]
 macro_rules! regexp_split {
-    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         let text: &$crate::JsString = $text;
         PATTERN.with(|pattern| match pattern {
@@ -477,10 +643,10 @@ macro_rules! regexp_split {
 /// argument.
 #[macro_export]
 macro_rules! regexp_exec {
-    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         match $text {
             text => PATTERN.with(|pattern| match pattern {
@@ -494,10 +660,10 @@ macro_rules! regexp_exec {
 /// `text.match(/pattern/)`, as an `Option` of the matches of a global one, or else as above.
 #[macro_export]
 macro_rules! regexp_match {
-    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         match $text {
             text => PATTERN.with(|pattern| match pattern {
@@ -511,10 +677,10 @@ macro_rules! regexp_match {
 /// `text.matchAll(/pattern/)` for a global one, as a list of what each match and its groups are.
 #[macro_export]
 macro_rules! regexp_match_all {
-    ($source:literal, $flags:literal, $text:expr) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         match $text {
             text => PATTERN.with(|pattern| match pattern {
@@ -563,9 +729,9 @@ pub fn regexp_match_in(
 ) -> Completion<Option<Vec<OptionalString>>> {
     if let Value::Object(object) = object
         && let Some(regexp) = unpatched(object)
-        && !regexp.has('y')
+        && !regexp.is_sticky
     {
-        if !regexp.has('g') {
+        if !regexp.is_global {
             let found = find(object, &regexp, text, is_remembered)?;
             return Ok(found.map(|found| texts(&found, text)));
         }
@@ -611,10 +777,10 @@ fn texts(found: &Found, text: &JsString) -> Vec<OptionalString> {
 /// `/pattern/.test(text)`, whose last argument is whether something could ask for `RegExp.$1`.
 #[macro_export]
 macro_rules! regexp_test {
-    ($source:literal, $flags:literal, $text:expr, $is_remembered:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $is_remembered:literal) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         // What `$text` borrows from lives as long as the `match`.
         match $text {
@@ -641,6 +807,10 @@ pub fn regexp_test_in(
     {
         let text = to_string(argument)?;
         let regexp = regexp.borrow();
+        if !regexp.is_global && !regexp.is_sticky {
+            last_index(object)?;
+            return Ok(regexp.test(&text, is_remembered).into());
+        }
         return Ok(find(object, &regexp, &text, is_remembered)?
             .is_some()
             .into());
@@ -651,10 +821,10 @@ pub fn regexp_test_in(
 /// `text.replace(/pattern/, replacement)`, whose last argument is as above.
 #[macro_export]
 macro_rules! regexp_replace {
-    ($source:literal, $flags:literal, $text:expr, $replacement:expr, $is_remembered:literal) => {{
+    ($source:literal, $flags:literal, $matcher:expr, $text:expr, $replacement:expr, $is_remembered:literal) => {{
         ::std::thread_local!(
             static PATTERN: $crate::Completion<::std::rc::Rc<$crate::RegExp>> =
-                $crate::regexp_literal($source, $flags)
+                $crate::regexp_literal($source, $flags, $matcher)
         );
         // The function that replaces may run this again.
         match PATTERN.with(::std::clone::Clone::clone) {
@@ -668,15 +838,22 @@ macro_rules! regexp_replace {
 /// code of the function.
 #[macro_export]
 macro_rules! regexp_replace_in {
-    ($source:literal, $flags:literal, $method:literal, $object:expr, $replacement:expr, $is_remembered:literal, $code:literal) => {
+    ($source:literal, $flags:literal, $matcher:expr, $method:literal, $object:expr, $replacement:expr, $is_remembered:literal, $code:literal) => {
         match ($object, $replacement) {
             (object, replacement) => {
                 if let $crate::Value::String(text) = object {
-                    $crate::regexp_replace!($source, $flags, text, replacement, $is_remembered)
-                        .map($crate::Value::String)
+                    $crate::regexp_replace!(
+                        $source,
+                        $flags,
+                        $matcher,
+                        text,
+                        replacement,
+                        $is_remembered
+                    )
+                    .map($crate::Value::String)
                 } else {
                     $crate::Method::member(object, $crate::site!($method)).and_then(|method| {
-                        let pattern = $crate::regexp!($source, $flags)?;
+                        let pattern = $crate::regexp!($source, $flags, $matcher)?;
                         method.call(&[pattern, $crate::Value::clone(replacement)], $code)
                     })
                 }
@@ -916,7 +1093,7 @@ fn find(
     is_remembered: bool,
 ) -> Completion<Option<Found>> {
     let start = last_index(object)?;
-    let keeps_index = regexp.has('g') || regexp.has('y');
+    let keeps_index = regexp.is_global || regexp.is_sticky;
     let start = if keeps_index { start } else { 0 };
     let found = if start > text.len() {
         None
@@ -1053,10 +1230,10 @@ fn match_(call: &Call<'_>) -> Completion {
     let object = this_object(call, "@@match")?;
     let text = to_string(call.borrowed(0))?;
     if let Some(regexp) = unpatched(object) {
-        if !regexp.has('g') {
+        if !regexp.is_global {
             return builtin_exec(object, &regexp, &text);
         }
-        if !regexp.has('y') {
+        if !regexp.is_sticky {
             let matches = all_matches(object, &regexp, &text)?;
             if matches.is_empty() {
                 return Ok(Value::Null);
@@ -1134,7 +1311,7 @@ fn replace(call: &Call<'_>) -> Completion {
         to_string(&replacement)?
     };
     if let Some(regexp) = unpatched(object)
-        && !regexp.has('y')
+        && !regexp.is_sticky
     {
         return replace_unpatched(object, &regexp, &text, &replacement, &template);
     }
@@ -1226,12 +1403,17 @@ fn replace_unpatched(
     replacement: &Value,
     template: &JsString,
 ) -> Completion {
-    let matches = if regexp.has('g') {
+    let matches = if regexp.is_global {
         all_matches(object, regexp, text)?
     } else {
         find(object, regexp, text, true)?.into_iter().collect()
     };
     substitute(matches, text, replacement, template).map(Value::from)
+}
+
+/// Whether a replacement stands for more than itself.
+fn has_dollar(template: &JsString) -> bool {
+    template.units().position(b'$'.into(), 0).is_some()
 }
 
 /// `text` with these matches replaced.
@@ -1245,7 +1427,7 @@ fn substitute(
         return Ok(text.clone());
     }
     let is_function = replacement.as_callable().is_some();
-    let is_plain = template.index_of(&"$".into(), 0).is_none();
+    let is_plain = !has_dollar(template);
     let part = |range: Option<Range>| -> Value {
         range.map_or(Value::Undefined, |range| {
             text.substring(range.start, range.end).into()
@@ -1311,7 +1493,7 @@ fn split(call: &Call<'_>) -> Completion {
     if intrinsics().regexp().is_as_set_up()
         && matches!(call.borrowed(1), Value::Undefined)
         && let Some(regexp) = unpatched(object)
-        && !regexp.has('y')
+        && !regexp.is_sticky
     {
         return Ok(split_unpatched(&regexp, &text));
     }

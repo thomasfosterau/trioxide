@@ -96,7 +96,7 @@ impl Units<'_> {
     }
 
     /// Where the first one that is `unit` is, at or after `from`.
-    fn position(self, unit: u16, from: usize) -> Option<usize> {
+    pub(crate) fn position(self, unit: u16, from: usize) -> Option<usize> {
         let found = match self {
             Self::Latin1(units) => memchr(u8::try_from(unit).ok()?, units.get(from..)?),
             Self::Utf16(units) => position(units.get(from..)?, unit),

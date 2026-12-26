@@ -41,6 +41,7 @@ mod names;
 mod parameter_scopes;
 mod patterns;
 mod reads;
+mod regexps;
 mod rests;
 mod stack;
 mod statics;

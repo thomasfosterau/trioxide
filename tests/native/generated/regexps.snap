@@ -1,0 +1,506 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod regexps;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        regexps::instantiate();
+        regexps::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 7] = [
+    js::StaticText::new(""),
+    js::StaticText::new("2026-12"),
+    js::StaticText::new("a\"b\""),
+    js::StaticText::new("a, b and c"),
+    js::StaticText::new("a-b"),
+    js::StaticText::new("a.b"),
+    js::StaticText::new("ab"),
+];
+
+//- regexps.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::OptionalString; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct List_2 {
+    elements: js::Elements<js::OptionalString>,
+}
+impl js::List for List_2 {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
+        List_2 { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
+        &self.elements
+    }
+}
+fn list_new_2<const N: usize>(
+    elements: [js::OptionalString; N],
+) -> js::Instance<List_2> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+#[doc = "/^(\\d{4})-\\d{2}$/"]
+fn matches_1(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    let attempt = |at: usize| -> Option<[usize; 3]> {
+        let s0 = usize::MAX;
+        let s1 = usize::MAX;
+        if at == 0 {
+            let from_2 = at;
+            if let Some(units) = text.get(at..at + 4)
+                && units.iter().all(|it| matches!(* it, b'0'..= b'9'))
+            {
+                let at = at + 4;
+                let (s0, s1) = (from_2, at);
+                if let Some(&unit) = text.get(at) && matches!(unit, b'-') {
+                    let at = at + 1;
+                    if let Some(units) = text.get(at..at + 2)
+                        && units.iter().all(|it| matches!(* it, b'0'..= b'9'))
+                    {
+                        let at = at + 2;
+                        if at == text.len() {
+                            return Some([at, s0, s1]);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    if start > 0 {
+        return None;
+    }
+    let found = attempt(start)?;
+    if let Some(slots) = slots.get_mut(..2) {
+        slots.copy_from_slice(&found[1..]);
+    }
+    Some((start, found[0]))
+}
+fn year_direct(text: js::Tag) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    return Ok('chain1: {
+        ({
+            let base = js::Instance::<
+                List,
+            >::found(
+                js::regexp_exec!(
+                    "^(\\d{4})-\\d{2}$", "", Some(matches_1), & text.text(& crate ::TAGS)
+                    .known_string(), false
+                )?,
+            );
+            if base.is_nullish() {
+                break 'chain1 js::Value::Undefined;
+            }
+            base.known()
+        })
+            .at(1.0)
+            .value()
+    });
+}
+#[doc = "/^[a-z][\\w-]*$/i"]
+fn matches_2(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    static TABLE_0: [bool; 256] = js::unit_table(
+        &[(45, 45), (48, 57), (65, 90), (95, 95), (97, 122)],
+    );
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        if at == 0 {
+            if let Some(&unit) = text.get(at)
+                && matches!(unit, b'A'..= b'Z' | b'a'..= b'z')
+            {
+                let at = at + 1;
+                let limit = text.len();
+                let mut end = at;
+                while end < limit && TABLE_0[usize::from(text[end])] {
+                    end += 1;
+                }
+                {
+                    let at = end;
+                    if at == text.len() {
+                        return Some([at]);
+                    }
+                }
+            }
+        }
+        None
+    };
+    if start > 0 {
+        return None;
+    }
+    let found = attempt(start)?;
+    Some((start, found[0]))
+}
+fn is_name_direct(text: js::Tag) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::regexp_test!(
+            "^[a-z][\\w-]*$", "i", Some(matches_2), & text.text(& crate ::TAGS)
+            .known_string(), false
+        )?,
+    );
+}
+#[doc = "/\\s*(?:,|and)\\s*/"]
+fn matches_3(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    static TABLE_0: [bool; 256] = js::unit_table(
+        &[(9, 13), (32, 32), (44, 44), (97, 97), (160, 160)],
+    );
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        let limit = text.len();
+        let mut end = at;
+        while end < limit && matches!(text[end], b'\t'..= b'\r' | b' ' | 160) {
+            end += 1;
+        }
+        {
+            let at = end;
+            if let Some([at]) = (|| -> Option<[usize; 1]> {
+                {
+                    if let Some(&unit) = text.get(at) && matches!(unit, b',') {
+                        let at = at + 1;
+                        return Some([at]);
+                    }
+                }
+                {
+                    if text[at..].starts_with(b"and") {
+                        let at = at + 3;
+                        return Some([at]);
+                    }
+                }
+                None
+            })() {
+                let limit = text.len();
+                let mut end = at;
+                while end < limit && matches!(text[end], b'\t'..= b'\r' | b' ' | 160) {
+                    end += 1;
+                }
+                {
+                    let at = end;
+                    return Some([at]);
+                }
+            }
+        }
+        None
+    };
+    let mut start = start;
+    let found = if is_sticky {
+        attempt(start)?
+    } else {
+        loop {
+            start += text[start..].iter().position(|it| TABLE_0[usize::from(*it)])?;
+            if let Some(found) = attempt(start) {
+                break found;
+            }
+            if start >= text.len() {
+                return None;
+            }
+            start
+                += text[start..]
+                    .iter()
+                    .take_while(|it| matches!(** it, b'\t'..= b'\r' | b' ' | 160))
+                    .count()
+                    .max(1);
+        }
+    };
+    Some((start, found[0]))
+}
+fn parts_direct(text: js::Tag) -> js::Completion<js::Instance<List_2>> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::Instance::<
+            List_2,
+        >::collected(
+            js::regexp_split!(
+                "\\s*(?:,|and)\\s*", "", Some(matches_3), & text.text(& crate ::TAGS)
+                .known_string(), false
+            )?,
+        ),
+    );
+}
+#[doc = "/\"(?:[^\"\\\\]|\\\\.)*\"/g"]
+fn matches_4(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        if let Some(&unit) = text.get(at) && matches!(unit, b'\"') {
+            let at = at + 1;
+            let mut end_1 = at;
+            loop {
+                let at = end_1;
+                let Some([at]) = (|| -> Option<[usize; 1]> {
+                    {
+                        if let Some(&unit) = text.get(at)
+                            && !matches!(unit, b'\"' | b'\\')
+                        {
+                            let at = at + 1;
+                            return Some([at]);
+                        }
+                    }
+                    {
+                        if let Some(&unit) = text.get(at) && matches!(unit, b'\\') {
+                            let at = at + 1;
+                            if let Some(&unit) = text.get(at)
+                                && !matches!(unit, b'\n' | b'\r')
+                            {
+                                let at = at + 1;
+                                return Some([at]);
+                            }
+                        }
+                    }
+                    None
+                })() else {
+                    break;
+                };
+                end_1 = at;
+            }
+            {
+                let at = end_1;
+                if let Some(&unit) = text.get(at) && matches!(unit, b'\"') {
+                    let at = at + 1;
+                    return Some([at]);
+                }
+            }
+        }
+        None
+    };
+    let mut start = start;
+    let found = if is_sticky {
+        attempt(start)?
+    } else {
+        loop {
+            start = js::position_of(text, start, b'\"')?;
+            if let Some(found) = attempt(start) {
+                break found;
+            }
+            if start >= text.len() {
+                return None;
+            }
+            start += 1;
+        }
+    };
+    Some((start, found[0]))
+}
+fn quoted_direct(text: js::Tag) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::regexp_replace!(
+            "\"(?:[^\"\\\\]|\\\\.)*\"", "g", Some(matches_4), & text.text(& crate ::TAGS)
+            .known_string(), & js::string!(""), false
+        )?,
+    );
+}
+#[doc = "/[a-z.]+\\.b/"]
+fn matches_5(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        let limit = text.len();
+        let mut end = at;
+        while end < limit && matches!(text[end], b'.' | b'a'..= b'z') {
+            end += 1;
+        }
+        if end > at {
+            let least_1 = at + 1;
+            let mut end_1 = end;
+            loop {
+                {
+                    let at = end_1;
+                    if text[at..].starts_with(b".b") {
+                        let at = at + 2;
+                        return Some([at]);
+                    }
+                }
+                if end_1 == least_1 {
+                    break;
+                }
+                end_1 -= 1;
+            }
+        }
+        None
+    };
+    let mut start = start;
+    let found = if is_sticky {
+        attempt(start)?
+    } else {
+        loop {
+            start
+                += text[start..]
+                    .iter()
+                    .position(|it| matches!(* it, b'.' | b'a'..= b'z'))?;
+            if let Some(found) = attempt(start) {
+                break found;
+            }
+            if start >= text.len() {
+                return None;
+            }
+            start
+                += text[start..]
+                    .iter()
+                    .take_while(|it| matches!(** it, b'.' | b'a'..= b'z'))
+                    .count()
+                    .max(1);
+        }
+    };
+    Some((start, found[0]))
+}
+fn before_last_direct(text: js::Tag) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::regexp_test!(
+            "[a-z.]+\\.b", "", Some(matches_5), & text.text(& crate ::TAGS)
+            .known_string(), false
+        )?,
+    );
+}
+#[doc = "/(?:a|b)*?c/"]
+fn matches_6(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        let mut end_1 = at;
+        loop {
+            let at = end_1;
+            let Some([at]) = (|| -> Option<[usize; 1]> {
+                {
+                    if let Some(&unit) = text.get(at) && matches!(unit, b'a') {
+                        let at = at + 1;
+                        return Some([at]);
+                    }
+                }
+                {
+                    if let Some(&unit) = text.get(at) && matches!(unit, b'b') {
+                        let at = at + 1;
+                        return Some([at]);
+                    }
+                }
+                None
+            })() else {
+                break;
+            };
+            end_1 = at;
+        }
+        {
+            let at = end_1;
+            if let Some(&unit) = text.get(at) && matches!(unit, b'c') {
+                let at = at + 1;
+                return Some([at]);
+            }
+        }
+        None
+    };
+    let mut start = start;
+    let found = if is_sticky {
+        attempt(start)?
+    } else {
+        loop {
+            start += text[start..].iter().position(|it| matches!(* it, b'a'..= b'c'))?;
+            if let Some(found) = attempt(start) {
+                break found;
+            }
+            if start >= text.len() {
+                return None;
+            }
+            start += 1;
+        }
+    };
+    Some((start, found[0]))
+}
+fn uses_the_runtime_direct(text: js::Tag) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::regexp_test!(
+            "(?:a|b)*?c", "", Some(matches_6), & text.text(& crate ::TAGS)
+            .known_string(), false
+        )?
+            || js::regexp_test!(
+                "(?<=a)b", "", None, & text.text(& crate ::TAGS).known_string(), false
+            )?,
+    );
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &{
+                let mut copies = js::Copies::default();
+                let values = [
+                    self::year_direct(const { js::Tag::of(&crate::TAGS, "2026-12") })?,
+                    js::Value::boolean(
+                        self::is_name_direct(const { js::Tag::of(&crate::TAGS, "a-b") })?,
+                    ),
+                    copies
+                        .copy(
+                            &js::Nullable::of(
+                                self::parts_direct(const {
+                                    js::Tag::of(&crate::TAGS, "a, b and c")
+                                })?,
+                            ),
+                        ),
+                    js::Value::String(
+                        self::quoted_direct(const {
+                            js::Tag::of(&crate::TAGS, "a\"b\"")
+                        })?,
+                    ),
+                    js::Value::boolean(
+                        self::before_last_direct(const {
+                            js::Tag::of(&crate::TAGS, "a.b")
+                        })?,
+                    ),
+                    js::Value::boolean(
+                        self::uses_the_runtime_direct(const {
+                            js::Tag::of(&crate::TAGS, "ab")
+                        })?,
+                    ),
+                ];
+                copies.finish(values)
+            },
+            "console.log",
+        )?;
+    Ok(())
+}

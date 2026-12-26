@@ -21,6 +21,82 @@ use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
 }
+#[doc = "/^\\w+$/"]
+fn matches_1(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    static TABLE_0: [bool; 256] = js::unit_table(
+        &[(48, 57), (65, 90), (95, 95), (97, 122)],
+    );
+    let attempt = |at: usize| -> Option<[usize; 1]> {
+        if at == 0 {
+            let limit = text.len();
+            let mut end = at;
+            while end < limit && TABLE_0[usize::from(text[end])] {
+                end += 1;
+            }
+            if end > at {
+                let at = end;
+                if at == text.len() {
+                    return Some([at]);
+                }
+            }
+        }
+        None
+    };
+    if start > 0 {
+        return None;
+    }
+    let found = attempt(start)?;
+    Some((start, found[0]))
+}
+#[doc = "/_(\\w)/g"]
+fn matches_2(
+    text: &[u8],
+    start: usize,
+    is_sticky: bool,
+    slots: &mut [usize],
+) -> Option<(usize, usize)> {
+    static TABLE_0: [bool; 256] = js::unit_table(
+        &[(48, 57), (65, 90), (95, 95), (97, 122)],
+    );
+    let attempt = |at: usize| -> Option<[usize; 3]> {
+        let s0 = usize::MAX;
+        let s1 = usize::MAX;
+        if let Some(&unit) = text.get(at) && matches!(unit, b'_') {
+            let at = at + 1;
+            let from_1 = at;
+            if let Some(&unit) = text.get(at) && TABLE_0[usize::from(unit)] {
+                let at = at + 1;
+                let (s0, s1) = (from_1, at);
+                return Some([at, s0, s1]);
+            }
+        }
+        None
+    };
+    let mut start = start;
+    let found = if is_sticky {
+        attempt(start)?
+    } else {
+        loop {
+            start = js::position_of(text, start, b'_')?;
+            if let Some(found) = attempt(start) {
+                break found;
+            }
+            if start >= text.len() {
+                return None;
+            }
+            start += 1;
+        }
+    };
+    if let Some(slots) = slots.get_mut(..2) {
+        slots.copy_from_slice(&found[1..]);
+    }
+    Some((start, found[0]))
+}
 fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let type__whole = js::object_to_string(value)?;
@@ -53,15 +129,16 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         while let Some(value_2) = iterator.step_value()? {
             let name = js::OptionalString::declared(value_2.clone())?;
             if js::regexp_test!(
-                "^\\w+$", "", & js::to_string(& name.clone().value()) ?, false
+                "^\\w+$", "", Some(matches_1), & js::to_string(& name.clone().value()) ?,
+                false
             )? {
                 js::Push::of(&names, js::site!("push"))?
                     .call(
                         js::Value::String(
                             js::known_string(
                                     &js::regexp_replace_in!(
-                                        "_(\\w)", "g", "replace", & name.clone().value(), &
-                                        js::string!("$1"), false, "name.replace"
+                                        "_(\\w)", "g", Some(matches_2), "replace", & name.clone()
+                                        .value(), & js::string!("$1"), false, "name.replace"
                                     )?,
                                 )
                                 .clone(),

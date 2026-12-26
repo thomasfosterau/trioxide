@@ -16,7 +16,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Chain, Ex, Integer, Kind, Lender, Lowerer, Unit,
+    Chain, Ex, Integer, Kind, Lender, Lowerer, Unit, argument_expressions,
     integers::compared,
     js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess, tag_as},
@@ -93,9 +93,9 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::value(js_string(it.value)).pure(),
             },
             Expression::RegExpLiteral(it) => {
-                let source = quote(&it.regex.pattern.text);
-                let flags = quote(&it.regex.flags.to_string());
-                Ex::value(format!("js::regexp!({source}, {flags})?"))
+                let flags = it.regex.flags.to_string();
+                let pattern = self.regexp(&it.regex.pattern.text, &flags);
+                Ex::value(format!("js::regexp!({pattern})?"))
             }
             Expression::TemplateLiteral(it) => {
                 let value = self.template(it);
@@ -1215,11 +1215,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => None,
         };
-        let expressions: Vec<&Expression<'a>> = it
-            .arguments
-            .iter()
-            .filter_map(oxc_ast::ast::Argument::as_expression)
-            .collect();
+        let expressions = argument_expressions(&it.arguments);
         let mut arguments = Vec::new();
         if let Some((of, is_optional, key)) = receiver {
             let is_super = matches!(of, Expression::Super(_));
@@ -1243,12 +1239,8 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         arguments.extend(self.passed_captures(place));
-        let operands = self.operands(&expressions);
-        for index in 0..function.count() {
-            let argument = operands.get(index).cloned();
-            let argument = argument.unwrap_or_else(Ex::undefined);
-            arguments.push(self.passed_to(place.0, function, index, &argument));
-        }
+        let operands = self.passed_operands(&it.arguments);
+        arguments.extend(self.all_passed(place.0, function, &operands));
         let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
         let result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
         Some(match self.dead_zone(place.0, function) {
@@ -1382,11 +1374,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.keep(&mut class, &expressions);
         let mut arguments = vec![class.by_ref()];
         let operands = self.operands(&expressions);
-        for index in 0..function.count() {
-            let argument = operands.get(index).cloned();
-            let argument = argument.unwrap_or_else(Ex::undefined);
-            arguments.push(self.passed(function, index, &argument));
-        }
+        arguments.extend(self.all_passed(self.place, function, &operands));
         Some(Ex::value(format!(
             "self::{name}({})?",
             arguments.join(", ")
@@ -1398,9 +1386,9 @@ impl<'a> Lowerer<'_, 'a> {
         &mut self,
         call: NodeId,
         class: Option<(StructId, usize)>,
-        expressions: &[&Expression<'a>],
+        arguments: &[oxc_ast::ast::Argument<'a>],
     ) -> Vec<String> {
-        let operands = self.operands(expressions);
+        let operands = self.passed_operands(arguments);
         let Some((place, function)) = self.called(call) else {
             if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {
                 let (message, options) = Self::error_arguments(&operands);
@@ -1408,25 +1396,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             return Vec::new();
         };
-        (0..function.count())
-            .map(|index| {
-                let argument = operands.get(index).cloned();
-                let argument = argument.unwrap_or_else(Ex::undefined);
-                self.passed_to(place.0, function, index, &argument)
-            })
-            .collect()
+        self.all_passed(place.0, function, &operands)
     }
 
     /// `new` of a class that is a struct.
     fn new_instance(&mut self, it: &NewExpression<'a>, ty: InstanceType) -> Ex {
-        let expressions: Vec<&Expression<'a>> = it
-            .arguments
-            .iter()
-            .filter_map(oxc_ast::ast::Argument::as_expression)
-            .collect();
         let made = self.module.analysis.structs.made.get(&it.node_id.get());
         let class = made.map(|class| (ty.of, *class));
-        let arguments = self.constructor_arguments(it.node_id.get(), class, &expressions);
+        let arguments = self.constructor_arguments(it.node_id.get(), class, &it.arguments);
         let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
@@ -2293,6 +2270,7 @@ impl<'a> Lowerer<'_, 'a> {
             integer: None,
             tag: None,
             path: None,
+            is_spread: false,
             ..bound
         };
         let tag = left.tag.as_ref().zip(right.as_tag());
@@ -2356,7 +2334,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         match expression {
             Expression::FunctionExpression(function) => {
-                let code = self.function(function, key, false);
+                let code = self.function(function, key, crate::methods::is_method(function));
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ArrowFunctionExpression(function) => {

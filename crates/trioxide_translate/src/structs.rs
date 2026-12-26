@@ -79,7 +79,7 @@ pub use self::{
     },
     errors::ErrorStatement,
     families::Families,
-    functions::parameter_field,
+    functions::{THIS, parameter_field},
     iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
     narrowing::Narrowing,
 };
@@ -739,6 +739,8 @@ pub struct Structs {
     pub made: FxHashMap<NodeId, usize>,
     /// The variant of what each object literal makes, if that is an enum.
     pub variants: FxHashMap<NodeId, usize>,
+    /// The functions that are values and use `this`, with the struct that it is an instance of.
+    pub receivers: FxHashMap<NodeId, StructId>,
     /// The `super(…)`s, with the struct and the number of the class they are in.
     pub super_calls: FxHashMap<NodeId, (StructId, usize)>,
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
@@ -1469,17 +1471,13 @@ impl<'a> Candidate<'a> {
             };
             // `this` doesn't exist yet there.
             let mut exposes = Exposes::new(&[], private_id);
-            let mut has_spread = false;
             for statement in &statements[..index] {
                 exposes.visit_statement(statement);
             }
             for argument in arguments {
-                match argument.as_expression() {
-                    Some(argument) => exposes.visit_expression(argument),
-                    None => has_spread = true,
-                }
+                exposes.visit_argument(argument);
             }
-            if exposes.found || has_spread {
+            if exposes.found {
                 return false;
             }
             statements = &statements[index + 1..];
@@ -1922,6 +1920,8 @@ struct Literals<'a> {
     records: Vec<Option<Vec<usize>>>,
     /// How many parameters each function has.
     counts: Vec<usize>,
+    /// Whether each function uses `this`.
+    uses_this: Vec<bool>,
     /// What else each literal can be taken for.
     turns: Vec<Option<Turn>>,
     /// The array literals that are taken for tuples.
@@ -1948,6 +1948,7 @@ impl<'a> Literals<'a> {
         self.forms.push(form);
         self.records.push(None);
         self.counts.push(0);
+        self.uses_this.push(false);
         self.turns.push(None);
     }
 
@@ -2246,6 +2247,8 @@ struct Walker<'w, 'c, 'a> {
     records: RefCell<Vec<Option<Vec<usize>>>>,
     /// The same for how many parameters functions have at most.
     counts: RefCell<Vec<usize>>,
+    /// Whether one of the functions uses `this`, for each kind of function.
+    uses_this: RefCell<Vec<bool>>,
     /// Whether kinds turned out to be the same.
     has_merged: Cell<bool>,
     /// The types of member expressions and calls, which chains of them ask for again and again,
@@ -2326,6 +2329,8 @@ struct Walker<'w, 'c, 'a> {
     is_checking: bool,
     /// The candidate whose method or initialiser this is in.
     this: Option<usize>,
+    /// The same for a function that is a value.
+    receiver: Option<functions::Receiver>,
     /// The function whose result callers get directly.
     function: Option<NodeId>,
     /// What those do with it.
@@ -2345,6 +2350,8 @@ struct Walker<'w, 'c, 'a> {
     callbacks: Vec<FunctionPlace>,
     /// Those that are values without objects.
     functions: Vec<FunctionPlace>,
+    /// Those that use `this`, with the kind of literal that it is.
+    receivers: Vec<(FunctionPlace, usize)>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
     /// What the elements of lists are given, other than `undefined`: the module, the list and the
@@ -2404,6 +2411,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             kinds: RefCell::new((0..literals.records.len()).collect()),
             records: RefCell::new(literals.records.clone()),
             counts: RefCell::new(literals.counts.clone()),
+            uses_this: RefCell::new(literals.uses_this.clone()),
             has_merged: Cell::new(false),
             known: RefCell::default(),
             evaluated: Vec::new(),
@@ -2445,6 +2453,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             has_changed: false,
             is_checking: false,
             this: None,
+            receiver: None,
             function: None,
             results: Results::Value,
             is_guarded: false,
@@ -2455,6 +2464,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             calls: Vec::new(),
             callbacks: Vec::new(),
             functions: Vec::new(),
+            receivers: Vec::new(),
             values: Vec::new(),
             elements: Vec::new(),
             made: Vec::new(),
@@ -3206,6 +3216,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             let mut counts = self.counts.borrow_mut();
             counts[to - count] = counts[to - count].max(counts[from - count]);
+            let mut uses_this = self.uses_this.borrow_mut();
+            uses_this[to - count] |= uses_this[from - count];
             self.kinds.borrow_mut()[from - count] = to - count;
             self.has_merged.set(true);
             self.known.borrow_mut().clear();
@@ -3610,6 +3622,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         for &(module, function) in &self.functions {
             found[module].0.functions.insert(function);
+        }
+        for &((module, function), of) in &self.receivers {
+            let of = ids[&self.kind(of)];
+            found[module].0.receivers.insert(function, of);
+            all[of.0].is_shared |= all[of.0].module != module;
+            all[of.0].is_captured |= (self.context.modules[module].shares_this)(function);
         }
         for &(module, class, field, value) in &self.values {
             let index = self
@@ -4304,7 +4322,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut targets: Vec<Target<'a>> = Vec::new();
         let mut is_method = false;
         let count = arguments.len();
-        let has_spread = arguments.iter().any(|it| it.as_expression().is_none());
         for member in families.below(class) {
             let Some((owner, function)) = families.method(candidates, member, property.key) else {
                 // A field could be called too, and lacking a private method is another error.
@@ -4323,10 +4340,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             // One can have fewer parameters than what it overrides.
             let passed = match self.direct(self.place(owner, function)) {
-                Some(it) if !is_alone => it.count().min(count),
+                Some(it) if !is_alone && it.rest().is_none() => it.count().min(count),
                 _ => count,
             };
-            if !self.can_pass(owner, function, &arguments[..passed]) || has_spread {
+            if !self.can_pass(owner, function, &arguments[..passed]) {
                 return None;
             }
             match targets.iter_mut().find(|target| target.owner == owner) {
@@ -4385,9 +4402,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Whether a method or constructor of a candidate can be passed these arguments directly.
     fn can_pass(&self, class: usize, function: &Function<'a>, arguments: &[Argument<'a>]) -> bool {
-        let direct = self.direct(self.place(class, function));
-        direct.is_some_and(|it| arguments.len() <= it.count())
-            && arguments.iter().all(|it| it.as_expression().is_some())
+        let Some(direct) = self.direct(self.place(class, function)) else {
+            return false;
+        };
+        // Only a rest parameter can take what is spread, as it isn't known how much that is.
+        let count = direct.rest().unwrap_or(arguments.len());
+        let mut others = arguments.iter().take(count);
+        direct.takes(arguments.len()) && others.all(|it| it.as_expression().is_some())
     }
 
     fn direct(&self, (module, function): FunctionPlace) -> Option<&'c Direct> {
@@ -4537,7 +4558,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let ty = self.ty_of_updated(&it.argument);
                 Ty::numeric(None, ty, ty)
             }
-            Expression::ThisExpression(_) => self.this.map_or(Ty::OTHER, Ty::instance),
+            Expression::ThisExpression(_) => match self.receiver {
+                Some(functions::Receiver::Kind(of)) => Ty::instance(self.kind(of)),
+                Some(functions::Receiver::Unknown) => Ty::default(),
+                None => self.this.map_or(Ty::OTHER, Ty::instance),
+            },
             Expression::ParenthesizedExpression(it) => self.ty(&it.expression),
             Expression::SequenceExpression(it) => {
                 it.expressions.last().map_or(Ty::OTHER, |it| self.ty(it))
@@ -6237,10 +6262,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.note_called(target);
             self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
-            for argument in arguments.iter().skip(count) {
+            let has_rest = self.direct(place).is_some_and(|it| it.rest().is_some());
+            let others = if has_rest { arguments.len() } else { count };
+            for argument in arguments.iter().skip(others) {
                 is_dispatched = true;
-                if let Some(argument) = argument.as_expression() {
-                    self.walk(argument);
+                match argument {
+                    Argument::SpreadElement(it) => self.visit_spread_element(it),
+                    it => self.walk(it.to_expression()),
                 }
             }
             self.note_call(call, place);
@@ -6422,9 +6450,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     fn pass_arguments(&mut self, function: FunctionPlace, arguments: &[Argument<'a>]) {
-        let parameters = self.direct(function).map_or(&[][..], Direct::parameters);
+        let direct = self.direct(function);
+        let parameters = direct.map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Slot::Variable((function.0, *parameter));
+            if direct.is_some_and(|it| it.rest() == Some(index)) {
+                // These go into an ordinary array.
+                for argument in arguments.iter().skip(index) {
+                    self.visit_argument(argument);
+                }
+                self.join(slot, Ty::OTHER);
+                continue;
+            }
             match arguments.get(index).and_then(|it| it.as_expression()) {
                 Some(argument) => self.flow(argument, slot),
                 None => self.join(slot, Ty::UNDEFINED),
@@ -6941,9 +6978,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             self.drop_class(self.by_symbol.get(&symbol).copied());
         }
         let this = self.this.take();
+        let receiver = self.receiver.take();
         let function = self.function.take();
         let results = std::mem::replace(&mut self.results, Results::Value);
         walk::walk_class(self, it);
+        self.receiver = receiver;
         self.this = this;
         self.function = function;
         self.results = results;
@@ -6961,10 +7000,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_function(&mut self, it: &Function<'a>, _: ScopeFlags) {
         let this = self.this.take();
+        let receiver = self.receiver.take();
         let is_method = std::mem::take(&mut self.is_method);
         let has_own_this = std::mem::replace(&mut self.has_own_this, is_method);
         self.enter(it);
         self.has_own_this = has_own_this;
+        self.receiver = receiver;
         self.this = this;
     }
 

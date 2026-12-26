@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Type, Variable},
-    structs::{Form, StructId, parameter_field},
+    structs::{Field, Form, InstanceType, StructId, THIS, parameter_field},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -26,9 +26,10 @@ impl<'a> Lowerer<'_, 'a> {
                 continue;
             }
             let (name, public) = (self.type_name(StructId(index)), public(it));
-            let parameters: Vec<String> = it.fields[parameter_field(0)..]
-                .iter()
-                .map(|field| self.passed_type(field.ty))
+            let parameters: Vec<String> = Self::receiver_type(&it.fields[THIS])
+                .into_iter()
+                .chain(it.fields[parameter_field(0)..].iter().map(|field| field.ty))
+                .map(|ty| self.passed_type(ty))
                 .collect();
             let returns = self.representation(it.fields[0].ty);
             let header = if it.is_cyclic {
@@ -58,6 +59,11 @@ impl<'a> Lowerer<'_, 'a> {
         out
     }
 
+    /// The type of the `this` that calls pass, if a function of the kind uses it.
+    fn receiver_type(field: &Field) -> Option<Type> {
+        matches!(field.ty, Type::Instance(_)).then_some(field.ty)
+    }
+
     /// The Rust type of a parameter of such a function.
     fn passed_type(&self, ty: Type) -> String {
         let reference = if ty.is_copied() { "" } else { "&" };
@@ -73,13 +79,20 @@ impl<'a> Lowerer<'_, 'a> {
         let function = analysis.direct.get(&id)?;
         let (structure, _) = self.structure(ty.of);
         let is_cyclic = structure.is_cyclic;
+        let receiver = Self::receiver_type(&structure.fields[THIS]);
+        let uses_this = analysis.structs.receivers.contains_key(&id);
         let fields: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();
         let frame = analysis.frame_of[&id];
         let body = Body {
             returns: fields[0],
+            receiver: receiver.filter(|_| uses_this),
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
+        if let Some(ty) = receiver {
+            let name = if uses_this { "this" } else { "_" };
+            signature.push(format!("{name}: {}", self.passed_type(ty)));
+        }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
             for (index, given) in fields[parameter_field(0)..].iter().enumerate() {
@@ -142,15 +155,21 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn function_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (ty, returns) = self.module.analysis.called_value(it)?;
         let fields = &self.structure(ty.of).0.fields;
+        let has_this = Self::receiver_type(&fields[THIS]).is_some();
         let parameters: Vec<Type> = fields.iter().map(|field| field.ty).collect();
         let parameters = &parameters[parameter_field(0)..];
         let arguments = it.arguments.iter().map(argument_expression);
         let arguments: Vec<&Expression<'a>> = arguments.collect();
         let source = quote(&self.describe(&it.callee));
 
-        let mut callee = self.expression(&it.callee);
-        let mut is_nullable = matches!(callee.ty, Type::Instance(ty) if ty.is_nullable);
         let mut code = String::from("{ ");
+        let (this, mut callee) = if has_this {
+            let (this, callee) = self.receiver_and_function(it, &arguments, &mut code)?;
+            (Some(this), callee)
+        } else {
+            (None, self.expression(&it.callee))
+        };
+        let mut is_nullable = matches!(callee.ty, Type::Instance(ty) if ty.is_nullable);
         self.keep(&mut callee, &arguments);
         // Something could take it out of where it is while it runs.
         let is_kept = matches!(callee.kind, Kind::Variable(_) | Kind::Reference) && callee.is_pure;
@@ -194,7 +213,7 @@ impl<'a> Lowerer<'_, 'a> {
         let is_plain = extra.is_empty() && !(is_nullable && operands.iter().any(|it| !it.is_pure));
         let called = |function: &str, passed: &[String]| {
             let captures = format!("&{function}.captures");
-            let passed = std::iter::once(&captures).chain(passed);
+            let passed = std::iter::once(&captures).chain(&this).chain(passed);
             let passed: Vec<&str> = passed.map(String::as_str).collect();
             format!("({function}.code)({})?", passed.join(", "))
         };
@@ -225,5 +244,43 @@ impl<'a> Lowerer<'_, 'a> {
             }
         };
         Some(returned(returns, code))
+    }
+
+    /// Evaluates the object of `object.method(…)`, whose function uses `this`, in `code`. Returns
+    /// what to pass as `this`, and the function.
+    fn receiver_and_function(
+        &mut self,
+        it: &CallExpression<'a>,
+        arguments: &[&Expression<'a>],
+        code: &mut String,
+    ) -> Option<(String, Ex)> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let mut field = self.instance_field(&member.object, &member.property.name)?;
+        let mut object = self.object_of(&member.object, member.optional);
+        self.keep(&mut object, arguments);
+        let Type::Instance(ty) = object.ty else {
+            return None;
+        };
+        // As for the function.
+        let is_kept = matches!(object.kind, Kind::Variable(_) | Kind::Reference) && object.is_pure;
+        let name = self.temporary("receiver");
+        let value = if is_kept && !ty.is_nullable {
+            object.by_ref()
+        } else {
+            format!("&{}", object.owned())
+        };
+        let _ = write!(code, "let {name} = {value};");
+        if ty.is_nullable {
+            let property = quote(&member.property.name);
+            let _ = write!(code, "let {name} = {name}.reading({property})?;");
+        }
+        field.object = InstanceType {
+            is_nullable: false,
+            ..ty
+        };
+        let function = field.get(&name);
+        Some((name, self.narrowed(function, member.node_id.get())))
     }
 }
