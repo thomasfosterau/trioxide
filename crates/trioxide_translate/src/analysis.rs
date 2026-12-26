@@ -547,6 +547,8 @@ pub struct Direct {
     /// Whether it is what a constant at the top of a module holds. If something needs the object,
     /// that calls the function that direct calls call too.
     is_constant: bool,
+    /// Whether another module could call it before that constant has its value.
+    is_called_early: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -1964,6 +1966,7 @@ impl<'a> Collector<'_, 'a> {
             is_generator: it.generator,
             yields: None,
             is_constant: false,
+            is_called_early: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -2056,6 +2059,7 @@ impl<'a> Collector<'_, 'a> {
             is_generator: false,
             yields: None,
             is_constant: false,
+            is_called_early: false,
         };
         Some((frame, direct))
     }
@@ -2354,6 +2358,12 @@ pub fn analyse(
             break (structs, found);
         }
     };
+    for (place, draft) in drafts.iter_mut().enumerate() {
+        for (function, direct) in &mut draft.direct {
+            direct.is_called_early =
+                draft.links.is_cyclic && direct.is_constant && called.contains(&(place, *function));
+        }
+    }
     for (draft, (structs, _)) in drafts.iter_mut().zip(&found) {
         let functions = &structs.functions;
         draft
@@ -3745,10 +3755,10 @@ impl Direct {
         self.is_value
     }
 
-    /// The constant that holds its object, if there is one.
+    /// The constant that holds it, if code has a binding for that.
     pub fn constant(&self) -> Option<SymbolId> {
         self.symbol
-            .filter(|_| self.is_constant && self.needs_object)
+            .filter(|_| self.is_constant && (self.needs_object || self.is_called_early))
     }
 
     /// The type of what the Rust function returns.
@@ -3994,6 +4004,14 @@ impl Analysis {
             .values()
             .find(|function| !function.is_callback() && function.symbol == Some(symbol))
             .is_none_or(|function| function.needs_object)
+    }
+
+    /// Whether a variable only holds a function that needs no object, but other modules could call
+    /// it before the variable has its value.
+    pub fn is_called_early(&self, symbol: SymbolId) -> bool {
+        self.direct
+            .values()
+            .any(|function| function.constant() == Some(symbol) && !function.needs_object)
     }
 
     /// The type of the parameter at `index` of a function.

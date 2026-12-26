@@ -2013,7 +2013,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 Capture::Symbol(symbol) => {
                     self.variable(*symbol).is_some_and(|variable| {
                         variable.storage == Storage::Static && variable.ty.structure().is_none()
-                    }) && self.module.analysis.needs_object(*symbol)
+                    }) && (self.module.analysis.needs_object(*symbol)
+                        || self.module.analysis.is_called_early(*symbol))
                         && !self.module.analysis.structs.is_class(*symbol)
                 }
                 Capture::Private(id) => {
