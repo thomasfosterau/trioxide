@@ -107,11 +107,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| js::Depth::replace(|| self::vector_constructor_direct(
+            |call| self::vector_constructor_direct(
                 call.this,
                 js::to_number(call.borrowed(0))?,
                 js::to_number(call.borrowed(1))?,
-            )),
+            ),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
@@ -128,10 +128,7 @@ pub fn evaluate() -> js::Completion<()> {
                     [],
                     |call| Ok(
                         js::Value::number(
-                            js::Depth::replace(|| self::vector_dot_direct(
-                                call.this,
-                                call.borrowed(0),
-                            ))?,
+                            self::vector_dot_direct(call.this, call.borrowed(0))?,
                         ),
                     ),
                 ),
@@ -148,11 +145,7 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     0,
                     [],
-                    |call| Ok(
-                        js::Value::number(
-                            js::Depth::replace(|| self::vector_length_direct(call.this))?,
-                        ),
-                    ),
+                    |call| Ok(js::Value::number(self::vector_length_direct(call.this)?)),
                 ),
                 false,
             )?;
@@ -167,10 +160,7 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     1,
                     [],
-                    |call| js::Depth::replace(|| self::vector_scaled_direct(
-                        call.this,
-                        call.borrowed(0),
-                    )),
+                    |call| self::vector_scaled_direct(call.this, call.borrowed(0)),
                 ),
                 false,
             )?;

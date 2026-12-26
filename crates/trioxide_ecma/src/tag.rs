@@ -99,6 +99,8 @@ impl Tag {
 }
 
 impl ListElement for Tag {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }

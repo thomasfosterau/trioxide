@@ -89,12 +89,11 @@ fn count_direct(node: &js::Mixed<Object_2>) -> js::Completion<f64> {
         0.0
     };
     {
-        let mut iterator = (&*node.nullable().reading("children")?.children)
-            .clone()
-            .iterate();
+        let list = (&*node.nullable().reading("children")?.children).clone();
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
-            let child: js::Mixed<Object_2> = value;
-            sum += self::count_direct(&child)?;
+            let child = value;
+            sum += self::count_direct(child)?;
         }
     }
     return Ok(sum);

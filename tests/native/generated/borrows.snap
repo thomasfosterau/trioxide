@@ -1,0 +1,232 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod borrows;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        borrows::instantiate();
+        borrows::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- borrows.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct List {
+    elements: js::Elements<js::Nullable<Item>>,
+}
+impl js::List for List {
+    type Element = js::Nullable<Item>;
+    fn holding(elements: js::Elements<js::Nullable<Item>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Item>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Nullable<Item>; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn heavier_direct(
+    a: &js::Nullable<Item>,
+    b: &js::Nullable<Item>,
+) -> js::Completion<bool> {
+    return Ok(a.reading("weight")?.weight.get() > b.reading("weight")?.weight.get());
+}
+fn weigh_direct(count: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let bag = self::bag_new()?;
+    {
+        let mut index = 0_i64;
+        while js::is_less_than(&js::Value::number((index as f64)), count)? {
+            {
+                self::bag_add_direct(
+                    &bag,
+                    &self::item_new_2(
+                        &js::concat(
+                            &[js::Part::ascii("item "), js::Part::number((index as f64))],
+                        )?,
+                        (js::rounded_integer(index * 7_i64) % 5_i64),
+                    )?,
+                )?;
+            }
+            index = js::rounded_integer(index + 1);
+        }
+    }
+    self::bag_double_direct(&bag)?;
+    let last = bag.items.peek().known_ref().peek(js::number_operand(count)? - 1.0);
+    return Ok(
+        js::concat(
+            &[
+                js::Part::number(self::bag_total_direct(&bag)?),
+                js::Part::ascii(" "),
+                js::Part::boolean(self::bag_is_sorted_direct(&bag)?),
+                js::Part::ascii(" "),
+                js::Part::optional(
+                    &('chain2: {
+                        js::OptionalString::from(
+                            ({
+                                let base = last.clone();
+                                if base.is_nullish() {
+                                    break 'chain2 js::OptionalString::UNDEFINED;
+                                }
+                                base.known()
+                            })
+                                .name
+                                .get()
+                                .known_string(),
+                        )
+                    }),
+                ),
+                js::Part::ascii(" "),
+                js::Part::optional(
+                    &('chain3: {
+                        js::OptionalString::from(
+                            ({
+                                let base = self::bag_forget_direct(&bag)?;
+                                if base.is_nullish() {
+                                    break 'chain3 js::OptionalString::UNDEFINED;
+                                }
+                                base.known()
+                            })
+                                .name
+                                .get()
+                                .known_string(),
+                        )
+                    }),
+                ),
+            ],
+        )?,
+    );
+}
+struct Item {
+    name: js::Field<js::OptionalString>,
+    weight: ::std::cell::Cell<i64>,
+}
+fn item_constructor_direct(
+    this: &js::Instance<Item>,
+    name: &js::JsString,
+    weight: i64,
+) -> js::Completion {
+    (this).name.set(js::OptionalString::from(name.clone()));
+    (this).weight.set(weight);
+    Ok(js::Value::Undefined)
+}
+fn item_new_2(
+    argument_0: &js::JsString,
+    argument_1: i64,
+) -> js::Completion<js::Instance<Item>> {
+    let this = js::Instance::new(Item {
+        name: ::std::default::Default::default(),
+        weight: ::std::default::Default::default(),
+    });
+    self::item_constructor_direct(&this, argument_0, argument_1)?;
+    Ok(this)
+}
+struct Bag {
+    items: js::Field<js::Nullable<List>>,
+    heaviest: js::Field<js::Nullable<Item>>,
+}
+fn bag_add_direct(
+    this: &js::Instance<Bag>,
+    item: &js::Instance<Item>,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    this.items.get().known().push(js::Nullable::of(item.clone()))?;
+    if (!this.heaviest.get().is_object())
+        || self::heavier_direct(item.as_nullable(), this.heaviest.peek())?
+    {
+        (this).heaviest.set(js::Nullable::of(item.clone()));
+    }
+    Ok(js::Value::Undefined)
+}
+fn bag_total_direct(this: &js::Instance<Bag>) -> js::Completion<f64> {
+    return Ok({
+        let initial = 0.0;
+        this.items
+            .peek()
+            .known_ref()
+            .lent()
+            .reduce(
+                initial,
+                |
+                    argument_0: f64,
+                    argument_1: &js::Nullable<Item>,
+                    _: f64,
+                | -> js::Completion<f64> {
+                    let sum = argument_0;
+                    let item = argument_1.known_ref();
+                    Ok(sum + (item.weight.get() as f64))
+                },
+            )?
+    });
+}
+fn bag_is_sorted_direct(this: &js::Instance<Bag>) -> js::Completion<bool> {
+    let _depth = js::Depth::enter()?;
+    {
+        let mut index = 1_i64;
+        while index < i64::from(this.items.look(|it| Ok(it.known_ref().length()))?) {
+            {
+                if self::heavier_direct(
+                    this.items.peek().known_ref().peek((index - 1_i64)),
+                    this.items.peek().known_ref().peek(index),
+                )? {
+                    return Ok(false);
+                }
+            }
+            index += 1;
+        }
+    }
+    return Ok(true);
+}
+fn bag_forget_direct(this: &js::Instance<Bag>) -> js::Completion<js::Nullable<Item>> {
+    let heaviest = this.heaviest.get();
+    (this).heaviest.set(js::Nullable::NULL);
+    return Ok(heaviest.clone());
+}
+fn bag_double_direct(this: &js::Instance<Bag>) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let _ = {
+        this.items
+            .peek()
+            .known_ref()
+            .for_each(|
+                argument_0: js::Nullable<Item>,
+                _: f64,
+            | -> js::Completion<js::Value> {
+                let item = argument_0.known();
+                if i64::from(this.items.look(|it| Ok(it.known_ref().length()))?)
+                    < 100_i64
+                {
+                    self::bag_add_direct(this, &item)?;
+                }
+                Ok(js::Value::Undefined)
+            })?;
+        js::Value::Undefined
+    };
+    Ok(js::Value::Undefined)
+}
+fn bag_new() -> js::Completion<js::Instance<Bag>> {
+    let this = js::Instance::new(Bag {
+        items: ::std::default::Default::default(),
+        heaviest: ::std::default::Default::default(),
+    });
+    this.items.set(js::Nullable::of(self::list_new([])));
+    this.heaviest.set(js::Nullable::NULL);
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

@@ -16,7 +16,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Chain, Ex, Integer, Kind, Lowerer, Unit,
+    Chain, Ex, Integer, Kind, Lender, Lowerer, Unit,
     integers::compared,
     js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess, tag_as},
@@ -189,7 +189,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return self.super_property(&format!("js::key!({})", quote(&it.property.name)));
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    let value = self.field_of(&it.object, it.optional, field);
+                    let value = self.field_of(it.node_id.get(), &it.object, it.optional, field);
                     return self.narrowed(value, node);
                 }
                 if let Some(value) = self.named_entry(it) {
@@ -259,7 +259,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) =
                     self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
                 {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());
@@ -468,6 +468,7 @@ impl<'a> Lowerer<'_, 'a> {
         match self.body.receiver {
             Some(ty) => Ex {
                 ty,
+                borrows: Some(Lender::Scope),
                 ..Ex::reference("this")
             },
             None => Ex::reference("call.this"),
@@ -538,8 +539,17 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
-    fn field_of(&mut self, object: &Expression<'a>, is_optional: bool, field: FieldAccess) -> Ex {
+    /// `node` is the member expression.
+    pub(super) fn field_of(
+        &mut self,
+        node: NodeId,
+        object: &Expression<'a>,
+        is_optional: bool,
+        mut field: FieldAccess,
+    ) -> Ex {
         let object = self.object_of(object, is_optional);
+        field.is_lent =
+            !field.is_fixed && !field.is_copied() && self.module.analysis.unchanged.contains(&node);
         field.read(&object)
     }
 
@@ -583,7 +593,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return value;
                 }
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 if let Some(value) = self.named_entry(it) {
                     return value;
@@ -618,7 +628,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(field) =
                     self.instance_field(&it.object, &self.module.analysis.private_field(&it.field))
                 {
-                    return self.field_of(&it.object, it.optional, field);
+                    return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let name = self.private_name(it.field.node_id.get());

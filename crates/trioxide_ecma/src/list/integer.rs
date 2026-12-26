@@ -159,6 +159,8 @@ impl Default for OptionalInteger {
 }
 
 impl ListElement for OptionalInteger {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
