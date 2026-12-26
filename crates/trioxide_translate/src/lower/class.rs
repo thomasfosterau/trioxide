@@ -13,6 +13,7 @@ use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
 use crate::{
     analysis::{Capture, Storage, Type},
     declared::untyped_name,
+    older_fields::function_name,
 };
 
 /// Names of the variables a class definition's code uses.
@@ -368,10 +369,11 @@ impl<'a> Lowerer<'_, 'a> {
                 let decorated = Self::decorate(&element, &key, decorators, parts)
                     .map(|code| self.field_initializers(&code, out));
                 let create = if is_private { "private" } else { "new" };
+                let function = function_name(it).map(|it| format!("js::key!({})", quote(it)));
                 let field = self.field(
                     create,
                     &key,
-                    &name,
+                    function.as_ref().unwrap_or(&name),
                     (it.node_id.get(), it.value.as_ref()),
                     it.r#static,
                     parts,

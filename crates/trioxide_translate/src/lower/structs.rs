@@ -24,6 +24,7 @@ use crate::{
     declared::untyped_name,
     integers::Range,
     names::Names,
+    older_fields::function_name,
     patterns,
     structs::{
         ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
@@ -2204,7 +2205,8 @@ impl<'a> Lowerer<'_, 'a> {
                     receiver: Some(Type::Instance(this)),
                     ..Body::PLAIN
                 };
-                let key = format!("js::key!({})", quote(&key));
+                let key = function_name(property).unwrap_or(&key);
+                let key = format!("js::key!({})", quote(key));
                 let value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 let _ = writeln!(out, "{}", access.set("this", &value));
             }
