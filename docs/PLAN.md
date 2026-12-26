@@ -109,6 +109,7 @@ packages/
 tests/
   fixtures/                   # <case>/input.ts (+ trioxide.json) → snapshots
   native/                     # programs `trioxide native` compiles, run against Node
+  workers/                    # a Cloudflare Worker, compiled and as it was, in workerd
   differential/               # runs original vs optimised-JS vs WASM in Node and compares output
   conformance/                # vendored TS libraries built by trioxide, run against their own tests
 examples/
@@ -1409,6 +1410,26 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   will there; any other use is a warning, since it throws a `ReferenceError`. Node's own modules
   still need the rest (`fetch` uses `process.nextTick`), so when something is missing they use a
   global object of their own. `trioxide build` and the Vite plugin don't read the option.
+- What runs the program is another question than what it can use there: `--target`
+  (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
+  A target decides how the program starts, who runs its event loop, which globals come from
+  outside, and the environment, unless the options have one (`web` for Workers).
+- For Workers the output isn't a binary but a cargo project for `workers-rs`
+  (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
+  modules when an isolate starts and exports a function for each handler that the program names. The
+  program's graph starts with a module that isn't on disk and passes the entry's exports to
+  `lib/internal/workers/entry.js`. The engine around the module runs the event loop
+  (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
+  engine's promises are left, and each timer is one of the engine's, so that workerd knows which
+  request it belongs to.
+- The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
+  between them as `structuredClone` would, and makes requests, responses and streams anew, without
+  their data passing through the program if it doesn't look at it. Everything else, such as bindings,
+  is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
+  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
+  Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
+  streams, aborting `request.signal`, and Node's modules, except for those that compile to
+  WebAssembly when `environment` adds them.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
@@ -1537,12 +1558,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
-  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for all
-  calendars but the lunar Islamic one. `data/cldr.mjs` packs the data, and asks Node what CLDR's
+  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for the
+  calendars. `data/cldr.mjs` packs the data, and asks Node what CLDR's
   JSON leaves out. It takes megabytes, so the runtime has it behind features: `intl` for
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- Where ECMA-402 and Node 22 differ, `Intl` follows ECMA-402: `resolvedOptions().timeZone` is the
+  name that was asked for, and a locale's extensions stay only if no option overrides them. It
+  lacks the calendars `islamic` and `islamic-rgsa`. Currencies have the digits that they are
+  written with only in standard notation. Lists in about a hundred languages that ICU4X has no data
+  for are written as in the root locale.
 - `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
   write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
   system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so

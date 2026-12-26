@@ -24,6 +24,7 @@ mod strings;
 mod structs;
 mod views;
 mod with_names;
+mod workers;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -44,7 +45,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use array_views::Items;
 
 use crate::{
-    CODE, Program,
+    CODE, Program, Target,
     analysis::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
@@ -903,6 +904,14 @@ pub struct Threads<'w> {
     pub workers: &'w [ModuleId],
 }
 
+/// What other processes of a program can run.
+pub struct Processes<'p> {
+    /// The program's entry first. Empty if it starts none.
+    pub modules: &'p [ModuleId],
+    /// `node:cluster`, if the program has it.
+    pub cluster: Option<ModuleId>,
+}
+
 /// Declares what workers can run, and returns the function that runs a program with it.
 fn declare_workers(
     graph: &Graph<'_>,
@@ -957,10 +966,13 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
-    processes: &[ModuleId],
-    cluster: Option<ModuleId>,
+    &Processes {
+        modules: processes,
+        cluster,
+    }: &Processes<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
+    target: Target,
 ) -> Result<Program, Vec<Diagnostic>> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -970,10 +982,13 @@ pub fn program(
     }
     let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
-    let _ = write!(
-        main,
-        "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
-    );
+    let _ = match target {
+        Target::Native => write!(
+            main,
+            "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+        ),
+        Target::Workers => write!(main, "{}", workers::start()),
+    };
     if !texts.is_empty() {
         main.push_str("js::name_tags(&TAGS);\n");
     }
@@ -1016,6 +1031,9 @@ pub fn program(
         };
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    if target == Target::Workers {
+        main.push_str(&workers::handlers(graph));
+    }
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {

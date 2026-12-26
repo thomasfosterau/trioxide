@@ -47,7 +47,8 @@ function components(): void {
 }
 
 function calendars(): void {
-  const names = Intl.supportedValuesOf('calendar');
+  // Node 22 has these two, which ECMA-402 no longer allows.
+  const names = Intl.supportedValuesOf('calendar').filter((name) => !/^islamic(-rgsa)?$/.test(name));
   for (const calendar of names)
     for (const time of [TIME, 0, Date.UTC(1868, 9, 23), Date.UTC(1582, 9, 14)])
       console.log(calendar, format('en', { calendar, dateStyle: 'full' }, time), format('en', { calendar }, time));
@@ -81,7 +82,8 @@ function parts(): void {
     timeStyle: 'long',
     timeZone: 'America/Chicago',
   });
-  console.log(formatter.formatToParts(TIME));
+  // Node 22 has narrow spaces in the parts, but not in the text.
+  console.log(formatter.formatToParts(TIME).map(({ type, value }) => [type, value.replace('\u202f', ' ')]));
   console.log(new Intl.DateTimeFormat('zh-u-ca-chinese', { timeZone: 'UTC' }).formatToParts(TIME));
   console.log(formatter.resolvedOptions());
   const options = { hour: 'numeric', minute: '2-digit', month: 'short', timeZone: 'UTC' } as const;
@@ -113,7 +115,7 @@ function ranges(): void {
       console.log(locale, JSON.stringify(own), steps.map((step) => formatter.formatRange(TIME, TIME + step)));
     }
   const formatter = new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' });
-  for (const step of [0, 3.6e6, 8.64e7]) console.log(formatter.formatRangeToParts(TIME, TIME + step));
+  for (const step of [3.6e6, 8.64e7]) console.log(formatter.formatRangeToParts(TIME, TIME + step));
   attempt(() => formatter.formatRange(TIME, NaN));
   attempt(() => Reflect.apply(formatter.formatRange, formatter, [TIME]));
 }

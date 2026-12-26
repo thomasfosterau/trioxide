@@ -11,12 +11,12 @@ use writeable::{Part, PartsWrite, Writeable};
 
 use super::{
     IntlSlots, Service, canonicalize_locale_list, define_class, locale_matcher, lookup,
-    options_object, prototypes, record, slots, string_option, supported_locales_of,
+    options_object, prototypes, record, slots, string_option, supported_locales_of, tag::Tag,
 };
 use crate::{
     Call, Completion, JsString, Object, StringBuilder, Value,
     builtins::{Slots, create_from_constructor, incompatible_receiver},
-    create_array_from_list, error, iterable_to_list,
+    create_array_from_list, error, get_iterator,
 };
 
 const NAME: &str = "Intl.ListFormat";
@@ -74,8 +74,29 @@ impl PartsWrite for Separators {
 }
 
 impl ListFormat {
+    pub fn new(requested: &[Tag], kind: &'static str, style: &'static str) -> Completion<Self> {
+        let (locale, _) = lookup(requested, Service::List);
+        let preferences = ListFormatterPreferences::from(&locale);
+        let settings = ListFormatterOptions::default().with_length(match style {
+            "short" => ListLength::Short,
+            "narrow" => ListLength::Narrow,
+            _ => ListLength::Wide,
+        });
+        let formatter = match kind {
+            "disjunction" => ListFormatter::try_new_or(preferences, settings),
+            "unit" => ListFormatter::try_new_unit(preferences, settings),
+            _ => ListFormatter::try_new_and(preferences, settings),
+        };
+        Ok(Self {
+            locale: locale.to_string(),
+            kind,
+            style,
+            formatter: formatter.map_err(|_| error::range_error("Internal error. Icu error."))?,
+        })
+    }
+
     /// The elements and the texts between them, each with whether it is an element.
-    fn parts(&self, elements: &[JsString]) -> Vec<(bool, JsString)> {
+    pub fn parts(&self, elements: &[JsString]) -> Vec<(bool, JsString)> {
         // Some locales choose the text between elements by how the next one is written.
         let texts = elements.iter().map(ToString::to_string);
         let texts: Vec<String> = texts.collect();
@@ -110,16 +131,18 @@ fn strings(list: &Value) -> Completion<Vec<JsString>> {
     if list.is_undefined() {
         return Ok(Vec::new());
     }
-    iterable_to_list(list, "")?
-        .into_iter()
-        .map(|element| match element {
-            Value::String(text) => Ok(text),
-            element => Err(error::type_error(&format!(
+    let mut iterator = get_iterator(list, "")?;
+    let mut strings = Vec::new();
+    while let Some(element) = iterator.step_value()? {
+        let Value::String(text) = element else {
+            return Err(iterator.close_after_throw(error::type_error(&format!(
                 "Iterable yielded {} which is not a string",
                 error::describe(&element)
-            ))),
-        })
-        .collect()
+            ))));
+        };
+        strings.push(text);
+    }
+    Ok(strings)
 }
 
 fn this_format<'v>(call: &Call<'v>, method: &str) -> Completion<&'v ListFormat> {
@@ -137,24 +160,7 @@ fn create(call: &Call<'_>) -> Completion<ListFormat> {
     let kind = string_option(&options, "type", &kinds, NAME)?.unwrap_or("conjunction");
     let styles = ["long", "short", "narrow"];
     let style = string_option(&options, "style", &styles, NAME)?.unwrap_or("long");
-    let (locale, _) = lookup(&requested, Service::List);
-    let preferences = ListFormatterPreferences::from(&locale);
-    let settings = ListFormatterOptions::default().with_length(match style {
-        "short" => ListLength::Short,
-        "narrow" => ListLength::Narrow,
-        _ => ListLength::Wide,
-    });
-    let formatter = match kind {
-        "disjunction" => ListFormatter::try_new_or(preferences, settings),
-        "unit" => ListFormatter::try_new_unit(preferences, settings),
-        _ => ListFormatter::try_new_and(preferences, settings),
-    };
-    Ok(ListFormat {
-        locale: locale.to_string(),
-        kind,
-        style,
-        formatter: formatter.map_err(|_| error::range_error("Internal error. Icu error."))?,
-    })
+    ListFormat::new(&requested, kind, style)
 }
 
 pub(super) fn set_up(intl: &Object) {

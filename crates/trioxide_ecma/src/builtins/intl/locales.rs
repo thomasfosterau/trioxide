@@ -88,6 +88,9 @@ pub(super) const LOCALES: &str = "\
     zh-Hans-HK:l zh-Hans-MO:l zh-Hans-MY:l zh-Hans-SG:cl zh-Hant:cl zh-Hant-HK:cl zh-Hant-MO:cl \
     zh-Hant-MY:l zh-Hant-TW:cl zh-MO:cl zh-MY:l zh-SG:cl zh-TW:cl zu:clp zu-ZA:l";
 
+/// The collations of Chinese, of which one is the default for each script.
+const ZH: &[&str] = &["pinyin", "stroke", "unihan", "zhuyin"];
+
 /// The collations of a locale besides its default one, `emoji` and `eor`.
 pub(super) const COLLATIONS: [(&str, &[&str]); 27] = [
     ("ar", &["compat"]),
@@ -104,17 +107,17 @@ pub(super) const COLLATIONS: [(&str, &[&str]); 27] = [
     ("ko", &["searchjl", "unihan"]),
     ("ln", &["phonetic"]),
     ("si", &["dict"]),
-    ("zh", &["stroke", "unihan", "zhuyin"]),
-    ("zh-CN", &["stroke", "unihan", "zhuyin"]),
-    ("zh-Hans", &["stroke", "unihan", "zhuyin"]),
-    ("zh-Hans-CN", &["stroke", "unihan", "zhuyin"]),
-    ("zh-Hans-SG", &["stroke", "unihan", "zhuyin"]),
-    ("zh-SG", &["stroke", "unihan", "zhuyin"]),
-    ("zh-HK", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-Hant", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-Hant-HK", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-Hant-MO", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-Hant-TW", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-MO", &["pinyin", "unihan", "zhuyin"]),
-    ("zh-TW", &["pinyin", "unihan", "zhuyin"]),
+    ("zh", ZH),
+    ("zh-CN", ZH),
+    ("zh-Hans", ZH),
+    ("zh-Hans-CN", ZH),
+    ("zh-Hans-SG", ZH),
+    ("zh-SG", ZH),
+    ("zh-HK", ZH),
+    ("zh-Hant", ZH),
+    ("zh-Hant-HK", ZH),
+    ("zh-Hant-MO", ZH),
+    ("zh-Hant-TW", ZH),
+    ("zh-MO", ZH),
+    ("zh-TW", ZH),
 ];

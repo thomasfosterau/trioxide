@@ -7,7 +7,7 @@ use temporal_rs::{
 use super::{
     TemporalSlots, calendar_argument, calendar_of, check, construct, create, define_class,
     fields::{Fields, Names},
-    getters, locale, options, part, part_or, partial_argument, slots, string, this,
+    getters, locale, options, part, part_or, partial_argument, slots, string_with_calendar, this,
     to_integer_with_truncation,
 };
 use crate::{Completion, Object, Value, error};
@@ -15,7 +15,7 @@ use crate::{Completion, Object, Value, error};
 /// `ToTemporalMonthDay`.
 pub fn to_month_day(item: &Value, options: &Value) -> Completion<PlainMonthDay> {
     if item.as_object().is_none() {
-        let text = string(item, "Month and day")?;
+        let text = string_with_calendar(item, "Month and day")?;
         let parsed = check(ParsedDate::month_day_from_utf8(text.as_bytes()))?;
         options::overflow(options)?;
         return check(PlainMonthDay::from_parsed(parsed));
@@ -25,10 +25,10 @@ pub fn to_month_day(item: &Value, options: &Value) -> Completion<PlainMonthDay> 
         return Ok(it.clone());
     }
     let calendar = calendar_of(item)?;
-    let fields = Fields::read(&calendar, item, Names::DATE, Some(&[]))?;
+    let fields = Fields::read(&calendar, item, Names::DATE, Some(&[]))?.with_any_year(&calendar);
     let overflow = options::overflow(options)?;
     let partial = PartialDate {
-        calendar_fields: fields.calendar(),
+        calendar_fields: fields.whole(true)?,
         calendar,
     };
     check(PlainMonthDay::from_partial(partial, Some(overflow)))
@@ -62,7 +62,8 @@ pub(super) fn set_up(temporal: &Object) {
         ("with", 1, |call| {
             let own = this::<PlainMonthDay>(call, "with")?;
             let item = partial_argument(call)?;
-            let fields = Fields::read(own.calendar(), item, Names::DATE, None)?;
+            let fields = Fields::read(own.calendar(), item, Names::DATE, None)?
+                .with_any_year(own.calendar());
             let overflow = options::overflow(call.borrowed(1))?;
             create(check(own.with(fields.calendar(), Some(overflow)))?)
         }),
