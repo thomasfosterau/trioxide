@@ -1,12 +1,13 @@
 //! `console`, as Node implements it.
 
-use std::{cell::RefCell, io::IsTerminal, sync::OnceLock, time::Instant};
+use std::{cell::RefCell, io::IsTerminal, sync::OnceLock};
 
 use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Call, Completion, Object, PropertyKey, Value,
     builtins::Slots,
+    clock::Instant,
     error, get_v_at,
     host::write_standard,
     inspect::{Options, enumerable_keys, format_with, inspect_with, string_width},
@@ -53,7 +54,7 @@ fn put(is_error: bool, text: &str) {
 fn warn(message: &str) {
     write_standard(
         true,
-        format!("(node:{}) Warning: {message}\n", std::process::id()).as_bytes(),
+        format!("(node:{}) Warning: {message}\n", crate::host::process_id()).as_bytes(),
     );
 }
 

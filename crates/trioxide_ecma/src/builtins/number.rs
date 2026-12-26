@@ -409,7 +409,7 @@ fn to_radix(x: f64, radix: u32) -> String {
 /// `Number.prototype.toLocaleString` in the `en-US` locale, for programs without the `intl`
 /// feature.
 #[cfg(not(feature = "intl"))]
-fn to_locale_string(x: f64) -> crate::JsString {
+fn to_locale_string(x: f64) -> JsString {
     if x.is_nan() {
         return "NaN".into();
     }

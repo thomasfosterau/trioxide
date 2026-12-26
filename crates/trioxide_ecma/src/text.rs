@@ -236,9 +236,7 @@ pub fn concat<const N: usize>(parts: &[Part<'_>; N]) -> Completion<JsString> {
 fn concat_any(pieces: &[Piece<'_>]) -> Completion<JsString> {
     let length = length_of(pieces)?;
     // Often nothing is before or after a text.
-    if let [Piece::Text(text), ..] | [.., Piece::Text(text)] = pieces
-        && text.len() == length
-    {
+    if let Some(Piece::Text(text)) = pieces.iter().find(|piece| piece.len() == length) {
         return Ok(JsString::clone(text));
     }
     Ok(JsString::of_pieces(pieces))

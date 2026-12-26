@@ -20,7 +20,7 @@ use crate::{
     value::length_to_number,
 };
 
-const MAX_LENGTH: usize = 9_007_199_254_740_991;
+const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 /// `Array.prototype.push`.
 pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
@@ -28,7 +28,7 @@ pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
         return Ok(length_of_array_like(object)?.into());
     }
     let length = length_of_array_like(object)?;
-    if length + values.len() > MAX_LENGTH {
+    if (length + values.len()) as u64 > MAX_LENGTH {
         return Err(error::type_error(
             "Pushing 1 elements on an array-like of length 9007199254740991 is disallowed by ECMA-262",
         ));
@@ -247,7 +247,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let (object, length) = this_array_like(call)?;
             let (start, skip) = splice_range(call, length)?;
             let new_length = length + call.arguments.len().saturating_sub(2) - skip;
-            if new_length > MAX_LENGTH {
+            if new_length as u64 > MAX_LENGTH {
                 return Err(error::type_error("Invalid array length"));
             }
             check_length(new_length)?;
@@ -514,8 +514,10 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
         }),
         ("toLocaleString", 0, |call| {
             let (object, length) = R::receiver(call)?;
+            // ECMA-402 passes both on, given or not.
+            let arguments = [call.argument(0), call.argument(1)];
             Ok(join(&object, length, &",".into(), |value| {
-                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
+                to_string(&invoke(value, &key!("toLocaleString"), &arguments)?)
             })?
             .into())
         }),

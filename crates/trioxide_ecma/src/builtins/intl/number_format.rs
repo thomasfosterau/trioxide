@@ -3,11 +3,12 @@
 use std::{cell::OnceCell, rc::Rc};
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list, data,
+    IntlSlots, Service, canonicalize_locale_list, chain, data,
     decimal::{Amount, Decimal, DigitOptions, grouping_option},
     define_class, locale_matcher,
     number::{Formatter, RangeParts, Settings, Style},
     prototypes, record, resolve_numbering, slots, string_option, supported_locales_of, type_option,
+    unwrap,
 };
 use crate::{
     Call, Completion, Hint, JsString, Object, Value,
@@ -194,7 +195,7 @@ fn create(locales: &Value, options: &Value) -> Completion<NumberFormat> {
     let notations = ["standard", "scientific", "engineering", "compact"];
     let notation = string_option(&options, "notation", &notations, NAME)?.unwrap_or("standard");
     let fractions = match &style {
-        Style::Currency { code, .. } => {
+        Style::Currency { code, .. } if notation == "standard" => {
             let digits = currency_digits(code);
             (digits, digits)
         }
@@ -230,7 +231,7 @@ fn create(locales: &Value, options: &Value) -> Completion<NumberFormat> {
 }
 
 /// `ToIntlMathematicalValue`.
-fn amount(value: &Value) -> Completion<Amount> {
+pub(super) fn amount(value: &Value) -> Completion<Amount> {
     Ok(match to_primitive(value, Hint::Number)? {
         Value::BigInt(value) => Amount::Finite(Decimal::parse(&value.to_string())),
         Value::String(text) => {
@@ -284,10 +285,10 @@ pub(in crate::builtins) fn to_locale_string(
     Ok(text(&formatter, value)?.into())
 }
 
-fn this_format<'v>(call: &Call<'v>, method: &str) -> Completion<&'v NumberFormat> {
-    match slots(call.this) {
+fn this_format<'v>(this: &'v Value, method: &str) -> Completion<&'v NumberFormat> {
+    match slots(this) {
         Some(IntlSlots::Number(format)) => Ok(format),
-        _ => Err(incompatible_receiver(method, call.this)),
+        _ => Err(incompatible_receiver(method, this)),
     }
 }
 
@@ -366,18 +367,20 @@ pub(super) fn set_up(intl: &Object) {
         let prototype = get_prototype_from_constructor(new_target, &prototypes().number)?;
         let format = create(call.borrowed(0), call.borrowed(1))?;
         let slots = Slots::Intl(Box::new(IntlSlots::Number(format)));
-        Ok(Object::with_slots(Some(prototype), slots).into())
+        let format = Object::with_slots(Some(prototype), slots);
+        chain(call, &prototypes().number, format)
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Any, NAME)
     })]);
     prototype.methods(&[
         ("resolvedOptions", 0, |call| {
-            let own = this_format(call, "Intl.NumberFormat.prototype.resolvedOptions")?;
+            let this = unwrap(call.this, &prototypes().number)?;
+            let own = this_format(&this, "Intl.NumberFormat.prototype.resolvedOptions")?;
             Ok(resolved_options(own))
         }),
         ("formatToParts", 1, |call| {
-            let own = this_format(call, "Intl.NumberFormat.prototype.formatToParts")?;
+            let own = this_format(call.this, "Intl.NumberFormat.prototype.formatToParts")?;
             let parts = own.formatter.format(&amount(call.borrowed(0))?);
             let parts = parts.into_iter().map(|(kind, text)| {
                 record(&[("type", kind.into()), ("value", text.as_str().into())])
@@ -386,7 +389,8 @@ pub(super) fn set_up(intl: &Object) {
         }),
     ]);
     prototype.getter("format", |call| {
-        let own = this_format(call, "get Intl.NumberFormat.prototype.format")?;
+        let this = unwrap(call.this, &prototypes().number)?;
+        let own = this_format(&this, "get Intl.NumberFormat.prototype.format")?;
         let formatter = own.formatter.clone();
         let format = own.format.get_or_init(|| {
             closure(
@@ -398,14 +402,14 @@ pub(super) fn set_up(intl: &Object) {
     });
     prototype.methods(&[
         ("formatRange", 2, |call| {
-            let own = this_format(call, "Intl.NumberFormat.prototype.formatRange")?;
+            let own = this_format(call.this, "Intl.NumberFormat.prototype.formatRange")?;
             let (start, end) = range(call)?;
             let parts = own.range(&start, &end);
             let text: String = parts.into_iter().map(|(_, text, _)| text).collect();
             Ok(text.as_str().into())
         }),
         ("formatRangeToParts", 2, |call| {
-            let own = this_format(call, "Intl.NumberFormat.prototype.formatRangeToParts")?;
+            let own = this_format(call.this, "Intl.NumberFormat.prototype.formatRangeToParts")?;
             let (start, end) = range(call)?;
             let parts = own.range(&start, &end);
             let parts = parts.into_iter().map(|(kind, text, source)| {

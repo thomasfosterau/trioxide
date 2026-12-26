@@ -79,6 +79,19 @@ fn from_parts(parts: [f64; 10]) -> Completion<Duration> {
     check(duration)
 }
 
+/// Whether the text of a duration has no number that is too large for any part, nor the same unit
+/// twice. `temporal_rs` takes both, and makes some of the numbers negative.
+fn has_valid_parts(text: &str) -> bool {
+    let mut numbers = text.split(|unit: char| !unit.is_ascii_digit());
+    let fits = |digits: &str| digits.parse::<u64>().is_ok_and(|number| number < 1 << 53);
+    let text = text.to_ascii_uppercase();
+    numbers.all(|digits| digits.is_empty() || fits(digits))
+        && text.split('T').all(|parts| {
+            let is_repeated = |unit: char| parts.matches(unit).count() > 1;
+            !"YMWDHS".contains(is_repeated)
+        })
+}
+
 /// `ToTemporalDuration`.
 pub fn to_duration(item: &Value) -> Completion<Duration> {
     if let Some(TemporalSlots::Duration(it)) = slots(item) {
@@ -86,6 +99,9 @@ pub fn to_duration(item: &Value) -> Completion<Duration> {
     }
     if item.as_object().is_none() {
         let text = string(item, "Duration")?;
+        if !has_valid_parts(&text) {
+            return Err(error::range_error(&format!("Invalid duration: {text}")));
+        }
         return check(Duration::from_utf8(text.as_bytes()));
     }
     from_parts(read(item)?.map(Option::unwrap_or_default))

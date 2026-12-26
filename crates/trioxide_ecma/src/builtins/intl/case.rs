@@ -11,7 +11,10 @@ pub(in crate::builtins) fn special_case(
     is_upper: bool,
 ) -> Completion<Option<impl Fn(&str) -> Completion<String>>> {
     let requested = canonicalize_locale_list(locales)?;
-    let locale = requested.into_iter().next().unwrap_or_else(default_locale);
+    let locale = requested
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| default_locale().into());
     if !matches!(locale.id.language.as_str(), "az" | "el" | "lt" | "tr") {
         return Ok(None);
     }

@@ -144,6 +144,7 @@ export class Response {
     return `Response ${inspect(properties, { ...options, depth: options.depth ?? 2 })}`;
   }
 }
+export { stateOf as responseOf };
 defineBody(Response, (value) => stateOf(value));
 defineInterface(Response, [
   'type', 'url', 'status', 'ok', 'redirected', 'statusText', 'headers', 'clone', 'body', 'bodyUsed',

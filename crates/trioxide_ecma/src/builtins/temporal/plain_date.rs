@@ -12,14 +12,15 @@ use super::{
     get, locale, options, ordering, part, partial_argument,
     plain_date_time::optional_time,
     plain_time::to_time,
-    provider, slots, string, this, to_calendar, to_integer_with_truncation, to_time_zone,
+    provider, slots, string_with_calendar, this, to_calendar, to_integer_with_truncation,
+    to_time_zone,
 };
 use crate::{Completion, Object, Value};
 
 /// `ToTemporalDate`.
 pub fn to_date(item: &Value, options: &Value) -> Completion<PlainDate> {
     if item.as_object().is_none() {
-        let text = string(item, "Date")?;
+        let text = string_with_calendar(item, "Date")?;
         let parsed = check(ParsedDate::from_utf8(text.as_bytes()))?;
         options::overflow(options)?;
         return check(PlainDate::from_parsed(parsed));
@@ -38,7 +39,7 @@ pub fn to_date(item: &Value, options: &Value) -> Completion<PlainDate> {
     let fields = Fields::read(&calendar, item, Names::DATE, Some(&[]))?;
     let overflow = options::overflow(options)?;
     let partial = PartialDate {
-        calendar_fields: fields.calendar(),
+        calendar_fields: fields.whole(true)?,
         calendar,
     };
     check(PlainDate::from_partial(partial, Some(overflow)))

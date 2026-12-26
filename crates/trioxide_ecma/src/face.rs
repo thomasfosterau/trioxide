@@ -26,7 +26,7 @@ use crate::{
     heap::{self, Header},
     instance::{Counted, Cyclic, Instance, Links, Nullable},
     key,
-    list::{OptionalBoolean, OptionalNumber, OptionalString},
+    list::{OptionalBoolean, OptionalNumber, OptionalString, wrong_type},
     mixed::Mixed,
     object::WeakObject,
     properties::Shape,
@@ -144,6 +144,8 @@ pub struct FacedClass {
     shape: Option<&'static Shape>,
     /// When instances get each field, if they don't always have them all.
     given: Vec<Given>,
+    /// The names of the methods that an instance can have a property instead of.
+    replaceable: Vec<PropertyKey>,
 }
 
 impl FacedClass {
@@ -158,6 +160,17 @@ impl FacedClass {
             fields,
             shape,
             given: Vec::new(),
+            replaceable: Vec::new(),
+        }
+    }
+
+    /// The same for a class with methods that no code calls without looking whether the instance
+    /// has a property with that name, so that it can.
+    #[must_use]
+    pub fn with_replaceable(self, replaceable: Vec<PropertyKey>) -> Self {
+        Self {
+            replaceable,
+            ..self
         }
     }
 
@@ -247,9 +260,12 @@ impl FacedClass {
         &self.prototype
     }
 
-    /// Whether instances inherit a method or accessor with a name from the class or one that it
-    /// extends.
+    /// Whether instances inherit a method or accessor with a name, from the class or one that it
+    /// extends, that has to stay the one that they have.
     fn has_method(&self, key: &PropertyKey) -> bool {
+        if self.replaceable.contains(key) {
+            return false;
+        }
         let method = self.prototype.get_own_property(key);
         method.is_ok_and(|it| it.is_some()) && *key != key!("constructor")
             || self
@@ -538,12 +554,29 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
 
 /// The instance that a value stands for, if it is one of this class.
 #[must_use]
-pub fn instance_behind<T: Faced>(value: &Value) -> Option<Instance<T>> {
+pub fn instance_behind<T: 'static>(value: &Value) -> Option<Instance<T>> {
     let Slots::Instance(instance) = value.as_object()?.slots() else {
         return None;
     };
     let instance: Rc<dyn Any> = instance.behind.clone();
     instance.downcast().ok().map(Instance::from_rc)
+}
+
+impl<T: 'static> Nullable<T> {
+    /// The instance behind a value that the program declares to be one, `null` or `undefined`.
+    ///
+    /// # Errors
+    ///
+    /// If it is anything else.
+    pub fn declared(value: &Value) -> Completion<Self> {
+        match value {
+            Value::Undefined => Ok(Self::UNDEFINED),
+            Value::Null => Ok(Self::NULL),
+            value => instance_behind(value)
+                .map(Self::of)
+                .ok_or_else(|| wrong_type(value, "class that is compiled to a struct")),
+        }
+    }
 }
 
 /// The instance that a value has to stand for, as `this` in a method that untyped code calls.

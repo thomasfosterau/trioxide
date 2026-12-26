@@ -1,0 +1,15 @@
+{
+  "name": "trioxide-workers-tests",
+  "private": true,
+  "type": "module",
+  "description": "Compiles a Cloudflare Worker to a workers-rs project with trioxide native --target workers and asserts that it answers as the original does in workerd.",
+  "scripts": {
+    "check": "tsc -p worker",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "miniflare": "5.20261217.1",
+    "typescript": "7.1.2"
+  }
+}

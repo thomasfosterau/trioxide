@@ -118,6 +118,7 @@ function numbers(locale) {
   const data = new Map();
   const own = read('cldr-numbers-full', `main/${locale}/numbers.json`).main[locale].numbers;
   data.set('nu', own.defaultNumberingSystem);
+  data.set('native', own.otherNumberingSystems.native);
   data.set('group', own.minimumGroupingDigits);
   for (const key in own) {
     const [, table, system] = /^(\w+)-numberSystem-(\w+)$/.exec(key) ?? [];
@@ -225,9 +226,14 @@ function regions(locale) {
   for (const [name, own] of Object.entries(supplemental('timeData').timeData))
     data.set(`hours ${name.replace('_', '-')}`, own._preferred);
   for (const [name, own] of Object.entries(supplemental('calendarPreferenceData').calendarPreferenceData))
-    data.set(`calendars ${name}`, own.map((calendar) => CALENDARS[calendar] ?? calendar).join(FIELD));
-  for (const key of ['calendar', 'collation', 'currency', 'numberingSystem', 'timeZone', 'unit'])
-    data.set(`values ${key}`, Intl.supportedValuesOf(key).join(FIELD));
+    data.set(`calendars ${name}`, own.map((calendar) => CALENDARS[calendar] ?? calendar).filter(isCalendar).join(FIELD));
+  for (const key of ['calendar', 'collation', 'currency', 'numberingSystem', 'timeZone', 'unit']) {
+    let values = Intl.supportedValuesOf(key);
+    if (key === 'calendar') values = values.filter(isCalendar);
+    if (key === 'currency') values = namedCurrencies();
+    if (key === 'timeZone') values = [...new Set([...values, ...ETC])].sort();
+    data.set(`values ${key}`, values.join(FIELD));
+  }
   const letters = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
   for (const region of ['001', ...letters.flatMap((a) => letters.map((b) => a + b))]) {
     // The region stays as it is written: `BU` isn't replaced by `MM` here.
@@ -237,8 +243,21 @@ function regions(locale) {
   return data;
 }
 
+/** The currencies that have a name, which ECMA-402 wants, and not those in use, which Node lists. */
+function namedCurrencies() {
+  const { currencies } = read('cldr-numbers-full', 'main/en/currencies.json').main.en.numbers;
+  return Object.keys(currencies).filter((code) => currencies[code].displayName).sort();
+}
+
 /** The names of calendars in BCP 47 that CLDR has others for. */
 const CALENDARS = { gregorian: 'gregory', 'ethiopic-amete-alem': 'ethioaa' };
+
+/** Whether ECMA-402 allows a calendar. These depend on where the moon is seen. */
+const isCalendar = (name) => name !== 'islamic' && name !== 'islamic-rgsa';
+
+/** The time zones of no place, which Node doesn't list. */
+const ETC = ['UTC'];
+for (let hours = -14; hours <= 12; hours++) if (hours) ETC.push(`Etc/GMT${hours < 0 ? '' : '+'}${hours}`);
 
 const FIELDS = { zone: 'timeZoneName', dayperiod: 'dayPeriod', week: 'weekOfYear' };
 
@@ -469,16 +488,13 @@ function timeZones(locale) {
   return data;
 }
 
-/** Names of Java's that ICU knows, and CLDR doesn't. */
-const OLD_ZONES = 'ACT AET AGT ART AST BET BST CAT CNT CST CTT EAT ECT IET IST JST MIT NET NST PLT PNT PRT PST SST VST'.split(' ');
-
 /** What `Intl.DateTimeFormat` needs that doesn't depend on a locale. */
 function sharedDates(locale) {
   const data = new Map();
   if (locale !== 'und') return data;
   const { tz } = read('cldr-bcp47', 'bcp47/timezone.json').keyword.u;
   const names = Object.values(tz).flatMap((own) => own._alias?.split(' ') ?? []);
-  const aliases = [...names, ...OLD_ZONES].flatMap((name) => {
+  const aliases = names.flatMap((name) => {
     try {
       return `${name}:${new Intl.DateTimeFormat('en', { timeZone: name }).resolvedOptions().timeZone}`;
     } catch {

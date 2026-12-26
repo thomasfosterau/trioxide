@@ -1,0 +1,384 @@
+en {} [
+  '1 yr, 2 mths, 3 wks, 4 days, 5 hr, 6 min, 7 sec, 8 ms, 9 μs, 10 ns',
+  '1 hr, 30 sec, 500 ms',
+  '-12 hr, 34 min, 5 ns',
+  '1,234,567 min, 5 sec'
+]
+en {"style":"long"} [
+  '1 year, 2 months, 3 weeks, 4 days, 5 hours, 6 minutes, 7 seconds, 8 milliseconds, 9 microseconds, 10 nanoseconds',
+  '1 hour, 30 seconds, 500 milliseconds',
+  '-12 hours, 34 minutes, 5 nanoseconds',
+  '1,234,567 minutes, 5 seconds'
+]
+en {"style":"narrow"} [
+  '1y 2m 3w 4d 5h 6m 7s 8ms 9μs 10ns',
+  '1h 30s 500ms',
+  '-12h 34m 5ns',
+  '1,234,567m 5s'
+]
+en {"style":"digital"} [
+  '1 yr, 2 mths, 3 wks, 4 days, 5:06:07.00800901',
+  '1:00:30.5',
+  '-12:34:00.000000005',
+  '0:1234567:05'
+]
+en {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 yr, 2 mths, 3 wks, 4 days, 05:06:07.008',
+  '01:00:30.500',
+  '-12:34:00.000',
+  '00:1234567:05.000'
+]
+en {"style":"long","hours":"numeric"} [
+  '1 year, 2 months, 3 weeks, 4 days, 5:06:07.00800901',
+  '1:00:30.5',
+  '-12:34:00.000000005',
+  '0:1234567:05'
+]
+en {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 yr, 2 mths, 3 wks, 4 days, 5 hr, 6 min, 7.00 sec',
+  '1 hr, 30.50 sec',
+  '-12 hr, 34 min, 0.00 sec',
+  '1,234,567 min, 5.00 sec'
+]
+de {} [
+  '1 J, 2 Mon., 3 Wo., 4 Tg., 5 Std., 6 Min., 7 Sek., 8 ms, 9 μs und 10 ns',
+  '1 Std., 30 Sek. und 500 ms',
+  '-12 Std., 34 Min. und 5 ns',
+  '1.234.567 Min., 5 Sek.'
+]
+de {"style":"long"} [
+  '1 Jahr, 2 Monate, 3 Wochen, 4 Tage, 5 Stunden, 6 Minuten, 7 Sekunden, 8 Millisekunden, 9 Mikrosekunden und 10 Nanosekunden',
+  '1 Stunde, 30 Sekunden und 500 Millisekunden',
+  '-12 Stunden, 34 Minuten und 5 Nanosekunden',
+  '1.234.567 Minuten, 5 Sekunden'
+]
+de {"style":"narrow"} [
+  '1 J, 2 M, 3 W, 4 T, 5h, 6 Min., 7 Sek., 8 ms, 9 μs und 10 ns',
+  '1h, 30 Sek. und 500 ms',
+  '-12h, 34 Min. und 5 ns',
+  '1.234.567 Min., 5 Sek.'
+]
+de {"style":"digital"} [
+  '1 J, 2 Mon., 3 Wo., 4 Tg. und 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+de {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 J, 2 Mon., 3 Wo., 4 Tg. und 05:06:07,008',
+  '01:00:30,500',
+  '-12:34:00,000',
+  '00:1234567:05,000'
+]
+de {"style":"long","hours":"numeric"} [
+  '1 Jahr, 2 Monate, 3 Wochen, 4 Tage und 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+de {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 J, 2 Mon., 3 Wo., 4 Tg., 5 Std., 6 Min. und 7,00 Sek.',
+  '1 Std., 30,50 Sek.',
+  '-12 Std., 34 Min. und 0,00 Sek.',
+  '1.234.567 Min., 5,00 Sek.'
+]
+fr {} [
+  '1 an, 2 m., 3 sem., 4 j, 5 h, 6 min, 7 s, 8 ms, 9 μs et 10 ns',
+  '1 h, 30 s et 500 ms',
+  '-12 h, 34 min et 5 ns',
+  '1 234 567 min et 5 s'
+]
+fr {"style":"long"} [
+  '1 an, 2 mois, 3 semaines, 4 jours, 5 heures, 6 minutes, 7 secondes, 8 millisecondes, 9 microsecondes et 10 nanosecondes',
+  '1 heure, 30 secondes et 500 millisecondes',
+  '-12 heures, 34 minutes et 5 nanosecondes',
+  '1 234 567 minutes et 5 secondes'
+]
+fr {"style":"narrow"} [
+  '1a 2m. 3sem. 4j 5h 6min 7s 8ms 9μs 10ns',
+  '1h 30s 500ms',
+  '-12h 34min 5ns',
+  '1 234 567min 5s'
+]
+fr {"style":"digital"} [
+  '1 an, 2 m., 3 sem., 4 j et 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+fr {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 an, 2 m., 3 sem., 4 j et 05:06:07,008',
+  '01:00:30,500',
+  '-12:34:00,000',
+  '00:1234567:05,000'
+]
+fr {"style":"long","hours":"numeric"} [
+  '1 an, 2 mois, 3 semaines, 4 jours et 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+fr {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 an, 2 m., 3 sem., 4 j, 5 h, 6 min et 7,00 s',
+  '1 h et 30,50 s',
+  '-12 h, 34 min et 0,00 s',
+  '1 234 567 min et 5,00 s'
+]
+fi {} [
+  '1 v, 2 kk, 3 vk, 4 pv, 5 t, 6 min, 7 s, 8 ms, 9 μs, 10 ns',
+  '1 t, 30 s, 500 ms',
+  '−12 t, 34 min, 5 ns',
+  '1 234 567 min, 5 s'
+]
+fi {"style":"long"} [
+  '1 vuosi, 2 kuukautta, 3 viikkoa, 4 päivää, 5 tuntia, 6 minuuttia, 7 sekuntia, 8 millisekuntia, 9 mikrosekuntia ja 10 nanosekuntia',
+  '1 tunti, 30 sekuntia ja 500 millisekuntia',
+  '−12 tuntia, 34 minuuttia ja 5 nanosekuntia',
+  '1 234 567 minuuttia ja 5 sekuntia'
+]
+fi {"style":"narrow"} [
+  '1v 2kk 3vk 4pv 5t 6min 7s 8ms 9μs 10ns',
+  '1t 30s 500ms',
+  '−12t 34min 5ns',
+  '1 234 567min 5s'
+]
+fi {"style":"digital"} [
+  '1 v, 2 kk, 3 vk, 4 pv, 5.06.07,00800901',
+  '1.00.30,5',
+  '−12.34.00,000000005',
+  '0.1234567.05'
+]
+fi {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 v, 2 kk, 3 vk, 4 pv, 05.06.07,008',
+  '01.00.30,500',
+  '−12.34.00,000',
+  '00.1234567.05,000'
+]
+fi {"style":"long","hours":"numeric"} [
+  '1 vuosi, 2 kuukautta, 3 viikkoa, 4 päivää ja 5.06.07,00800901',
+  '1.00.30,5',
+  '−12.34.00,000000005',
+  '0.1234567.05'
+]
+fi {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 v, 2 kk, 3 vk, 4 pv, 5 t, 6 min, 7,00 s',
+  '1 t, 30,50 s',
+  '−12 t, 34 min, 0,00 s',
+  '1 234 567 min, 5,00 s'
+]
+pl {} [
+  '1 rok, 2 mies., 3 tyg., 4 dni, 5 godz., 6 min, 7 sek., 8 ms, 9 μs i 10 ns',
+  '1 godz., 30 sek. i 500 ms',
+  '-12 godz., 34 min i 5 ns',
+  '1 234 567 min i 5 sek.'
+]
+pl {"style":"long"} [
+  '1 rok, 2 miesiące, 3 tygodnie, 4 dni, 5 godzin, 6 minut, 7 sekund, 8 milisekund, 9 mikrosekund i 10 nanosekund',
+  '1 godzina, 30 sekund i 500 milisekund',
+  '-12 godzin, 34 minuty i 5 nanosekund',
+  '1 234 567 minut i 5 sekund'
+]
+pl {"style":"narrow"} [
+  '1 r., 2 m-ce, 3 t., 4 d., 5 h, 6 min, 7 s, 8 ms, 9 μs i 10 ns',
+  '1 h, 30 s i 500 ms',
+  '-12 h, 34 min i 5 ns',
+  '1 234 567 min i 5 s'
+]
+pl {"style":"digital"} [
+  '1 rok, 2 mies., 3 tyg., 4 dni i 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+pl {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 rok, 2 mies., 3 tyg., 4 dni i 05:06:07,008',
+  '01:00:30,500',
+  '-12:34:00,000',
+  '00:1234567:05,000'
+]
+pl {"style":"long","hours":"numeric"} [
+  '1 rok, 2 miesiące, 3 tygodnie, 4 dni i 5:06:07,00800901',
+  '1:00:30,5',
+  '-12:34:00,000000005',
+  '0:1234567:05'
+]
+pl {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 rok, 2 mies., 3 tyg., 4 dni, 5 godz., 6 min i 7,00 sek.',
+  '1 godz. i 30,50 sek.',
+  '-12 godz., 34 min i 0,00 sek.',
+  '1 234 567 min i 5,00 sek.'
+]
+ar-EG {} [
+  'سنة واحدة، وشهران، و٣ أسابيع، و٤ أيام، و٥ س، و٦ د، و٧ ث، و٨ ملي ث، و٩ م.ث.، و١٠ ن.ث.',
+  '١ س، و٣٠ ث، و٥٠٠ ملي ث',
+  '؜-١٢ س، و٣٤ د، و٥ ن.ث.',
+  '١٬٢٣٤٬٥٦٧ د و٥ ث'
+]
+ar-EG {"style":"long"} [
+  'سنة، وشهران، و٣ أسابيع، و٤ أيام، و٥ ساعات، و٦ دقائق، و٧ ثوان، و٨ ملي ثانية، و٩ ميكروثانية، و١٠ نانو ثانية',
+  'ساعة، و٣٠ ثانية، و٥٠٠ ملي ثانية',
+  '؜-١٢ ساعة، و٣٤ دقيقة، و٥ نانو ثانية',
+  '١٬٢٣٤٬٥٦٧ دقيقة و٥ ثوان'
+]
+ar-EG {"style":"narrow"} [
+  '١ سنة وشهران و٣ أ و٤ ي و٥ س و٦ د و٧ ث و٨ ملي ث و٩ م.ث. و١٠ ن.ث.',
+  '١ س و٣٠ ث و٥٠٠ ملي ث',
+  '؜-١٢ س و٣٤ د و٥ ن.ث.',
+  '١٬٢٣٤٬٥٦٧ د و٥ ث'
+]
+ar-EG {"style":"digital"} [
+  'سنة واحدة، وشهران، و٣ أسابيع، و٤ أيام، و٥:٠٦:٠٧٫٠٠٨٠٠٩٠١',
+  '١:٠٠:٣٠٫٥',
+  '؜-١٢:٣٤:٠٠٫٠٠٠٠٠٠٠٠٥',
+  '٠:١٢٣٤٥٦٧:٠٥'
+]
+ar-EG {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  'سنة واحدة، وشهران، و٣ أسابيع، و٤ أيام، و٠٥:٠٦:٠٧٫٠٠٨',
+  '٠١:٠٠:٣٠٫٥٠٠',
+  '؜-١٢:٣٤:٠٠٫٠٠٠',
+  '٠٠:١٢٣٤٥٦٧:٠٥٫٠٠٠'
+]
+ar-EG {"style":"long","hours":"numeric"} [
+  'سنة، وشهران، و٣ أسابيع، و٤ أيام، و٥:٠٦:٠٧٫٠٠٨٠٠٩٠١',
+  '١:٠٠:٣٠٫٥',
+  '؜-١٢:٣٤:٠٠٫٠٠٠٠٠٠٠٠٥',
+  '٠:١٢٣٤٥٦٧:٠٥'
+]
+ar-EG {"milliseconds":"numeric","fractionalDigits":2} [
+  'سنة واحدة، وشهران، و٣ أسابيع، و٤ أيام، و٥ س، و٦ د، و٧٫٠٠ ث',
+  '١ س و٣٠٫٥٠ ث',
+  '؜-١٢ س، و٣٤ د، و٠٫٠٠ ث',
+  '١٬٢٣٤٬٥٦٧ د و٥٫٠٠ ث'
+]
+ja {} [
+  '1 年 2 か月 3 週間 4 日 5 時間 6 分 7 秒 8 ms 9 μs 10 ns',
+  '1 時間 30 秒 500 ms',
+  '-12 時間 34 分 5 ns',
+  '1,234,567 分 5 秒'
+]
+ja {"style":"long"} [
+  '1 年 2 か月 3 週間 4 日 5 時間 6 分 7 秒 8 ミリ秒 9 マイクロ秒 10 ナノ秒',
+  '1 時間 30 秒 500 ミリ秒',
+  '-12 時間 34 分 5 ナノ秒',
+  '1,234,567 分 5 秒'
+]
+ja {"style":"narrow"} [
+  '1y2m3w4d5h6m7s8ms9μs10ns',
+  '1h30s500ms',
+  '-12h34m5ns',
+  '1,234,567m5s'
+]
+ja {"style":"digital"} [
+  '1 年 2 か月 3 週間 4 日 5:06:07.00800901',
+  '1:00:30.5',
+  '-12:34:00.000000005',
+  '0:1234567:05'
+]
+ja {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '1 年 2 か月 3 週間 4 日 05:06:07.008',
+  '01:00:30.500',
+  '-12:34:00.000',
+  '00:1234567:05.000'
+]
+ja {"style":"long","hours":"numeric"} [
+  '1 年 2 か月 3 週間 4 日 5:06:07.00800901',
+  '1:00:30.5',
+  '-12:34:00.000000005',
+  '0:1234567:05'
+]
+ja {"milliseconds":"numeric","fractionalDigits":2} [
+  '1 年 2 か月 3 週間 4 日 5 時間 6 分 7.00 秒',
+  '1 時間 30.50 秒',
+  '-12 時間 34 分 0.00 秒',
+  '1,234,567 分 5.00 秒'
+]
+en-u-nu-deva {} [
+  '१ yr, २ mths, ३ wks, ४ days, ५ hr, ६ min, ७ sec, ८ ms, ९ μs, १० ns',
+  '१ hr, ३० sec, ५०० ms',
+  '-१२ hr, ३४ min, ५ ns',
+  '१,२३४,५६७ min, ५ sec'
+]
+en-u-nu-deva {"style":"long"} [
+  '१ year, २ months, ३ weeks, ४ days, ५ hours, ६ minutes, ७ seconds, ८ milliseconds, ९ microseconds, १० nanoseconds',
+  '१ hour, ३० seconds, ५०० milliseconds',
+  '-१२ hours, ३४ minutes, ५ nanoseconds',
+  '१,२३४,५६७ minutes, ५ seconds'
+]
+en-u-nu-deva {"style":"narrow"} [
+  '१y २m ३w ४d ५h ६m ७s ८ms ९μs १०ns',
+  '१h ३०s ५००ms',
+  '-१२h ३४m ५ns',
+  '१,२३४,५६७m ५s'
+]
+en-u-nu-deva {"style":"digital"} [
+  '१ yr, २ mths, ३ wks, ४ days, ५:०६:०७.००८००९०१',
+  '१:००:३०.५',
+  '-१२:३४:००.००००००००५',
+  '०:१२३४५६७:०५'
+]
+en-u-nu-deva {"style":"digital","fractionalDigits":3,"hours":"2-digit"} [
+  '१ yr, २ mths, ३ wks, ४ days, ०५:०६:०७.००८',
+  '०१:००:३०.५००',
+  '-१२:३४:००.०००',
+  '००:१२३४५६७:०५.०००'
+]
+en-u-nu-deva {"style":"long","hours":"numeric"} [
+  '१ year, २ months, ३ weeks, ४ days, ५:०६:०७.००८००९०१',
+  '१:००:३०.५',
+  '-१२:३४:००.००००००००५',
+  '०:१२३४५६७:०५'
+]
+en-u-nu-deva {"milliseconds":"numeric","fractionalDigits":2} [
+  '१ yr, २ mths, ३ wks, ४ days, ५ hr, ६ min, ७.०० sec',
+  '१ hr, ३०.५० sec',
+  '-१२ hr, ३४ min, ०.०० sec',
+  '१,२३४,५६७ min, ५.०० sec'
+]
+[
+  { type: 'integer', value: '0', unit: 'day' },
+  { type: 'literal', value: ' ', unit: 'day' },
+  { type: 'unit', value: 'days', unit: 'day' },
+  { type: 'literal', value: ', ' },
+  { type: 'integer', value: '7', unit: 'hour' },
+  { type: 'literal', value: ':' },
+  { type: 'integer', value: '00', unit: 'minute' },
+  { type: 'literal', value: ':' },
+  { type: 'integer', value: '01', unit: 'second' },
+  { type: 'decimal', value: '.', unit: 'second' },
+  { type: 'fraction', value: '00002', unit: 'second' }
+] {
+  locale: 'en',
+  numberingSystem: 'latn',
+  style: 'digital',
+  years: 'short',
+  yearsDisplay: 'auto',
+  months: 'short',
+  monthsDisplay: 'auto',
+  weeks: 'short',
+  weeksDisplay: 'auto',
+  days: 'short',
+  daysDisplay: 'always',
+  hours: 'numeric',
+  hoursDisplay: 'always',
+  minutes: '2-digit',
+  minutesDisplay: 'always',
+  seconds: '2-digit',
+  secondsDisplay: 'always',
+  milliseconds: 'numeric',
+  millisecondsDisplay: 'auto',
+  microseconds: 'numeric',
+  microsecondsDisplay: 'auto',
+  nanoseconds: 'numeric',
+  nanosecondsDisplay: 'auto'
+}
+TypeError
+RangeError
+RangeError
+RangeError
+RangeError
+de-AT ["gregory"] ["emoji","eor","phonebk"] ["h23"] {"direction":"ltr"} ["Europe/Vienna"] {"firstDay":1,"weekend":[6,7]}
+ar-EG ["gregory","coptic","islamic-civil","islamic-tbla"] ["compat","emoji","eor"] ["h12"] {"direction":"rtl"} ["Africa/Cairo"] {"firstDay":6,"weekend":[5,6]}
+en-US-u-rg-gbzzzz ["gregory"] ["emoji","eor"] ["h23"] {"direction":"ltr"} ["America/Adak","America/Anchorage","America/Boise","America/Chicago","America/Denver","America/Detroit","America/Indiana/Knox","America/Indiana/Marengo","America/Indiana/Petersburg","America/Indiana/Tell_City","America/Indiana/Vevay","America/Indiana/Vincennes","America/Indiana/Winamac","America/Indianapolis","America/Juneau","America/Kentucky/Monticello","America/Los_Angeles","America/Louisville","America/Menominee","America/Metlakatla","America/New_York","America/Nome","America/North_Dakota/Beulah","America/North_Dakota/Center","America/North_Dakota/New_Salem","America/Phoenix","America/Sitka","America/Yakutat","Pacific/Honolulu"] {"firstDay":1,"weekend":[6,7]}
+fa-IR ["persian","gregory","islamic-civil","islamic-tbla"] ["emoji","eor"] ["h23"] {"direction":"rtl"} ["Asia/Tehran"] {"firstDay":6,"weekend":[5]}
+ja ["gregory","japanese"] ["emoji","eor","unihan"] ["h23"] {"direction":"ltr"}  {"firstDay":7,"weekend":[6,7]}
+en-u-fw-tue-hc-h11 ["gregory"] ["emoji","eor"] ["h11"] {"direction":"ltr"}  {"firstDay":2,"weekend":[6,7]}

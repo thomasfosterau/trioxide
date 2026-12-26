@@ -23,6 +23,7 @@ mod strings;
 mod structs;
 mod views;
 mod with_names;
+mod workers;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -43,7 +44,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use array_views::Items;
 
 use crate::{
-    CODE, Program,
+    CODE, Program, Target,
     analysis::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
@@ -92,6 +93,8 @@ struct Ex {
     path: Option<String>,
     /// Whether it is the array of what an argument like `...values` passes.
     is_spread: bool,
+    /// Whether it points into something that is freed at the end of the Rust statement.
+    is_fleeting: bool,
 }
 
 /// What holds something that a reference points into.
@@ -215,6 +218,7 @@ impl Ex {
             borrows: None,
             path: None,
             is_spread: false,
+            is_fleeting: false,
         }
     }
 
@@ -458,7 +462,7 @@ impl Ex {
         }
     }
 
-    /// Code for the value as a `js::Path`, if it is stored somewhere.
+    /// Code for the value as a `js::Path`, if it is stored somewhere and stays there.
     fn as_path(&self) -> Option<String> {
         if let Some(value) = &self.boxed {
             return value.as_path();
@@ -466,7 +470,8 @@ impl Ex {
         let is_place = matches!(self.kind, Kind::Variable(_) | Kind::Reference);
         let path = self.path.clone();
         path.or_else(|| {
-            (is_place && self.ty == Type::Any).then(|| format!("js::Path::of({})", self.by_ref()))
+            (is_place && !self.is_fleeting && self.ty == Type::Any)
+                .then(|| format!("js::Path::of({})", self.by_ref()))
         })
     }
 
@@ -898,6 +903,14 @@ pub struct Threads<'w> {
     pub workers: &'w [ModuleId],
 }
 
+/// What other processes of a program can run.
+pub struct Processes<'p> {
+    /// The program's entry first. Empty if it starts none.
+    pub modules: &'p [ModuleId],
+    /// `node:cluster`, if the program has it.
+    pub cluster: Option<ModuleId>,
+}
+
 /// Declares what workers can run, and returns the function that runs a program with it.
 fn declare_workers(
     graph: &Graph<'_>,
@@ -952,10 +965,13 @@ pub fn program(
     graph: &mut Graph<'_>,
     entry: ModuleId,
     threads: Option<&Threads<'_>>,
-    processes: &[ModuleId],
-    cluster: Option<ModuleId>,
+    &Processes {
+        modules: processes,
+        cluster,
+    }: &Processes<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
+    target: Target,
 ) -> Result<Program, Vec<Diagnostic>> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
@@ -965,10 +981,13 @@ pub fn program(
     }
     let texts = tag_texts(graph);
     let run = declare_workers(graph, threads, missing, &mut main);
-    let _ = write!(
-        main,
-        "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
-    );
+    let _ = match target {
+        Target::Native => write!(
+            main,
+            "\nfn main() -> ::std::process::ExitCode {{\n {run}|coroutine| async move {{\n"
+        ),
+        Target::Workers => write!(main, "{}", workers::start()),
+    };
     if !texts.is_empty() {
         main.push_str("js::name_tags(&TAGS);\n");
     }
@@ -1011,6 +1030,9 @@ pub fn program(
         };
     }
     main.push_str("Ok(js::Value::Undefined)\n })\n}\n");
+    if target == Target::Workers {
+        main.push_str(&workers::handlers(graph));
+    }
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {
@@ -1311,6 +1333,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
                 is_spread: false,
+                is_fleeting: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
@@ -1874,6 +1897,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
+        // Before a name, and before what is in brackets.
+        let (dot, chain) = match expression.as_member_expression() {
+            Some(it) if it.optional() => ("?.", "?."),
+            _ => (".", ""),
+        };
         match expression {
             Expression::Identifier(id) if patterns::is_source(&id.name) => self
                 .symbol(id)
@@ -1905,27 +1933,31 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     && !written.starts_with(['"', '\'', '`'])
                     && self.text(it.span).ends_with(']');
                 if is_variable {
-                    format!("{object}[{written}]")
+                    format!("{object}{chain}[{written}]")
                 } else {
-                    format!("{object}.{}", it.property.name)
+                    format!("{object}{dot}{}", it.property.name)
                 }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(
-                    "{}.#{}",
+                    "{}{chain}[#{}]",
                     self.describe(&it.object),
-                    function_name(&it.field.name)
+                    untyped_name(function_name(&it.field.name))
                 )
             }
             Expression::ComputedMemberExpression(it) => {
                 let property = match &it.expression {
                     Expression::StringLiteral(text) => {
-                        return format!("{}.{}", self.describe(&it.object), text.value.display());
+                        return format!(
+                            "{}{dot}{}",
+                            self.describe(&it.object),
+                            text.value.display()
+                        );
                     }
                     Expression::NumericLiteral(_) => self.text(it.expression.span()).to_owned(),
                     property => self.describe(property),
                 };
-                format!("{}[{property}]", self.describe(&it.object))
+                format!("{}{chain}[{property}]", self.describe(&it.object))
             }
             Expression::CallExpression(it) => format!("{}(...)", self.describe(&it.callee)),
             _ => "(intermediate value)".to_owned(),

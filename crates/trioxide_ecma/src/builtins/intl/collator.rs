@@ -7,12 +7,12 @@ use icu_collator::{
     options::{AlternateHandling, CaseLevel, CollatorOptions, Strength},
     preferences::{CollationCaseFirst, CollationNumericOrdering, CollationType},
 };
-use icu_locale::extensions::unicode::key as unicode_key;
+use icu_locale::{Locale, extensions::unicode::key as unicode_key};
 
 use super::{
-    IntlSlots, Service, boolean_option, canonicalize_locale_list, define_class, keyword,
-    locale_matcher, locales::COLLATIONS, lookup, prototypes, record, set_keyword, slots,
-    string_option, supported_locales_of,
+    IntlSlots, Service, boolean_option, canonicalize_locale_list, define_class, locale_matcher,
+    locales::COLLATIONS, lookup, prototypes, record, resolve_keyword, slots, string_option,
+    supported_locales_of,
 };
 use crate::{
     Call, Completion, JsString, Object, Value,
@@ -159,38 +159,49 @@ fn create(locales: &Value, options: &Value) -> Completion<Collator> {
     let (mut locale, keywords) = lookup(&requested, Service::Collation);
     let base = locale.to_string();
     let mut preferences = CollatorPreferences::from(&locale);
-    // An option wins over the locale's keyword, which V8 keeps in the locale all the same.
-    let requested_collation = keyword(&keywords, unicode_key!("co"))
-        .filter(|collation| !is_search && has_collation(&base, collation));
-    // V8 reads the `collation` option but doesn't use it.
-    drop(collation);
+    let option_or_keyword = |locale: &mut Locale, key, option: Option<String>, known: &[&str]| {
+        resolve_keyword(locale, &keywords, key, option, |value| {
+            known.contains(&&**value)
+        })
+    };
+    let requested_collation = resolve_keyword(
+        &mut locale,
+        &keywords,
+        unicode_key!("co"),
+        collation,
+        |collation| !is_search && has_collation(&base, collation),
+    );
     if let Some(collation) = &requested_collation {
-        set_keyword(&mut locale, unicode_key!("co"), collation);
         preferences.collation_type = collation
             .parse()
             .ok()
             .and_then(|value| CollationType::try_from(&value).ok());
+    } else if is_search && (base == "de" || base.starts_with("de-")) {
+        // ICU4X has no collations for searching. This is what the German one adds to the root's.
+        preferences.collation_type = Some(CollationType::Phonebk);
     } else if is_search {
         preferences.collation_type = Some(CollationType::Search);
     }
-    let requested_case = keyword(&keywords, unicode_key!("kf")).and_then(|value| {
-        ["upper", "lower", "false"]
-            .into_iter()
-            .find(|own| *own == value)
-    });
-    if let Some(value) = requested_case {
-        set_keyword(&mut locale, unicode_key!("kf"), value);
-    }
-    let requested_numeric = keyword(&keywords, unicode_key!("kn"))
-        .and_then(|value| ["true", "false"].into_iter().find(|own| *own == value));
-    if let Some(value) = requested_numeric {
-        set_keyword(&mut locale, unicode_key!("kn"), value);
-    }
-    let is_numeric = numeric.unwrap_or(requested_numeric == Some("true"));
-    let case_first = case_first.or(requested_case).unwrap_or(match &*base {
+    let cases = ["upper", "lower", "false"];
+    let case_first = option_or_keyword(
+        &mut locale,
+        unicode_key!("kf"),
+        case_first.map(Into::into),
+        &cases,
+    )
+    .and_then(|own| cases.into_iter().find(|case| **case == own))
+    .unwrap_or(match &*base {
         "da" | "da-DK" | "da-GL" | "mt" | "mt-MT" => "upper",
         _ => "false",
     });
+    let is_numeric = option_or_keyword(
+        &mut locale,
+        unicode_key!("kn"),
+        numeric.map(|own| own.to_string()),
+        &["true", "false"],
+    )
+    .as_deref()
+        == Some("true");
     preferences.numeric_ordering = Some(if is_numeric {
         CollationNumericOrdering::True
     } else {

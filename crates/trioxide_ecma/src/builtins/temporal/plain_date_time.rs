@@ -2,6 +2,7 @@
 
 use temporal_rs::{
     PlainDateTime, PlainTime,
+    fields::CalendarFields,
     options::{DifferenceSettings, DisplayCalendar, Overflow, ToStringRoundingOptions},
     parsed_intermediates::ParsedDateTime,
     partial::PartialDateTime,
@@ -14,7 +15,7 @@ use super::{
     fields::{Fields, Names},
     locale, options, ordering, part, partial_argument,
     plain_time::to_time,
-    provider, same_calendar, slots, string, this, time_getters, to_calendar,
+    provider, same_calendar, slots, string_with_calendar, this, time_getters, to_calendar,
     to_integer_with_truncation, to_time_zone,
 };
 use crate::{Completion, Object, Value};
@@ -22,7 +23,7 @@ use crate::{Completion, Object, Value};
 /// `ToTemporalDateTime`.
 pub fn to_date_time(item: &Value, options: &Value) -> Completion<PlainDateTime> {
     if item.as_object().is_none() {
-        let text = string(item, "Date and time")?;
+        let text = string_with_calendar(item, "Date and time")?;
         let parsed = check(ParsedDateTime::from_utf8(text.as_bytes()))?;
         options::overflow(options)?;
         return check(PlainDateTime::from_parsed(parsed));
@@ -41,7 +42,7 @@ pub fn to_date_time(item: &Value, options: &Value) -> Completion<PlainDateTime> 
     let fields = Fields::read(&calendar, item, Names::DATE_TIME, Some(&[]))?;
     let overflow = options::overflow(options)?;
     let partial = PartialDateTime {
-        fields: date_time_fields(&fields, overflow)?,
+        fields: date_time_fields(&fields, fields.whole(true)?, overflow)?,
         calendar,
     };
     check(PlainDateTime::from_partial(partial, Some(overflow)))
@@ -49,10 +50,11 @@ pub fn to_date_time(item: &Value, options: &Value) -> Completion<PlainDateTime> 
 
 fn date_time_fields(
     fields: &Fields,
+    calendar_fields: CalendarFields,
     overflow: Overflow,
 ) -> Completion<temporal_rs::fields::DateTimeFields> {
     Ok(temporal_rs::fields::DateTimeFields {
-        calendar_fields: fields.calendar(),
+        calendar_fields,
         time: fields.time(overflow)?,
     })
 }
@@ -118,7 +120,7 @@ pub(super) fn set_up(temporal: &Object) {
             let item = partial_argument(call)?;
             let fields = Fields::read(own.calendar(), item, Names::DATE_TIME, None)?;
             let overflow = options::overflow(call.borrowed(1))?;
-            let fields = date_time_fields(&fields, overflow)?;
+            let fields = date_time_fields(&fields, fields.calendar(), overflow)?;
             create(check(own.with(fields, Some(overflow)))?)
         }),
         ("withPlainTime", 0, |call| {
