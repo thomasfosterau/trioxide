@@ -197,6 +197,7 @@ impl From<TargetArg> for Target {
 enum EnvironmentArg {
     Node,
     Web,
+    Workers,
     Ecmascript,
 }
 
@@ -205,6 +206,7 @@ impl From<EnvironmentArg> for Environment {
         Self::Preset(match environment {
             EnvironmentArg::Node => EnvironmentPreset::Node,
             EnvironmentArg::Web => EnvironmentPreset::Web,
+            EnvironmentArg::Workers => EnvironmentPreset::Workers,
             EnvironmentArg::Ecmascript => EnvironmentPreset::Ecmascript,
         })
     }

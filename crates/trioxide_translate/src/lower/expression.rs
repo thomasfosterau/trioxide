@@ -19,7 +19,7 @@ use super::{
     Chain, Ex, Integer, Kind, Lender, Lowerer, Unit, argument_expressions,
     integers::compared,
     js_string, literal_to_uint32, quote,
-    structs::{self, FieldAccess, tag_as},
+    structs::{self, FieldAccess, numbers, tag_as},
 };
 use crate::analysis::{
     Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
@@ -30,7 +30,7 @@ use crate::{
     members::namespace_member,
     module::constant_specifier,
     scripts::ScriptCall,
-    structs::{Form, InstanceType, StructId, array_test, print_console},
+    structs::{Claim, Form, InstanceType, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
 };
 
@@ -59,6 +59,12 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
+        if let Some((claim, ty)) = types.claim(node) {
+            let outer = types.open(Some(node));
+            let value = self.expression(expression);
+            self.module.analysis.structs.types.open(outer);
+            return self.claimed(&value, claim, *ty);
+        }
         if types.is_boxed(node) {
             if let Expression::Identifier(it) = expression
                 && let Some(symbol) = self.symbol(it)
@@ -170,6 +176,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let consequent = self.expression(&it.consequent);
                 let alternate = self.expression(&it.alternate);
+                if ty == Type::Number
+                    && let Some(choice) = self.whole_choice(it, &test, &consequent, &alternate)
+                {
+                    return choice;
+                }
                 let parts = match (&consequent.text, &alternate.text) {
                     (Some(one), Some(other)) => Some(vec![format!(
                         "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
@@ -302,14 +313,14 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
             Expression::PrivateInExpression(it) => {
                 let name = self.private_name(it.left.node_id.get());
                 let object = self.expression(&it.right).by_ref();
-                Ex::boolean(format!("js::private_in(&{name}, {object})?")).simple()
+                Ex::boolean(format!("js::private_in({name}, {object})?")).simple()
             }
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
@@ -451,6 +462,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Ends a block that evaluates to an expression. `code` starts with `{`.
     fn block_value(&mut self, mut code: String, last: &Expression<'a>) -> Ex {
         let value = self.expression(last);
+        if value.is_whole() {
+            return Ex::wide(format!("({code}{} }})", value.to_whole()));
+        }
         let ty = value.ty;
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
@@ -596,6 +610,26 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The instance that a value stands for because code uses a private name of its class on it.
+    fn claimed(&self, value: &Ex, claim: &Claim, ty: InstanceType) -> Ex {
+        let (of, name) = (self.type_name(claim.of), self.private_name(claim.name));
+        let has_name = match &claim.classes {
+            Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
+            None => "|_| true".to_owned(),
+        };
+        let action = if claim.is_write { "write" } else { "read" };
+        let value = value.by_ref();
+        let function = if ty.is_nullable {
+            "nullable_with"
+        } else {
+            "instance_with"
+        };
+        Ex::instance(
+            format!("js::{function}::<{of}>({value}, &{name}, \"{action}\", {has_name})?"),
+            ty,
+        )
+    }
+
     /// The field of an instance, whose object ends an optional chain if `?.` follows it.
     /// `node` is the member expression.
     pub(super) fn field_of(
@@ -691,9 +725,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
         }
     }
@@ -788,7 +822,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");
                 format!(
-                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, &{name})?, this: {base} }} }}"
+                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, {name})?, this: {base} }} }}"
                 )
             }
             // `(a?.b)()` keeps `a` as `this`.
@@ -1379,6 +1413,11 @@ impl<'a> Lowerer<'_, 'a> {
                 })
                 .collect()
         };
+        if code.is_empty()
+            && let Some(result) = self.whole_math(function, it, &numbers)
+        {
+            return result;
+        }
         let arguments: Vec<&str> = numbers.iter().map(|it| it.code.as_str()).collect();
         let result = match function {
             MathFunction::Function("clz32") => {
@@ -1482,16 +1521,12 @@ impl<'a> Lowerer<'_, 'a> {
             return new;
         }
         let source = quote(&self.describe(&it.callee));
-        let constructor = self.expression(&it.callee);
-        // The value could be reassigned by an argument.
-        let constructor = if it.arguments.is_empty() {
-            constructor.by_ref()
-        } else {
-            format!("&{}", constructor.owned())
-        };
-        let arguments = self.list(&it.arguments);
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &argument_expressions(&it.arguments));
+        let constructor = constructor.by_ref();
+        let arguments = self.arguments(&it.arguments);
         Ex::value(format!(
-            "js::evaluate_new({constructor}, &{arguments}, {source})?"
+            "js::evaluate_new({constructor}, {arguments}, {source})?"
         ))
     }
 
@@ -2275,7 +2310,13 @@ impl<'a> Lowerer<'_, 'a> {
                         return Some(Ex::boolean(format!("{left} {symbol} {right}")));
                     }
                 }
-                let (left, right) = (left.string_place(), right.string_place());
+                let (left, right) = (
+                    left.string_place(),
+                    match right.ty {
+                        Type::BigInt(_) => format!("js::OptionalBigInt::of({})", right.code),
+                        _ => right.string_place(),
+                    },
+                );
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
             Op::StrictEquality

@@ -1,6 +1,7 @@
 //! `Array` (ECMA-262 §23.1).
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     ops::Range,
 };
@@ -14,7 +15,7 @@ use crate::{
     function::{Code, Lent, get_prototype_from_constructor},
     get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
     length_of_array_like,
-    operations::get_method_at,
+    operations::{get_method_at, object_for},
     push_dense,
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
     relative_index, same_value_zero, set, site,
@@ -119,7 +120,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             for index in start..end {
                 set(&object, &PropertyKey::from_index(index), call.argument(0))?;
             }
-            Ok(object.into())
+            Ok(object.into_owned().into())
         }),
         ("filter", 1, |call| {
             let (object, length) = this_array_like(call)?;
@@ -191,7 +192,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(value)
         }),
         ("push", 1, |call| {
-            push(&to_object(call.this)?, call.arguments)
+            push(&*object_for(call.this)?, call.arguments)
         }),
         ("shift", 0, |call| {
             let (object, length) = this_array_like(call)?;
@@ -235,7 +236,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
             if length <= 1 {
-                return Ok(object.into());
+                return Ok(object.into_owned().into());
             }
             let mut values = Vec::new();
             for_each_present(&object, length, |_, value| {
@@ -249,7 +250,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             for index in count..length {
                 delete_property_or_throw(&object, &PropertyKey::from_index(index))?;
             }
-            Ok(object.into())
+            Ok(object.into_owned().into())
         }),
         ("splice", 2, splice),
         ("toReversed", 0, |call| {
@@ -579,7 +580,8 @@ struct ArrayLike;
 
 impl Receiver for ArrayLike {
     fn receiver(call: &Call<'_>) -> Completion<(Object, usize)> {
-        this_array_like(call)
+        let (object, length) = this_array_like(call)?;
+        Ok((object.into_owned(), length))
     }
 
     fn element(object: &Object, index: usize) -> Completion<Option<Value>> {
@@ -601,8 +603,8 @@ fn for_each<R: Receiver>(
     Ok(())
 }
 
-fn this_array_like(call: &Call<'_>) -> Completion<(Object, usize)> {
-    let object = to_object(call.this)?;
+fn this_array_like<'c>(call: &'c Call<'_>) -> Completion<(Cow<'c, Object>, usize)> {
+    let object = object_for(call.this)?;
     let length = length_of_array_like(&object)?;
     Ok((object, length))
 }
@@ -891,7 +893,7 @@ fn copy_within(call: &Call<'_>) -> Completion {
     } else {
         (0..count).try_for_each(&mut copy)?;
     }
-    Ok(object.into())
+    Ok(object.into_owned().into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -39,8 +39,11 @@ fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
 const VECTOR_ORIGIN: f64 = 0.0;
 fn vector_constructor_direct(this: &js::Value, x: f64, y: f64) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    js::put_number_at(this, js::site!("x"), x)?;
-    js::put_number_at(this, js::site!("y"), y)?;
+    js::put_values_at(
+        this,
+        js::run!("x", "y"),
+        [js::Value::number(x), js::Value::number(y)],
+    )?;
     Ok(js::Value::Undefined)
 }
 fn vector_new(class: &js::Value, argument_0: f64, argument_1: f64) -> js::Completion {

@@ -70,13 +70,13 @@ pub fn evaluate() -> js::Completion<()> {
         js::define_field_accessor(
             &prototype,
             &js::key!("step"),
-            &ACCESSOR_STORAGE.private_name(),
+            ACCESSOR_STORAGE.private_name(),
         )?;
         let initializers_2 = decoration
             .element(js::ElementKind::Accessor, false, &js::key!("step"), decorators);
         fields
             .push(
-                js::FieldDefinition::private(&ACCESSOR_STORAGE.private_name(), None)
+                js::FieldDefinition::private(ACCESSOR_STORAGE.private_name(), None)
                     .constant(js::Value::number(1.0))
                     .decorated(&initializers_2),
             );
@@ -116,7 +116,7 @@ pub fn evaluate() -> js::Completion<()> {
             .private_element(
                 js::ElementKind::Field,
                 true,
-                &INSTANCES.private_name(),
+                INSTANCES.private_name(),
                 decorators,
             );
         {
@@ -134,9 +134,9 @@ pub fn evaluate() -> js::Completion<()> {
                             let object = COUNTER.get("Counter")?;
                             js::private_set(
                                 &object,
-                                &INSTANCES.private_name(),
+                                INSTANCES.private_name(),
                                 js::increment(
-                                    &js::private_get(&object, &INSTANCES.private_name())?,
+                                    &js::private_get(&object, INSTANCES.private_name())?,
                                 )?,
                             )?;
                         };
@@ -154,7 +154,7 @@ pub fn evaluate() -> js::Completion<()> {
             .apply_to_class(&js::key!("Counter"), &class_decorators)?;
         COUNTER.initialize((&class).into());
         decoration.initialize_static_methods(&class)?;
-        js::FieldDefinition::private(&INSTANCES.private_name(), None)
+        js::FieldDefinition::private(INSTANCES.private_name(), None)
             .constant(js::Value::number(0.0))
             .decorated(&initializers_3)
             .define(&class)?;

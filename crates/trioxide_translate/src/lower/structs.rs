@@ -1206,13 +1206,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         all.sort_unstable_by(|left, right| left.0.cmp(&right.0));
         all.iter().fold(String::new(), |mut out, (name, ty)| {
-            let initial = match ty {
-                Type::Number => "f64::NAN",
-                Type::Integer | Type::BigInt(_) => "0",
-                Type::Boolean => "false",
-                Type::Tag => "js::Tag::UNDEFINED",
-                ty => undefined(*ty),
-            };
+            let initial = super::blank(*ty);
             let ty = self.representation(*ty);
             let _ = write!(
                 out,
@@ -3088,7 +3082,7 @@ impl Ex {
 }
 
 /// A pattern for the numbers of classes.
-fn numbers(classes: &[usize]) -> String {
+pub(super) fn numbers(classes: &[usize]) -> String {
     let classes: Vec<String> = classes.iter().map(usize::to_string).collect();
     classes.join(" | ")
 }

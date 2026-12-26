@@ -993,14 +993,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   time. It is freed with its last use and made again when it is needed, unless it has something
   that would be lost, such as an added property. All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
-  property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
-  field's type, deleting a field or replacing a method through such an object throws. A
+  property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
+  property of the object, so calls of it go through the object. Assigning a value that doesn't fit the
+  field's type, deleting a field or replacing any other method throws. A
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
   something could look for before (`js::Late`), so that its object only has those, in Node's order.
   There is room for 16 such steps; a class with more, one that extends a built-in and an object
   literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- `it.#name` proves the class of any value `it`, since only instances have the name
+  (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
+  struct, after one test that throws what JavaScript does for other values.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
@@ -1403,7 +1407,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
-  has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
+  has, and no modules), `"workers"` (those, `Buffer`, `process` and the modules of Node's that
+  Cloudflare Workers have too and that compile to WebAssembly), `"ecmascript"` (ECMA-262 and `Intl` only), or
   `{ "extends", "globals", "modules" }`, which adds to one of them or takes away by name
   (`trioxide_translate`'s `environment.rs` has the list). An import of a module the environment
   lacks is an error. A global it lacks isn't on `globalThis`, so `typeof` and `in` see what they
@@ -1413,7 +1418,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - What runs the program is another question than what it can use there: `--target`
   (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
   A target decides how the program starts, who runs its event loop, which globals come from
-  outside, and the environment, unless the options have one (`web` for Workers).
+  outside, and the environment, unless the options have one (`workers` for Workers).
+  It can also put a module in JavaScript in the place of one of `trioxide_host`'s, so that Workers have
+  the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
   modules when an isolate starts and exports a function for each handler that the program names. The
@@ -1428,8 +1435,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
   `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
   Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
-  streams, aborting `request.signal`, and Node's modules, except for those that compile to
-  WebAssembly when `environment` adds them.
+  streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
+  processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.

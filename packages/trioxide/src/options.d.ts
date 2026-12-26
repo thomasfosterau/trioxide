@@ -198,6 +198,11 @@ export type EnvironmentPreset =
    */
   | "web"
   /**
+   * What Cloudflare Workers have of what trioxide has: the web's globals, `Buffer`, `process` and
+   * those of Node's modules that need no sockets, files, processes or threads.
+   */
+  | "workers"
+  /**
    * Only the language: ECMA-262 and `Intl`. Not even `console`.
    */
   | "ecmascript";
