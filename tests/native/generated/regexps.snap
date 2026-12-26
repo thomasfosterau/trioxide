@@ -112,8 +112,8 @@ fn year_direct(text: js::Tag) -> js::Completion {
                 List,
             >::found(
                 js::regexp_exec!(
-                    "^(\\d{4})-\\d{2}$", "", Some(matches_1), & text.text(& crate ::TAGS)
-                    .known_string(), false
+                    "^(\\d{4})-\\d{2}$", "", Some(js::Matcher::new(matches_1, 1, & [])),
+                    & text.text(& crate ::TAGS).known_string(), false
                 )?,
             );
             if base.is_nullish() {
@@ -166,8 +166,8 @@ fn is_name_direct(text: js::Tag) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::regexp_test!(
-            "^[a-z][\\w-]*$", "i", Some(matches_2), & text.text(& crate ::TAGS)
-            .known_string(), false
+            "^[a-z][\\w-]*$", "i", Some(js::Matcher::new(matches_2, 0, & [])), & text
+            .text(& crate ::TAGS).known_string(), false
         )?,
     );
 }
@@ -246,8 +246,8 @@ fn parts_direct(text: js::Tag) -> js::Completion<js::Instance<List_2>> {
             List_2,
         >::collected(
             js::regexp_split!(
-                "\\s*(?:,|and)\\s*", "", Some(matches_3), & text.text(& crate ::TAGS)
-                .known_string(), false
+                "\\s*(?:,|and)\\s*", "", Some(js::Matcher::new(matches_3, 0, & [])), &
+                text.text(& crate ::TAGS).known_string(), false
             )?,
         ),
     );
@@ -322,8 +322,8 @@ fn quoted_direct(text: js::Tag) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::regexp_replace!(
-            "\"(?:[^\"\\\\]|\\\\.)*\"", "g", Some(matches_4), & text.text(& crate ::TAGS)
-            .known_string(), & js::string!(""), false
+            "\"(?:[^\"\\\\]|\\\\.)*\"", "g", Some(js::Matcher::new(matches_4, 0, & [])),
+            & text.text(& crate ::TAGS).known_string(), & js::string!(""), false
         )?,
     );
 }
@@ -388,8 +388,8 @@ fn before_last_direct(text: js::Tag) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::regexp_test!(
-            "[a-z.]+\\.b", "", Some(matches_5), & text.text(& crate ::TAGS)
-            .known_string(), false
+            "[a-z.]+\\.b", "", Some(js::Matcher::new(matches_5, 0, & [])), & text.text(&
+            crate ::TAGS).known_string(), false
         )?,
     );
 }
@@ -453,8 +453,8 @@ fn uses_the_runtime_direct(text: js::Tag) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
     return Ok(
         js::regexp_test!(
-            "(?:a|b)*?c", "", Some(matches_6), & text.text(& crate ::TAGS)
-            .known_string(), false
+            "(?:a|b)*?c", "", Some(js::Matcher::new(matches_6, 0, & [])), & text.text(&
+            crate ::TAGS).known_string(), false
         )?
             || js::regexp_test!(
                 "(?<=a)b", "", None, & text.text(& crate ::TAGS).known_string(), false

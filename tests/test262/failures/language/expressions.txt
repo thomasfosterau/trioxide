@@ -11,8 +11,6 @@ arrow-function/scope-param-elem-var-close.js | unsupported: eval can't be compil
 arrow-function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-arrow-function/unscopables-with-in-nested-fn.js | wrong
-arrow-function/unscopables-with.js | wrong
 assignment/S11.13.1_A6_T1.js | unsupported: eval can't be compiled ahead of time
 assignment/S11.13.1_A6_T2.js | unsupported: eval can't be compiled ahead of time
 assignment/dstr/array-elem-init-simple-no-strict.js | wrong
@@ -20,25 +18,15 @@ assignment/dstr/array-elem-target-simple-no-strict.js | wrong
 assignment/fn-name-lhs-cover.js strict | wrong
 async-arrow-function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 async-arrow-function/prototype.js | wrong
-async-arrow-function/unscopables-with-in-nested-fn.js | wrong
-async-arrow-function/unscopables-with.js | wrong
 async-function/named-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 async-function/named-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
 async-function/named-strict-error-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
-async-function/named-unscopables-with-in-nested-fn.js | wrong
-async-function/named-unscopables-with.js | wrong
 async-function/nameless-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
-async-function/nameless-unscopables-with-in-nested-fn.js | wrong
-async-function/nameless-unscopables-with.js | wrong
 async-generator/eval-body-proto-realm.js | wrong
 async-generator/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 async-generator/named-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 async-generator/named-no-strict-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
 async-generator/named-strict-error-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
-async-generator/named-unscopables-with-in-nested-fn.js | wrong
-async-generator/named-unscopables-with.js | wrong
-async-generator/unscopables-with-in-nested-fn.js | wrong
-async-generator/unscopables-with.js | wrong
 bitwise-and/S11.10.1_A1.js | unsupported: eval can't be compiled ahead of time
 bitwise-not/S11.4.8_A1.js | unsupported: eval can't be compiled ahead of time
 bitwise-or/S11.10.3_A1.js | unsupported: eval can't be compiled ahead of time
@@ -449,8 +437,6 @@ function/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahe
 function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-function/unscopables-with-in-nested-fn.js | wrong
-function/unscopables-with.js | wrong
 generators/eval-body-proto-realm.js | wrong
 generators/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 generators/named-no-strict-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
@@ -460,8 +446,6 @@ generators/scope-param-elem-var-close.js | unsupported: eval can't be compiled a
 generators/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 generators/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 generators/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-generators/unscopables-with-in-nested-fn.js | wrong
-generators/unscopables-with.js | wrong
 greater-than-or-equal/S11.8.4_A1.js | unsupported: eval can't be compiled ahead of time
 greater-than/S11.8.2_A1.js | unsupported: eval can't be compiled ahead of time
 grouping/S11.1.6_A1.js | unsupported: eval can't be compiled ahead of time
