@@ -1344,6 +1344,16 @@ impl Ty {
         self.is_numeric() && self.has_others()
     }
 
+    /// What code that leaves it to a field of this type to find what fits can assign to it: any
+    /// Boolean where the program only assigns `false`, say, and anything if it only assigns `null`.
+    fn assignable(self) -> Self {
+        let is_nullish = self.undefined || self.null;
+        if is_nullish && self.is_value() && self.others == Kinds::NONE {
+            return Self::OTHER;
+        }
+        Self::of(self.others.whole())
+    }
+
     /// Whether something is known of it, and it can't be an instance.
     fn is_value(self) -> bool {
         self.class.is_none() && !self.is_mixed && self != Self::default()
@@ -2598,6 +2608,8 @@ struct Walker<'w, 'c, 'a> {
     faced: FxHashSet<(usize, NodeId)>,
     /// What code that doesn't know the object assigns to properties, by their names.
     written_names: FxHashMap<&'a str, Ty>,
+    /// The names that Node's modules assign, which may be of a program's objects.
+    library_names: FxHashSet<&'a str>,
     /// Whether such code may assign any property.
     writes_any: bool,
     /// Whether it assigns one that no candidate and no literal has, or one named by a number.
@@ -2767,6 +2779,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             loose: BTreeSet::new(),
             faced: FxHashSet::default(),
             written_names: FxHashMap::default(),
+            library_names: FxHashSet::default(),
             writes_any: false,
             writes_others: false,
             copied: BTreeSet::new(),
@@ -6339,9 +6352,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if self.kept(item).is_none()
-                && item
-                    .class
-                    .is_some_and(|it| it < self.context.candidates.len())
+                && item.class.is_some_and(|it| {
+                    it < self.context.candidates.len() || self.can_open_literal(it)
+                })
             {
                 // It holds any value, and the objects that stand for its instances.
                 self.hand_out(item);

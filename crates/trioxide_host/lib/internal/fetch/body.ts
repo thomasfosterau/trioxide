@@ -4,9 +4,20 @@ import { Blob, blobOf } from 'internal/blob';
 import { FormData, isFormData, parseMultipart, toMultipart } from 'internal/fetch/formdata';
 import { serializeType, typeOf } from 'internal/fetch/mime';
 import { failure, toDOMString, toUSVString } from 'internal/fetch/webidl';
-import { ReadableStream, readableOf } from 'internal/streams/readable';
+import { close, enqueue, respondToClose } from 'internal/streams/bytes';
+import { ReadableRecord } from 'internal/streams/common';
+import { ReadableStream, createReadableBytes, readableOf } from 'internal/streams/readable';
 
 const encode = (text) => new TextEncoder().encode(text);
+
+/** "A body". Without a `source` it can only be read once. */
+export class Body {
+  constructor(stream, source = null, length = null) {
+    this.stream = stream;
+    this.source = source;
+    this.length = length;
+  }
+}
 
 /** Web IDL's `BodyInit`. */
 export function toBodyInit(value, prefix, argument) {
@@ -22,21 +33,20 @@ export function toBodyInit(value, prefix, argument) {
   return toDOMString(value, prefix, argument);
 }
 
-/** `{ body: { stream, source, length }, type }`: "extract" a body. Without a `source` it can only
- * be read once. `isReadOnce` says that nothing needs the source of bytes after the stream. */
+/** `{ body, type }`: "extract" a body. `isReadOnce` says that nothing needs the source of bytes after the stream. */
 export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
   if (readableOf(object) !== undefined) {
     if (isKeptAlive) throw new TypeError('keepalive');
     checkUnused(object);
-    return { body: { stream: object, source: null, length: null }, type: null };
+    return { body: new Body(object), type: null };
   }
   if (blobOf(object) !== undefined) {
-    return { body: { stream: object.stream(), source: object, length: object.size }, type: object.type || null };
+    return { body: new Body(object.stream(), object, object.size), type: object.type || null };
   }
   if (isFormData(object)) {
     const { parts, type } = toMultipart(object);
     const length = parts.reduce((total, part) => total + (part.size ?? part.byteLength), 0);
-    return { body: { stream: streamOf(readParts(parts)), source: object, length }, type };
+    return { body: new Body(streamOf(readParts(parts)), object, length), type };
   }
   if (typeof object === 'string') return fromBytes(object, 'text/plain;charset=UTF-8');
   if (object instanceof URLSearchParams) {
@@ -47,7 +57,7 @@ export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
     return fromBytes(new Uint8Array(object.buffer, object.byteOffset, object.byteLength).slice(), null, isReadOnce);
   }
   if (isKeptAlive) throw new TypeError('keepalive');
-  return { body: { stream: streamOf(object), source: null, length: null }, type: null };
+  return { body: new Body(streamOf(object)), type: null };
 }
 
 function checkUnused(object) {
@@ -60,24 +70,24 @@ function checkUnused(object) {
 function fromBytes(source, type, isReadOnce = false) {
   const bytes = typeof source === 'string' ? encode(source) : source;
   const length = bytes.byteLength;
-  const stream = new ReadableStream({
-    type: 'bytes',
-    async pull(controller) {
-      if (length > 0) controller.enqueue(isReadOnce || typeof source === 'string' ? bytes : bytes.slice());
-      queueMicrotask(() => endOf(controller));
-    },
+  const stream = createReadableBytes(async () => {
+    const { controller } = stream;
+    if (length > 0) enqueue(controller, isReadOnce || typeof source === 'string' ? bytes : bytes.slice());
+    queueMicrotask(() => endOf(stream));
   });
-  return { body: { stream, source, length }, type };
+  return { body: new Body(stream.object, source, length), type };
 }
 
 /** Closes a stream, unless it was cancelled before. */
-function endOf(controller) {
+function endOf(stream: ReadableRecord) {
+  if (stream.state !== 'readable') return;
   try {
-    controller.close();
+    close(stream.controller);
   } catch {
+    // A buffer that is only partly filled, which failed the stream.
     return;
   }
-  controller.byobRequest?.respond(0);
+  respondToClose(stream.controller);
 }
 
 async function* readParts(parts) {
@@ -113,13 +123,13 @@ function streamOf(iterable) {
   });
 }
 
-export function cloneBody(body) {
+export function cloneBody(body: Body) {
   const [first, second] = body.stream.tee();
   body.stream = first;
-  return { stream: second, length: body.length, source: body.source };
+  return new Body(second, body.source, body.length);
 }
 
-export function isUnusable(body) {
+export function isUnusable(body: Body | null) {
   return body !== null && (body.stream.locked || readableOf(body.stream).isDisturbed);
 }
 
@@ -190,8 +200,8 @@ async function consume(stateOf, object, convert) {
   return promise;
 }
 
-async function readFully({ stream }, finish, fail) {
-  const reader = stream.getReader();
+async function readFully(body: Body, finish, fail) {
+  const reader = body.stream.getReader();
   try {
     finish(await readBytes(reader));
   } catch (error) {

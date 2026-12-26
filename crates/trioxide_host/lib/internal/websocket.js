@@ -3,7 +3,7 @@
 
 import { connect as connectTcp } from 'net';
 import { Blob } from 'internal/blob';
-import { HeaderList, fill, toHeadersInit } from 'internal/fetch/headers';
+import { HeaderList, HeadersState, fill, toHeadersInit } from 'internal/fetch/headers';
 import {
   illegalInvocation, isObject, requireArguments, toClampedShort, toDOMString, toDictionary, toSequence, toUSVString,
 } from 'internal/fetch/webidl';
@@ -494,7 +494,7 @@ export class WebSocket extends EventTarget {
     let headers;
     if (own.headers !== undefined) {
       headers = new HeaderList();
-      fill({ list: headers, guard: 'none' }, own.headers);
+      fill(new HeadersState(headers, 'none'), own.headers);
     }
     this.#connection = new Connection(this, address, own.protocols, headers);
   }

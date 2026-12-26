@@ -3,7 +3,7 @@
 
 import { invalidArgumentType } from 'internal/errors';
 import {
-  INTERNAL, Queue, custom, defineInterface, illegalConstructor, invalidState, invalidThis,
+  ControllerRecord, INTERNAL, ReadableRecord, ReaderRecord, custom, defineInterface, illegalConstructor, invalidState, invalidThis,
   invalidValue, showAs,
 } from 'internal/streams/common';
 import { closeStream, controllerError, desiredSize, pullFrom, start } from 'internal/streams/readable';
@@ -77,7 +77,7 @@ export class ReadableByteStreamController {
   }
 
   get byobRequest() {
-    const controller = controllerOf(this);
+    const controller: ByteController = controllerOf(this);
     const [first] = controller.pending;
     if (controller.request === null && first !== undefined) {
       const view = new Uint8Array(first.buffer, first.byteOffset + first.filled, first.byteLength - first.filled);
@@ -92,14 +92,14 @@ export class ReadableByteStreamController {
   }
 
   close() {
-    const controller = controllerOf(this);
+    const controller: ByteController = controllerOf(this);
     if (controller.isClosing) throw invalidState('Controller is already closed');
     if (controller.stream.state !== 'readable') throw invalidState('ReadableStream is already closed');
     close(controller);
   }
 
   enqueue(chunk) {
-    const controller = controllerOf(this);
+    const controller: ByteController = controllerOf(this);
     if (!ArrayBuffer.isView(chunk)) throw invalidArgumentType('buffer', VIEWS, chunk);
     if (chunk.byteLength === 0 || chunk.buffer.byteLength === 0) {
       throw invalidState('chunk ArrayBuffer is zero-length or detached');
@@ -120,48 +120,49 @@ export class ReadableByteStreamController {
 }
 defineInterface(ReadableByteStreamController, ['byobRequest', 'desiredSize', 'close', 'enqueue', 'error']);
 
-export function setUp(stream, algorithms, highWaterMark, autoAllocateChunkSize) {
-  const controller = {
-    object: undefined,
-    stream,
-    isByteStream: true,
-    /** Pieces of buffers: `{ buffer, byteOffset, byteLength }`. */
-    queue: new Queue(),
-    algorithms,
-    highWaterMark,
-    autoAllocateChunkSize,
-    isStarted: false,
-    isPulling: false,
-    pullsAgain: false,
-    isClosing: false,
-    request: null,
-    requestObject: undefined,
-    /** The buffers to fill, in order: `[[pendingPullIntos]]`. */
-    pending: [],
-    pull: (request) => pull(controller, request),
-    reset() {
-      invalidateRequest(controller);
-      controller.pending = [];
-    },
-    release() {
-      if (controller.pending.length > 0) {
-        controller.pending[0].type = 'none';
-        controller.pending.length = 1;
-      }
-    },
-  };
+class ByteController extends ControllerRecord {
+  request = null;
+  requestObject = undefined;
+  /** The buffers to fill, in order: `[[pendingPullIntos]]`. */
+  pending = [];
+
+  // Its queue has pieces of buffers: `{ buffer, byteOffset, byteLength }`.
+  constructor(stream, algorithms, highWaterMark, autoAllocateChunkSize) {
+    super(stream, algorithms, highWaterMark, true);
+    this.autoAllocateChunkSize = autoAllocateChunkSize;
+  }
+
+  pull(request) {
+    pull(this, request);
+  }
+
+  reset() {
+    invalidateRequest(this);
+    this.pending = [];
+  }
+
+  release() {
+    if (this.pending.length > 0) {
+      this.pending[0].type = 'none';
+      this.pending.length = 1;
+    }
+  }
+}
+
+export function setUp(stream: ReadableRecord, algorithms, highWaterMark, autoAllocateChunkSize) {
+  const controller = new ByteController(stream, algorithms, highWaterMark, autoAllocateChunkSize);
   controller.object = new ReadableByteStreamController(INTERNAL, controller);
   stream.controller = controller;
   start(controller, pullIfNeeded);
 }
 
-function pullIfNeeded(controller) {
-  const { stream } = controller;
+function pullIfNeeded(controller: ByteController) {
+  const stream: ReadableRecord = controller.stream;
   if (stream.state !== 'readable' || controller.isClosing || !controller.isStarted) return;
   if (stream.reader?.requests.length > 0 || desiredSize(controller) > 0) pullFrom(controller, pullIfNeeded);
 }
 
-function invalidateRequest(controller) {
+function invalidateRequest(controller: ByteController) {
   if (controller.request === null) return;
   controller.request.controller = undefined;
   controller.request.view = null;
@@ -169,8 +170,9 @@ function invalidateRequest(controller) {
 }
 
 /** `ReadableByteStreamControllerClose`. */
-export function close(controller) {
-  const { pending, queue, stream } = controller;
+export function close(controller: ByteController) {
+  const { pending, queue } = controller;
+  const stream: ReadableRecord = controller.stream;
   if (controller.isClosing || stream.state !== 'readable') return;
   if (queue.total > 0) {
     controller.isClosing = true;
@@ -186,15 +188,15 @@ export function close(controller) {
 }
 
 /** Tells a reader that waits with its own buffer that the stream has closed. */
-export function respondToClose(controller) {
+export function respondToClose(controller: ByteController) {
   if (controller.pending.length > 0) respond(controller, 0);
 }
 
-function enqueuePiece(controller, buffer, byteOffset, byteLength) {
+function enqueuePiece(controller: ByteController, buffer, byteOffset, byteLength) {
   controller.queue.push({ buffer, byteOffset, byteLength }, byteLength);
 }
 
-function enqueueDetached(controller, first) {
+function enqueueDetached(controller: ByteController, first) {
   if (first.filled > 0) {
     const { buffer, byteOffset, filled } = first;
     enqueuePiece(controller, buffer.slice(byteOffset, byteOffset + filled), 0, filled);
@@ -203,8 +205,8 @@ function enqueueDetached(controller, first) {
 }
 
 /** `ReadableByteStreamControllerEnqueue`. */
-export function enqueue(controller, chunk) {
-  const { stream } = controller;
+export function enqueue(controller: ByteController, chunk) {
+  const stream: ReadableRecord = controller.stream;
   if (controller.isClosing || stream.state !== 'readable') return;
   const { byteOffset, byteLength } = chunk;
   const buffer = chunk.buffer.transfer();
@@ -215,7 +217,7 @@ export function enqueue(controller, chunk) {
     first.buffer = first.buffer.transfer();
     if (first.type === 'none') enqueueDetached(controller, first);
   }
-  const { reader } = stream;
+  const reader: ReaderRecord | undefined = stream.reader;
   if (reader !== undefined && !reader.isBYOB) {
     while (reader.requests.length > 0 && controller.queue.total > 0) {
       reader.requests.shift().chunk(dequeue(controller));
@@ -236,13 +238,13 @@ export function enqueue(controller, chunk) {
 }
 
 /** Takes the first piece of the queue, as bytes. */
-function dequeue(controller) {
+function dequeue(controller: ByteController) {
   const { buffer, byteOffset, byteLength } = controller.queue.shift();
   handleDrain(controller);
   return new Uint8Array(buffer, byteOffset, byteLength);
 }
 
-function handleDrain(controller) {
+function handleDrain(controller: ByteController) {
   if (controller.queue.total === 0 && controller.isClosing) {
     controller.algorithms = undefined;
     closeStream(controller.stream);
@@ -251,7 +253,7 @@ function handleDrain(controller) {
   }
 }
 
-function pull(controller, request) {
+function pull(controller: ByteController, request) {
   if (controller.queue.total > 0) {
     request.chunk(dequeue(controller));
     return;
@@ -274,8 +276,8 @@ function pull(controller, request) {
 }
 
 /** `ReadableByteStreamControllerPullInto`. */
-export function pullInto(controller, view, min, request) {
-  const { stream } = controller;
+export function pullInto(controller: ByteController, view, min, request) {
+  const stream: ReadableRecord = controller.stream;
   const elementSize = view.BYTES_PER_ELEMENT ?? 1;
   const View = view.constructor;
   const { byteOffset, byteLength } = view;
@@ -350,7 +352,7 @@ function fill({ queue }, own) {
 }
 
 /** The buffers that the queue has enough for. */
-function fillFromQueue(controller) {
+function fillFromQueue(controller: ByteController) {
   const filled = [];
   while (controller.pending.length > 0 && controller.queue.total > 0) {
     if (!fill(controller, controller.pending[0])) break;
@@ -359,14 +361,14 @@ function fillFromQueue(controller) {
   return filled;
 }
 
-function commit(stream, own) {
+function commit(stream: ReadableRecord, own) {
   const request = stream.reader.requests.shift();
   const view = toView(own);
   if (stream.state === 'closed') request.close(own.type === 'default' ? undefined : view);
   else request.chunk(view);
 }
 
-function respond(controller, bytesWritten) {
+function respond(controller: ByteController, bytesWritten) {
   const [first] = controller.pending;
   const count = +bytesWritten;
   if (Number.isNaN(count) || count < 0) {
@@ -384,7 +386,7 @@ function respond(controller, bytesWritten) {
   respondWith(controller, count);
 }
 
-function respondWithNewView(controller, view) {
+function respondWithNewView(controller: ByteController, view) {
   const [first] = controller.pending;
   const { buffer, byteLength, byteOffset } = view;
   if (controller.stream.state === 'closed') {
@@ -403,8 +405,9 @@ function respondWithNewView(controller, view) {
   respondWith(controller, byteLength);
 }
 
-function respondWith(controller, count) {
-  const { stream, pending } = controller;
+function respondWith(controller: ByteController, count) {
+  const { pending } = controller;
+  const stream: ReadableRecord = controller.stream;
   const [first] = pending;
   invalidateRequest(controller);
   if (stream.state === 'closed') {
@@ -418,8 +421,8 @@ function respondWith(controller, count) {
   pullIfNeeded(controller);
 }
 
-function respondWhileReadable(controller, count, first) {
-  const { stream } = controller;
+function respondWhileReadable(controller: ByteController, count, first) {
+  const stream: ReadableRecord = controller.stream;
   first.filled += count;
   if (first.type === 'none') {
     enqueueDetached(controller, first);
