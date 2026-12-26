@@ -1526,12 +1526,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
-  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for all
-  calendars but the lunar Islamic one. `data/cldr.mjs` packs the data, and asks Node what CLDR's
+  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for the
+  calendars. `data/cldr.mjs` packs the data, and asks Node what CLDR's
   JSON leaves out. It takes megabytes, so the runtime has it behind features: `intl` for
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- Where ECMA-402 and Node 22 differ, `Intl` follows ECMA-402: `resolvedOptions().timeZone` is the
+  name that was asked for, and a locale's extensions stay only if no option overrides them. It
+  lacks the calendars `islamic` and `islamic-rgsa`. Currencies have the digits that they are
+  written with only in standard notation. Lists in about a hundred languages that ICU4X has no data for
+  are written as in the root locale.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.

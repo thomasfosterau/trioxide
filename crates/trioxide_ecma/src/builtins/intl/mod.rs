@@ -10,6 +10,7 @@ mod dates;
 mod decimal;
 #[cfg(feature = "intl-names")]
 mod display_names;
+mod duration;
 mod list;
 mod locale;
 mod locales;
@@ -18,16 +19,17 @@ mod number_format;
 mod plural;
 mod relative_time;
 mod segmenter;
+mod tag;
 
 use std::cell::OnceCell;
 
-use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer, extensions::unicode};
+use icu_locale::{Locale, extensions::unicode};
 
-use self::locales::LOCALES;
+use self::{locales::LOCALES, tag::Tag};
 use crate::{
-    Attributes, Call, Completion, Object, PropertyKey, Value,
+    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, Symbol, Value,
     builtins::Slots,
-    create_array_from_list, error,
+    create_array_from_list, define_property_or_throw, error,
     function::builtin_constructor,
     get_v, key,
     realm::{Intrinsics, intrinsics},
@@ -49,10 +51,11 @@ pub(crate) enum IntlSlots {
     DateTime(Box<dates::DateTimeFormat>),
     #[cfg(feature = "intl-names")]
     DisplayNames(display_names::DisplayNames),
+    Duration(Box<duration::DurationFormat>),
     List(list::ListFormat),
-    Locale(Locale),
+    Locale(Tag),
     Number(number_format::NumberFormat),
-    Plural(plural::Rules),
+    Plural(Box<plural::Rules>),
     RelativeTime(Box<relative_time::RelativeTimeFormat>),
     Segmenter(segmenter::Segmenter),
     Segments(segmenter::Segments),
@@ -78,6 +81,7 @@ struct Prototypes {
     date_time: Object,
     #[cfg(feature = "intl-names")]
     display_names: Object,
+    duration: Object,
     list: Object,
     locale: Object,
     number: Object,
@@ -101,6 +105,7 @@ fn prototypes() -> &'static Prototypes {
                 date_time: new(),
                 #[cfg(feature = "intl-names")]
                 display_names: new(),
+                duration: new(),
                 list: new(),
                 locale: new(),
                 number: new(),
@@ -185,75 +190,25 @@ fn default_locale() -> Locale {
         .unwrap_or(icu_locale::locale!("en-US"))
 }
 
-/// Values of `-u-` keywords with another name that is preferred, which ICU4X doesn't replace.
-const KEYWORD_ALIASES: [(unicode::Key, &str, &str); 23] = [
-    (unicode::key!("ca"), "ethiopic-amete-alem", "ethioaa"),
-    (unicode::key!("ca"), "islamicc", "islamic-civil"),
-    (unicode::key!("ks"), "primary", "level1"),
-    (unicode::key!("ks"), "tertiary", "level3"),
-    (unicode::key!("ms"), "imperial", "uksystem"),
-    (unicode::key!("tz"), "aqams", "aqmcm"),
-    (unicode::key!("tz"), "aukns", "auhba"),
-    (unicode::key!("tz"), "caffs", "cawnp"),
-    (unicode::key!("tz"), "camtr", "cator"),
-    (unicode::key!("tz"), "canpg", "cator"),
-    (unicode::key!("tz"), "capnt", "caiql"),
-    (unicode::key!("tz"), "cathu", "cator"),
-    (unicode::key!("tz"), "cayzf", "caedm"),
-    (unicode::key!("tz"), "cnckg", "cnsha"),
-    (unicode::key!("tz"), "cnhrb", "cnsha"),
-    (unicode::key!("tz"), "cnkhg", "cnurc"),
-    (unicode::key!("tz"), "gaza", "gazastrp"),
-    (unicode::key!("tz"), "mncoq", "mnuln"),
-    (unicode::key!("tz"), "mxstis", "mxtij"),
-    (unicode::key!("tz"), "uaozh", "uaiev"),
-    (unicode::key!("tz"), "uauzh", "uaiev"),
-    (unicode::key!("tz"), "umjon", "ushnl"),
-    (unicode::key!("tz"), "usnavajo", "usden"),
-];
-
 /// `CanonicalizeUnicodeLocaleId`, for a tag that has to be valid.
-fn canonicalize(tag: &str) -> Completion<Locale> {
-    let parsed = Some(tag)
-        // ICU4X reads underscores as separators too.
-        .filter(|tag| !tag.contains('_'))
-        .and_then(|tag| tag.parse::<Locale>().ok());
-    let Some(mut locale) = parsed else {
+fn canonicalize(tag: &str) -> Completion<Tag> {
+    let Ok(mut locale) = tag.parse::<Tag>() else {
         // V8 says another thing if only what follows the language, script and region is wrong.
         let id: Vec<&str> = tag.split('-').take_while(|part| part.len() > 1).collect();
-        let message = if id.join("-").parse::<LanguageIdentifier>().is_ok() {
+        let message = if id.join("-").parse::<Tag>().is_ok() {
             format!("Invalid language tag: {tag}")
         } else {
             "Incorrect locale information provided".into()
         };
         return Err(error::range_error(&message));
     };
-    LocaleCanonicalizer::new_extended().canonicalize(&mut locale);
-    let keywords = &mut locale.extensions.unicode.keywords;
-    let aliases: Vec<_> = keywords
-        .iter()
-        .filter_map(|(key, value)| {
-            let value = value.to_string();
-            if value == "yes" {
-                return Some((*key, ""));
-            }
-            let alias = KEYWORD_ALIASES
-                .iter()
-                .find(|(own, name, _)| own == key && *name == value)?;
-            Some((*key, alias.2))
-        })
-        .collect();
-    for (key, value) in aliases {
-        if let Ok(value) = value.parse() {
-            keywords.set(key, value);
-        }
-    }
+    locale.canonicalize();
     Ok(locale)
 }
 
 /// `CanonicalizeLocaleList`.
-fn canonicalize_locale_list(locales: &Value) -> Completion<Vec<Locale>> {
-    let mut seen: Vec<Locale> = Vec::new();
+fn canonicalize_locale_list(locales: &Value) -> Completion<Vec<Tag>> {
+    let mut seen: Vec<Tag> = Vec::new();
     let mut add = |locale: &Value| -> Completion<()> {
         if !matches!(locale, Value::String(_) | Value::Object(_)) {
             return Err(error::type_error("Language ID should be string or object."));
@@ -287,7 +242,7 @@ fn canonicalize_locale_list(locales: &Value) -> Completion<Vec<Locale>> {
 
 /// `ResolveLocale`'s first half: the best locale there is data for, and what the request asked
 /// for with `-u-`.
-fn lookup(requested: &[Locale], service: Service) -> (Locale, unicode::Keywords) {
+fn lookup(requested: &[Tag], service: Service) -> (Locale, unicode::Keywords) {
     for locale in requested {
         if let Some(found) = best_available(locale, service) {
             return (found, locale.extensions.unicode.keywords.clone());
@@ -308,21 +263,38 @@ fn keyword(keywords: &unicode::Keywords, key: unicode::Key) -> Option<String> {
     })
 }
 
+/// `ResolveLocale` for one keyword: the value that an option or the request has, if it is known.
+/// The locale keeps the request's unless the option is another one.
+fn resolve_keyword(
+    locale: &mut Locale,
+    keywords: &unicode::Keywords,
+    key: unicode::Key,
+    option: Option<String>,
+    is_known: impl Fn(&String) -> bool,
+) -> Option<String> {
+    let requested = keyword(keywords, key).filter(&is_known);
+    let option = option.filter(&is_known);
+    if let Some(own) = &requested
+        && option.as_ref().is_none_or(|option| option == own)
+    {
+        set_keyword(locale, key, own);
+    }
+    option.or(requested)
+}
+
 /// `ResolveLocale` for services that write numbers, with the `numberingSystem` option: the
 /// resolved locale, it without extensions, and the numbering system.
-fn resolve_numbering(requested: &[Locale], system: Option<String>) -> (Locale, Locale, String) {
+fn resolve_numbering(requested: &[Tag], system: Option<String>) -> (Locale, Locale, String) {
     let (mut locale, keywords) = lookup(requested, Service::Any);
-    let is_known = |system: &String| data::digits(system).is_some();
-    let requested_system = keyword(&keywords, unicode::key!("nu")).filter(is_known);
-    let system = system.filter(is_known);
-    if let Some(own) = &requested_system
-        && system.as_ref().is_none_or(|system| system == own)
-    {
-        set_keyword(&mut locale, unicode::key!("nu"), own);
-    }
+    let system = resolve_keyword(
+        &mut locale,
+        &keywords,
+        unicode::key!("nu"),
+        system,
+        |system| data::digits(system).is_some(),
+    );
     let base = without_extensions(&locale);
     let system = system
-        .or(requested_system)
         .or_else(|| data::find(&base.to_string(), "nu").map(Into::into))
         .unwrap_or_else(|| "latn".into());
     (locale, base, system)
@@ -429,6 +401,57 @@ fn supported_locales_of(call: &Call<'_>, service: Service, name: &str) -> Comple
     Ok(create_array_from_list(supported).into())
 }
 
+/// `%Intl%.[[FallbackSymbol]]`.
+fn fallback_symbol() -> Symbol {
+    thread_local!(static SYMBOL: Symbol = Symbol::new(Some("IntlLegacyConstructedSymbol".into())));
+    SYMBOL.with(Clone::clone)
+}
+
+/// `ChainNumberFormat` and `ChainDateTimeFormat`: what a constructor that was called without
+/// `new` returns. Before they were classes, they could be called on an object to set it up.
+fn chain(call: &Call<'_>, prototype: &Object, format: Object) -> Completion {
+    if call.new_target.is_some() || !is_instance(call.this, prototype)? {
+        return Ok(format.into());
+    }
+    define_property_or_throw(
+        call.this
+            .as_object()
+            .ok_or_else(|| error::type_error("invalid_argument"))?,
+        &fallback_symbol().into(),
+        PropertyDescriptor {
+            value: Some(format.into()),
+            writable: Some(false),
+            enumerable: Some(false),
+            configurable: Some(false),
+            ..PropertyDescriptor::default()
+        },
+    )?;
+    Ok(call.this.clone())
+}
+
+/// `OrdinaryHasInstance` of one of `Intl`'s constructors, whose `prototype` can't change.
+fn is_instance(value: &Value, prototype: &Object) -> Completion<bool> {
+    let Some(object) = value.as_object() else {
+        return Ok(false);
+    };
+    let mut next = object.get_prototype_of()?;
+    while let Some(own) = next {
+        if own == *prototype {
+            return Ok(true);
+        }
+        next = own.get_prototype_of()?;
+    }
+    Ok(false)
+}
+
+/// `UnwrapNumberFormat` and `UnwrapDateTimeFormat`: what [`chain`] set an object up with.
+fn unwrap(value: &Value, prototype: &Object) -> Completion {
+    if slots(value).is_none() && is_instance(value, prototype)? {
+        return get_v(value, &fallback_symbol().into());
+    }
+    Ok(value.clone())
+}
+
 /// An object with the given properties, as `resolvedOptions` returns.
 fn record(properties: &[(&str, Value)]) -> Value {
     let result = Object::new();
@@ -488,5 +511,6 @@ pub(super) fn set_up(realm: &Intrinsics) {
     #[cfg(feature = "intl-names")]
     display_names::set_up(&intl);
     segmenter::set_up(&intl);
+    duration::set_up(&intl);
     realm.define_global("Intl", intl.into());
 }

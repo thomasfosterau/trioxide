@@ -506,8 +506,10 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
         }),
         ("toLocaleString", 0, |call| {
             let (object, length) = R::receiver(call)?;
+            // ECMA-402 passes both on, given or not.
+            let arguments = [call.argument(0), call.argument(1)];
             Ok(join(&object, length, &",".into(), |value| {
-                to_string(&invoke(value, &key!("toLocaleString"), call.arguments)?)
+                to_string(&invoke(value, &key!("toLocaleString"), &arguments)?)
             })?
             .into())
         }),

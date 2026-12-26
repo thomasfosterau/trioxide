@@ -1,15 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-canonicalize-timezone.js | wrong
-canonicalize-utc-timezone.js | wrong
-constructor-options-calendar-islamic-fallback.js | wrong
-constructor-options-calendar-islamic-rgsa-ignored.js | wrong
-intl-legacy-constructed-symbol-on-unwrap.js | wrong
-intl-legacy-constructed-symbol-property.js | wrong
-intl-legacy-constructed-symbol.js | wrong
 proto-from-ctor-realm.js | wrong
-prototype/format/timedatestyle-en.js | wrong
-prototype/formatToParts/era.js | wrong
-prototype/resolvedOptions/hourCycle-default.js | wrong
-timezone-case-insensitive.js | wrong
-timezone-legacy-non-iana.js | wrong
-timezone-not-canonicalized.js | wrong

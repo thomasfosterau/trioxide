@@ -8,6 +8,11 @@ function attempt(run: () => unknown): void {
   }
 }
 
+/** Leaves out the calendars of Node 22 that ECMA-402 no longer allows. */
+function without(text = ''): string {
+  return text.replace(/"islamic(-rgsa)?",/g, '');
+}
+
 function locales(): void {
   const locale = new Intl.Locale('de-u-kn', {
     calendar: 'islamicc',
@@ -27,7 +32,7 @@ function locales(): void {
   // The getters of V8, which TypeScript has as methods.
   const names = ['calendars', 'collations', 'hourCycles', 'numberingSystems', 'textInfo', 'timeZones', 'weekInfo'];
   for (const tag of ['de-AT', 'ar-EG', 'en-US-u-rg-gbzzzz', 'fa-IR', 'zh-TW', 'ja', 'en-u-fw-tue-hc-h11'])
-    console.log(tag, names.map((name) => JSON.stringify(Reflect.get(new Intl.Locale(tag), name))).join(' '));
+    console.log(tag, names.map((name) => without(JSON.stringify(Reflect.get(new Intl.Locale(tag), name)))).join(' '));
   // A `Locale` is one of its own for every service.
   console.log(new Intl.NumberFormat(new Intl.Locale('de')).format(1234.5));
   console.log(Intl.getCanonicalLocales([new Intl.Locale('fr-u-kn-yes'), 'iw', 'de-u-ks-primary']));
@@ -80,7 +85,11 @@ export function main(): void {
   locales();
   relativeTimes();
   displayNames();
-  for (const key of ['calendar', 'collation', 'currency', 'numberingSystem', 'timeZone', 'unit'] as const)
-    console.log(key, Intl.supportedValuesOf(key).join(' '));
+  console.log(without(JSON.stringify(Intl.supportedValuesOf('calendar'))));
+  for (const key of ['collation', 'numberingSystem', 'unit'] as const) console.log(key, Intl.supportedValuesOf(key).join(' '));
+  // ECMA-402 has currencies of the past too, and time zones of no place.
+  const currencies = Intl.supportedValuesOf('currency');
+  console.log(['AUD', 'EUR', 'USD'].every((code) => currencies.includes(code)));
+  console.log(Intl.supportedValuesOf('timeZone').filter((name) => !/^(UTC|Etc\/.*)$/.test(name)).join(' '));
   attempt(() => Intl.supportedValuesOf('x' as 'unit'));
 }

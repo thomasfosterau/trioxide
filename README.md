@@ -31,7 +31,7 @@ Early, with no stable API yet. What works:
 Two experiments compile without a JavaScript fallback, so code they can't compile is an error:
 
 - **`trioxide native`** compiles a program to a native binary, following ECMA-262's abstract
-  operations. Most of the language works. Decorators, `eval`, `Intl`, `Atomics`,
+  operations. Most of the language works. Decorators, `eval`, `Atomics`,
   `SharedArrayBuffer` and Node's modules don't yet, and reference cycles aren't freed. The
   binaries can be much slower than Node. Programs that import `node:http` take a separate
   path, which runs on Tokio and supports a small subset of server code.

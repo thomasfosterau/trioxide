@@ -2,7 +2,6 @@
 
 mod calendar;
 mod format;
-mod moon;
 mod pattern;
 mod range;
 mod zone;
@@ -22,10 +21,11 @@ use self::{
     zone::Zone,
 };
 use super::{
-    IntlSlots, Service, boolean_option, canonicalize_locale_list, data, define_class, keyword,
+    IntlSlots, Service, boolean_option, canonicalize_locale_list, chain, data, define_class,
+    keyword,
     locale::{hour_cycle, region},
-    locale_matcher, lookup, number_option, prototypes, record, resolve_numbering, set_keyword,
-    slots, string_option, supported_locales_of, type_option,
+    locale_matcher, lookup, number_option, prototypes, record, resolve_keyword, resolve_numbering,
+    set_keyword, slots, string_option, supported_locales_of, type_option, unwrap,
 };
 use crate::{
     Call, Completion, Object, Value,
@@ -203,22 +203,27 @@ fn resolve_calendar(
     option: Option<String>,
 ) -> String {
     let normalize = |name: String| match &*name {
+        // The one that depends on where the moon is seen has no definition to calculate it by.
+        "islamic" => "islamic-tbla".into(),
         "gregorian" => "gregory".into(),
         "ethiopic-amete-alem" => "ethioaa".into(),
         "islamicc" => "islamic-civil".into(),
         _ => name,
     };
-    let is_known = |name: &String| calendar::is_known(name);
-    let requested = keyword(keywords, unicode::key!("ca"))
-        .map(normalize)
-        .filter(is_known);
-    let option = option.map(normalize).filter(is_known);
-    if let Some(own) = &requested
-        && option.as_ref().is_none_or(|option| option == own)
+    let mut keywords = keywords.clone();
+    if keyword(&keywords, unicode::key!("ca")).as_deref() == Some("islamic")
+        && let Ok(value) = "islamic-tbla".parse()
     {
-        set_keyword(locale, unicode::key!("ca"), own);
+        keywords.set(unicode::key!("ca"), value);
     }
-    option.or(requested).unwrap_or_else(|| {
+    resolve_keyword(
+        locale,
+        &keywords,
+        unicode::key!("ca"),
+        option.map(normalize),
+        |name| calendar::is_known(name),
+    )
+    .unwrap_or_else(|| {
         data::find("und", &format!("calendars {}", region(base)))
             .and_then(|own| own.split(data::FIELD).next())
             .unwrap_or("gregory")
@@ -323,7 +328,7 @@ fn create(
     let cycle = match hour12 {
         Some(true) => match usual_cycle {
             "h11" | "h12" => usual_cycle,
-            _ if base.id.region.is_some_and(|region| region.as_str() == "JP") => "h11",
+            _ if region(&base) == "JP" => "h11",
             _ => "h12",
         },
         Some(false) => "h23",
@@ -481,11 +486,22 @@ fn time_clip(time: f64) -> Completion<f64> {
     Ok(time.trunc() + 0.0)
 }
 
-/// The text of a time. V8 has plain spaces in it for narrow ones, but not in the parts.
+/// The text of a time.
 fn text(formatter: &Formatter, time: f64) -> String {
-    let parts = formatter.parts(time).into_iter();
-    let text: String = parts.map(|(_, text)| text).collect();
-    text.replace('\u{202f}', " ")
+    let parts = parts(formatter, time).into_iter();
+    parts.map(|(_, text)| text).collect()
+}
+
+/// The parts of a time's text. V8 writes plain spaces for narrow ones, though not in ranges, and
+/// Node 22 not in the parts, which ECMA-402 wants to be those of the text.
+fn parts(formatter: &Formatter, time: f64) -> Vec<(&'static str, String)> {
+    let mut parts = formatter.parts(time);
+    for (_, text) in &mut parts {
+        if text.contains('\u{202f}') {
+            *text = text.replace('\u{202f}', " ");
+        }
+    }
+    parts
 }
 
 /// `toLocaleString` and its like of a valid time value.
@@ -513,10 +529,10 @@ pub(in crate::builtins) fn date_to_locale_string(
     Ok(text(&formatter, time).into())
 }
 
-fn this_format<'v>(call: &Call<'v>, method: &str) -> Completion<&'v DateTimeFormat> {
-    match slots(call.this) {
+fn this_format<'v>(this: &'v Value, method: &str) -> Completion<&'v DateTimeFormat> {
+    match slots(this) {
         Some(IntlSlots::DateTime(format)) => Ok(format),
-        _ => Err(incompatible_receiver(method, call.this)),
+        _ => Err(incompatible_receiver(method, this)),
     }
 }
 
@@ -626,7 +642,8 @@ pub(super) fn set_up(intl: &Object) {
             Fields::Date,
         )?;
         let slots = Slots::Intl(Box::new(IntlSlots::DateTime(Box::new(format))));
-        Ok(Object::with_slots(Some(prototype), slots).into())
+        let format = Object::with_slots(Some(prototype), slots);
+        chain(call, &prototypes().date_time, format)
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Any, NAME)
@@ -634,15 +651,16 @@ pub(super) fn set_up(intl: &Object) {
     prototype.methods(&[
         ("resolvedOptions", 0, |call| {
             let method = "Intl.DateTimeFormat.prototype.resolvedOptions";
-            Ok(resolved_options(this_format(call, method)?))
+            let this = unwrap(call.this, &prototypes().date_time)?;
+            Ok(resolved_options(this_format(&this, method)?))
         }),
         ("formatToParts", 1, |call| {
-            let own = this_format(call, "Intl.DateTimeFormat.prototype.formatToParts")?;
+            let own = this_format(call.this, "Intl.DateTimeFormat.prototype.formatToParts")?;
             let time = time(call.borrowed(0))?;
-            Ok(to_parts(own.formatter.parts(time)))
+            Ok(to_parts(parts(&own.formatter, time)))
         }),
         ("formatRange", 2, |call| {
-            let own = this_format(call, "Intl.DateTimeFormat.prototype.formatRange")?;
+            let own = this_format(call.this, "Intl.DateTimeFormat.prototype.formatRange")?;
             // V8 keeps narrow spaces in ranges.
             let text = match own.range_parts(call)? {
                 Ok(parts) => parts.into_iter().map(|((_, text), _)| text).collect(),
@@ -651,9 +669,12 @@ pub(super) fn set_up(intl: &Object) {
             Ok(text.into())
         }),
         ("formatRangeToParts", 2, |call| {
-            let own = this_format(call, "Intl.DateTimeFormat.prototype.formatRangeToParts")?;
+            let own = this_format(
+                call.this,
+                "Intl.DateTimeFormat.prototype.formatRangeToParts",
+            )?;
             let parts = own.range_parts(call)?.unwrap_or_else(|time| {
-                let parts = own.formatter.parts(time).into_iter();
+                let parts = parts(&own.formatter, time).into_iter();
                 parts.map(|part| (part, "shared")).collect()
             });
             let parts = parts.into_iter().map(|((kind, text), source)| {
@@ -667,7 +688,8 @@ pub(super) fn set_up(intl: &Object) {
         }),
     ]);
     prototype.getter("format", |call| {
-        let own = this_format(call, "get Intl.DateTimeFormat.prototype.format")?;
+        let this = unwrap(call.this, &prototypes().date_time)?;
+        let own = this_format(&this, "get Intl.DateTimeFormat.prototype.format")?;
         let formatter = own.formatter.clone();
         let format = own.format.get_or_init(|| {
             closure(1, move |call| {
