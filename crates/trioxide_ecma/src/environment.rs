@@ -160,7 +160,15 @@ impl Binding {
     }
 
     /// `InitializeBinding`, in the scope that declares the binding.
+    #[inline]
     pub fn initialize(&self, value: Value) {
+        if !replace_number(&self.0.value, &value) {
+            self.initialize_other(value);
+        }
+    }
+
+    #[inline(never)]
+    fn initialize_other(&self, value: Value) {
         self.will_initialize(&value);
         let _old = self.0.put(Held::Value(value));
     }
@@ -340,7 +348,16 @@ impl Binding {
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
+    #[inline]
     pub fn set(&self, name: &str, value: Value) -> Completion<()> {
+        if replace_number(&self.0.value, &value) {
+            return Ok(());
+        }
+        self.set_other(name, value)
+    }
+
+    #[inline(never)]
+    fn set_other(&self, name: &str, value: Value) -> Completion<()> {
         self.will_hold(&value);
         if self.0.value.borrow().is_none() {
             return Err(uninitialized(name));
@@ -402,12 +419,35 @@ impl Binding {
 /// See [`Binding::value`].
 #[inline]
 fn known(value: &RefCell<Option<Held>>) -> Value {
+    // SAFETY: copying a Number doesn't change any binding.
+    match unsafe { value.try_borrow_unguarded() } {
+        Ok(Some(Held::Value(Value::Number(number)))) => Value::number(number.get()),
+        _ => known_other(value),
+    }
+}
+
+#[inline(never)]
+fn known_other(value: &RefCell<Option<Held>>) -> Value {
     // SAFETY: cloning a value doesn't change any binding.
     match unsafe { value.try_borrow_unguarded() } {
         Ok(Some(Held::Value(value))) => value.clone(),
         Ok(None) => Value::Undefined,
         _ => value.borrow().as_ref().expect("held").value().clone(),
     }
+}
+
+/// Replaces a Number by another one, which needs none of what other values do. Returns whether
+/// both are.
+#[inline]
+fn replace_number(held: &RefCell<Option<Held>>, new: &Value) -> bool {
+    if let Value::Number(new) = new
+        && let Ok(mut held) = held.try_borrow_mut()
+        && let Some(Held::Value(Value::Number(old))) = &mut *held
+    {
+        *old = *new;
+        return true;
+    }
+    false
 }
 
 /// See [`Binding::peek`].
@@ -430,7 +470,17 @@ fn known_number(value: &RefCell<Option<Held>>) -> f64 {
 }
 
 /// See [`Binding::get`].
+#[inline]
 fn checked(value: &RefCell<Option<Held>>, name: &str) -> Completion {
+    // SAFETY: copying a Number doesn't change any binding.
+    match unsafe { value.try_borrow_unguarded() } {
+        Ok(Some(Held::Value(Value::Number(number)))) => Ok(Value::number(number.get())),
+        _ => checked_other(value, name),
+    }
+}
+
+#[inline(never)]
+fn checked_other(value: &RefCell<Option<Held>>, name: &str) -> Completion {
     match &*value.borrow() {
         Some(held) => Ok(held.value().clone()),
         None => Err(uninitialized(name)),
@@ -470,7 +520,15 @@ impl<'s> Slot<'s> {
     }
 
     /// See [`Binding::initialize`].
+    #[inline]
     pub fn initialize(self, value: Value) {
+        if !replace_number(self.value, &value) {
+            self.initialize_other(value);
+        }
+    }
+
+    #[inline(never)]
+    fn initialize_other(self, value: Value) {
         self.scope.will_initialize(&value);
         let _old = self.value.replace(Some(Held::Value(value)));
     }
@@ -499,7 +557,16 @@ impl<'s> Slot<'s> {
     }
 
     /// See [`Binding::set`].
+    #[inline]
     pub fn set(self, name: &str, value: Value) -> Completion<()> {
+        if replace_number(self.value, &value) {
+            return Ok(());
+        }
+        self.set_other(name, value)
+    }
+
+    #[inline(never)]
+    fn set_other(self, name: &str, value: Value) -> Completion<()> {
         if self.value.borrow().is_none() {
             return Err(uninitialized(name));
         }
