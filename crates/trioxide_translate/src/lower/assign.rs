@@ -276,7 +276,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::Field(format!("({object})"), field);
                 }
                 if let Some((list, element)) = self.module.analysis.record(&it.object) {
-                    let index = self.record_place(&it.expression, later, out);
+                    let index = self.record_place(list, &it.expression, later, out);
                     let access = ElementAccess {
                         list,
                         element,

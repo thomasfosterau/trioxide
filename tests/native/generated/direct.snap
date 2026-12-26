@@ -8,11 +8,13 @@ use trioxide_ecma as js;
 mod direct;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         direct::instantiate();
         direct::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 1] = [js::StaticText::new("four")];
 
 //- direct.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -59,9 +61,12 @@ fn gcd_direct(a: f64, b: f64) -> js::Completion<f64> {
         if b == 0.0 { a } else { self::gcd_direct(b, js::number_remainder(a, b))? },
     );
 }
-fn is_short_direct(text: &js::JsString) -> js::Completion<bool> {
+fn is_short_direct(text: js::Tag) -> js::Completion<bool> {
     let _depth = js::Depth::enter()?;
-    return Ok(f64::from(text.length()) < self::gcd_direct(12.0, 18.0)?);
+    return Ok(
+        f64::from(text.text(&crate::TAGS).known_string().length())
+            < self::gcd_direct(12.0, 18.0)?,
+    );
 }
 fn half_direct(n: f64) -> js::Completion<f64> {
     return Ok(n / 2.0);
@@ -75,7 +80,11 @@ pub fn evaluate() -> js::Completion<()> {
             &{
                 let mut copies = js::Copies::default();
                 let values = [
-                    js::Value::boolean(self::is_short_direct(&js::text!("four"))?),
+                    js::Value::boolean(
+                        self::is_short_direct(const {
+                            js::Tag::of(&crate::TAGS, "four")
+                        })?,
+                    ),
                     js::Value::number(self::half_direct(3.0)?),
                     copies
                         .copy(

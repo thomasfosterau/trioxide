@@ -13,7 +13,7 @@ use super::{
     collections::Iteration,
     expression::returned,
     quote,
-    structs::{ElementAccess, method_receiver, stored_element},
+    structs::{ElementAccess, method_receiver, stored_element, tag_as},
 };
 use crate::{
     analysis::Type,
@@ -24,9 +24,23 @@ use crate::{
 };
 
 impl<'a> Lowerer<'_, 'a> {
-    /// A name of a property, as a `&js::JsString`.
-    pub(super) fn record_key(&mut self, name: &Expression<'a>) -> String {
+    /// Whether the names of a dictionary's properties are all literals of the program.
+    fn has_tags(&self, record: InstanceType) -> bool {
+        let key = self.structure(record.of).0.entry().map(|(key, _)| key);
+        matches!(key, Some(Type::Tag | Type::OptionalTag))
+    }
+
+    /// A name of a property of `record`, as a reference to what that takes for one.
+    pub(super) fn record_key(&mut self, record: InstanceType, name: &Expression<'a>) -> String {
         let name = self.expression(name);
+        if self.has_tags(record) {
+            let tag = name.represented_as(Type::Tag);
+            return if name.ty == Type::String {
+                format!("&{tag}")
+            } else {
+                format!("&{tag}.or_name({})", super::tag_of("\"undefined\""))
+            };
+        }
         match name.ty {
             Type::String => name.string_ref(),
             Type::Number => format!("&js::number_to_string({})", name.code),
@@ -35,24 +49,44 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The same for a name that is in the program.
+    fn plain_key(&self, record: InstanceType, name: &str) -> String {
+        if self.has_tags(record) {
+            return format!("&{}", super::tag_of(&quote(name)));
+        }
+        format!("&js::text!({})", quote(name))
+    }
+
     /// The same as code that can be used more than once, before `later` is evaluated.
     pub(super) fn record_place(
         &mut self,
+        record: InstanceType,
         name: &Expression<'a>,
         later: &[&Expression<'a>],
         out: &mut String,
     ) -> String {
-        if self.type_of(name) == Type::String {
+        let has_tags = self.has_tags(record);
+        if self.type_of(name) == Type::String && !has_tags {
             let mut value = self.expression(name);
             self.keep(&mut value, later);
             if matches!(value.kind, Kind::Variable(_) | Kind::Reference) {
                 return value.string_ref();
             }
         }
-        let code = self.record_key(name);
+        let code = self.record_key(record, name);
         let key = self.temporary("key");
-        let _ = write!(out, "let {key} = {}.clone();", code.trim_start_matches('&'));
+        let copy = if has_tags { "" } else { ".clone()" };
+        let _ = write!(out, "let {key} = {}{copy};", code.trim_start_matches('&'));
         format!("&{key}")
+    }
+
+    /// What a loop over the names of a dictionary's properties gives its variable.
+    pub(super) fn name_bound(&self, it: &ForInStatement<'a>, name: &str) -> Ex {
+        let record = self.module.analysis.record(&it.right);
+        if record.is_some_and(|(record, _)| self.has_tags(record)) {
+            return tag_as(Type::String, name.to_owned());
+        }
+        Ex::string(format!("{name}.known_string()")).pure()
     }
 
     /// `record.name`.
@@ -70,7 +104,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(ElementAccess {
             list,
             element,
-            index: format!("&js::text!({})", quote(name)),
+            index: self.plain_key(list, name),
             is_record: true,
         })
     }
@@ -82,7 +116,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let (record, _) = self.module.analysis.record(&it.right)?;
         let mut code = "{ ".to_owned();
-        let name = self.record_place(&it.left, &[&it.right], &mut code);
+        let name = self.record_place(record, &it.left, &[&it.right], &mut code);
         let right = self.expression(&it.right).operand();
         let check = if record.is_nullable { "?" } else { "" };
         let _ = write!(code, "{right}.has_property({name}){check} }}");
@@ -92,6 +126,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// `Object.hasOwn(record, name)` or `record.hasOwnProperty(name)`.
     pub(super) fn own_test(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (object, name) = self.module.analysis.own_test(it)?;
+        let (ty, _) = self.module.analysis.record(object)?;
         let mut record = self.expression(object);
         self.keep(&mut record, &[name]);
         let is_method = it.arguments.len() == 1;
@@ -102,7 +137,7 @@ impl<'a> Lowerer<'_, 'a> {
             record.operand()
         };
         let check = if is_nullable && !is_method { "?" } else { "" };
-        let name = self.record_key(name);
+        let name = self.record_key(ty, name);
         Some(Ex::boolean(format!("{record}.has_own({name}){check}")).simple())
     }
 
@@ -122,11 +157,9 @@ impl<'a> Lowerer<'_, 'a> {
         let name = match argument {
             Expression::ComputedMemberExpression(it) => {
                 self.keep(&mut record, &[&it.expression]);
-                self.record_key(&it.expression)
+                self.record_key(ty, &it.expression)
             }
-            Expression::StaticMemberExpression(it) => {
-                format!("&js::text!({})", quote(&it.property.name))
-            }
+            Expression::StaticMemberExpression(it) => self.plain_key(ty, &it.property.name),
             _ => return None,
         };
         let check = if ty.is_nullable { "?" } else { "" };
@@ -143,16 +176,18 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = format!("{{ let {record} = js::Instance::<{name}>::with_properties([])?; ");
         for part in parts(it).unwrap_or_default() {
             let (key, value) = match part {
-                Part::Property(name, value) => (format!("&js::text!({})", quote(name)), value),
+                Part::Property(name, value) => (self.plain_key(ty, name), value),
                 Part::Computed(name, value) => {
-                    (self.record_place(name, &[value], &mut code), value)
+                    (self.record_place(ty, name, &[value], &mut code), value)
                 }
                 Part::Spread(from) => {
                     let from = self.expression(from);
-                    let properties = record_properties(
-                        "|key, value| (key.known_text().clone(), value.clone())",
-                        &from,
-                    );
+                    let read = if self.has_tags(ty) {
+                        "|key, value| (*key, value.clone())"
+                    } else {
+                        "|key, value| (key.known_text().clone(), value.clone())"
+                    };
+                    let properties = record_properties(read, &from);
                     let _ = write!(
                         code,
                         "for (key, value) in {properties} {{ {record}.set_property(&key, value)?; }} "
@@ -290,7 +325,12 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             (format!("{record}.properties({read})"), "")
         };
-        let test = format!("{record}.has_own({name}.known_text()){check}");
+        let key = if self.has_tags(ty) {
+            format!("&{name}")
+        } else {
+            format!("{name}.known_text()")
+        };
+        let test = format!("{record}.has_own({key}){check}");
         Some((start, names, test))
     }
 

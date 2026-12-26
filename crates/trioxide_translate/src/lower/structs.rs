@@ -758,7 +758,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
         let index = if is_record {
-            self.record_key(&it.expression)
+            self.record_key(list, &it.expression)
         } else {
             self.list_index(&it.expression)
         };

@@ -549,7 +549,7 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.unique("name");
         if let Some((start, names, exists)) = self.names_loop(it, &name) {
             let names_name = self.unique("names");
-            let bound = Ex::string(format!("{name}.known_string()")).pure();
+            let bound = self.name_bound(it, &name);
             let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
                 if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
                     out.push_str(&this.uninitialized_head(&it.left));

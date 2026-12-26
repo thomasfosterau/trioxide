@@ -101,6 +101,40 @@ function collections(): void {
   console.log([...last.values()], last.get('loading5'), last.get('none'), kinds, kinds.has('resolve'), kinds.delete('reset'), kinds.size);
 }
 
+// Dictionaries whose names are literals, and those that also get other names.
+const COUNTS: Record<Direction, number> = { north: 0, east: 1, south: 0, west: -1 };
+const NAMES: Record<string, string> = { '10': 'ten', b: 'bee', '9': 'nine', a: 'ay' };
+
+function dictionaries(): void {
+  let sum = 0;
+  for (const direction of DIRECTIONS) sum += COUNTS[direction] * 2 + 1;
+  console.log(sum, COUNTS.west, COUNTS[turn('east')], COUNTS);
+  for (const name in COUNTS) console.log(name, name.length, COUNTS[name as Direction]);
+  for (const [name, count] of Object.entries(COUNTS)) console.log(name.toUpperCase(), count);
+  console.log(Object.keys(COUNTS), Object.values(COUNTS).join(), JSON.stringify(COUNTS), 'north' in COUNTS);
+  const some: Partial<Record<Status, string>> = {};
+  for (const event of EVENTS) some[next('idle', event)] = event;
+  some.failed ??= 'none';
+  some['ready'] = 'r';
+  console.log(some, some.loading?.length, Object.hasOwn(some, 'idle'), some['idle' as Status]);
+  delete some.failed;
+  delete some[next('idle', 'fetch')];
+  const copy = { ...some, ['ready' as Status]: 'copied' };
+  console.log(some, copy, 'loading' in copy, copy.failed, Object.keys(some).length);
+  let names = '';
+  for (const name in NAMES) names += name + NAMES[name];
+  console.log(names, NAMES['a'], NAMES['b'.repeat(2)], Object.keys(NAMES));
+  NAMES['b'.repeat(2)] = 'bees';
+  console.log(NAMES, NAMES.bb);
+  const order: Record<string, number> = {};
+  for (const key of ['z', '2', 'y', '1']) order[key] = key.length;
+  const odd: Record<string, number> = { undefined: 1 };
+  odd[DIRECTIONS[9]] += 5;
+  odd[DIRECTIONS[0]] = 2;
+  for (const name in odd) console.log(name, name.length, odd[name]);
+  console.log(order, JSON.stringify(order), Object.entries(order).join('|'));
+}
+
 // Those that functions keep and change.
 function keep(): () => string {
   let mode: 'on' | 'off' = 'off';
@@ -154,6 +188,7 @@ export function main(): void {
   directions();
   guarded('red,blue,green'.split(','));
   collections();
+  dictionaries();
   const toggle = keep();
   console.log(toggle(), toggle(), toggle());
   console.log(mixed(['a', 'long', 'b']), mixed([]));

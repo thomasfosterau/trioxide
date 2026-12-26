@@ -8,11 +8,18 @@ use trioxide_ecma as js;
 mod classes;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         classes::instantiate();
         classes::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 4] = [
+    js::StaticText::new("!"),
+    js::StaticText::new("cm"),
+    js::StaticText::new("shape"),
+    js::StaticText::new("square"),
+];
 
 //- classes.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -41,16 +48,16 @@ fn shape_made_direct() -> js::Completion<i64> {
 }
 struct Shape {
     class: u32,
-    name: js::Field<js::OptionalString>,
+    name: ::std::cell::Cell<js::Tag>,
     tags: js::Field<js::Value>,
     side: ::std::cell::Cell<i64>,
 }
 fn shape_constructor_direct(
     this: &js::Instance<Shape>,
-    default0: &js::JsString,
+    default0: js::Tag,
 ) -> js::Completion {
     let name = default0;
-    (this).name.set(js::OptionalString::from(name.clone()));
+    (this).name.set(name);
     SHAPE_MADE.set_number(SHAPE_MADE.number() + 1.0);
     Ok(js::Value::Undefined)
 }
@@ -75,7 +82,7 @@ fn shape_describe_direct(
     let others = iterator.rest()?;
     return Ok(
         self::list_new([
-            js::Value::String(this.name.get().known_string()),
+            js::Value::String(this.name.get().text(&crate::TAGS).known_string()),
             js::Value::number(self::square_area_direct(this)?),
             unit.clone().value(),
             rest.clone(),
@@ -84,10 +91,7 @@ fn shape_describe_direct(
         ]),
     );
 }
-fn shape_init(
-    this: &js::Instance<Shape>,
-    argument_0: &js::JsString,
-) -> js::Completion<()> {
+fn shape_init(this: &js::Instance<Shape>, argument_0: js::Tag) -> js::Completion<()> {
     this.tags.set(js::Value::Object(js::create_array_from_list([])));
     self::shape_constructor_direct(this, argument_0)?;
     Ok(())
@@ -95,7 +99,7 @@ fn shape_init(
 fn square_constructor_direct(this: &js::Instance<Shape>, side: i64) -> js::Completion {
     let _depth = js::Depth::enter()?;
     let _ = {
-        self::shape_init(this, &js::text!("square"))?;
+        self::shape_init(this, const { js::Tag::of(&crate::TAGS, "square") })?;
         js::Value::Undefined
     };
     (this).side.set(side);

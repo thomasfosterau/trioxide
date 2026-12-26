@@ -1047,10 +1047,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that are async, take the array itself, or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
-- A property that tells the kinds of a union apart (`{ kind: 'num', … } | { kind: 'op', … }`), or
-  only ever holds a few literals, is a small number (`js::Tag`), found over the whole program by
-  `analysis/tags.rs`. Comparing it with a literal, or a `switch` on it, compares numbers, so rustc
-  makes a jump table; anything else reads its text from a table.
+- What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
+  (`{ kind: 'num', … } | { kind: 'op', … }`), is a small number (`js::Tag`): fields, variables,
+  parameters, results, elements of lists, and the keys and values of `Map`s, `Set`s and
+  dictionaries (`Record<Direction, number>`). That is found over the whole program from the
+  literals that go there, not from declared types, by `structs.rs`, and `analysis/tags.rs` picks
+  what the translation can store so. Comparing it with a literal, or a `switch` on it, compares
+  numbers, so rustc makes a jump table; anything else reads its text from a table. Looking for
+  any other String among them (`DIRECTIONS.includes(text)`) looks for its number first.
 - A loop that reads code units of a string that stays the same (`text[i]`, `text.charCodeAt(i)`)
   finds out before it starts how the string keeps them (`lower/views.rs`). `bounds.rs` finds the
   reads whose index the program compared with `length`, which can't be `undefined` or `NaN`, and a

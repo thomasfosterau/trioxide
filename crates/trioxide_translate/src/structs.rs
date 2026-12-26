@@ -1826,6 +1826,8 @@ struct Walker<'w, 'c, 'a> {
     orders: Vec<(usize, Vec<Given>)>,
     /// The texts of the literals in the program.
     texts: RefCell<FxHashSet<String>>,
+    /// The dictionaries with names of properties that aren't among those.
+    named: RefCell<FxHashSet<usize>>,
     /// The slots that are given something this knows nothing of.
     doubtful: FxHashSet<Slot>,
     /// The object literals that are evaluated.
@@ -1929,6 +1931,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             evaluated: Vec::new(),
             orders: Vec::new(),
             texts: RefCell::default(),
+            named: RefCell::default(),
             doubtful: FxHashSet::default(),
             objects: Vec::new(),
             firsts: Vec::new(),
@@ -1980,6 +1983,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         loop {
             self.has_changed = false;
             self.pass();
+            self.join_names();
             if self.has_merged.take() {
                 self.merge_slots();
             } else if !self.has_changed && !self.fill_empty() {
@@ -3118,7 +3122,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// assigns.
     fn element(&self, it: &ComputedMemberExpression<'a>) -> Option<usize> {
         if let Some(record) = self.record(&it.object) {
-            return self.is_name(&it.expression).then_some(record);
+            return self.names_entry(record, &it.expression).then_some(record);
         }
         let list = self.list(&it.object)?;
         let index = self.ty(&it.expression);
@@ -3519,19 +3523,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         ty
     }
 
+    /// The type of a text that is a literal in the program.
+    fn text(&self, text: &str) -> Ty {
+        if !text.is_ascii() {
+            return Ty::STRING;
+        }
+        let mut texts = self.texts.borrow_mut();
+        if !texts.contains(text) {
+            texts.insert(text.to_owned());
+        }
+        Ty::TEXT
+    }
+
     fn ty_of(&self, expression: &Expression<'a>) -> Ty {
         match expression {
             Expression::NullLiteral(_) => Ty::NULL,
             Expression::NumericLiteral(_) => Ty::NUMBER,
             Expression::StringLiteral(it) => {
-                let Some(text) = it.value.as_str().filter(|text| text.is_ascii()) else {
-                    return Ty::STRING;
-                };
-                let mut texts = self.texts.borrow_mut();
-                if !texts.contains(text) {
-                    texts.insert(text.to_owned());
-                }
-                Ty::TEXT
+                it.value.as_str().map_or(Ty::STRING, |text| self.text(text))
             }
             Expression::TemplateLiteral(_) => Ty::STRING,
             Expression::Identifier(id) => match self.symbol(id) {
@@ -3942,8 +3951,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::BinaryExpression(it)
                 if it.operator == BinaryOperator::In
-                    && self.record(&it.right).is_some()
-                    && self.is_name(&it.left) =>
+                    && let Some(record) = self.record(&it.right)
+                    && self.names_entry(record, &it.left) =>
             {
                 self.walk(&it.left);
                 self.walk(&it.right);
@@ -4079,8 +4088,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             UnaryOperator::Void => self.walk(&it.argument),
             UnaryOperator::Delete
                 if let Expression::ComputedMemberExpression(member) = &it.argument
-                    && self.record(&member.object).is_some()
-                    && self.is_name(&member.expression) =>
+                    && let Some(record) = self.record(&member.object)
+                    && self.names_entry(record, &member.expression) =>
             {
                 self.walk_element(member);
             }
@@ -4600,8 +4609,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.check_items(self.kind(list));
             }
         } else if let Some((object, name)) = self.own_test(it)
-            && self.record(object).is_some()
-            && self.is_name(name)
+            && let Some(record) = self.record(object)
+            && self.names_entry(record, name)
         {
             self.walk(object);
             self.visit_expression(name);

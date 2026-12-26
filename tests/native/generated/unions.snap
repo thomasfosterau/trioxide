@@ -8,15 +8,20 @@ use trioxide_ecma as js;
 mod unions;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         unions::instantiate();
         unions::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
-static TAGS: [js::StaticText; 3] = [
+static TAGS: [js::StaticText; 7] = [
     js::StaticText::new("add"),
+    js::StaticText::new("east"),
     js::StaticText::new("lit"),
     js::StaticText::new("neg"),
+    js::StaticText::new("north"),
+    js::StaticText::new("south"),
+    js::StaticText::new("west"),
 ];
 
 //- unions.rs
@@ -25,6 +30,9 @@ use trioxide_ecma as js;
 use js::ModuleBinding as _;
 js::module_environment! {
     NAMESPACE
+}
+js::instance_environment! {
+    DIRECTIONS : List,
 }
 struct Object {
     variant: ObjectKind,
@@ -138,6 +146,34 @@ impl js::ToJsonStruct for Object {
         Ok(())
     }
 }
+struct List {
+    elements: js::Elements<js::Tag>,
+}
+impl js::List for List {
+    type Element = js::Tag;
+    fn holding(elements: js::Elements<js::Tag>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Tag> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(elements: [js::Tag; N]) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+struct Record {
+    table: js::Table<js::Tag, js::OptionalNumber>,
+}
+impl js::Collection for Record {
+    type Key = js::Tag;
+    type Value = js::OptionalNumber;
+    fn holding(table: js::Table<js::Tag, js::OptionalNumber>) -> Self {
+        Record { table }
+    }
+    fn table(&self) -> &js::Table<js::Tag, js::OptionalNumber> {
+        &self.table
+    }
+}
 fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumber> {
     let _depth = js::Depth::enter()?;
     {
@@ -162,6 +198,16 @@ fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumb
     }
     Ok(js::OptionalNumber::UNDEFINED)
 }
+fn turned_direct(from: js::Tag, is_left: bool) -> js::Completion<js::Tag> {
+    let _depth = js::Depth::enter()?;
+    let index = DIRECTIONS.with(|it| it.known("DIRECTIONS"))?.index_of(&from)
+        + (if is_left { 3.0 } else { 1.0 });
+    return Ok(
+        DIRECTIONS
+            .with(|it| it.known("DIRECTIONS"))?
+            .at(js::number_remainder(index, 4.0)),
+    );
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
@@ -178,6 +224,64 @@ pub fn evaluate() -> js::Completion<()> {
                 js::Value::String(
                     js::json_stringify(&js::Nullable::of(sum.clone()), "")?
                         .known_string(),
+                ),
+            ],
+            "console.log",
+        )?;
+    {
+        let value = js::Nullable::of(
+            self::list_new([
+                const { js::Tag::of(&crate::TAGS, "north") },
+                const { js::Tag::of(&crate::TAGS, "east") },
+                const { js::Tag::of(&crate::TAGS, "south") },
+                const { js::Tag::of(&crate::TAGS, "west") },
+            ]),
+        );
+        DIRECTIONS.with(|it| it.set(value));
+    }
+    let steps = {
+        let record = js::Instance::<Record>::with_properties([])?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "north") },
+                js::OptionalNumber::from(-1.0),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "east") },
+                js::OptionalNumber::from(1.0),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "south") },
+                js::OptionalNumber::from(1.0),
+            )?;
+        record
+            .set_property(
+                &const { js::Tag::of(&crate::TAGS, "west") },
+                js::OptionalNumber::from(-1.0),
+            )?;
+        record
+    };
+    let mut direction = const { js::Tag::of(&crate::TAGS, "north") };
+    let mut steps_2 = 0.0;
+    {
+        let mut i = 0_i64;
+        while i < 9_i64 {
+            {
+                steps_2 = steps_2 + steps.property(&direction)?.number();
+                direction = self::turned_direct(direction, (i % 4_i64) == 0_i64)?;
+            }
+            i += 1;
+        }
+    }
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::String(direction.text(&crate::TAGS).known_string()),
+                js::Value::number(steps_2),
+                js::Value::boolean(
+                    direction == const { js::Tag::of(&crate::TAGS, "south") },
                 ),
             ],
             "console.log",

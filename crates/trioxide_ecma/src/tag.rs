@@ -52,6 +52,13 @@ impl Tag {
         }
     }
 
+    /// The name of a property that this names, given the tag of `"undefined"`.
+    #[inline]
+    #[must_use]
+    pub fn or_name(self, undefined: Self) -> Self {
+        if self.is_undefined() { undefined } else { self }
+    }
+
     /// The tag of any String, which is one that nothing has if it isn't in the program's list.
     #[must_use]
     pub fn sought(all: &'static [StaticText], text: &OptionalString) -> Self {
@@ -64,7 +71,7 @@ impl Tag {
     }
 
     /// The String that this is.
-    fn named(self) -> OptionalString {
+    pub(crate) fn named(self) -> OptionalString {
         self.text(ALL.get().copied().unwrap_or_default())
     }
 
