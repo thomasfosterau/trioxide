@@ -3,10 +3,12 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::{CallExpression, Expression, NewExpression, StaticMemberExpression};
+use oxc_ast::ast::{
+    CallExpression, Expression, ForOfStatement, NewExpression, StaticMemberExpression,
+};
 
 use super::{
-    Ex, Lowerer,
+    Ex, Kind, Lowerer,
     expression::returned,
     quote,
     structs::{method_receiver, stored_element},
@@ -137,6 +139,33 @@ impl<'a> Lowerer<'_, 'a> {
             code: format!("{collection}.entries({read})"),
             items,
         })
+    }
+
+    /// The list that a loop goes through, if it can use the elements where they are, and how to
+    /// check that there is one.
+    pub(super) fn lent_list(&mut self, it: &ForOfStatement<'a>) -> Option<(Iteration, String)> {
+        let analysis = &self.module.analysis;
+        let (_, element) = analysis.list(&it.right)?;
+        let element = stored_element(element);
+        if element.is_copied() || !analysis.unchanged.contains(&it.node_id.get()) {
+            return None;
+        }
+        let list = self.expression(&it.right);
+        let code = match list.kind {
+            Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol) => {
+                list.by_ref()
+            }
+            _ if self.is_lasting(&list) => list.code.clone(),
+            _ => list.owned(),
+        };
+        let check = match list.ty {
+            Type::Instance(ty) if ty.is_nullable => {
+                format!(".iterated_list({})?", quote(&self.describe(&it.right)))
+            }
+            _ => String::new(),
+        };
+        let items = vec![element];
+        Some((Iteration { code, items }, check))
     }
 
     /// An iterator over what `it` evaluates to, with items of type `ty`.
@@ -296,7 +325,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .analysis
                 .collection(&member.object)
                 .is_some_and(|(_, _, value)| value.is_none());
-            let closure = self.closure(function, &[value, key], Type::Any);
+            let closure = self.closure(function, &[value, key], &|_| false, Type::Any);
             let visit = if is_set {
                 "visit_elements"
             } else {

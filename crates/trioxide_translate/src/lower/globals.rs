@@ -81,9 +81,9 @@ impl<'a> Lowerer<'_, 'a> {
                     true,
                 )
             }
-            GlobalFunction::IsNan => Ex::boolean(format!("{}.is_nan()", value.operand())).simple(),
+            GlobalFunction::IsNan => Ex::boolean(format!("f64::is_nan({})", value.code)).simple(),
             GlobalFunction::IsFinite => {
-                Ex::boolean(format!("{}.is_finite()", value.operand())).simple()
+                Ex::boolean(format!("f64::is_finite({})", value.code)).simple()
             }
             GlobalFunction::IsInteger => {
                 Ex::boolean(format!("js::is_integer({})", value.code)).simple()

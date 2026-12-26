@@ -97,6 +97,29 @@ impl<T: ListElement> Elements<T> {
         self.contents.borrow()
     }
 
+    /// The contents, for as long as the compiler knows that nothing changes the list.
+    #[inline]
+    pub(super) fn lent(&self) -> &Contents<T> {
+        // SAFETY: the compiler found that nothing which runs while this is used changes the list,
+        // and the list lives that long.
+        match unsafe { self.contents.try_borrow_unguarded() } {
+            Ok(contents) => contents,
+            Err(_) => unreachable!("nothing reads a list while it changes"),
+        }
+    }
+
+    /// The element with a key, where the list has it, for as long as [`Self::lent`].
+    #[inline]
+    pub(super) fn peek(&self, key: impl ListKey) -> &T {
+        if let Some(place) = self.place(key) {
+            // SAFETY: as in `lent`.
+            return unsafe { &*place };
+        }
+        let contents = self.lent();
+        let element = key.index().and_then(|index| contents.dense.at(index));
+        element.unwrap_or_else(|| contents.other(key))
+    }
+
     /// The contents, for changing them.
     #[inline]
     pub(super) fn change(&self) -> Change<'_, T> {

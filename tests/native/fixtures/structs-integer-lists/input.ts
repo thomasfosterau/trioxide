@@ -12,6 +12,7 @@ export function main(): void {
   changed(4);
   narrowed([4, 0, 2], 1);
   found(9);
+  flags(50);
 }
 
 function graph(size: number): void {
@@ -200,4 +201,30 @@ function found(size: number): void {
   const by = new Map<number, number>();
   for (const it of list) by.set(it, list[it]!);
   console.log(held, by.get(3), by.get(9), new Set(list).size, new Set([list[1], 2]).has(list[1]));
+}
+
+// Lists that are only given literals.
+function flags(size: number): void {
+  const isPrime: number[] = new Array(size).fill(1);
+  for (let i = 2; i * i < size; i++) {
+    if (isPrime[i] === 1) for (let j = i * i; j < size; j += i) isPrime[j] = 0;
+  }
+  const primes = isPrime.map((flag, i) => (flag ? i : 0)).filter((it) => it > 1);
+  console.log(primes, isPrime[size], isPrime[1.5], isPrime.at(-1), isPrime[0]! * 0.5);
+
+  const marks: number[] = [];
+  marks[3] = 2;
+  marks.push(-1);
+  console.log(marks, 1 in marks, marks[0] ?? "none", marks.indexOf(-1), JSON.stringify(marks));
+
+  const zeros: number[] = [];
+  zeros.push(-0);
+  zeros.push(0);
+  const halves: number[] = [];
+  halves.push(0.5);
+  halves.push(3000000000);
+  const sizes: number[] = [];
+  sizes.push(-2147483648);
+  sizes.push(2147483647);
+  console.log(zeros, Object.is(zeros[0], -0), halves, sizes, sizes[0]! - 1, sizes[5]);
 }

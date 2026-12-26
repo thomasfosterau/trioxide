@@ -12,8 +12,8 @@ use crate::{
     builtins::{Slots, array, callback, incompatible_receiver, shared_memory::SharedBlock},
     call, error,
     function::{get_prototype_from_constructor, named_closure},
-    get_iterator_from_method, get_v, get_v_at, index_or, key, length_of_array_like,
-    number_to_uint32,
+    get_iterator_from_method, get_v, get_v_at, index_or, is_strictly_equal, key,
+    length_of_array_like, number_to_uint32,
     object::version,
     operations::{Method, get_method_at},
     realm::{Intrinsics, intrinsics},
@@ -622,8 +622,17 @@ impl TypedArray {
         buffer(&self.view.buffer).read(start + range.start * size..start + range.end * size)
     }
 
+    pub(crate) fn element_size(&self) -> usize {
+        self.element.size()
+    }
+
+    /// Whether it is a `Uint8Array`.
+    pub(super) fn is_bytes(&self) -> bool {
+        self.element == Element::Uint8
+    }
+
     /// Stores the bytes of elements of the same type, as many as there is room for.
-    fn write_bytes(&self, index: usize, elements: &[u8]) {
+    pub(super) fn write_bytes(&self, index: usize, elements: &[u8]) {
         let size = self.element.size();
         let room = self.length().unwrap_or(0).saturating_sub(index) * size;
         let elements = &elements[..elements.len().min(room)];
@@ -638,6 +647,48 @@ impl TypedArray {
             .filter_map(|index| self.get(index))
             .collect()
     }
+}
+
+/// What `indexOf` returns for this value among the elements in `range`, in an array of integers up
+/// to 32 bits. `None` for other objects and values, and for memory that threads share.
+fn find_integer(object: &Object, range: Range<usize>, search: &Value) -> Option<f64> {
+    let Slots::TypedArray(array) = object.slots() else {
+        return None;
+    };
+    let is_integer = matches!(
+        array.element,
+        Element::Int8
+            | Element::Uint8
+            | Element::Uint8Clamped
+            | Element::Int16
+            | Element::Uint16
+            | Element::Int32
+            | Element::Uint32
+    );
+    let buffer = buffer(&array.view.buffer);
+    if !is_integer || buffer.shared.is_some() || !matches!(search, Value::Number(_)) {
+        return None;
+    }
+    let size = array.element.size();
+    let wanted = array.element.to_bytes(search).ok()?;
+    let wanted = &wanted[..size];
+    if !is_strictly_equal(&array.element.read(wanted), search) {
+        return Some(-1.0);
+    }
+    // Converting the arguments can have changed the length.
+    let start = range.start;
+    let end = range.end.min(array.length().unwrap_or(0));
+    if start >= end {
+        return Some(-1.0);
+    }
+    let bytes = buffer.bytes.borrow();
+    let elements = &bytes.as_ref()?[array.view.offset..][start * size..end * size];
+    let found = if let [byte] = wanted {
+        elements.iter().position(|it| it == byte)
+    } else {
+        elements.chunks_exact(size).position(|it| it == wanted)
+    };
+    Some(found.map_or(-1.0, |index| length_to_number(start + index)))
 }
 
 /// `CanonicalNumericIndexString`: the element a key names, `usize::MAX` for one no array has.
@@ -1193,6 +1244,18 @@ fn allocate_array(element: Element, prototype: Object, length: usize) -> Complet
     ))
 }
 
+/// The prototype for a new array like `this`, if nothing in the program had a say in which
+/// constructor `TypedArraySpeciesCreate` finds.
+fn usual_prototype(this: &Object, element: Element) -> Option<Object> {
+    let (prototype, constructor) = kind(element);
+    let base = constructor.get_prototype_of().ok()??;
+    let is_usual = this.has_only_inherited(&prototype)
+        && constructor.is_as_set_up()
+        && base.is_as_set_up()
+        && base.inherits_from(&intrinsics().function_prototype);
+    is_usual.then_some(prototype)
+}
+
 /// `TypedArraySpeciesCreate`.
 fn species_create(this: &Object, element: Element, arguments: &[Value]) -> Completion<Object> {
     let constructor = species_constructor(this, &kind(element).1)?;
@@ -1463,6 +1526,13 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
         .expect("just defined");
     base_prototype.define(key!("toString"), to_string, Attributes::HIDDEN);
     set_up_own_methods(base_prototype);
+    base.settle();
+    KINDS.with(|kinds| {
+        for (prototype, constructor) in kinds.get().expect("set above") {
+            prototype.settle();
+            constructor.settle();
+        }
+    });
 }
 
 /// A typed array that `ValidateTypedArray` finds nothing wrong with.
@@ -1481,6 +1551,10 @@ impl array::Receiver for Validated {
             _ => None,
         };
         Ok(Some(element.unwrap_or_default()))
+    }
+
+    fn find(object: &Object, range: Range<usize>, search: &Value) -> Option<f64> {
+        find_integer(object, range, search)
     }
 }
 
@@ -1628,12 +1702,15 @@ fn set_up_own_methods(prototype: &Object) {
             }
             // Creating the target can have changed the length.
             let (_, length) = validate(call)?;
-            let end = end.min(length).max(start);
+            let end = end.min(length);
+            if end <= start {
+                return Ok(created.into());
+            }
             if let Slots::TypedArray(target) = created.slots()
                 && target.element == array.element
                 && !ptr::eq(target.view.buffer.slots(), array.view.buffer.slots())
             {
-                target.write_bytes(0, &array.part(start.min(end)..end));
+                target.write_bytes(0, &array.part(start..end));
                 return Ok(created.into());
             }
             for index in start..end {
@@ -1658,6 +1735,20 @@ fn set_up_own_methods(prototype: &Object) {
             let end = call.argument(1);
             let tracks = array.view.length.is_none() && end.is_undefined();
             let end = relative_index(&end, length, length)?.max(start);
+            // Working out the indexes can run code that detaches or shrinks the buffer.
+            if array.view.length.is_some()
+                && array.length() == Some(length)
+                && let Some(prototype) = usual_prototype(this_object(call), array.element)
+            {
+                let size = array.element.size();
+                let view = View {
+                    buffer: array.view.buffer.clone(),
+                    offset: array.view.offset + start * size,
+                    length: Some((end - start) * size),
+                };
+                let slots = Slots::TypedArray(TypedArray::new(array.element, view));
+                return Ok(Object::with_slots(Some(prototype), slots).into());
+            }
             let mut arguments = vec![
                 (&array.view.buffer).into(),
                 (array.view.offset + start * array.element.size()).into(),

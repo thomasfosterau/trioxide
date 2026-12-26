@@ -50,8 +50,8 @@ fn box_constructor_direct(
     if item.is_null() {
         return Ok(js::Value::Undefined);
     }
-    js::Method::member(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
-        .call(js::only(item), "this.items.push")?;
+    js::Push::of(&js::get_v_at(this, js::site!("items"))?, js::site!("push"))?
+        .call(item.clone(), "this.items.push")?;
     js::put_value_at(
         this,
         js::site!("label"),
@@ -85,11 +85,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| js::Depth::replace(|| self::point_constructor_direct(
+            |call| self::point_constructor_direct(
                 call.this,
                 call.borrowed(0),
                 call.borrowed(1),
-            )),
+            ),
         )?;
         let mut fields = ::std::vec::Vec::new();
         fields.push(js::FieldDefinition::new(js::key!("x"), None));
@@ -104,11 +104,11 @@ pub fn evaluate() -> js::Completion<()> {
             None,
             2,
             [],
-            |call| js::Depth::replace(|| self::box_constructor_direct(
+            |call| self::box_constructor_direct(
                 call.this,
                 call.borrowed(0),
                 call.borrowed(1),
-            )),
+            ),
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
         fields_2.push(js::FieldDefinition::new(js::key!("items"), None).empty_array());

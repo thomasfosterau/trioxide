@@ -32,6 +32,8 @@ pub mod deflate;
 pub mod digest;
 #[cfg(feature = "dns")]
 pub mod dns;
+#[cfg(feature = "events")]
+pub mod events;
 #[cfg(any(feature = "tcp", feature = "udp"))]
 mod failure;
 #[cfg(feature = "fs")]

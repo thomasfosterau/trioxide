@@ -25,8 +25,8 @@ use crate::{
     site, thread, to_number, to_string,
 };
 
-/// Stack space for the program: enough for the deepest recursion calls may reach
-/// (`function::MAX_DEPTH`). Only what is used is ever backed by memory.
+/// Stack space for the program: far more than calls can use (`heap::FULL`), as not everything that
+/// recurses checks that. Only what is used is ever backed by memory.
 const STACK_SIZE: usize = 1 << 30;
 
 type Task = Box<dyn FnOnce() -> Completion>;
@@ -320,7 +320,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
         thread::inbox().stop();
         return;
     }
-    let is_error = matches!(value, Value::Object(object) if matches!(object.slots(), crate::builtins::Slots::Error));
+    let is_error = matches!(value, Value::Object(object) if object.is_error());
     let shown = inspect(value);
     write_error(&if is_error {
         format!("Uncaught:\n{shown}\n\nCompiled with trioxide")
@@ -400,9 +400,7 @@ fn run_microtasks() {
             return run_microtasks();
         }
         report_uncaught(&match throw.value() {
-            Value::Object(reason) if matches!(reason.slots(), crate::builtins::Slots::Error) => {
-                throw
-            }
+            Value::Object(reason) if reason.is_error() => throw,
             reason if thread::with_owner(|_| ()).is_some() => rejection_error(reason),
             _ => throw,
         });

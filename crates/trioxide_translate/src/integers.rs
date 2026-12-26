@@ -317,7 +317,12 @@ impl Analysis {
         let or_proven = |it: &Expression<'_>| of(it).or_else(|| known(it));
         // A BigInt isn't a Number, and neither is what may be `undefined`.
         let source = |source| {
-            let is_other = |ty| matches!(ty, Type::BigInt(_) | Type::OptionalNumber);
+            let is_other = |ty| {
+                matches!(
+                    ty,
+                    Type::BigInt(_) | Type::OptionalBigInt(_) | Type::OptionalNumber
+                )
+            };
             ranges(source).filter(|_| !self.type_of_source(source).is_some_and(is_other))
         };
         let range = match expression {

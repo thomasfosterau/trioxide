@@ -22,7 +22,7 @@ use crate::{
     key,
     properties::{Properties, Shape, Slot},
     proxy,
-    site::{Chain, Place, Site},
+    site::{Chain, InstanceSite, Place, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -53,7 +53,9 @@ impl Special {
             Slots::Array(_) | Slots::String(_) => Self::LENGTH,
             Slots::TypedArray(_) => Self::NUMERIC,
             // Functions get their first properties when they are needed.
-            Slots::Function(_) | Slots::Proxy(_) | Slots::Namespace(_) => Self::ANY,
+            Slots::Function(_) | Slots::Boxed(_) | Slots::Proxy(_) | Slots::Namespace(_) => {
+                Self::ANY
+            }
             _ => Self::NONE,
         }
     }
@@ -325,6 +327,8 @@ pub(crate) fn validate_descriptor(
 enum Found<'o> {
     Value(&'o Value),
     Getter(&'o Value),
+    /// What the language's own getter gives for a size.
+    Size(usize),
 }
 
 /// Creating objects, and what the runtime keeps in them.
@@ -570,11 +574,39 @@ impl Object {
         self.store(&key.into(), Property::data(value, attributes));
     }
 
-    /// Functions get their own properties when something first looks at them.
+    /// Functions get their own properties when something first looks at them, and so do objects
+    /// that hold instances.
     fn materialize(&self) {
-        if let Slots::Function(function) = self.slots() {
-            function.materialize(self);
+        match self.slots() {
+            Slots::Function(function) => function.materialize(self),
+            Slots::Boxed(boxed) => {
+                boxed.materialize(self);
+            }
+            _ => {}
         }
+    }
+
+    /// Whether it is an object that `Error` or one of its subclasses made.
+    pub(crate) fn is_error(&self) -> bool {
+        match self.slots() {
+            Slots::Error => true,
+            Slots::Boxed(boxed) => boxed.is_error(),
+            _ => false,
+        }
+    }
+
+    /// Whether it is an object without internal slots, as programs see it.
+    pub(crate) fn is_ordinary(&self) -> bool {
+        match self.slots() {
+            Slots::Ordinary => true,
+            Slots::Boxed(boxed) => !boxed.is_error(),
+            _ => false,
+        }
+    }
+
+    /// What it inherits from, if it isn't a proxy.
+    pub(crate) fn parent(&self) -> Option<Self> {
+        self.0.prototype.borrow().clone()
     }
 
     /// Notes that a built-in object has the properties that it should start with.
@@ -759,6 +791,20 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// Adds a property that the object has a copy of.
+    pub fn copied_property(&self, key: PropertyKey, value: Value) {
+        if matches!(self.slots(), Slots::Boxed(_)) {
+            // Assigning it wouldn't change the instance.
+            let attributes = Attributes {
+                writable: false,
+                ..Attributes::ALL
+            };
+            self.define(key, value, attributes);
+        } else {
+            self.literal_property(key, value);
+        }
+    }
+
     pub(crate) fn define_on_map(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
         self.insert(key, property);
@@ -890,6 +936,88 @@ impl Object {
             return proxy::get_prototype_of(proxy);
         }
         Ok(self.0.prototype.borrow().clone())
+    }
+
+    /// Whether another object is a prototype of this one. `None` if there is a proxy on the way,
+    /// or no answer after so many prototypes.
+    pub(crate) fn inherits(&self, prototype: &Self, depth: usize) -> Option<bool> {
+        if depth == 0 || matches!(self.slots(), Slots::Proxy(_)) {
+            return None;
+        }
+        match &*self.0.prototype.borrow() {
+            Some(own) if own == prototype => Some(true),
+            Some(own) => own.inherits(prototype, depth - 1),
+            None => Some(false),
+        }
+    }
+
+    /// The prototype that `instanceof` looks for with this function on its right. `None` if it
+    /// isn't a function, or if `Symbol.hasInstance` might be another than `Function.prototype`'s.
+    pub(crate) fn instance_prototype(&self) -> Option<Self> {
+        if !matches!(self.slots(), Slots::Function(_)) {
+            return None;
+        }
+        self.materialize();
+        if !self.inherits_test(&crate::site::symbol_site!(has_instance).key, 32) {
+            return None;
+        }
+        match self
+            .0
+            .properties
+            .borrow()
+            .slot(&crate::site!("prototype").key)?
+        {
+            Slot::Data(Value::Object(prototype)) => Some(prototype.clone()),
+            _ => None,
+        }
+    }
+
+    /// `value instanceof self` where `site` finds what that depends on. `None` if it can't, or if
+    /// the answer takes more than looking at prototypes.
+    pub(crate) fn has_instance_at(&self, value: &Value, site: &InstanceSite) -> Option<bool> {
+        if !matches!(self.slots(), Slots::Function(_)) || !self.is_plain(site.prototype) {
+            return None;
+        }
+        // SAFETY: looking for properties and at prototypes changes none.
+        let properties = unsafe { self.properties() };
+        let find = |site: &Site| {
+            let known = site.find(properties.layout(), || self.chain());
+            known.or_else(|| self.find_at(site, properties))
+        };
+        // `Function.prototype` can't lose or change its method.
+        let Place::Inherited { holder, .. } = find(site.test)? else {
+            return None;
+        };
+        if holder != Rc::as_ptr(&crate::realm::intrinsics().function_prototype.0) {
+            return None;
+        }
+        let Place::Own { position, .. } = find(site.prototype)? else {
+            return None;
+        };
+        let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
+            return None;
+        };
+        match value {
+            Value::Object(object) => object.inherits(prototype, 32),
+            _ => Some(false),
+        }
+    }
+
+    /// Whether only `Function.prototype` has the property `test`, which it can't lose or change.
+    fn inherits_test(&self, test: &PropertyKey, depth: usize) -> bool {
+        if *self == crate::realm::intrinsics().function_prototype {
+            return true;
+        }
+        if depth == 0
+            || matches!(self.slots(), Slots::Proxy(_))
+            || self.0.properties.borrow().position(test).is_some()
+        {
+            return false;
+        }
+        let prototype = self.0.prototype.borrow();
+        prototype
+            .as_ref()
+            .is_some_and(|it| it.inherits_test(test, depth - 1))
     }
 
     /// `[[SetPrototypeOf]]`.
@@ -1190,8 +1318,21 @@ impl Object {
         }
     }
 
+    /// `HasOwnProperty`.
+    pub(crate) fn has_own(&self, key: &PropertyKey) -> Completion<bool> {
+        if self.has_plain(key) {
+            return Ok(self.0.properties.borrow().position(key).is_some());
+        }
+        Ok(self.get_own_property(key)?.is_some())
+    }
+
     /// The object's own property, for an assignment.
     fn own_target(&self, key: &PropertyKey) -> Completion<Target> {
+        if let (Slots::Array(array), PropertyKey::Index(index)) = (self.slots(), key)
+            && array.is_without(*index)
+        {
+            return Ok(Target::Missing);
+        }
         if self.has_plain(key) {
             let properties = self.0.properties.borrow();
             let Some(position) = properties.position(key) else {
@@ -1245,11 +1386,17 @@ impl Object {
 
     #[cold]
     fn becomes_plain(&self) -> bool {
-        let Slots::Function(function) = self.slots() else {
-            return false;
+        let is_final = match self.slots() {
+            Slots::Function(function) => {
+                function.materialize(self);
+                true
+            }
+            Slots::Boxed(boxed) => boxed.materialize(self),
+            _ => return false,
         };
-        function.materialize(self);
-        self.0.special.set(Special::NONE);
+        if is_final {
+            self.0.special.set(Special::NONE);
+        }
         true
     }
 
@@ -1291,6 +1438,14 @@ impl Object {
         }
     }
 
+    /// Has to be called when the program gives the object a property.
+    #[inline]
+    fn extended(&self) {
+        if let Slots::Boxed(boxed) = self.slots() {
+            boxed.extended(self);
+        }
+    }
+
     /// Adds or replaces a property without any checks.
     fn insert(&self, key: &PropertyKey, property: Property) {
         let is_accessor = matches!(property.value, PropertyValue::Accessor(..));
@@ -1309,6 +1464,7 @@ impl Object {
         };
         // Freeing the old value can run into this object again.
         drop(properties);
+        self.extended();
         drop(old);
     }
 
@@ -1325,6 +1481,7 @@ impl Object {
         }
         let getter = match self.find_value(site)? {
             Found::Value(value) => return Some(Ok(value.clone())),
+            Found::Size(size) => return Some(Ok(size.into())),
             Found::Getter(getter) => getter.clone(),
         };
         Some(match getter {
@@ -1350,7 +1507,7 @@ impl Object {
     fn peek_further(&self, site: &Site) -> Option<&Value> {
         match self.find_value(site)? {
             Found::Value(value) => Some(value),
-            Found::Getter(_) => None,
+            Found::Getter(_) | Found::Size(_) => None,
         }
     }
 
@@ -1409,6 +1566,19 @@ impl Object {
             Place::Inherited {
                 holder, position, ..
             } => {
+                if (site.is_length || site.is_byte_length)
+                    && let Slots::TypedArray(array) = self.slots()
+                {
+                    let base = &crate::realm::intrinsics().typed_array_prototype;
+                    if Rc::as_ptr(&base.0) == holder && base.is_as_set_up() {
+                        let size = if site.is_length {
+                            1
+                        } else {
+                            array.element_size()
+                        };
+                        return Some(Found::Size(array.length().unwrap_or(0) * size));
+                    }
+                }
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 // SAFETY: as above.
@@ -1643,6 +1813,7 @@ impl Object {
                 self.will_hold(&value);
                 self.changed();
                 self.0.properties.borrow_mut().add(shape, value);
+                self.extended();
                 Ok(Ok(()))
             }
             Place::Inherited {
@@ -1729,17 +1900,22 @@ impl Object {
     /// `[[Set]]`.
     pub fn set(&self, key: &PropertyKey, value: Value, receiver: &Value) -> Completion<bool> {
         let own_receiver = matches!(receiver, Value::Object(object) if object == self);
+        let mut is_new = false;
         if own_receiver {
             self.will_hold(&value);
             match (self.slots(), key) {
                 (Slots::Ordinary, _) => {
                     let mut properties = self.0.properties.borrow_mut();
-                    if let Some(own) = properties.writable(key) {
-                        let old = std::mem::replace(own, value);
-                        // Freeing the old value can run into this object again.
-                        drop(properties);
-                        drop(old);
-                        return Ok(true);
+                    if let Some(position) = properties.position(key) {
+                        if let Some(own) = properties.writable_at(position) {
+                            let old = std::mem::replace(own, value);
+                            // Freeing the old value can run into this object again.
+                            drop(properties);
+                            drop(old);
+                            return Ok(true);
+                        }
+                    } else {
+                        is_new = self.0.extensible.get();
                     }
                 }
                 (Slots::Array(array), PropertyKey::Index(index))
@@ -1768,7 +1944,12 @@ impl Object {
                 }
                 _ => {}
             }
-            match object.own_target(key)? {
+            let target = if is_new && object == *self {
+                Target::Missing
+            } else {
+                object.own_target(key)?
+            };
+            match target {
                 Target::Missing => {}
                 Target::Writable => break,
                 Target::ReadOnly | Target::Setter(Value::Undefined) => return Ok(false),
@@ -1785,10 +1966,19 @@ impl Object {
         let Value::Object(receiver) = receiver else {
             return Ok(false);
         };
-        if own_receiver && self.is_ordinary_without(key) {
-            self.store(key, Property::data(value, Attributes::ALL));
+        if is_new {
+            self.changed();
+            let mut properties = self.0.properties.borrow_mut();
+            properties.append(key, Attributes::ALL, Slot::Data(value));
             return Ok(true);
         }
+        let value = match key {
+            PropertyKey::Index(index) if own_receiver => match self.store_element(*index, value) {
+                Ok(()) => return Ok(true),
+                Err(value) => value,
+            },
+            _ => value,
+        };
         match receiver.get_own_property(key)? {
             Some(existing) => {
                 if matches!(existing.value, PropertyValue::Accessor(..))

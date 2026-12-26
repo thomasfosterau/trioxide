@@ -393,7 +393,7 @@ pub fn object_kind(value: &Value) -> Option<&'static str> {
         Slots::Boolean(_) => "Boolean",
         Slots::DataView(_) => "DataView",
         Slots::Date(_) => "Date",
-        Slots::Error => "Error",
+        _ if object.is_error() => "Error",
         Slots::Function(function) => match function.kind() {
             Some(FunctionKind::Async) => "AsyncFunction",
             Some(FunctionKind::Generator) => "GeneratorFunction",
@@ -945,7 +945,7 @@ impl Inspector {
                             return self.stylize(parts.base, style);
                         }
                     }
-                    Slots::Error => {
+                    _ if object.is_error() => {
                         parts.base = self.error(object, constructor, &tag, &mut parts.keys);
                         if parts.keys.is_empty() && inherited.is_empty() {
                             return parts.base;
@@ -1795,9 +1795,7 @@ fn format_string(value: &Value, options: &Options) -> Completion<String> {
 fn has_builtin_to_string(object: &Object) -> bool {
     let method = get_v_at(&object.into(), site!("toString")).unwrap_or_default();
     match method.as_callable().map(Object::slots) {
-        Some(Slots::Function(function)) => {
-            function.kind().is_none() && !matches!(object.slots(), Slots::Error)
-        }
+        Some(Slots::Function(function)) => function.kind().is_none() && !object.is_error(),
         _ => true,
     }
 }

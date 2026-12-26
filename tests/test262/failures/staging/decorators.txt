@@ -1,4 +1,3 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-accessor-as-identifier.js sloppy | rust
 private-auto-accessor.js | unsupported: eval can't be compiled ahead of time
 public-auto-accessor.js | unsupported: eval can't be compiled ahead of time

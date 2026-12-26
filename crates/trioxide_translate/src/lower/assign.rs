@@ -19,7 +19,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer, Unit,
+    Destructured, Ex, Kind, Lender, Lowerer, Unit,
     array_views::Items,
     quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
@@ -139,6 +139,13 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(variable) = self.variable(symbol) else {
             return;
         };
+        let found;
+        let value = if self.is_lasting(value) {
+            found = value.clone().found(variable.ty);
+            &found
+        } else {
+            value
+        };
         let scoping = &self.module.scoping;
         let name = self.name(Capture::Symbol(symbol));
         let _ = match variable.storage {
@@ -254,13 +261,15 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether this is a reference that is valid as long as what is in scope now. That is one to a
-    /// field that nothing changes, of the instance in a variable that nothing changes either.
+    /// field that nothing changes while that is, of the instance in a variable that nothing changes
+    /// either.
     pub(super) fn is_lasting(&self, value: &Ex) -> bool {
         value.kind == Kind::Reference
             && value.boxed.is_none()
-            && value
-                .borrows
-                .is_some_and(|from| !self.module.scoping.symbol_is_mutated(from))
+            && value.borrows.is_some_and(|from| match from {
+                Lender::Variable(symbol) => !self.module.scoping.symbol_is_mutated(symbol),
+                Lender::Scope => true,
+            })
     }
 
     /// Whether a variable is a `var`, which functions declare when they start.
@@ -547,11 +556,7 @@ impl<'a> Lowerer<'_, 'a> {
             && let Some(symbol_text) = compound_operator(it.operator)
             && self.type_of(&it.right) == Type::Number
             && !self.assigns(&it.right, Some(symbol))
-            && !self
-                .module
-                .scoping
-                .symbol_flags(symbol)
-                .intersects(SymbolFlags::ConstVariable)
+            && !self.is_constant(symbol)
         {
             let right = self.expression(&it.right);
             let name = self.name(Capture::Symbol(symbol));
@@ -793,6 +798,12 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Whether assigning a variable throws.
+    fn is_constant(&self, symbol: SymbolId) -> bool {
+        let flags = self.module.scoping.symbol_flags(symbol);
+        flags.intersects(SymbolFlags::ConstVariable)
+    }
+
     /// `++` and `--`. If the value isn't used, the result is a statement without its `;`.
     pub(super) fn update(&mut self, it: &UpdateExpression<'a>, is_used: bool) -> Ex {
         let (operator, function) = match it.operator {
@@ -801,8 +812,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let mut code = "{ ".to_owned();
         let place = self.place(it.node_id.get(), &it.argument, &[], true, &mut code);
+        let is_constant = matches!(place, Place::Variable(symbol) if self.is_constant(symbol));
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && !is_constant
             && variable.ty == Type::Number
             && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
         {
@@ -810,6 +823,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
+            && !is_constant
             && variable.storage == Storage::Local
             && variable.ty == Type::Number
         {

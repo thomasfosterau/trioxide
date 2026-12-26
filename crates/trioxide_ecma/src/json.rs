@@ -9,7 +9,7 @@ use crate::{
     error,
     instance::{Instance, Nullable},
     list::{Elements, List, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString},
-    operations::{is_array, number_to_string},
+    operations::{check_length, is_array, number_to_string},
     string::{JsString, StringBuilder, Units},
 };
 
@@ -170,6 +170,7 @@ impl JsonWriter {
             if self.text.len() == before {
                 self.text.push_str("null");
             }
+            check_length(self.text.len())?;
         }
         self.end(start, 0x5d);
         Ok(())

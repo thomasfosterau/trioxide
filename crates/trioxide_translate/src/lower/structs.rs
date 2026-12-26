@@ -40,6 +40,8 @@ pub(super) struct StructNames {
     pub fields: Vec<String>,
     /// The function that makes an instance.
     pub new: String,
+    /// The variable that says whether its only class is declared, if that is checked.
+    declared: Option<String>,
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
     /// That of the enum with some of the fields.
@@ -64,6 +66,15 @@ pub(super) struct ClassNames {
     init: String,
     /// Runs only the fields' initialisers.
     fields: String,
+    /// The variable that says whether the class is declared, if that is checked.
+    declared: Option<String>,
+}
+
+/// Chooses the name of the variable that says whether a class is declared, if that is checked.
+fn declared_name(class: &StructClass, items: &mut Names) -> Option<String> {
+    let snake = crate::names::snake_case(&class.name);
+    let name = || items.unique(format!("{}_DECLARED", snake.to_uppercase()));
+    class.is_checked.then(name)
 }
 
 impl ClassNames {
@@ -74,6 +85,7 @@ impl ClassNames {
             new: name("new"),
             init: name("init"),
             fields: name("fields"),
+            declared: declared_name(class, items),
         }
     }
 }
@@ -96,6 +108,9 @@ impl StructNames {
         fields.unique("header".to_owned());
         if structure.is_family() {
             fields.unique("class".to_owned());
+        }
+        if structure.boxing.is_some() {
+            fields.unique("carrier".to_owned());
         }
         if !structure.variants.is_empty() {
             fields.unique(VARIANT.to_owned());
@@ -131,6 +146,10 @@ impl StructNames {
             } else {
                 items.variable(&format!("{}_new", structure.name))
             },
+            declared: match &*structure.classes {
+                [class] => declared_name(class, items),
+                _ => None,
+            },
             classes: Vec::new(),
         }
     }
@@ -155,6 +174,8 @@ pub(super) struct FieldAccess {
     pub is_tag: bool,
     pub is_fixed: bool,
     pub is_nested: bool,
+    /// Whether nothing changes it while the program uses the value that is read here.
+    pub is_lent: bool,
     pub range: Option<Range>,
     pub place: Place,
 }
@@ -209,6 +230,9 @@ impl FieldAccess {
                 ..Ex::reference(format!("(&{})", self.fixed(&receiver)))
             };
         }
+        if self.is_lent {
+            return lent(self.ty, format!("{receiver}.{}.peek()", self.name));
+        }
         let code = match self.place {
             Place::Struct if self.is_fixed => format!("{receiver}.{}", self.name),
             Place::Struct => format!("{receiver}.{}.get()", self.name),
@@ -223,9 +247,7 @@ impl FieldAccess {
         match self.ty {
             Type::Number => Ex::number(code).simple(),
             Type::Boolean => Ex::boolean(code).simple(),
-            Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
-                Ex::optional(self.ty, code)
-            }
+            ty if ty.is_optional() => Ex::optional(self.ty, code),
             Type::BigInt(width) => Ex::bigint(width, code),
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
@@ -275,11 +297,8 @@ impl FieldAccess {
                 };
             }
             return Ex {
-                is_pure: object.is_pure && !self.object.is_nullable,
-                borrows: match object.kind {
-                    Kind::Variable(symbol) => symbol,
-                    _ => object.borrows,
-                },
+                is_pure: object.is_pure && !self.object.is_nullable && !self.is_lent,
+                borrows: object.lender(),
                 ..value
             };
         }
@@ -351,7 +370,7 @@ impl FieldAccess {
     }
 
     /// Whether reading it makes a copy without counting a reference.
-    fn is_copied(&self) -> bool {
+    pub fn is_copied(&self) -> bool {
         self.is_tag || self.range.is_some() || self.ty.is_copied()
     }
 
@@ -416,6 +435,20 @@ pub(super) fn stored_element(ty: Type) -> Type {
     }
 }
 
+/// A value that is a reference to where it is stored, in the representation of fields and lists.
+pub(super) fn lent(ty: Type, code: String) -> Ex {
+    let code = match ty {
+        Type::String => format!("{code}.known_text()"),
+        Type::Instance(ty) if !ty.is_nullable => format!("{code}.known_ref()"),
+        _ => code,
+    };
+    Ex {
+        ty,
+        is_pure: false,
+        ..Ex::reference(code)
+    }
+}
+
 /// How a member expression names an element of a list, or a property of a dictionary.
 pub(super) struct ElementAccess {
     pub list: InstanceType,
@@ -439,6 +472,22 @@ impl ElementAccess {
         }
         let check = if self.list.is_nullable { "?" } else { "" };
         format!("{list}.at({index}){check}")
+    }
+
+    /// The element where it is stored, if it isn't copied and nothing changes the list while the
+    /// program uses it.
+    fn lend(&self, list: &Ex) -> Option<Ex> {
+        let element = stored_element(self.element);
+        let around = list.place();
+        if self.is_record || element.is_copied() || !around.open.is_empty() {
+            return None;
+        }
+        let check = if self.list.is_nullable { "?" } else { "" };
+        let code = format!("{}.peek({}){check}", around.place, self.index);
+        Some(Ex {
+            borrows: list.lender(),
+            ..lent(element, code)
+        })
     }
 
     /// Reads the element of a list where that is stored.
@@ -760,10 +809,14 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(name) = element_name(it)
             && let Some(field) = self.instance_field(&it.object, name)
         {
-            let object = self.object_of(&it.object, it.optional);
-            return Some(field.read(&object));
+            return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
         }
         let (object, access) = self.element_access(it)?;
+        if self.module.analysis.unchanged.contains(&it.node_id.get())
+            && let Some(element) = access.lend(&object)
+        {
+            return Some(element);
+        }
         let is_plain = if access.is_record {
             self.is_quiet(&it.expression)
         } else {
@@ -1037,6 +1090,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The path of the variable that says whether one of a struct's classes is declared, if making
+    /// an instance checks that.
+    pub(super) fn declared(&self, id: StructId, class: usize) -> Option<String> {
+        let (structure, names) = self.structure(id);
+        let own = names.classes.get(class).map(|it| &it.declared);
+        let name = own.unwrap_or(&names.declared).as_ref()?;
+        Some(self.item(structure.classes.get(class)?.module, name))
+    }
+
     /// Declares the top-level variables that hold instances and functions use.
     pub(super) fn instance_variables(&self) -> String {
         let analysis = &self.module.analysis;
@@ -1141,6 +1203,9 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalInteger => "js::OptionalInteger".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::BigInt(width) => width.representation().to_owned(),
+            Type::OptionalBigInt(width) => {
+                format!("js::OptionalBigInt<{}>", width.representation())
+            }
             Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
@@ -1182,6 +1247,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_tag: field.is_tag,
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
+            is_lent: false,
             range: field.range,
             place: field.place,
         })
@@ -1201,6 +1267,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
+        }
+        if structure.boxing.is_some() {
+            let _ = write!(fields, "{public}carrier: js::Carrier,");
+            initial.push_str("carrier: ::std::default::Default::default(),");
         }
         for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
             if field.place != Place::Struct {
@@ -1455,6 +1525,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_tag: field.is_tag,
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
+            is_lent: false,
             range: field.range,
             place: field.place,
         }
@@ -1789,7 +1860,23 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers a class to a struct with functions for what the program calls of it. Nothing needs
     /// an object for the class. `class` is its number among those of the struct.
-    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId, class: usize) {
+    pub(super) fn struct_class(
+        &mut self,
+        it: &Class<'a>,
+        id: StructId,
+        class: usize,
+        out: &mut String,
+    ) {
+        if let Some(declared) = self.declared(id, class) {
+            let _ = writeln!(out, "{declared}.set(true);");
+            let name = declared.rsplit("::").next().unwrap_or(&declared);
+            let _ = write!(
+                self.items,
+                "\n::std::thread_local! {{
+                    pub static {name}: ::std::cell::Cell<bool> = const {{ ::std::cell::Cell::new(false) }};
+                }}\n",
+            );
+        }
         let structure = &self.module.analysis.structs.all[id.0];
         let class = &structure.classes[class];
         if structure.is_family() {
@@ -2295,6 +2382,17 @@ impl<'a> Lowerer<'_, 'a> {
             (InstanceTest::Classes(classes), false) => {
                 format!("matches!({left}.class, {})", numbers(classes))
             }
+            (InstanceTest::Boxed(of, classes), _) => {
+                let name = self.type_name(*of);
+                let found = format!("js::unboxed::<{name}>(&{left})");
+                match classes {
+                    Some(classes) => format!(
+                        "{found}.is_some_and(|it| matches!(it.class, {}))",
+                        numbers(classes)
+                    ),
+                    None => format!("{found}.is_some()"),
+                }
+            }
             // Only `in` is for that.
             (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
         }))
@@ -2336,7 +2434,9 @@ impl<'a> Lowerer<'_, 'a> {
             instance = format!("{instance}.searched({})?", quote(name.value.as_str()?));
         }
         Some(Ex::boolean(match test {
-            InstanceTest::Never => format!("{{ let _ = {instance}; false }}"),
+            InstanceTest::Never | InstanceTest::Boxed(..) => {
+                format!("{{ let _ = {instance}; false }}")
+            }
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))
@@ -2695,10 +2795,7 @@ impl Ex {
             (own, ty) if own == ty => self,
             (Type::Instance(_) | Type::Mixed(_), Type::Instance(to)) if !to.is_nullable => Self {
                 ty,
-                borrows: match self.kind {
-                    Kind::Variable(symbol) => symbol,
-                    _ => None,
-                },
+                borrows: self.lender(),
                 ..Self::reference(format!("{place}.known_ref()"))
             },
             (Type::Mixed(_), Type::Instance(_)) => Self {

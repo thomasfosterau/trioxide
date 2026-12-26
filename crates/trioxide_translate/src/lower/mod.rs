@@ -78,11 +78,21 @@ struct Ex {
     unit: Option<Unit>,
     /// The code for the `js::Tag` that a String, or what may be `undefined`, is.
     tag: Option<String>,
-    /// The variable whose instance a reference points into.
-    borrows: Option<SymbolId>,
+    /// What a reference points into.
+    borrows: Option<Lender>,
     /// Code for the value as a `js::Path`, which is where it is stored if it can be. It has to be
     /// used before any other code of the program runs.
     path: Option<String>,
+}
+
+/// What holds something that a reference points into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lender {
+    /// The instance in a variable.
+    Variable(SymbolId),
+    /// `this`, or the list that a loop goes through: what lasts longer than all that is declared
+    /// in its scope.
+    Scope,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -180,6 +190,14 @@ impl Ex {
             tag: None,
             borrows: None,
             path: None,
+        }
+    }
+
+    /// What a reference into this value points into.
+    fn lender(&self) -> Option<Lender> {
+        match self.kind {
+            Kind::Variable(symbol) => symbol.map(Lender::Variable),
+            _ => self.borrows,
         }
     }
 
@@ -349,6 +367,10 @@ impl Ex {
                 is_pure: self.is_pure,
                 ..Self::wide(format!("{code}.integer()"))
             },
+            Type::OptionalBigInt(width) => Self {
+                is_pure: self.is_pure,
+                ..Self::bigint(width, format!("{operand}.integer()"))
+            },
             _ => self.defined(),
         }
     }
@@ -482,7 +504,7 @@ impl Ex {
             (Type::BigInt(_), _) => {
                 format!("js::Value::from(js::BigInt::from({}))", self.code)
             }
-            (Type::OptionalNumber | Type::OptionalBoolean, _) => {
+            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalBigInt(_), _) => {
                 format!("{}.value()", self.operand())
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
@@ -598,11 +620,10 @@ impl Ex {
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
-            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
-                if self.code == "js::Value::Undefined" =>
-            {
+            (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
                 undefined(ty).to_owned()
             }
+            (Type::OptionalBigInt(width), _) => self.as_optional_bigint(width),
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
@@ -642,6 +663,7 @@ fn undefined(ty: Type) -> &'static str {
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
+        Type::OptionalBigInt(_) => "js::OptionalBigInt::UNDEFINED",
         Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }
@@ -1144,7 +1166,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if variable.is_held() && is_reference {
             return Ex {
                 ty: variable.ty,
-                borrows: Some(symbol),
+                borrows: Some(Lender::Variable(symbol)),
                 ..Ex::reference(name)
             };
         }
@@ -1476,7 +1498,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let symbol = match operand.kind {
             Kind::Variable(symbol) => symbol,
-            _ => operand.borrows,
+            _ => match operand.borrows {
+                Some(Lender::Variable(symbol)) => Some(symbol),
+                _ => None,
+            },
         };
         if let Some(symbol) = symbol
             && !operand.ty.is_copied()

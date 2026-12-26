@@ -70,7 +70,7 @@ fn numeric(
     }
 }
 
-fn mixed_types() -> crate::Throw {
+pub(crate) fn mixed_types() -> crate::Throw {
     error::type_error("Cannot mix BigInt and other types, use explicit conversions")
 }
 
@@ -216,17 +216,18 @@ pub fn known_boolean(value: &Value) -> bool {
     }
 }
 
-/// The integer in a value that the compiler proved to be a `BigInt` in the range of `T`.
+/// The integer in a value that the compiler proved to be a `BigInt` in the range of `T`, unless a
+/// value in it broke its type.
 #[inline]
-pub fn known_bigint<T: From<KnownInteger>>(value: &Value) -> T {
+pub fn known_bigint<T: From<KnownInteger>>(value: &Value) -> Completion<T> {
     let Value::BigInt(value) = value else {
-        disproved()
+        return Err(mixed_types());
     };
-    KnownInteger(match value.small() {
+    Ok(KnownInteger(match value.small() {
         Some(small) => small.into(),
         None => value.to_i128(),
     })
-    .into()
+    .into())
 }
 
 /// An integer that fits in the type it is converted to.

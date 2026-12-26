@@ -270,7 +270,8 @@ fn run_listeners(
     value: &Value,
     event: Option<(&Object, &Event)>,
 ) {
-    if let Some((_, event)) = event {
+    if let Some((object, event)) = event {
+        object.will_hold(&target.into());
         *event.target.borrow_mut() = Some(target.clone());
         event.is_dispatching.set(true);
     }
@@ -350,12 +351,17 @@ fn add_listener(target: &Object, own: &EventTarget, mut listener: Listener) -> u
     own.next_id.set(id + 1);
     listener.id = id;
     let kind = listener.kind.clone();
+    target.will_hold(&listener.callback);
     own.listeners.borrow_mut().push(listener);
     // A signal someone listens to lives as long as those it follows.
     if let Some(signal) = &own.signal {
-        for source in signal.sources.borrow().iter().filter_map(signal_of) {
+        for source_object in signal.sources.borrow().iter() {
+            let Some(source) = signal_of(source_object) else {
+                continue;
+            };
             let mut observed = source.observed.borrow_mut();
             if !observed.contains(target) {
+                source_object.add_candidate();
                 observed.push(target.clone());
             }
         }
@@ -529,8 +535,10 @@ fn target_argument<'v>(call: &'v Call<'_>) -> Completion<(&'v Object, &'v EventT
 /// `observe_listeners(target, observer)`: calls `observer` with the type of a listener that
 /// comes or goes, how many there are now and whether one came.
 pub fn observe_listeners(call: &Call<'_>) -> Completion {
-    let (_, own) = target_argument(call)?;
-    drop(own.observer.replace(Some(call.argument(1))));
+    let (target, own) = target_argument(call)?;
+    let observer = call.argument(1);
+    target.will_hold(&observer);
+    drop(own.observer.replace(Some(observer)));
     Ok(Value::Undefined)
 }
 
@@ -849,6 +857,7 @@ fn abort(object: &Object, reason: &Value) {
     let Some(signal) = signal_of(object).filter(|signal| !signal.is_aborted()) else {
         return;
     };
+    object.will_hold(reason);
     *signal.reason.borrow_mut() = Some(reason.clone());
     let mut aborted = vec![object.clone()];
     for dependent in signal.dependents.take() {
@@ -856,6 +865,7 @@ fn abort(object: &Object, reason: &Value) {
             continue;
         };
         if let Some(own) = signal_of(&dependent).filter(|own| !own.is_aborted()) {
+            dependent.will_hold(reason);
             *own.reason.borrow_mut() = Some(reason.clone());
             aborted.push(dependent);
         }
@@ -926,6 +936,7 @@ fn any(call: &Call<'_>) -> Completion {
             let mut dependents = signal.dependents.borrow_mut();
             dependents.retain(|dependent| dependent.upgrade().is_some());
             dependents.push(result.downgrade());
+            result.will_hold(&source.into());
             sources.push(source.clone());
         }
     };

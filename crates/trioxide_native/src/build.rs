@@ -313,6 +313,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/instance.rs"),
     ),
     ("items.rs", include_str!("../../trioxide_ecma/src/items.rs")),
+    ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),
     ("copy.rs", include_str!("../../trioxide_ecma/src/copy.rs")),
     ("json.rs", include_str!("../../trioxide_ecma/src/json.rs")),
     ("mixed.rs", include_str!("../../trioxide_ecma/src/mixed.rs")),
@@ -322,6 +323,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/record.rs"),
     ),
     ("table.rs", include_str!("../../trioxide_ecma/src/table.rs")),
+    (
+        "list/bigint.rs",
+        include_str!("../../trioxide_ecma/src/list/bigint.rs"),
+    ),
     (
         "list/callbacks.rs",
         include_str!("../../trioxide_ecma/src/list/callbacks.rs"),
@@ -341,6 +346,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "list/view.rs",
         include_str!("../../trioxide_ecma/src/list/view.rs"),
+    ),
+    (
+        "list/lent.rs",
+        include_str!("../../trioxide_ecma/src/list/lent.rs"),
     ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
@@ -513,6 +522,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_host/src/digest.rs"),
     ),
     ("dns.rs", include_str!("../../trioxide_host/src/dns.rs")),
+    (
+        "events.rs",
+        include_str!("../../trioxide_host/src/events.rs"),
+    ),
     (
         "failure.rs",
         include_str!("../../trioxide_host/src/failure.rs"),

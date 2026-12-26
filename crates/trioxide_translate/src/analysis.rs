@@ -5,6 +5,7 @@
 //! whether it can be a plain Rust variable, whether it can be an unboxed `f64` or `bool`, and
 //! whether its uses need the check.
 
+mod borrows;
 mod data_views;
 mod math_names;
 mod ranges;
@@ -173,6 +174,7 @@ impl Type {
                 | Self::OptionalInteger
                 | Self::OptionalBoolean
                 | Self::BigInt(_)
+                | Self::OptionalBigInt(_)
         )
     }
 }
@@ -244,6 +246,8 @@ pub enum Type {
     /// The same for a Number or `undefined`: how lists and variables keep integers of 32 bits.
     /// Only the elements of lists have this type.
     OptionalInteger,
+    /// A `BigInt` or `undefined`.
+    OptionalBigInt(Width),
 }
 
 /// Which typed array of Numbers a value is.
@@ -303,6 +307,10 @@ impl Type {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
             (Self::BigInt(_), Self::BigInt(_)) => Self::BigInt(Width::Unknown),
+            (
+                Self::BigInt(_) | Self::OptionalBigInt(_),
+                Self::BigInt(_) | Self::OptionalBigInt(_),
+            ) => Self::OptionalBigInt(Width::Unknown),
             (Self::Numbers(_), Self::Numbers(_)) => Self::Numbers(Elements::Several),
             (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
             (a, b) if a.is_optional() && a == b.or_undefined() => a,
@@ -320,12 +328,10 @@ impl Type {
             Self::String | Self::OptionalString | Self::Tag | Self::OptionalTag => {
                 Self::OptionalString
             }
-            Self::Instance(_)
-            | Self::Mixed(_)
-            | Self::BigInt(_)
-            | Self::Numbers(_)
-            | Self::Any
-            | Self::Integer => Self::Any,
+            Self::BigInt(width) | Self::OptionalBigInt(width) => Self::OptionalBigInt(width),
+            Self::Instance(_) | Self::Mixed(_) | Self::Numbers(_) | Self::Any | Self::Integer => {
+                Self::Any
+            }
         }
     }
 
@@ -354,6 +360,7 @@ impl Type {
                 | Self::OptionalInteger
                 | Self::OptionalBoolean
                 | Self::OptionalString
+                | Self::OptionalBigInt(_)
         )
     }
 
@@ -363,6 +370,7 @@ impl Type {
             Self::OptionalNumber | Self::OptionalInteger => Self::Number,
             Self::OptionalBoolean => Self::Boolean,
             Self::OptionalString => Self::String,
+            Self::OptionalBigInt(width) => Self::BigInt(width),
             Self::Undefined => Self::Unknown,
             ty => ty,
         }
@@ -538,6 +546,9 @@ pub struct Analysis {
     pub suspending: FxHashSet<NodeId>,
     /// See [`bounds::find`].
     pub inside: FxHashSet<NodeId>,
+    /// The member expressions whose value nothing changes where it is stored while the program uses
+    /// it, and the `for`-`of` loops that don't change the list they go through.
+    pub unchanged: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2041,6 +2052,7 @@ pub fn analyse(
     tags::find(&mut analyses);
     ranges::find(&mut analyses, &parts);
     variants::find(&mut analyses);
+    borrows::find(&mut analyses, &parts);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
@@ -2576,6 +2588,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.scoping,
                 collector.nodes,
             ),
+            unchanged: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -2808,11 +2821,13 @@ fn find_structs<'a>(
                 !frame.uses_call && shared.iter().all(|it| *it == Capture::This)
             },
         );
-        candidates.extend(found.into_iter().filter(|it| {
+        candidates.extend(found.into_iter().filter_map(|mut it| {
             let variable = &variables[&it.symbol];
+            it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
             let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
-            is_initialised && constructor.is_none_or(|it| draft.direct.contains_key(&it))
+            let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
+            (is_initialised && is_direct).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
@@ -3226,16 +3241,19 @@ fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     if params.rest.is_some() {
         return None;
     }
-    params
-        .items
-        .iter()
-        .map(|item| match &item.pattern {
-            BindingPattern::BindingIdentifier(id) if item.initializer.is_none() => {
-                id.symbol_id.get()
-            }
-            _ => None,
-        })
-        .collect()
+    let mut found = Vec::with_capacity(params.items.len());
+    for item in &params.items {
+        let BindingPattern::BindingIdentifier(id) = &item.pattern else {
+            return None;
+        };
+        let symbol = id.symbol_id.get()?;
+        // Sloppy code can have two with the same name.
+        if item.initializer.is_some() || found.contains(&symbol) {
+            return None;
+        }
+        found.push(symbol);
+    }
+    Some(found)
 }
 
 /// Whether statements never complete normally. False where that isn't obvious.
@@ -3993,6 +4011,9 @@ impl Analysis {
 
     /// The type of an expression's value.
     pub fn type_of(&self, scoping: &Scoping, expression: &Expression<'_>) -> Type {
+        if self.structs.types.is_boxed(expression.node_id()) {
+            return Type::Any;
+        }
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
         }
@@ -4011,6 +4032,11 @@ impl Analysis {
             Type::BigInt(_) if self.has_ranges => self
                 .bigint_range(scoping, expression)
                 .map_or(Type::Any, |range| Type::BigInt(Width::of(range))),
+            Type::OptionalBigInt(_) if self.has_ranges => self
+                .bigint_range(scoping, expression)
+                .map_or(Type::Any, |range| {
+                    Type::OptionalBigInt(Width::of_optional(range))
+                }),
             ty => ty,
         }
     }

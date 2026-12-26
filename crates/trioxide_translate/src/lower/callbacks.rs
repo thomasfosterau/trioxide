@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{ArrowFunctionBody, CallExpression, Expression, Statement};
 
 use super::{
-    Body, Ex, Kind, Lowerer,
+    Body, Ex, Kind, Lender, Lowerer,
     expression::returned,
-    structs::{method_receiver, stored_element},
+    structs::{lent, method_receiver, stored_element},
 };
 use crate::{
     analysis::Type,
@@ -49,9 +49,18 @@ impl<'a> Lowerer<'_, 'a> {
             _ => vec![stored, Type::Number],
         };
 
+        // Those of `sort` are of a copy.
+        let is_lent =
+            !stored.is_copied() && self.module.analysis.unchanged.contains(&it.node_id.get());
+        let is_lent_at = |index: usize| match method {
+            ListMethod::Sort => true,
+            ListMethod::Reduce => is_lent && index == 1,
+            _ => is_lent && index == 0,
+        };
+
         // The closure can change what the list is read from.
         let mut code = String::from("{ ");
-        let list = if matches!(object.kind, Kind::Variable(_)) {
+        let list = if matches!(object.kind, Kind::Variable(_)) || self.is_lasting(object) {
             object.clone()
         } else {
             let name = self.temporary("list");
@@ -66,14 +75,17 @@ impl<'a> Lowerer<'_, 'a> {
         let Expression::StaticMemberExpression(member) = &it.callee else {
             return None;
         };
-        let list = method_receiver(&list, &member.property.name);
+        let mut list = method_receiver(&list, &member.property.name);
+        if is_lent && method != ListMethod::Sort {
+            list.push_str(".lent()");
+        }
         let initial = initial.map(|initial| {
             let value = self.expression(initial).represented_as(returns);
             let name = self.temporary("initial");
             let _ = write!(code, "let {name} = {value};");
             name
         });
-        let closure = self.closure(function, &given, returns);
+        let closure = self.closure(function, &given, &is_lent_at, returns);
         let list_type = InstanceType {
             is_nullable: false,
             ..ty
@@ -98,7 +110,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(initial) = initial {
                     format!("reduce({initial}, {closure})")
                 } else {
-                    let first = returned(stored, "first".to_owned()).represented_as(returns);
+                    let first = if is_lent {
+                        lent(stored, "first".to_owned())
+                    } else {
+                        returned(stored, "first".to_owned())
+                    };
+                    let first = first.represented_as(returns);
                     format!("reduce_all(|first| {first}, {closure})")
                 }
             }
@@ -115,11 +132,13 @@ impl<'a> Lowerer<'_, 'a> {
         Some(returned(ty, code))
     }
 
-    /// A Rust closure that takes parameters of the types `given`.
+    /// A Rust closure that takes parameters of the types `given`, of which some are references to
+    /// where the values are stored.
     pub(super) fn closure(
         &mut self,
         function: &Expression<'a>,
         given: &[Type],
+        is_lent: &dyn Fn(usize) -> bool,
         returns: Type,
     ) -> String {
         let direct = &self.module.analysis.direct[&function.node_id()];
@@ -140,14 +159,24 @@ impl<'a> Lowerer<'_, 'a> {
         for (index, ty) in given.iter().enumerate() {
             let symbol = direct.parameters().get(index).copied();
             let symbol = symbol.filter(|it| !self.module.scoping.symbol_is_unused(*it));
-            let representation = self.representation(*ty);
+            let mut representation = self.representation(*ty);
+            if is_lent(index) {
+                representation.insert(0, '&');
+            }
             let Some(symbol) = symbol else {
                 signature.push(format!("_: {representation}"));
                 continue;
             };
             let name = self.temporary(&format!("argument_{index}"));
             signature.push(format!("{name}: {representation}"));
-            let value = returned(*ty, name);
+            let value = match ty {
+                ty if !is_lent(index) => returned(*ty, name),
+                ty if ty.is_copied() => returned(*ty, format!("(*{name})")),
+                ty => Ex {
+                    borrows: Some(Lender::Scope),
+                    ..lent(*ty, name)
+                },
+            };
             self.declare_early(symbol, &mut out);
             self.declare(symbol, &value.simple(), &mut out);
         }

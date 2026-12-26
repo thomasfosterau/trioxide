@@ -80,12 +80,15 @@ pub struct Facts {
     pub allowed: Allowed,
     /// The variables of the classes that it isn't an instance of.
     pub not: Vec<SymbolId>,
+    /// Those of the classes that it is one of.
+    pub is: Vec<SymbolId>,
 }
 
 impl Facts {
     const NONE: Self = Self {
         allowed: Allowed::ANY,
         not: Vec::new(),
+        is: Vec::new(),
     };
 }
 
@@ -183,11 +186,13 @@ fn join<'a>(one: &Known<'a>, other: &Known<'a>) -> Known<'a> {
             continue;
         };
         let not = facts.not.iter().filter(|it| others.not.contains(it));
+        let is = facts.is.iter().filter(|it| others.is.contains(it));
         both.insert(
             place.clone(),
             Facts {
                 allowed: facts.allowed.or(others.allowed),
                 not: not.copied().collect(),
+                is: is.copied().collect(),
             },
         );
     }
@@ -442,7 +447,9 @@ impl<'a> Finder<'_, 'a> {
                     .or_insert(Facts::NONE)
                     .not
                     .push(class);
-                return [with(known, place, Allowed::OBJECTS), no];
+                let mut yes = with(known, place.clone(), Allowed::OBJECTS);
+                yes.entry(place).or_insert(Facts::NONE).is.push(class);
+                return [yes, no];
             }
             Expression::CallExpression(it) => self
                 .array_test(it)

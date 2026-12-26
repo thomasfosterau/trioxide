@@ -4,10 +4,12 @@
 //! is here: element access, `length`, `in`, some methods and `for`-`of`. Nothing else can see
 //! such an array. A hole is stored as `undefined`, and noted apart from the elements.
 
+mod bigint;
 mod callbacks;
 mod changes;
 mod dense;
 mod integer;
+mod lent;
 mod view;
 
 use std::{any::Any, mem, ops::Range, rc::Rc};
@@ -16,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 use self::dense::Dense;
 pub use self::{
+    bigint::OptionalBigInt,
     changes::ListPart,
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     view::Elements,
@@ -68,6 +71,9 @@ pub trait List: Sized + 'static {
 
 /// What lists can hold. The default stands for `undefined` and holes.
 pub trait ListElement: Clone + Default + 'static {
+    /// The default, where a reference to it is needed.
+    const MISSING: &'static Self;
+
     /// Drops it later, for elements of which that could overflow the stack.
     fn free_later(self) {}
 
@@ -97,6 +103,8 @@ pub trait ListElement: Clone + Default + 'static {
 }
 
 impl<T: 'static> ListElement for Nullable<T> {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn free_later(self) {
         if let Some(instance) = self.into_object() {
             heap::free_later(Freed::Instance(instance.into_rc() as Rc<dyn Any>));
@@ -109,6 +117,8 @@ impl<T: 'static> ListElement for Nullable<T> {
 }
 
 impl ListElement for Value {
+    const MISSING: &'static Self = &Self::Undefined;
+
     fn is_same(&self, other: &Self) -> bool {
         is_strictly_equal(self, other)
     }
@@ -227,6 +237,8 @@ impl Default for OptionalNumber {
 }
 
 impl ListElement for OptionalNumber {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -306,6 +318,8 @@ impl From<bool> for OptionalBoolean {
 }
 
 impl ListElement for OptionalBoolean {
+    const MISSING: &'static Self = &Self::Undefined;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -442,6 +456,8 @@ impl From<JsString> for OptionalString {
 }
 
 impl ListElement for OptionalString {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -806,15 +822,15 @@ impl<T: ListElement> Contents<T> {
         {
             return read(value);
         }
-        read(&self.other(key))
+        read(self.other(key))
     }
 
     /// An element or property that isn't in `dense`.
     #[cold]
-    fn other(&self, key: impl ListKey) -> T {
+    fn other(&self, key: impl ListKey) -> &T {
         let other = self.sparse.as_ref();
         let other = other.and_then(|sparse| sparse.others.get(&key.bits()));
-        other.cloned().unwrap_or_default()
+        other.unwrap_or(T::MISSING)
     }
 
     /// Changes an element, and returns the one it had.
@@ -1098,6 +1114,23 @@ impl<L: List> Instance<L> {
         self.elements().read(key, read)
     }
 
+    /// `list[key]` where the list has it, which nothing may change while this is used. The compiler
+    /// proves that.
+    #[inline]
+    pub fn peek(&self, key: impl ListKey) -> &L::Element {
+        self.elements().peek(key)
+    }
+
+    /// Goes through the elements where the list has them. Nothing may change it until that is done,
+    /// as with [`Self::peek`].
+    #[inline]
+    pub fn lend(&self) -> impl Iterator<Item = &L::Element> {
+        let elements = self.elements().lent();
+        let others = elements.dense_length()..elements.length();
+        let others = others.map(|index| elements.other(f64::from(index)));
+        elements.dense.iter().chain(others)
+    }
+
     /// `list[key] = value`.
     #[inline]
     pub fn set_at(&self, key: impl ListKey, value: L::Element) {
@@ -1240,6 +1273,21 @@ impl<L: List> Nullable<L> {
         }
     }
 
+    /// `list[key]` where the list has it, as [`Instance::peek`].
+    #[inline]
+    pub fn peek(&self, key: impl ListKey) -> Completion<&L::Element> {
+        match self.object() {
+            Some(list) => Ok(list.peek(key)),
+            None => Err(self.no_property(&key_of(key), false)),
+        }
+    }
+
+    /// The list that a `for`-`of` loop over the expression `name` goes through.
+    #[inline]
+    pub fn iterated_list(&self, name: &str) -> Completion<&Instance<L>> {
+        self.object().ok_or_else(|| not_iterable(self, name))
+    }
+
     /// `list[key] = value`.
     #[inline]
     pub fn set_at(&self, key: impl ListKey, value: L::Element) -> Completion<()> {
@@ -1256,12 +1304,17 @@ impl<L: List> Nullable<L> {
     #[inline]
     pub fn iterate(self, name: &str) -> Completion<ListIteration<L>> {
         if !self.is_object() {
-            return match iterate(&self.nullish(), name) {
-                Err(error) => Err(error),
-                Ok(_) => unreachable!("null and undefined aren't iterable"),
-            };
+            return Err(not_iterable(&self, name));
         }
         Ok(self.known().iterate())
+    }
+}
+
+#[cold]
+fn not_iterable<T>(nullish: &Nullable<T>, name: &str) -> Throw {
+    match iterate(&nullish.nullish(), name) {
+        Err(error) => error,
+        Ok(_) => unreachable!("null and undefined aren't iterable"),
     }
 }
 
