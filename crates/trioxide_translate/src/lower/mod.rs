@@ -583,6 +583,12 @@ impl Ex {
             }
             (Type::String, Kind::Variable(_)) => format!("&*js::lent(&{})", self.operand()),
             (Type::OptionalString, Kind::Variable(_)) => format!("&*{}.lent()", self.operand()),
+            (Type::String, Kind::Reference) if !self.is_fleeting => {
+                format!("&*js::lent({})", self.code)
+            }
+            (Type::OptionalString, Kind::Reference) if !self.is_fleeting => {
+                format!("&*{}.lent()", self.operand())
+            }
             _ => format!("&{}", self.owned()),
         }
     }
@@ -678,6 +684,8 @@ impl Ex {
                 format!("&js::Tag::sought(&crate::TAGS, {text})")
             }
             Type::OptionalString if is_text => text,
+            Type::OptionalString if self.ty == ty && self.kind != Kind::Owned => self.string_ref(),
+            Type::Any | Type::Unknown => self.by_ref(),
             _ => format!("&{}", self.represented_as(ty)),
         }
     }

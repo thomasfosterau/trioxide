@@ -650,10 +650,11 @@ impl<'t> Links<'_, 't> {
 
     /// Reports what a field for unions refers to, or clears it.
     pub fn mixed_link<T: Cyclic>(&mut self, link: &MixedLink<T>) {
-        let value = link.0.take();
         if self.is_visiting() {
-            self.mixed(&value);
-            link.0.set(value);
+            // SAFETY: visiting changes no fields.
+            self.mixed(unsafe { &*link.0.as_ptr() });
+        } else {
+            drop(link.0.take());
         }
     }
 
@@ -718,10 +719,11 @@ impl<'t> Links<'_, 't> {
 
     /// Reports what a field for values refers to, or clears it.
     pub fn value(&mut self, link: &ValueLink) {
-        let value = link.0.take();
-        if let Tracer::Visit(_) = &*self.0 {
-            value.trace(self.0);
-            link.0.set(value);
+        if self.is_visiting() {
+            // SAFETY: visiting changes no fields.
+            unsafe { &*link.0.as_ptr() }.trace(self.0);
+        } else {
+            drop(link.0.take());
         }
     }
 }

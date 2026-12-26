@@ -500,11 +500,38 @@ pub fn to_text(value: &Value) -> Completion<JsString> {
     }
 }
 
+/// [`to_text`] of a value that nothing else needs.
+#[inline]
+pub fn owned_to_text(value: Value) -> Completion<JsString> {
+    match value {
+        Value::String(text) => Ok(text),
+        value => to_text(&value),
+    }
+}
+
+/// `ToString` of a value that nothing else needs.
+#[inline]
+pub fn owned_to_string(value: Value) -> Completion<JsString> {
+    match value {
+        Value::String(text) => Ok(text),
+        value => to_string(&value),
+    }
+}
+
 /// `String(value)`.
 pub fn string_of(value: &Value) -> Completion<JsString> {
     match value {
         Value::Symbol(symbol) => Ok(symbol.descriptive_string().into()),
         value => to_string(value),
+    }
+}
+
+/// [`string_of`] a value that nothing else needs.
+#[inline]
+pub fn owned_string_of(value: Value) -> Completion<JsString> {
+    match value {
+        Value::String(text) => Ok(text),
+        value => string_of(&value),
     }
 }
 
