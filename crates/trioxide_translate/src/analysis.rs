@@ -2865,11 +2865,14 @@ fn find_structs<'a>(
             it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
             let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
-            is_direct.then_some(it)
+            // It is `undefined` before it runs, where the name of a struct's class throws.
+            let is_undefined = it.is_early_variable() && !variable.is_only_early_in_cycle;
+            (is_direct && !is_undefined).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
             program: module.program,
+            is_library: module.is_library,
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
@@ -2915,6 +2918,7 @@ fn find_structs<'a>(
         candidates,
         families: structs::Families::default(),
         changes,
+        has_plain_classes: false,
     })
 }
 

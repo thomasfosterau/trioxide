@@ -128,7 +128,10 @@ pub use self::{
     disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
-    face::{Face, Faced, FacedClass, face, fitting, handed, instance_behind, known_instance},
+    face::{
+        Face, Faced, FacedClass, check_constructed, face, fitting, handed, instance_behind,
+        known_instance,
+    },
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
         function_create, make_method, native_closure, native_function, shared_closure, with_values,

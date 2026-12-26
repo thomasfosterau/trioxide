@@ -6,6 +6,8 @@ use oxc_ast::ast::{
     Class, ClassElement, Expression, MethodDefinitionKind, ObjectMethodKind, PropertyKey,
 };
 
+use oxc_syntax::node::NodeId;
+
 use super::{Ex, Lowerer, expression::accessor_name, quote};
 use crate::{
     analysis::Type,
@@ -158,17 +160,53 @@ impl<'a> Lowerer<'_, 'a> {
         let (name, path) = (self.type_name(id), self.objects(id, number));
         let variable = path.rsplit("::").next().unwrap_or(&path).to_owned();
         let methods = self.faced_methods(it, &name, &class_name);
+        let construct = self.constructing(id, number);
         let _ = write!(
             self.items,
             "\n::std::thread_local! {{
                 pub static {variable}: js::FacedClass = js::FacedClass::of_struct(
                     {class_name}, {}, {parent},
-                    ::std::vec![{keys}],
+                    ::std::vec![{keys}], {construct},
                     |prototype| {{ {methods} Ok(()) }},
                 );
             }}\n",
             length.unwrap_or(0)
         );
+    }
+
+    /// What constructing the object of a class does, as a `js::Code`.
+    fn constructing(&self, id: StructId, number: usize) -> String {
+        let class = &self.module.analysis.structs.all[id.0].classes[number];
+        if !class.is_value {
+            return "js::FacedClass::construct_nothing".to_owned();
+        }
+        let runs = class.runs.and_then(|(place, function)| {
+            let direct = self.graph.0[place].analysis.direct.get(&function)?;
+            Some((place, direct))
+        });
+        let mut arguments = String::new();
+        if let Some((place, direct)) = runs {
+            for index in 0..direct.count() {
+                let argument = Ex::reference(format!("call.borrowed({index})"));
+                let _ = write!(
+                    arguments,
+                    "{},",
+                    self.passed_to(place, direct, index, &argument)
+                );
+            }
+        }
+        let new = self.class_maker(id, number);
+        format!("|call| {{ js::check_constructed(call)?; Ok(js::handed(&{new}({arguments})?)) }}")
+    }
+
+    /// The object of a class that is used as a value.
+    pub(super) fn class_value(&self, node: NodeId) -> Option<Ex> {
+        let &(of, class) = self.module.analysis.structs.class_values.get(&node)?;
+        let check = self.check_early(node).unwrap_or_default();
+        let objects = self.objects(of, class);
+        Some(Ex::value(format!(
+            "{{ {check} {objects}.with(js::FacedClass::class)}}"
+        )))
     }
 
     /// Defines the methods and accessors of the prototype.

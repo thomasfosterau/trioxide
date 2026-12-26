@@ -997,6 +997,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   class and those that extend it share a struct, and have this together or not at all. Classes
   with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- The class itself can be such a value too, as in `new Map([['circle', Circle]])`
+  (`structs/class_values.rs`). It is the class object that goes with those objects, whose
+  `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
+  calls its methods directly: classes that are values are objects if the program has a class that
+  extends something it calculates (`Base => class extends Base`), or uses a `prototype` for more
+  than a property of it. So are those with static members.
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
