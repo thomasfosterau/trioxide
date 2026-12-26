@@ -51,7 +51,7 @@ const MODULES: &[Source] = sources![
     "events",
     "fs",
     "fs/promises",
-    "http",
+    "http" ts,
     "http2",
     "https",
     "inspector",
@@ -114,8 +114,8 @@ const MODULES: &[Source] = sources![
     "internal/glob",
     "internal/handles",
     "internal/http/agent",
-    "internal/http/client",
-    "internal/http/messages",
+    "internal/http/client" ts,
+    "internal/http/messages" ts,
     "internal/http2/client",
     "internal/http2/compat",
     "internal/http2/constants",
@@ -833,6 +833,11 @@ fn find(specifier: &str, is_library: bool) -> Option<&'static Source> {
 
 fn is_internal(name: &str) -> bool {
     name.starts_with("internal/")
+}
+
+/// Whether a module of the library is one that programs can't import.
+pub fn is_internal_path(path: &Path) -> bool {
+    path.starts_with("node:internal")
 }
 
 /// The module of `trioxide_host` a specifier in the library stands for.

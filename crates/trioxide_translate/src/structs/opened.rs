@@ -204,15 +204,17 @@ impl<'a> Walker<'_, '_, 'a> {
 
     fn expose_fields(&mut self, root: usize, class: usize) {
         let shown = self.shown(class).unwrap_or_default();
+        let is_vouched_for = self.is_vouched_for(class);
         for Shown { field, .. } in shown.into_iter().filter(|it| !it.is_bound) {
             let slot = Slot::Field(root, field);
             let (key, _) = self.context.families.fields(root)[field];
-            if let Key::Public(name) = key
+            if !is_vouched_for
+                && let Key::Public(name) = key
                 && let Some(ty) = self.written_names.get(name).copied()
             {
                 self.join(slot, ty);
             }
-            if self.writes_any {
+            if self.writes_any && !is_vouched_for {
                 self.join(slot, Ty::OTHER);
             }
             if self.is_checking {
@@ -230,8 +232,16 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// See [`ModuleContext::vouches`].
+    fn is_vouched_for(&self, class: usize) -> bool {
+        self.context.modules[self.context.candidates[class].module].vouches
+    }
+
     /// Whether code that doesn't know a class may replace a method of it or delete a field.
     fn may_replace(&self, class: usize) -> bool {
+        if self.is_vouched_for(class) {
+            return false;
+        }
         let candidate = &self.context.candidates[class];
         let is_deleted =
             |key: Key<'_>| matches!(key, Key::Public(name) if self.deleted.contains(name));
@@ -341,7 +351,6 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Something of type `given` is assigned to `it`.
     pub(super) fn note_target(&mut self, it: &SimpleAssignmentTarget<'a>, given: Ty) {
         match it {
-            _ if self.here().vouches => {}
             SimpleAssignmentTarget::StaticMemberExpression(it)
                 if self.is_unknown_object(&it.object) =>
             {
@@ -377,7 +386,6 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes a use of a function of `Object` or `Reflect` that assigns or defines properties.
     pub(super) fn note_function(&mut self, it: &StaticMemberExpression<'a>) {
         if is_writer(it)
-            && !self.here().vouches
             && matches!(&it.object, Expression::Identifier(id) if self.symbol(id).is_none())
         {
             self.may_write_any();
@@ -387,7 +395,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes the properties that a call of a function of `Object` or `Reflect` gives an object, if
     /// it names them.
     pub(super) fn note_given(&mut self, it: &CallExpression<'a>) {
-        if self.is_global_call(it) && !self.is_fresh_assign(it) && !self.here().vouches {
+        if self.is_global_call(it) && !self.is_fresh_assign(it) {
             for name in given_names(it) {
                 self.note_written(name, Ty::OTHER);
             }
@@ -523,9 +531,6 @@ impl<'a> Writes<'a> {
     pub(super) fn outside(modules: &[ModuleContext<'_, 'a>], inside: &[usize]) -> Self {
         let mut writes = Self::default();
         let is_own = inside.iter().any(|it| modules[*it].is_library);
-        if inside.iter().any(|it| modules[*it].vouches) {
-            return writes;
-        }
         for (place, module) in modules.iter().enumerate() {
             if !inside.contains(&place) && (is_own || !module.is_library) {
                 writes.visit_program(module.program);

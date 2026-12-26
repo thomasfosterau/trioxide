@@ -1333,7 +1333,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
   `annotations.rs`). So values that a program or another package can give don't get a type. If a
   module declares variables to be of its classes, code that assigns properties of objects of any
-  kind, in there or elsewhere, doesn't make the fields of those classes any value.
+  kind, in there or elsewhere, doesn't make the fields of those classes any value. What a request or
+  response keeps for itself is in an instance of such a class (`OutgoingState`), as the objects
+  themselves have prototypes that programs change.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
