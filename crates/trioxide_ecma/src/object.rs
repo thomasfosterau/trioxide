@@ -544,8 +544,66 @@ impl Object {
     #[inline]
     pub(crate) fn will_hold(&self, value: &Value) {
         if self.0.header.is_older_than(value) {
-            self.add_candidate();
+            self.will_hold_newer(value);
         }
+    }
+
+    #[inline(never)]
+    fn will_hold_newer(&self, value: &Value) {
+        if self.0.header.is_noted() {
+            return;
+        }
+        if let Value::Object(value) = value {
+            let birth = self.0.header.before();
+            if value.is_from_before(birth) {
+                value.0.header.predate(birth);
+                return;
+            }
+        }
+        self.add_candidate();
+    }
+
+    /// Whether the object could have been created with the number `birth`: whether all it refers to
+    /// is older than that, as far as this is quick to tell.
+    fn is_from_before(&self, birth: u64) -> bool {
+        /// The most properties or elements that this looks at.
+        const FEW: usize = 8;
+
+        if birth == 0 || self.0.rare.get().is_some() {
+            return false;
+        }
+        if self.0.header.is_noted() {
+            // A collection finds the cycles that the object is in anyway.
+            return true;
+        }
+        let is_older = |object: Option<&Self>| object.is_none_or(|it| !it.0.header.is_since(birth));
+        // SAFETY: this only looks at the object.
+        if !is_older(unsafe { self.prototype() }) {
+            return false;
+        }
+        let elements = match self.slots() {
+            Slots::Ordinary => None,
+            Slots::Array(array) => Some(array.elements.borrow()),
+            _ => return false,
+        };
+        let are_elements_older = match elements.as_deref() {
+            Some(Elements::Dense(all)) => {
+                all.len() <= FEW
+                    && all
+                        .iter()
+                        .flatten()
+                        .all(|value| is_older(value.as_object()))
+            }
+            Some(Elements::Sparse(_)) => false,
+            None => true,
+        };
+        let properties = self.0.properties.borrow();
+        are_elements_older
+            && properties.len() <= FEW
+            && (0..properties.len()).all(|position| match properties.slot_at(position) {
+                Some(Slot::Data(value)) => is_older(value.as_object()),
+                _ => false,
+            })
     }
 
     fn will_hold_property(&self, property: &Property) {
@@ -978,6 +1036,20 @@ impl Object {
         }
         match rare.private.iter().find(|(own, _)| own == name)? {
             (_, PrivateElement::Field(value)) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// The same where it is stored. Nothing may run while the reference is used that could change it.
+    #[inline]
+    pub(crate) fn peek_private_field(&self, name: &PrivateName) -> Option<&Value> {
+        // SAFETY: callers keep to what this asks.
+        let rare = unsafe { self.0.rare.get()?.try_borrow_unguarded() }.ok()?;
+        if let Some(value) = rare.class.as_ref().and_then(|it| it.field(name)) {
+            return Some(value);
+        }
+        match rare.private.iter().find(|(own, _)| own == name)? {
+            (_, PrivateElement::Field(value)) => Some(value),
             _ => None,
         }
     }
@@ -1945,7 +2017,8 @@ impl Object {
     /// Looks for a property that isn't the object's own.
     fn find_inherited(&self, site: &Site) -> Option<Place> {
         let mut found = None;
-        let mut next = self.0.prototype.get();
+        // SAFETY: this only looks at the objects in the chain, and changes none.
+        let mut next = unsafe { self.prototype() };
         while let Some(object) = next {
             if !object.is_plain(site) {
                 return None;
@@ -1955,8 +2028,8 @@ impl Object {
                 found = Some((Rc::as_ptr(&object.0), position));
                 break;
             }
-            let further = object.0.prototype.get();
-            next = further;
+            // SAFETY: as above.
+            next = unsafe { object.prototype() };
         }
         let chain = self.chain();
         Some(match found {

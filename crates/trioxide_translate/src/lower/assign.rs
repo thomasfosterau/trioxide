@@ -452,7 +452,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return Place::Accessor(format!("({object})"), accessor);
                 }
                 let name = self.private_name(it.field.node_id.get());
-                Place::Private(object, format!("&{name}"))
+                Place::Private(object, name)
             }
             other => {
                 self.unsupported(other.span(), "this can't be assigned in Rust");

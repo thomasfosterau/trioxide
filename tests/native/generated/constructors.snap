@@ -195,7 +195,7 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &js::Lent::new([
                 &shapes,
-                &js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
+                &js::evaluate_new(&replaces, js::only(&shapes), "Replaces")?,
                 &js::evaluate_new(&child, &[], "Child")?,
                 &js::evaluate_new(&counts, &[], "Counts")?,
                 &js::evaluate_new(

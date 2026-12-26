@@ -100,7 +100,7 @@ fn sieve_direct(count: &js::Value) -> js::Completion<i64> {
     let flags = js::Method::member(
             &js::evaluate_new(
                 &js::global_at(js::site!("Array"))?,
-                &[count.clone()],
+                js::only(count),
                 "Array",
             )?,
             js::site!("fill"),

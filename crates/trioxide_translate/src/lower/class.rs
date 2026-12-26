@@ -379,10 +379,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if is_private {
                     let (getter, setter) = (self.temporary("getter"), self.temporary("setter"));
                     let element = format!(
-                        "{{ let ({getter}, {setter}) = js::field_accessor(&{name}, &{storage}); js::PrivateElement::Accessor({getter}.into(), {setter}.into()) }}"
+                        "{{ let ({getter}, {setter}) = js::field_accessor(&{name}, {storage}); js::PrivateElement::Accessor({getter}.into(), {setter}.into()) }}"
                     );
-                    let name = key.trim_start_matches('&');
-                    Self::add_private_method(name, &element, it.r#static, parts, out);
+                    Self::add_private_method(&key, &element, it.r#static, parts, out);
                 } else {
                     let target = if it.r#static {
                         &parts.constructor
@@ -391,7 +390,7 @@ impl<'a> Lowerer<'_, 'a> {
                     };
                     let _ = writeln!(
                         out,
-                        "js::define_field_accessor(&{target}, &{key}, &{storage})?;"
+                        "js::define_field_accessor(&{target}, &{key}, {storage})?;"
                     );
                 }
                 let element = Element {
@@ -401,7 +400,6 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let decorated = Self::decorate(&element, &key, decorators, parts)
                     .map(|code| self.field_initializers(&code, out));
-                let storage = format!("&{storage}");
                 let field = self.field(
                     "private",
                     &storage,
@@ -522,16 +520,16 @@ impl<'a> Lowerer<'_, 'a> {
         let _ = if let Some(decoration) = &parts.decoration {
             writeln!(
                 out,
-                "{decoration}.private_method({is_static}, &{name}, {element});"
+                "{decoration}.private_method({is_static}, {name}, {element});"
             )
         } else if is_static {
             writeln!(
                 out,
-                "js::private_method_or_accessor_add(&{}, &{name}, {element})?;",
+                "js::private_method_or_accessor_add(&{}, {name}, {element})?;",
                 parts.constructor
             )
         } else {
-            writeln!(out, "{}.push(({name}, {element}));", parts.methods)
+            writeln!(out, "{}.push(({name}.clone(), {element}));", parts.methods)
         };
     }
 
@@ -545,7 +543,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> (String, String) {
         if let AstPropertyKey::PrivateIdentifier(id) = key {
             let name = format!("js::key!({})", quote(&format!("#{}", id.name)));
-            return (format!("&{}", self.private_name(id.node_id.get())), name);
+            return (self.private_name(id.node_id.get()), name);
         }
         if let Some(key) = Self::static_key(key) {
             return (key.clone(), key);
@@ -606,7 +604,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         element.is_private = true;
         let decorators = self.element_decorators(&it.decorators, out);
-        let reference = format!("&{}", self.private_name(id.node_id.get()));
+        let reference = self.private_name(id.node_id.get());
         if let Some(code) = Self::decorate(&element, &reference, decorators, parts) {
             let _ = writeln!(out, "{code};");
         }

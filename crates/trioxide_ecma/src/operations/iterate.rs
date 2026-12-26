@@ -52,6 +52,13 @@ pub fn create_iter_result_object(value: Value, done: bool) -> Value {
 /// `GetIterator` with kind sync. `name` is how the source refers to `value`, for errors; it is
 /// empty where V8 shows the value instead.
 pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
+    if let Value::Object(object) = value
+        && object.as_array().is_some()
+        && object.has_only_inherited(&intrinsics().array_prototype)
+        && intrinsics().iterates_arrays_as_set_up()
+    {
+        return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
+    }
     let method = get_method_for(value, name)?;
     if let Value::Object(object) = value
         && object.as_array().is_some()

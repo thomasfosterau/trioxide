@@ -350,6 +350,15 @@ impl OptionalString {
         unsafe { &*std::ptr::from_ref(text).cast() }
     }
 
+    /// As a value, without counting another reference to the String.
+    #[inline]
+    pub fn lent(&self) -> crate::LentText<'_> {
+        match &self.0 {
+            Some(text) => crate::lent(text),
+            None => crate::LentText::UNDEFINED,
+        }
+    }
+
     /// The String that the compiler knows this is.
     #[inline]
     pub fn known_string(self) -> JsString {

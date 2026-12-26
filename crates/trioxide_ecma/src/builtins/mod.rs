@@ -119,7 +119,17 @@ pub(crate) enum Slots {
 /// Lists every variant, so that a new one can't be forgotten: one that can hold objects or
 /// bindings has to report them.
 impl Trace for Slots {
+    #[inline]
     fn trace(&self, tracer: &mut Tracer<'_>) {
+        // Most objects.
+        if !matches!(self, Self::Ordinary) {
+            self.trace_others(tracer);
+        }
+    }
+}
+
+impl Slots {
+    fn trace_others(&self, tracer: &mut Tracer<'_>) {
         match self {
             Self::AbortController(signal) => signal.trace(tracer),
             Self::Arguments(mapped) => {
