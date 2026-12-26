@@ -1022,6 +1022,16 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A `return` within `try` or another part of a function that is a Rust closure or `async` block
   leaves its value in a variable of the function, `returned`, if the function is called directly
   and its result is not just a `js::Value`. So such a function can return an instance too.
+- A public field that the class doesn't declare, but that its methods assign to `this`, is a field
+  of the struct, `undefined` until then. TypeScript leaves `x: T` and `declare x: T` out of the
+  class for older targets.
+- A property that is read of object literals none of which has it, such as an option that no caller
+  gives, is `undefined`. `config.cache || new Cache()` is then always the new one.
+- Reading what an object inherits from changes nothing (`trioxide_translate::reads`). So helpers
+  that ask whether something is a plain object, by its prototype and `constructor`, don't keep
+  arrays and object literals from being lists and structs. The prototype may be in constants and
+  passed to functions of the module, if all that is done with it there is to compare it, to test
+  it, or to read its properties.
 - `this.m.bind(this)` is an arrow function that calls `this.m` and has the bound function's name and
   `length` (`trioxide_translate::bound_methods`), if the class has the method and nothing in
   the program assigns or declares a field of that name. A

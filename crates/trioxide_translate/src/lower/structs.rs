@@ -2216,8 +2216,20 @@ impl<'a> Lowerer<'_, 'a> {
         it: &LogicalExpression<'a>,
         whole: Type,
     ) -> Option<Ex> {
-        let Type::Instance(left_ty) = self.type_of(&it.left) else {
-            return None;
+        let left_ty = match (self.type_of(&it.left), self.type_of(&it.right)) {
+            (Type::Instance(left), _) => left,
+            // The other one is always `undefined` or `null`, or this would have an object.
+            (_, Type::Instance(_))
+                if matches!(whole, Type::Instance(_)) && it.operator != LogicalOperator::And =>
+            {
+                let left = self.expression(&it.left);
+                let right = self.expression(&it.right).represented_as(whole);
+                return Some(Ex {
+                    ty: whole,
+                    ..Ex::value(format!("{{ let _ = {}; {right} }}", left.code))
+                });
+            }
+            _ => return None,
         };
         let nullable = InstanceType {
             is_nullable: true,

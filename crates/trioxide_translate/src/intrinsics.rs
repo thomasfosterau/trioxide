@@ -10,12 +10,14 @@ use oxc_ast::ast::{
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{AstNodes, Scoping};
 use oxc_syntax::{
     operator::{BinaryOperator, UnaryOperator},
     symbol::SymbolId,
 };
 use rustc_hash::FxHashSet;
+
+use crate::reads::Reads;
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -42,8 +44,14 @@ pub struct Changes {
 
 impl Changes {
     /// What a module can change.
-    pub fn of(program: &Program<'_>, scoping: &Scoping) -> Self {
+    pub fn of(program: &Program<'_>, scoping: &Scoping, nodes: &AstNodes<'_>) -> Self {
         let mut finder = Finder {
+            reads: Reads {
+                nodes,
+                scoping,
+                can_read_members: true,
+                can_read_name: true,
+            },
             scoping,
             found: false,
             string: false,
@@ -91,7 +99,8 @@ impl Changes {
     }
 }
 
-struct Finder<'s> {
+struct Finder<'s, 'n> {
+    reads: Reads<'s, 'n>,
     scoping: &'s Scoping,
     /// Whether it gets hold of `Array.prototype` or `Object.prototype`.
     found: bool,
@@ -123,7 +132,7 @@ struct Finder<'s> {
     keys: FxHashSet<SymbolId>,
 }
 
-impl<'a> Finder<'_> {
+impl<'a> Finder<'_, '_> {
     /// Goes through an expression whose value is only compared, or asked for its properties.
     fn visit_read(&mut self, it: &Expression<'a>) {
         match it.without_parentheses() {
@@ -226,7 +235,7 @@ impl<'a> Finder<'_> {
     }
 }
 
-impl Finder<'_> {
+impl Finder<'_, '_> {
     /// `Array`, `Object` or one that leads to them, if this is a global.
     fn global<'e>(&self, expression: &'e Expression<'_>) -> Option<&'e str> {
         let Expression::Identifier(id) = expression else {
@@ -291,7 +300,7 @@ fn is_way(name: &str) -> bool {
     )
 }
 
-impl<'a> Visit<'a> for Finder<'_> {
+impl<'a> Visit<'a> for Finder<'_, '_> {
     fn visit_expression(&mut self, it: &Expression<'a>) {
         // `Array.prototype.slice` and `Object.prototype.hasOwnProperty` are only read.
         if let Expression::StaticMemberExpression(member) = it
@@ -323,6 +332,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         {
             if self.is_symbol(init) && !self.scoping.symbol_is_mutated(symbol) {
                 self.keys.insert(symbol);
+            } else if self.holds(init) && self.reads.only_reads(init.node_id()) {
+                self.visit_parts(init);
+                return;
             } else if self.holds(init) {
                 self.holders.insert(symbol);
                 self.visit_parts(init);
@@ -350,12 +362,12 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
-        // The name of an object's class, which nothing can assign.
-        if name == "name"
-            && let Expression::StaticMemberExpression(member) = it.object.without_parentheses()
-            && member.property.name == "constructor"
+        if matches!(name, "constructor" | "prototype" | "__proto__")
+            && self.reads.only_reads(it.node_id.get())
         {
-            self.visit_expression(&member.object);
+            if self.global(&it.object).is_none() {
+                self.visit_expression(&it.object);
+            }
             return;
         }
         self.found |= is_way(name);
@@ -380,7 +392,7 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Some(name) = self.reader(it) {
-            self.found |= name == "getPrototypeOf";
+            self.found |= name == "getPrototypeOf" && !self.reads.only_reads(it.node_id.get());
             self.visit_read_arguments(it);
             return;
         }
@@ -441,7 +453,12 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if self.is_unresolved(it) {
-            self.found |= is_global(&it.name);
+            // The properties of `globalThis` are the other globals.
+            let reads = Reads {
+                can_read_members: !matches!(it.name.as_str(), "globalThis" | "global"),
+                ..self.reads
+            };
+            self.found |= is_global(&it.name) && !reads.only_reads(it.node_id.get());
             self.string |= it.name == "String";
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";

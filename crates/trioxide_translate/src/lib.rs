@@ -34,6 +34,7 @@ mod module;
 mod named_callbacks;
 mod names;
 mod patterns;
+mod reads;
 mod stack;
 mod statics;
 mod strings;
@@ -135,7 +136,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     let changes = parsed
         .values()
-        .map(|it| Changes::of(it.program, &it.scoping))
+        .map(|it| Changes::of(it.program, &it.scoping, &it.nodes))
         .fold(Changes::default(), Changes::join);
     let assigned = parsed.values().flat_map(|it| &it.methods.assigned);
     let assigned: FxHashSet<String> = assigned.cloned().collect();

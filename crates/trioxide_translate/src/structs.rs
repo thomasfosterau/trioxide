@@ -1277,6 +1277,34 @@ impl<'a> Candidate<'a> {
         true
     }
 
+    /// Adds the fields that its methods assign without the class declaring them, as TypeScript
+    /// leaves such declarations out for older targets. `is_inherited` says whether a class that it
+    /// extends has a property.
+    fn add_assigned(&mut self, is_inherited: impl Fn(Key<'_>) -> bool) {
+        let mut assigned = AssignedFields(Vec::new());
+        for (_, method) in &self.methods {
+            assigned.walk(method);
+        }
+        if let Some(constructor) = self.constructor {
+            assigned.walk(constructor);
+        }
+        for (_, initializer) in self.fields.iter().filter_map(|it| it.initializer) {
+            assigned.visit_expression(initializer);
+        }
+        for name in assigned.0 {
+            let key = Key::Public(name);
+            if self.field(key).is_none() && !self.has_code(key) && !is_inherited(key) {
+                self.fields.push(FieldSource {
+                    key,
+                    name,
+                    is_declared: false,
+                    initializer: None,
+                    is_definite: false,
+                });
+            }
+        }
+    }
+
     fn node(&self) -> Option<NodeId> {
         self.class.map(|class| class.node_id.get())
     }
@@ -1301,6 +1329,31 @@ impl<'a> Candidate<'a> {
             .iter()
             .find_map(|(method, function)| (*method == key).then_some(*function))
     }
+}
+
+/// The names of the properties of `this` that code of a class assigns.
+struct AssignedFields<'a>(Vec<&'a str>);
+
+impl<'a> AssignedFields<'a> {
+    fn walk(&mut self, function: &Function<'a>) {
+        walk::walk_function(self, function, ScopeFlags::Function);
+    }
+}
+
+impl<'a> Visit<'a> for AssignedFields<'a> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it
+            && matches!(it.object, Expression::ThisExpression(_))
+        {
+            self.0.push(it.property.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    // These have a `this` of their own.
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
 /// Finds out whether code of a constructor lets something else see `this`, other than fields that
@@ -1689,6 +1742,11 @@ impl<'a> Visit<'a> for Literals<'a> {
             }
         }
         walk::walk_array_expression(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        self.number(it.property.name.as_str());
+        walk::walk_static_member_expression(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
@@ -3973,7 +4031,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::LogicalExpression(it) => {
                 let ty = self.ty(expression);
-                if self.ty(&it.left).only().is_none() {
+                let left = self.ty(&it.left);
+                if left.is_nullish() && it.operator != LogicalOperator::And && ty.only().is_some() {
+                    // It is always the other one.
+                    self.walk(&it.left);
+                    self.part(&it.right, ty);
+                    return;
+                } else if left.only().is_none() {
                     self.visit_expression(&it.left);
                     self.visit_expression(&it.right);
                     return;
@@ -4242,6 +4306,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.walk(it.object);
         self.may_lack(it);
+        self.note_property(it);
         let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
         if self.is_checking && !is_known {
             self.drop_class(class);
@@ -4611,6 +4676,34 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(before) => given[before].1 |= !may_lack,
                 None => given.push((name, !may_lack)),
             }
+        }
+    }
+
+    /// Adds a property that is read or assigned to a kind of object. None of its objects may have
+    /// that so far, as with an option that no caller gives.
+    fn note_property(&mut self, it: Property<'_, 'a>) {
+        let count = self.context.candidates.len();
+        let Key::Public(name) = it.key else {
+            return;
+        };
+        let Some(&number) = self.literals.by_name.get(name) else {
+            return;
+        };
+        let kind = self.ty(it.object).only().filter(|kind| *kind >= count);
+        let Some(kind) = kind.filter(|kind| self.form(*kind) == Form::Object) else {
+            return;
+        };
+        // A parsed one can have properties that aren't declared.
+        let mut parsed = self
+            .literals
+            .declared
+            .values()
+            .flat_map(|(first, declared)| {
+                let parts = declared.parts().into_iter();
+                parts.filter_map(|part| self.part_kind(*first, part))
+            });
+        if !is_inherited(name) && !parsed.any(|it| it == kind) {
+            self.has_property(kind, number);
         }
     }
 
