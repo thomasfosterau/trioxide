@@ -1247,6 +1247,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .unwrap_or_else(|| "unresolved".to_owned())
     }
 
+    /// The variable with the instance that is in a variable's binding, if there is one.
+    fn kept_name(&self, symbol: SymbolId) -> Option<String> {
+        let is_kept = self.variable(symbol)?.is_kept && !self.is_slot(symbol);
+        // No other name has two underscores.
+        is_kept.then(|| format!("{}__own", self.name(Capture::Symbol(symbol))))
+    }
+
     /// Whether a variable shares its binding with others.
     fn is_slot(&self, symbol: SymbolId) -> bool {
         self.module.analysis.slots.contains_key(&symbol)
@@ -1365,7 +1372,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ..structs::tag_as(variable.ty, code)
             };
         }
-        match variable.storage {
+        let (name, storage) = match self.kept_name(symbol) {
+            Some(own) => (own, Storage::Fixed),
+            None => (name, variable.storage),
+        };
+        match storage {
             Storage::Constant | Storage::Local | Storage::Fixed => Ex {
                 code: name,
                 ty: variable.ty,

@@ -323,7 +323,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn capture_list(&self) -> String {
         let captures = &self.module.analysis.frames[self.frame.0].captures;
         if captures.is_empty() || self.body.is_direct {
-            return String::new();
+            return self.kept_list(captures);
         }
         let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = captures
             .iter()
@@ -353,6 +353,24 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     ty => Ex::reference(name.clone()).represented_as(ty),
                 };
                 let _ = writeln!(list, "let {name} = {value};");
+            }
+        }
+        list + &self.kept_list(captures)
+    }
+
+    /// The instances in the bindings among captures, for the function to hold itself.
+    fn kept_list(&self, captures: &[Capture]) -> String {
+        let mut list = String::new();
+        for capture in captures {
+            if let Capture::Symbol(symbol) = capture
+                && let Some(variable) = self.variable(*symbol)
+                && let Type::Instance(ty) = variable.ty
+                && let Some(own) = self.kept_name(*symbol)
+            {
+                let name = self.captured_name(*capture);
+                let js_name = self.js_name(*symbol);
+                let value = self.read_instance(&name, js_name, variable.storage, ty);
+                let _ = writeln!(list, "let {own} = {};", value.represented_as(variable.ty));
             }
         }
         list
