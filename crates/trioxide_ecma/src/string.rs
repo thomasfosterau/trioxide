@@ -13,7 +13,7 @@ use memchr::{memchr, memmem, memrchr};
 
 use self::block::Header;
 pub(crate) use self::block::Piece;
-pub use self::block::StringBuilder;
+pub use self::block::{StackText, StringBuilder};
 
 mod block;
 
@@ -24,6 +24,7 @@ mod block;
 /// with `+=` takes linear time. A long substring keeps the string that it is part of.
 ///
 /// It points to a block with a count, as [`Rc`] does, or to a [`StaticText`].
+#[repr(transparent)]
 pub struct JsString(NonNull<Header>, PhantomData<Rc<()>>);
 
 /// A text that is part of the program.

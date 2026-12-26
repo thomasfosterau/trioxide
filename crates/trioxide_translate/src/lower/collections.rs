@@ -345,9 +345,9 @@ impl<'a> Lowerer<'_, 'a> {
         });
         let given = given.unwrap_or_default();
         Some(match method {
-            MapMethod::Get => returned(value, format!("{map}.look_up(&{given})")),
-            MapMethod::Has => Ex::boolean(format!("{map}.holds(&{given})")).simple(),
-            MapMethod::Delete => Ex::boolean(format!("{map}.remove(&{given})")).simple(),
+            MapMethod::Get => returned(value, format!("{map}.look_up({given})")),
+            MapMethod::Has => Ex::boolean(format!("{map}.holds({given})")).simple(),
+            MapMethod::Delete => Ex::boolean(format!("{map}.remove({given})")).simple(),
             MapMethod::Clear => {
                 Ex::value(format!("{{ {map}.remove_all(); js::Value::Undefined }}"))
             }

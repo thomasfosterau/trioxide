@@ -805,6 +805,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     };
                     format!("{}.{convert}()", argument.operand())
                 }
+                (Type::String, Type::String)
+                    if place == self.place
+                        && !function.is_coroutine()
+                        && self.looks_only_at(symbol) =>
+                {
+                    argument.looked_ref()
+                }
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }

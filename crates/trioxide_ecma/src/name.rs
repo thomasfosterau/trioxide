@@ -64,7 +64,7 @@ impl Name {
     fn count(&self, text: &JsString) -> Option<&'static Sites> {
         let address = text.address();
         if self.address.get() != address {
-            if text.len() > MAX_LENGTH {
+            if text.len() > MAX_LENGTH || text.is_stacked() {
                 return None;
             }
             self.sites.set(None);

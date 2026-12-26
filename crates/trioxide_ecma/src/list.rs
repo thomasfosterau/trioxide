@@ -335,11 +335,20 @@ impl ListElement for OptionalBoolean {
 
 /// A String or `undefined`, which is what reading a list of Strings gives.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[repr(transparent)]
 pub struct OptionalString(Option<JsString>);
 
 impl OptionalString {
     /// `undefined`.
     pub const UNDEFINED: Self = Self(None);
+
+    /// A reference to a String as one to what may be `undefined`.
+    #[inline]
+    #[must_use]
+    pub const fn of_text(text: &JsString) -> &Self {
+        // SAFETY: a string is a pointer that isn't null, so an `Option` of one is the same.
+        unsafe { &*std::ptr::from_ref(text).cast() }
+    }
 
     /// The String that the compiler knows this is.
     #[inline]
