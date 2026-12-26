@@ -8,6 +8,7 @@ needs no Node.
 ```sh
 pnpm --filter trioxide-example-nextjs build    # Next.js's own build, then build/index.cjs
 pnpm --filter trioxide-example-nextjs native   # build/index.cjs compiled to build/shop
+pnpm --filter trioxide-example-nextjs trained  # the same, optimised for the requests of train.js
 (cd examples/nextjs && PORT=3000 build/shop)
 ```
 
@@ -41,13 +42,17 @@ where it was built: next to `.next`, in the same directory.
 Requests per second with 8 connections, on a virtual machine with four cores, after Node has warmed
 up (2026-12-26):
 
-| Path                   |  Node | Native | Native/Node |
-|------------------------|------:|-------:|------------:|
-| `/`                    |   601 |    169 |        0.28 |
-| `/about`               |   738 |    177 |        0.24 |
-| `/products`            |   332 |     71 |        0.21 |
-| `/products/small-lamp` |   587 |    147 |        0.25 |
-| `/api/products`        | 3,180 |    803 |        0.25 |
+| Path                   |  Node | Native | Trained | Trained/Node |
+|------------------------|------:|-------:|--------:|-------------:|
+| `/`                    |   718 |    164 |     271 |         0.38 |
+| `/about`               |   693 |    168 |     242 |         0.35 |
+| `/products`            |   367 |     76 |     118 |         0.32 |
+| `/products/small-lamp` |   594 |    142 |     205 |         0.34 |
+| `/api/products`        | 2,864 |    738 |   1,043 |         0.36 |
+
+"Trained" is what `pnpm trained` builds. It compiles the server twice, which takes about 26 minutes:
+first with counters while `train.js` sends requests, then optimised for what those ran. A page takes
+about 30% less CPU time then.
 
 The binary is slower because the code that runs is bundled JavaScript without types: nearly all of it
 stays reads of objects' properties, calls through function objects and counted references, for which
