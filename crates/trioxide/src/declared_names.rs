@@ -12,7 +12,7 @@ use oxc_ast::ast::{
     ForOfStatement, ForStatementLeft, FormalParameter, Function, FunctionBody, IdentifierReference,
     LogicalExpression, MethodDefinition, NewExpression, ObjectProperty, PrivateIdentifier, Program,
     PropertyDefinition, PropertyKey, ReturnStatement, TSAccessibility, TSNamespaceDeclaration,
-    TSTypePredicateName, UnaryExpression, VariableDeclarator,
+    TSThisParameter, TSType, TSTypeName, TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -26,7 +26,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
-use trioxide_translate::{instance_name, instance_result, letter_of, typed_name};
+use trioxide_translate::{any_receiver, instance_name, instance_result, letter_of, typed_name};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
 use crate::originals::Originals;
@@ -265,6 +265,8 @@ fn describe(
             }
         }
     }
+    let marks = finder.any_receivers.iter();
+    places.extend(marks.map(|start| (*start, String::new(), any_receiver())));
     places.sort_unstable();
     let mut out = String::new();
     let mut done = 0;
@@ -406,6 +408,8 @@ struct Finder<'s> {
     around: Vec<FxHashMap<String, usize>>,
     /// Those of functions with statements and a name.
     results: Vec<ResultOf>,
+    /// Where the statements start of methods that are declared to be called on other things too.
+    any_receivers: Vec<u32>,
     /// The names of functions by where these start, and whether they are getters.
     functions: FxHashMap<u32, (Span, bool)>,
     /// Those of `results` that the functions around have.
@@ -439,6 +443,7 @@ impl<'s> Finder<'s> {
             fields: Vec::new(),
             around: Vec::new(),
             results: Vec::new(),
+            any_receivers: Vec::new(),
             functions: FxHashMap::default(),
             returning: Vec::new(),
             named: FxHashSet::default(),
@@ -447,6 +452,20 @@ impl<'s> Finder<'s> {
         };
         finder.visit_program(program);
         finder
+    }
+}
+
+/// Whether a `this` parameter allows only instances of the class, or says that there is none.
+fn is_own_receiver(this: &TSThisParameter<'_>, class: &Class<'_>) -> bool {
+    match this.type_annotation.as_ref().map(|it| &it.type_annotation) {
+        Some(TSType::TSThisType(_) | TSType::TSVoidKeyword(_)) => true,
+        Some(TSType::TSTypeReference(it)) => {
+            let TSTypeName::IdentifierReference(name) = &it.type_name else {
+                return false;
+            };
+            class.id.as_ref().is_some_and(|id| id.name == name.name)
+        }
+        _ => false,
     }
 }
 
@@ -578,6 +597,20 @@ impl Finder<'_> {
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        for element in &it.body.body {
+            if let ClassElement::MethodDefinition(method) = element
+                && !method.r#static
+                && let Some(this) = &method.value.this_param
+                && !is_own_receiver(this, it)
+                && let Some(body) = &method.value.body
+            {
+                self.any_receivers.push(body.span.start + 1);
+            }
+        }
+        walk::walk_class(self, it);
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         if let Some(id) = &it.id {
             self.functions.insert(it.span.start, (id.span, false));

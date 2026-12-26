@@ -47,7 +47,8 @@ class Shape {
   static make(side: number): Shape {
     return new Square(side);
   }
-  self(): unknown {
+  // Declared to be called on anything, so instances can't be structs.
+  self(this: unknown): unknown {
     return this;
   }
 }
@@ -133,7 +134,7 @@ export function main(): void {
   console.log(note === first.note, note.name, note.length, first.note.call(first, 5).log.at(-1));
   attempt(() => new (note as unknown as new () => object)());
   const self = Shape.prototype.self;
-  console.log(self.call(1 as unknown as Shape), self.call(undefined as unknown as Shape));
+  console.log(self.call(1), self.call(undefined));
 
   const patched = new Patched();
   console.log(patched.value());
