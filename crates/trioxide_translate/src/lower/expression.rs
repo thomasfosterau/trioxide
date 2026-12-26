@@ -1585,6 +1585,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let (message, options) = Self::error_arguments(&operands);
                 return vec![message, options];
             }
+            if class.is_some_and(|(of, class)| self.structure(of).0.is_emitter_class(class)) {
+                let options = operands.into_iter().next().unwrap_or_else(Ex::undefined);
+                return vec![options.owned()];
+            }
             return Vec::new();
         };
         self.all_passed(place.0, function, &operands)

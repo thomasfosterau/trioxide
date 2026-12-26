@@ -11,7 +11,7 @@ use oxc_ast::ast::{Argument, Expression, Function, Statement};
 use oxc_syntax::node::NodeId;
 use rustc_hash::FxHashMap;
 
-use super::{Candidate, Key, ModuleContext};
+use super::{Candidate, Key, ModuleContext, emitters};
 
 /// Which candidates extend which.
 #[derive(Default)]
@@ -74,6 +74,7 @@ pub fn find<'a>(
             if has_definite
                 && candidate.has_plain_keys()
                 && (candidate.native.is_none() || candidate.fits_errors(&[]))
+                && (!candidate.is_emitter || candidate.fits_emitter(true))
                 && parent.is_none_or(|it| families.fits(&candidates, it, &candidate))
             {
                 let index = candidates.len();
@@ -111,6 +112,9 @@ impl<'a> Families<'a> {
             if !candidate.fits_errors(&line) {
                 return false;
             }
+        }
+        if self.emitter(all, parent).is_some() && !candidate.fits_emitter(false) {
+            return false;
         }
         self.line(parent).all(|ancestor| {
             let ancestor = &all[ancestor];
@@ -245,6 +249,12 @@ impl<'a> Families<'a> {
         class: usize,
         key: Key<'_>,
     ) -> Option<(usize, bool)> {
+        if matches!(key, Key::Public(name) if emitters::STATE.contains(&name))
+            && self.emitter(all, class).is_some()
+        {
+            // The instance only has these once it has an object.
+            return None;
+        }
         let slot = self.slot(self.root(class), key)?;
         let has_field = |class: usize| all[class].field(key).is_some();
         if self.line(class).any(has_field) {

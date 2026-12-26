@@ -15,7 +15,8 @@
 //! ```
 //!
 //! Nothing can tell: all uses other than calls are of the same function, whose name, `length` and
-//! text are those of the original.
+//! text are those of the original. `caller` and `arguments` of functions could, so programs that
+//! read those keep the functions as they are.
 
 use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
@@ -44,6 +45,10 @@ const OBJECT: &str = ".object.";
 pub fn separate<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
     let built = SemanticBuilder::new().with_build_nodes(true).build(program);
     let (scoping, nodes) = built.semantic.into_scoping_and_nodes();
+    let reads_callers = |it: AstKind<'_>| matches!(it, AstKind::StaticMemberExpression(member) if member.property.name == "caller");
+    if nodes.iter().any(|it| reads_callers(it.kind())) {
+        return;
+    }
     let mut finder = Finder {
         scoping: &scoping,
         nodes: &nodes,
@@ -122,7 +127,10 @@ impl Finder<'_, '_> {
             let node = reference.node_id();
             // One that is used before it is there needs a check at each call.
             let is_early = end.is_some_and(|it| self.nodes.kind(node).span().end <= it.start);
-            if is_early || !reference.is_read() {
+            // They are there while it runs, whatever called it.
+            let reads_arguments = matches!(self.nodes.parent_kind(node),
+                AstKind::StaticMemberExpression(member) if member.property.name == "arguments");
+            if is_early || reads_arguments || !reference.is_read() {
                 return;
             }
             let is_call = matches!(self.nodes.parent_kind(node), AstKind::CallExpression(call)
