@@ -21,7 +21,7 @@ It needs a Rust toolchain, and the first build downloads and compiles Tokio.
   the one that makes WASM islands.
 - The server code is lowered by `crates/trioxide_native` to calls of a small runtime,
   `crates/trioxide_node`.
-- Everything runs on one thread, so handlers interleave only at `await`, as in Node, and module
+- This server runs on one thread, so handlers interleave only at `await`, as in Node, and module
   variables need no locks. `--server-threads cores` runs a copy on each core, each with module
   variables of its own: this server then counts the requests of each thread.
 

@@ -291,7 +291,17 @@ fn shared_state() {
     let compile = |name: &str| compile(&dir.join(name)).unwrap();
     let independent = compile("independent.ts");
     assert!(independent.is_independent(), "{:?}", independent.shared);
+    // Each call's arguments are on lines of their own.
+    let starts = |program: &NativeProgram, start: &str| {
+        let words: Vec<&str> = program.main.split_whitespace().collect();
+        words.join(" ").contains(start)
+    };
+    assert!(starts(&independent, "node::run_replicas( 0, "));
+    let options = Options::from_json(r#"{ "serverThreads": 1 }"#).unwrap();
+    let on_one = compile_with(&dir.join("independent.ts"), options).unwrap();
+    assert!(starts(&on_one, "node::run_replicas( 1, "));
     let typed = compile("typed.ts");
+    assert!(starts(&typed, "node::run("));
     assert_eq!(typed.runtime, Runtime::Node);
     let translated = compile("translated.ts");
     assert_eq!(translated.runtime, Runtime::Ecma);

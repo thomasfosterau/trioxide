@@ -84,13 +84,16 @@ builds the program with counters first, runs `./load.sh`, which finds that binar
 `$TRIOXIDE_PROGRAM` and may end it however it likes, and builds it again for what ran. This needs
 `rustup component add llvm-tools`.
 
-A native server answers requests on one thread, as in Node. With `"serverThreads": "cores"`, or a
-number, or `--server-threads`, it uses several. Each thread runs a copy of the program and gets some
-of the connections, as with `node:cluster` but in one process. So variables that requests share, such
-as a cache or a counter, are shared only by requests on the same thread. `TRIOXIDE_THREADS` changes
-the number when the server starts. When this is on, trioxide names variables that
-functions change; there can be other shared state that it doesn't find. For a server that is compiled
-with its types, it can prove that requests share nothing, and says so when this is off.
+A native server answers requests on one thread, as in Node, unless its requests provably share
+nothing: then it uses every core. So far trioxide can only prove that for servers that it compiles
+with their types, whose functions change no module variables and whose requests print nothing.
+
+`"serverThreads"` or `--server-threads` sets the number of threads for any server: `"cores"`, or a
+number, such as `1` to turn this off. Each thread runs a copy of the program and gets some of the
+connections, as with `node:cluster` but in one process. So variables that requests share, such as a
+cache or a counter, are shared only by requests on the same thread. Trioxide names the variables that
+functions change; there can be other shared state that it doesn't find. `TRIOXIDE_THREADS` changes the
+number when a server on several threads starts.
 
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry

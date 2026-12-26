@@ -365,7 +365,9 @@ impl<'a> Lowerer<'a> {
             }
             out.push_str("}\n");
         }
-        let run = match input.server_threads {
+        // Copies on every core do the same if requests share nothing.
+        let every_core = self.shared.is_empty().then_some(0);
+        let run = match input.server_threads.or(every_core) {
             Some(threads) => format!("node::run_replicas({threads}, "),
             None => "node::run(".to_owned(),
         };

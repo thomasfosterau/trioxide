@@ -79,7 +79,8 @@ export interface TrioxideOptions {
   environment?: Environment;
   /**
    * On how many threads a server compiled with `trioxide native` answers requests: a number, or
-   * `"cores"` for one on each core. Unset: one, as in Node.
+   * `"cores"` for one on each core. Unset: one, as in Node, or one on each core for a server
+   * that is compiled with its types and whose requests provably share nothing.
    *
    * Each thread runs a copy of the program with variables of its own, and gets some of the
    * connections, as with `node:cluster`. What requests share through variables, such as a cache

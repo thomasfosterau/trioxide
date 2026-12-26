@@ -44,8 +44,8 @@ pub struct Input<'s> {
     /// The analysis facts of `modules`, with declared types trusted: lowering checks the
     /// arguments of every call.
     pub facts: &'s Facts,
-    /// How many threads run copies of the server, with 0 for one on each core. `None` for the
-    /// usual one thread.
+    /// How many threads run copies of the server, with 0 for one on each core. `None` for one on
+    /// each core if requests provably share nothing, and else one thread.
     pub server_threads: Option<usize>,
 }
 
