@@ -2246,7 +2246,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
-        self.check_unions();
         if !self.has_dropped {
             for list in std::mem::take(&mut self.mixed) {
                 self.drop_literal(list);
@@ -2260,20 +2259,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if !self.has_dropped {
             self.check_written();
-        }
-    }
-
-    /// Drops the instances in unions that closures share.
-    fn check_unions(&mut self) {
-        let shared = self.slots.iter().filter_map(|(slot, ty)| match slot {
-            Slot::Variable((module, symbol)) if self.union(self.canonical(*ty)).is_some() => {
-                let is_shared = (self.context.modules[*module].is_shared)(*symbol);
-                is_shared.then_some(ty.class)
-            }
-            _ => None,
-        });
-        for class in shared.collect::<Vec<_>>() {
-            self.drop_class(class);
         }
     }
 
@@ -4671,7 +4656,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some(Slot::Field(kind, name)) => self.narrowed.fields.contains(&(kind, name)),
             _ => false,
         };
-        is_narrowed && self.reads_union(expression)
+        // It may hold only instances by now, but the program can still look for something else.
+        let slot = self.read(expression);
+        is_narrowed && slot.is_some_and(|slot| self.kept(self.slot(slot)).is_some())
     }
 
     /// The variable or property that an expression reads.
@@ -6056,6 +6043,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 {
                     self.assign_element(it, record, is_plain);
                 }
+                None if it.operator == AssignmentOperator::Assign
+                    && member.key == Key::Public("length")
+                    && let Some(list) = self.list(member.object) =>
+                {
+                    self.assign_length(&it.right, list);
+                }
                 None => {
                     self.assigns_other(member);
                     self.visit_expression(&it.right);
@@ -6107,6 +6100,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.element_value(list, Assigned::Compound(assignment));
         self.visit_expression(&it.right);
         if self.is_checking && !self.slot(slot).is_value() {
+            self.drop_class(Some(list));
+        }
+    }
+
+    /// An assignment gives a list a length.
+    fn assign_length(&mut self, length: &Expression<'a>, list: usize) {
+        self.changed.insert((list, ELEMENTS));
+        if !matches!(length, Expression::NumericLiteral(it) if it.value == 0.0) {
+            self.may_leave_holes(list);
+        }
+        self.visit_expression(length);
+        if self.is_checking && self.ty(length) != Ty::NUMBER {
             self.drop_class(Some(list));
         }
     }

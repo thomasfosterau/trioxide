@@ -195,6 +195,35 @@ function settings(out: string[]): void {
   out.push(`${next.shown()} ${one.leaf.shown()}`);
 }
 
+/** Assigning the length of a list frees what it held. */
+class Queue {
+  waiting: Leaf[] = [];
+
+  empty(): void {
+    this.waiting.length = 0;
+  }
+
+  last(leaf: Leaf): string {
+    this.empty();
+    return `${leaf.shown()} ${this.waiting.length}`;
+  }
+}
+
+function lengths(out: string[]): void {
+  const queue = new Queue();
+  queue.waiting.push(new Leaf('first', 1), new Leaf('second', 2));
+  out.push(queue.last(queue.waiting[1]!));
+  queue.waiting.push(new Leaf('third', 3), new Leaf('fourth', 4));
+  for (const leaf of queue.waiting) {
+    queue.empty();
+    out.push(leaf.shown());
+  }
+  queue.waiting.push(new Leaf('fifth', 5));
+  const leaf = queue.waiting[0]!;
+  queue.waiting.length = 0;
+  out.push(leaf.shown());
+}
+
 function callbacks(out: string[]): void {
   const one = tree(5, 1, 3);
   out.push(one.leaves.reduce((all, leaf) => all + leaf.shown(), ''));
@@ -336,6 +365,7 @@ export async function main(): Promise<string[]> {
   loops(out);
   assigned(out);
   settings(out);
+  lengths(out);
   callbacks(out);
   unknown(out);
   implied(out);

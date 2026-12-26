@@ -1,0 +1,22 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+S15.5.1.1_A1_T6.js | unsupported: eval can't be compiled ahead of time
+S15.5.1.1_A1_T9.js | wrong
+S15.5.5.1_A4_T1.js | unsupported: with can't be compiled to Rust
+S9.8_A1_T1.js | unsupported: eval can't be compiled ahead of time
+proto-from-ctor-realm.js | wrong
+prototype/charAt/S15.5.4.4_A1.1.js | unsupported: eval can't be compiled ahead of time
+prototype/charCodeAt/S15.5.4.5_A1.1.js | unsupported: eval can't be compiled ahead of time
+prototype/indexOf/S15.5.4.7_A3_T2.js | unsupported: eval can't be compiled ahead of time
+prototype/match/S15.5.4.10_A1_T3.js | unsupported: eval can't be compiled ahead of time
+prototype/replace/S15.5.4.11_A1_T5.js | wrong
+prototype/replace/S15.5.4.11_A1_T6.js | wrong
+prototype/slice/S15.5.4.13_A1_T5.js | wrong
+prototype/split/checking-by-using-eval.js | unsupported: eval can't be compiled ahead of time
+prototype/split/separator-regexp-limit-string-via-eval.js | unsupported: eval can't be compiled ahead of time
+prototype/substring/S15.5.4.15_A1_T5.js | wrong
+prototype/toLocaleLowerCase/S15.5.4.17_A1_T3.js | unsupported: eval can't be compiled ahead of time
+prototype/toLocaleUpperCase/S15.5.4.19_A1_T3.js | unsupported: eval can't be compiled ahead of time
+prototype/toLowerCase/S15.5.4.16_A1_T3.js | unsupported: eval can't be compiled ahead of time
+prototype/toString/non-generic-realm.js | wrong
+prototype/toUpperCase/S15.5.4.18_A1_T3.js | unsupported: eval can't be compiled ahead of time
+prototype/valueOf/non-generic-realm.js | wrong

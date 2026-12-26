@@ -99,10 +99,18 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn labelled(&mut self, statement: &Statement<'a>, mut labels: Vec<String>, out: &mut String) {
-        if let Some(count) = self.view_strings(statement, out) {
+        let strings = self.view_strings(statement, out);
+        let arrays = self.view_arrays(statement, out);
+        if strings.is_some() || arrays.is_some() {
             self.unviewed(statement, labels, out);
-            self.views.truncate(self.views.len() - count);
-            out.push_str("}\n");
+            if let Some(count) = arrays {
+                self.array_views.truncate(self.array_views.len() - count);
+                out.push_str("}\n");
+            }
+            if let Some(count) = strings {
+                self.views.truncate(self.views.len() - count);
+                out.push_str("}\n");
+            }
             return;
         }
         if let Statement::LabeledStatement(it) = statement {
@@ -113,7 +121,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.unviewed(statement, labels, out);
     }
 
-    /// Lowers a statement whose strings have been looked at.
+    /// Lowers a statement whose strings and typed arrays have been looked at.
     fn unviewed(&mut self, statement: &Statement<'a>, labels: Vec<String>, out: &mut String) {
         match statement {
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}

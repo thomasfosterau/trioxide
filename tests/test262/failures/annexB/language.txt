@@ -1,0 +1,625 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+comments/single-line-html-close-first-line-1.js | rejected
+comments/single-line-html-close-first-line-2.js | rejected
+comments/single-line-html-close-first-line-3.js | rejected
+eval-code/direct/block-decl-nostrict.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-block-decl-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-a-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-decl-b-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-else-stmt-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-decl-no-else-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-if-stmt-else-decl-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-case-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-no-skip-param.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/func-switch-dflt-eval-func-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-block-decl-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-a-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-decl-b-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-else-stmt-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-decl-no-else-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-if-stmt-else-decl-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-case-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-block-scoping.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-block-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-block-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-fn-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-fn-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-non-enumerable-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-var-no-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-existing-var-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-init.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-no-skip-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-block.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-for-in.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-for-of.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-for.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-switch.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err-try.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-skip-early-err.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/global-switch-dflt-eval-global-update.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/script-decl-lex-no-collision.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/switch-case-decl-nostrict.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/switch-dflt-decl-nostrict.js | unsupported: eval can't be compiled ahead of time
+eval-code/direct/var-env-lower-lex-catch-non-strict.js | unsupported: eval can't be compiled ahead of time
+eval-code/indirect/global-block-decl-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-block-decl-eval-global-init.js | wrong
+eval-code/indirect/global-block-decl-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-block-decl-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-block-decl-eval-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-if-decl-else-decl-a-eval-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-if-decl-else-decl-b-eval-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-init.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-if-decl-else-stmt-eval-global-update.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-init.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-if-decl-no-else-eval-global-update.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-init.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-if-stmt-else-decl-eval-global-update.js | wrong
+eval-code/indirect/global-switch-case-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-switch-case-eval-global-init.js | wrong
+eval-code/indirect/global-switch-case-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-switch-case-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-switch-case-eval-global-update.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-block-scoping.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-block-fn-no-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-block-fn-update.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-fn-no-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-fn-update.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-global-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-global-update.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-non-enumerable-global-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-var-no-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-existing-var-update.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-init.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-no-skip-try.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-block.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-for-in.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-for-of.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-for.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-switch.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err-try.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-skip-early-err.js | wrong
+eval-code/indirect/global-switch-dflt-eval-global-update.js | wrong
+expressions/assignment/dstr/array-pattern-emulates-undefined.js | wrong
+expressions/assignment/dstr/object-pattern-emulates-undefined.js | wrong
+expressions/assignmenttargettype/callexpression-as-for-in-lhs.js | rejected
+expressions/assignmenttargettype/callexpression-as-for-of-lhs.js | rejected
+expressions/assignmenttargettype/callexpression-in-compound-assignment.js | rejected
+expressions/assignmenttargettype/callexpression-in-postfix-update.js | rejected
+expressions/assignmenttargettype/callexpression-in-prefix-update.js | rejected
+expressions/assignmenttargettype/callexpression.js | rejected
+expressions/assignmenttargettype/cover-callexpression-and-asyncarrowhead.js | rejected
+expressions/coalesce/emulates-undefined.js | wrong
+expressions/logical-assignment/emulates-undefined-coalesce.js | wrong
+expressions/strict-does-not-equals/emulates-undefined.js | wrong
+expressions/strict-equals/emulates-undefined.js | wrong
+expressions/yield/star-iterable-return-emulates-undefined-throws-when-called.js | wrong
+expressions/yield/star-iterable-throw-emulates-undefined-throws-when-called.js | wrong
+function-code/block-decl-func-skip-arguments.js | wrong
+function-code/block-decl-func-skip-early-err-block.js | wrong
+function-code/block-decl-func-skip-early-err-for-in.js | wrong
+function-code/block-decl-func-skip-early-err-for-of.js | wrong
+function-code/block-decl-func-skip-early-err-for.js | wrong
+function-code/block-decl-func-skip-early-err-switch.js | wrong
+function-code/block-decl-func-skip-early-err-try.js | wrong
+function-code/block-decl-nested-blocks-with-fun-decl.js | wrong
+function-code/if-decl-else-decl-a-func-skip-early-err-block.js | rust
+function-code/if-decl-else-decl-a-func-skip-early-err-for-in.js | wrong
+function-code/if-decl-else-decl-a-func-skip-early-err-for-of.js | wrong
+function-code/if-decl-else-decl-a-func-skip-early-err-for.js | wrong
+function-code/if-decl-else-decl-a-func-skip-early-err-switch.js | rust
+function-code/if-decl-else-decl-a-func-skip-early-err-try.js | wrong
+function-code/if-decl-else-decl-b-func-skip-early-err-block.js | rust
+function-code/if-decl-else-decl-b-func-skip-early-err-for-in.js | wrong
+function-code/if-decl-else-decl-b-func-skip-early-err-for-of.js | wrong
+function-code/if-decl-else-decl-b-func-skip-early-err-for.js | wrong
+function-code/if-decl-else-decl-b-func-skip-early-err-switch.js | rust
+function-code/if-decl-else-decl-b-func-skip-early-err-try.js | wrong
+function-code/if-decl-else-stmt-func-skip-early-err-block.js | rust
+function-code/if-decl-else-stmt-func-skip-early-err-for-in.js | wrong
+function-code/if-decl-else-stmt-func-skip-early-err-for-of.js | wrong
+function-code/if-decl-else-stmt-func-skip-early-err-for.js | wrong
+function-code/if-decl-else-stmt-func-skip-early-err-switch.js | rust
+function-code/if-decl-else-stmt-func-skip-early-err-try.js | wrong
+function-code/if-decl-no-else-func-skip-early-err-block.js | rust
+function-code/if-decl-no-else-func-skip-early-err-for-in.js | wrong
+function-code/if-decl-no-else-func-skip-early-err-for-of.js | wrong
+function-code/if-decl-no-else-func-skip-early-err-for.js | wrong
+function-code/if-decl-no-else-func-skip-early-err-switch.js | rust
+function-code/if-decl-no-else-func-skip-early-err-try.js | wrong
+function-code/if-stmt-else-decl-func-skip-early-err-block.js | rust
+function-code/if-stmt-else-decl-func-skip-early-err-for-in.js | wrong
+function-code/if-stmt-else-decl-func-skip-early-err-for-of.js | wrong
+function-code/if-stmt-else-decl-func-skip-early-err-for.js | wrong
+function-code/if-stmt-else-decl-func-skip-early-err-switch.js | rust
+function-code/if-stmt-else-decl-func-skip-early-err-try.js | wrong
+function-code/switch-case-func-skip-early-err-block.js | wrong
+function-code/switch-case-func-skip-early-err-for-in.js | wrong
+function-code/switch-case-func-skip-early-err-for-of.js | wrong
+function-code/switch-case-func-skip-early-err-for.js | wrong
+function-code/switch-case-func-skip-early-err-switch.js | wrong
+function-code/switch-case-func-skip-early-err-try.js | wrong
+function-code/switch-dflt-func-skip-early-err-block.js | wrong
+function-code/switch-dflt-func-skip-early-err-for-in.js | wrong
+function-code/switch-dflt-func-skip-early-err-for-of.js | wrong
+function-code/switch-dflt-func-skip-early-err-for.js | wrong
+function-code/switch-dflt-func-skip-early-err-switch.js | wrong
+function-code/switch-dflt-func-skip-early-err-try.js | wrong
+global-code/block-decl-global-existing-global-init.js | wrong
+global-code/block-decl-global-existing-non-enumerable-global-init.js | wrong
+global-code/block-decl-global-init.js | wrong
+global-code/block-decl-global-skip-early-err-block.js | wrong
+global-code/block-decl-global-skip-early-err-for-in.js | wrong
+global-code/block-decl-global-skip-early-err-for-of.js | wrong
+global-code/block-decl-global-skip-early-err-for.js | wrong
+global-code/block-decl-global-skip-early-err-switch.js | wrong
+global-code/block-decl-global-skip-early-err-try.js | wrong
+global-code/if-decl-else-decl-a-global-existing-global-init.js | wrong
+global-code/if-decl-else-decl-a-global-existing-non-enumerable-global-init.js | wrong
+global-code/if-decl-else-decl-a-global-init.js | wrong
+global-code/if-decl-else-decl-a-global-skip-early-err-block.js | rust
+global-code/if-decl-else-decl-a-global-skip-early-err-for-in.js | wrong
+global-code/if-decl-else-decl-a-global-skip-early-err-for-of.js | wrong
+global-code/if-decl-else-decl-a-global-skip-early-err-for.js | wrong
+global-code/if-decl-else-decl-a-global-skip-early-err-switch.js | rust
+global-code/if-decl-else-decl-a-global-skip-early-err-try.js | wrong
+global-code/if-decl-else-decl-b-global-existing-global-init.js | wrong
+global-code/if-decl-else-decl-b-global-existing-non-enumerable-global-init.js | wrong
+global-code/if-decl-else-decl-b-global-init.js | wrong
+global-code/if-decl-else-decl-b-global-skip-early-err-block.js | rust
+global-code/if-decl-else-decl-b-global-skip-early-err-for-in.js | wrong
+global-code/if-decl-else-decl-b-global-skip-early-err-for-of.js | wrong
+global-code/if-decl-else-decl-b-global-skip-early-err-for.js | wrong
+global-code/if-decl-else-decl-b-global-skip-early-err-switch.js | rust
+global-code/if-decl-else-decl-b-global-skip-early-err-try.js | wrong
+global-code/if-decl-else-stmt-global-existing-global-init.js | wrong
+global-code/if-decl-else-stmt-global-existing-non-enumerable-global-init.js | wrong
+global-code/if-decl-else-stmt-global-init.js | wrong
+global-code/if-decl-else-stmt-global-skip-early-err-block.js | rust
+global-code/if-decl-else-stmt-global-skip-early-err-for-in.js | wrong
+global-code/if-decl-else-stmt-global-skip-early-err-for-of.js | wrong
+global-code/if-decl-else-stmt-global-skip-early-err-for.js | wrong
+global-code/if-decl-else-stmt-global-skip-early-err-switch.js | rust
+global-code/if-decl-else-stmt-global-skip-early-err-try.js | wrong
+global-code/if-decl-no-else-global-existing-global-init.js | wrong
+global-code/if-decl-no-else-global-existing-non-enumerable-global-init.js | wrong
+global-code/if-decl-no-else-global-init.js | wrong
+global-code/if-decl-no-else-global-skip-early-err-block.js | rust
+global-code/if-decl-no-else-global-skip-early-err-for-in.js | wrong
+global-code/if-decl-no-else-global-skip-early-err-for-of.js | wrong
+global-code/if-decl-no-else-global-skip-early-err-for.js | wrong
+global-code/if-decl-no-else-global-skip-early-err-switch.js | rust
+global-code/if-decl-no-else-global-skip-early-err-try.js | wrong
+global-code/if-stmt-else-decl-global-existing-global-init.js | wrong
+global-code/if-stmt-else-decl-global-existing-non-enumerable-global-init.js | wrong
+global-code/if-stmt-else-decl-global-init.js | wrong
+global-code/if-stmt-else-decl-global-skip-early-err-block.js | rust
+global-code/if-stmt-else-decl-global-skip-early-err-for-in.js | wrong
+global-code/if-stmt-else-decl-global-skip-early-err-for-of.js | wrong
+global-code/if-stmt-else-decl-global-skip-early-err-for.js | wrong
+global-code/if-stmt-else-decl-global-skip-early-err-switch.js | rust
+global-code/if-stmt-else-decl-global-skip-early-err-try.js | wrong
+global-code/script-decl-lex-collision.js | wrong
+global-code/switch-case-global-existing-global-init.js | wrong
+global-code/switch-case-global-existing-non-enumerable-global-init.js | wrong
+global-code/switch-case-global-init.js | wrong
+global-code/switch-case-global-skip-early-err-block.js | wrong
+global-code/switch-case-global-skip-early-err-for-in.js | wrong
+global-code/switch-case-global-skip-early-err-for-of.js | wrong
+global-code/switch-case-global-skip-early-err-for.js | wrong
+global-code/switch-case-global-skip-early-err-switch.js | wrong
+global-code/switch-case-global-skip-early-err-try.js | wrong
+global-code/switch-dflt-global-existing-global-init.js | wrong
+global-code/switch-dflt-global-existing-non-enumerable-global-init.js | wrong
+global-code/switch-dflt-global-init.js | wrong
+global-code/switch-dflt-global-skip-early-err-block.js | wrong
+global-code/switch-dflt-global-skip-early-err-for-in.js | wrong
+global-code/switch-dflt-global-skip-early-err-for-of.js | wrong
+global-code/switch-dflt-global-skip-early-err-for.js | wrong
+global-code/switch-dflt-global-skip-early-err-switch.js | wrong
+global-code/switch-dflt-global-skip-early-err-try.js | wrong
+statements/class/subclass/superclass-emulates-undefined.js | wrong
+statements/class/subclass/superclass-prototype-emulates-undefined.js | wrong
+statements/const/dstr/array-pattern-emulates-undefined.js | wrong
+statements/const/dstr/object-pattern-emulates-undefined.js | wrong
+statements/for-await-of/iterator-close-return-emulates-undefined-throws-when-called.js | wrong
+statements/for-in/nonstrict-initializer.js | wrong
+statements/for-of/iterator-close-return-emulates-undefined-throws-when-called.js | wrong
+statements/function/default-parameters-emulates-undefined.js | wrong
+statements/switch/emulates-undefined.js | wrong
+statements/try/catch-redeclared-for-in-var.js | wrong
+statements/try/catch-redeclared-for-of-var.js | wrong
+statements/try/catch-redeclared-for-var.js | wrong
+statements/try/catch-redeclared-var-statement-captured.js strict | wrong
+statements/try/catch-redeclared-var-statement.js strict | wrong

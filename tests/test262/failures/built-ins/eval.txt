@@ -1,0 +1,11 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+length-enumerable.js | wrong
+length-non-configurable.js | wrong
+length-non-writable.js | wrong
+length-value.js | wrong
+name.js | wrong
+no-construct.js | wrong
+no-proto.js | wrong
+not-a-constructor.js | wrong
+private-identifiers-not-empty.js | unsupported: eval can't be compiled ahead of time
+prop-desc.js | wrong

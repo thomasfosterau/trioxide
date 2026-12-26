@@ -1,0 +1,2 @@
+# Features of Test262 (its features.txt) that trioxide lacks entirely. Their tests are counted but not tried.
+Temporal

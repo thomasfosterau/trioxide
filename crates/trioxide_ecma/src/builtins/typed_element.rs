@@ -1,9 +1,11 @@
 //! Quick access to the elements of typed arrays, for code that knows which type they have.
 
+use std::ptr;
+
 use super::{Slots, typed_array::Element};
 use crate::{
-    Completion, ListKey, OptionalInteger, OptionalNumber, Value, get_number_element,
-    number_to_uint32, put_number_element,
+    Completion, ListKey, Object, OptionalInteger, OptionalNumber, Value, get_number_element,
+    get_numbers_length, number_to_uint32, put_number_element, site::Site, value::length_to_number,
 };
 
 /// The Rust type of a typed array's elements, which are Numbers.
@@ -282,4 +284,151 @@ pub fn put_typed_element<T: TypedElement>(
 #[inline(never)]
 fn put_other(value: &Value, index: f64, new: f64) -> Completion<()> {
     put_number_element(value, index, new)
+}
+
+/// Where the elements of a typed array are, for a loop that runs no code but its own.
+///
+/// The compiler only makes one of these where, until the loop ends, nothing can detach or resize a
+/// buffer, and what holds the array keeps it.
+#[derive(Debug, Clone, Copy)]
+pub struct TypedView<T> {
+    first: *mut T,
+    /// How many elements there are, or 0 if that isn't known.
+    count: usize,
+    is_known: bool,
+    /// An access to the array's `length`.
+    site: &'static Site,
+}
+
+#[expect(
+    clippy::inline_always,
+    reason = "loops are only fast if their own checks go, which needs these in them"
+)]
+impl<T: TypedElement> TypedView<T> {
+    /// Looks at what the program declares to be a typed array of this type. `site` is an access
+    /// to its `length`.
+    #[inline]
+    pub fn of(holder: impl Holder, site: &'static Site) -> Self {
+        let found = holder.look(|value| {
+            let Value::Object(object) = value else {
+                return None;
+            };
+            let Slots::TypedArray(array) = object.slots() else {
+                return None;
+            };
+            let is_known = array.element as u8 == T::KIND
+                && (object.typed_array_length().is_some()
+                    || object.typed_array_length_at(site).is_some()
+                    || find_length(value, object, site));
+            is_known.then(|| array.elements())?
+        });
+        match found {
+            Some((first, count)) => Self {
+                first,
+                count,
+                is_known: true,
+                site,
+            },
+            None => Self {
+                first: ptr::null_mut(),
+                count: 0,
+                is_known: false,
+                site,
+            },
+        }
+    }
+
+    /// Whether it is such an array, in memory that isn't shared, whose `length` is the language's.
+    #[inline]
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    /// Makes all of this look at the array again each time, because using another one that isn't
+    /// known can run code.
+    #[inline]
+    pub fn forget(&mut self) {
+        self.count = 0;
+        self.is_known = false;
+    }
+
+    #[inline(always)]
+    fn place(&self, index: impl ListKey) -> Option<*mut T> {
+        let index = index.place()?;
+        // SAFETY: there are `count` elements.
+        (index < self.count).then(|| unsafe { self.first.add(index) })
+    }
+
+    /// [`get_typed_element`] of the array, which `holder` holds.
+    #[inline(always)]
+    pub fn get(&self, holder: impl Holder, index: impl ListKey) -> Completion<T::Read> {
+        match self.place(index) {
+            // SAFETY: the element is there, and any bytes are one.
+            Some(place) => Ok(unsafe { place.read_unaligned() }.read()),
+            None if self.is_known => Ok(T::known(OptionalNumber::UNDEFINED)),
+            None => get_again::<T>(&holder.held(), index.number()),
+        }
+    }
+
+    /// [`put_typed_element`] of the array, which `holder` holds.
+    #[inline(always)]
+    pub fn put(
+        &self,
+        holder: impl Holder,
+        index: impl ListKey,
+        new: impl TypedNumber,
+    ) -> Completion<()> {
+        match self.place(index) {
+            Some(place) => {
+                // SAFETY: the element is there, and nothing has a reference to it.
+                unsafe { place.write_unaligned(new.element()) };
+                Ok(())
+            }
+            None if self.is_known => Ok(()),
+            None => put_again::<T>(&holder.held(), index.number(), new.number()),
+        }
+    }
+
+    /// [`get_numbers_length`] of the array, which `holder` holds.
+    #[inline(always)]
+    pub fn length(&self, holder: impl Holder) -> Completion<f64> {
+        if self.is_known {
+            return Ok(length_to_number(self.count));
+        }
+        length_again(&holder.held(), self.site)
+    }
+
+    /// Whether the `length` of the array, which `holder` holds, is more than an integer.
+    #[inline(always)]
+    pub fn is_longer(&self, holder: impl Holder, index: i64) -> Completion<bool> {
+        if self.is_known {
+            return Ok(index < self.count.cast_signed() as i64);
+        }
+        Ok(TypedNumber::number(index) < length_again(&holder.held(), self.site)?)
+    }
+}
+
+/// Whether a typed array has the language's `length`, which `site` finds then the next time.
+#[cold]
+#[inline(never)]
+fn find_length(value: &Value, object: &Object, site: &'static Site) -> bool {
+    object.has_typed_array_length() && get_numbers_length(value, site).is_ok()
+}
+
+#[cold]
+#[inline(never)]
+fn get_again<T: TypedElement>(value: &Value, index: f64) -> Completion<T::Read> {
+    get_typed_element::<T>(value, index)
+}
+
+#[cold]
+#[inline(never)]
+fn put_again<T: TypedElement>(value: &Value, index: f64, new: f64) -> Completion<()> {
+    put_typed_element::<T>(value, index, new)
+}
+
+#[cold]
+#[inline(never)]
+fn length_again(value: &Value, site: &'static Site) -> Completion<f64> {
+    get_numbers_length(value, site)
 }

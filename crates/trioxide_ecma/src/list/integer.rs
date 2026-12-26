@@ -1,7 +1,7 @@
 //! Elements of lists that only hold integers of 32 bits.
 
-use super::{ListElement, OptionalNumber};
-use crate::{Completion, JsString, number_to_string};
+use super::{ListElement, OptionalNumber, wrong_type};
+use crate::{Completion, JsString, Value, number_to_string};
 
 /// A Number that is an integer, or `undefined`, in half the space of an [`OptionalNumber`].
 ///
@@ -61,6 +61,16 @@ impl OptionalInteger {
     #[inline]
     pub fn integer(self) -> i64 {
         i64::from(self.0)
+    }
+
+    /// The integer, or an error for `undefined`: the program compared the index with the length, but
+    /// the array lost the element since.
+    #[inline]
+    pub fn present(self) -> Completion<i64> {
+        if self.is_undefined() {
+            return Err(wrong_type(&Value::Undefined, "number"));
+        }
+        Ok(self.integer())
     }
 
     /// Whether it is `undefined`.
