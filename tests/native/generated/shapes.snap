@@ -1,0 +1,214 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod shapes;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
+        shapes::instantiate();
+        shapes::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 5] = [
+    js::StaticText::new("error"),
+    js::StaticText::new("even"),
+    js::StaticText::new("none"),
+    js::StaticText::new("one"),
+    js::StaticText::new("string"),
+];
+
+//- shapes.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    size: js::Value,
+}
+fn object_new(argument_0: js::Value) -> js::Instance<Object> {
+    js::Instance::new(Object { size: argument_0 })
+}
+struct Object_2 {
+    variant: ObjectKind,
+}
+enum ObjectKind {
+    Variant { value: js::OptionalNumber },
+    Variant_2 { error: js::Tag, code: js::OptionalNumber },
+}
+impl Object_2 {
+    #[inline]
+    fn read_error(&self) -> js::Tag {
+        match &self.variant {
+            ObjectKind::Variant_2 { error: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+    #[inline]
+    fn read_code(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Variant_2 { code: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+    #[inline]
+    fn read_value(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Variant { value: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+}
+fn object_new_variant(argument_2: js::OptionalNumber) -> js::Instance<Object_2> {
+    js::Instance::new(Object_2 {
+        variant: ObjectKind::Variant {
+            value: argument_2,
+        },
+    })
+}
+fn object_new_variant_2(
+    argument_0: js::Tag,
+    argument_1: js::OptionalNumber,
+) -> js::Instance<Object_2> {
+    js::Instance::new(Object_2 {
+        variant: ObjectKind::Variant_2 {
+            error: argument_0,
+            code: argument_1,
+        },
+    })
+}
+struct Object_3 {
+    box_: js::Mixed<Object>,
+}
+fn object_new_3(argument_0: js::Mixed<Object>) -> js::Instance<Object_3> {
+    js::Instance::new(Object_3 { box_: argument_0 })
+}
+struct List {
+    elements: js::Elements<js::Nullable<Object_2>>,
+}
+impl js::List for List {
+    type Element = js::Nullable<Object_2>;
+    fn holding(elements: js::Elements<js::Nullable<Object_2>>) -> Self {
+        List { elements }
+    }
+    fn elements(&self) -> &js::Elements<js::Nullable<Object_2>> {
+        &self.elements
+    }
+}
+fn list_new<const N: usize>(
+    elements: [js::Nullable<Object_2>; N],
+) -> js::Instance<List> {
+    js::Instance::new(js::List::holding(js::Elements::new(elements)))
+}
+fn read_direct(result: &js::Instance<Object_2>) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        if matches!(& result.variant, ObjectKind::Variant_2 { .. }) {
+            js::OptionalNumber::from(
+                f64::from(
+                    result.read_error().text(&crate::TAGS).reading("length")?.length(),
+                ) + result.read_code().number(),
+            )
+        } else {
+            result.read_value()
+        },
+    );
+}
+fn size_direct(options: &js::Instance<Object_3>) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let source = options.clone();
+    let box_: js::Mixed<Object> = {
+        let value = (&source.box_).clone();
+        if value.is_undefined() { js::Mixed::Text(js::text!("none")) } else { value }
+    };
+    return Ok(
+        js::to_number(
+            &if box_.is_text() {
+                js::Value::number(f64::from(box_.known_text().length()))
+            } else {
+                (&box_.known_ref().size).clone()
+            },
+        )?,
+    );
+}
+fn main_direct(count: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let results = self::list_new([]);
+    {
+        let mut index = 0_i64;
+        while js::is_less_than(&js::Value::number((index as f64)), count)? {
+            {
+                results
+                    .push(
+                        js::Nullable::of(
+                            if ((index % 2_i64) != 0) {
+                                self::object_new_variant(
+                                    js::OptionalNumber::from((index as f64)),
+                                )
+                            } else {
+                                self::object_new_variant_2(
+                                    const { js::Tag::of(&crate::TAGS, "even") },
+                                    js::OptionalNumber::from((index as f64)),
+                                )
+                            },
+                        ),
+                    )?;
+            }
+            index = js::rounded_integer(index + 1);
+        }
+    }
+    let box_: js::Mixed<Object> = self::cache_get_direct(&self::cache_new()?, count)?;
+    let mut sum = self::size_direct(&self::object_new_3(box_.clone()))?
+        + self::size_direct(
+            &{ self::object_new_3(::std::default::Default::default()) },
+        )?;
+    {
+        let mut iterator = results.clone().iterate();
+        while let Some(value) = iterator.next() {
+            let result = value.known();
+            sum = sum + self::read_direct(&result)?.number();
+        }
+    }
+    return Ok(sum);
+}
+struct Cache {
+    box_: js::Field<js::Mixed<Object>>,
+}
+fn cache_get_direct(
+    this: &js::Instance<Cache>,
+    count: &js::Value,
+) -> js::Completion<js::Mixed<Object>> {
+    let _depth = js::Depth::enter()?;
+    return Ok({
+        let current = (this).box_.get();
+        if current.is_nullish() {
+            let assigned = if js::is_greater_than(count, &js::Value::number(1.0))? {
+                js::Mixed::Object(self::object_new(count.clone()))
+            } else {
+                js::Mixed::Text(js::text!("one"))
+            };
+            (this).box_.set(assigned.clone());
+            assigned
+        } else {
+            current
+        }
+    });
+}
+fn cache_new() -> js::Completion<js::Instance<Cache>> {
+    let this = js::Instance::new(Cache {
+        box_: ::std::default::Default::default(),
+    });
+    Ok(this)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

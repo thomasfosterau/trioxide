@@ -121,6 +121,8 @@ pub struct Struct {
     pub is_written: bool,
     /// Whether `console` prints its instances, which has the fields in their order too.
     pub is_shown: bool,
+    /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
+    pub is_searched: bool,
 }
 
 /// What an object literal gives its objects.
@@ -705,6 +707,8 @@ pub enum InstanceTest {
     Never,
     /// Only for the classes with these numbers.
     Classes(Vec<usize>),
+    /// For whether the object of a literal has a property with this name.
+    Property(String),
 }
 
 /// What code of a module gives each field of the structs that isn't an instance, by the struct
@@ -2086,6 +2090,8 @@ struct Walker<'w, 'c, 'a> {
     others: Vec<(usize, NodeId, usize, Lacking)>,
     /// The `in`s with a constant name, with the classes for which they are `true`.
     names_in: Vec<(usize, NodeId, Vec<usize>)>,
+    /// Those for the property of a literal's object: the module, the `in`, the kind and the name.
+    searched: Vec<(usize, NodeId, usize, &'a str)>,
     /// The calls of `JSON.parse` in each module.
     parses: Vec<(usize, NodeId)>,
 }
@@ -2158,6 +2164,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             dispatches: Vec::new(),
             others: Vec::new(),
             names_in: Vec::new(),
+            searched: Vec::new(),
             parses: Vec::new(),
         }
     }
@@ -2555,6 +2562,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.show(kind, &mut done);
         }
         self.shown = done;
+        self.check_searched();
+    }
+
+    /// Has the objects be dictionaries in which `in` looks for something, if their literals don't
+    /// say for good which properties they have.
+    fn check_searched(&mut self) {
+        let mut all = std::mem::take(&mut self.searched);
+        for (_, _, kind, _) in &mut all {
+            *kind = self.kind(*kind);
+            let names = self.names(*kind);
+            let is_known = names.is_some_and(|names| self.has_shapes(*kind, &names));
+            if !is_known && !self.turn(*kind) {
+                self.drop_class(Some(*kind));
+            }
+        }
+        self.searched = all;
     }
 
     /// The same for what a value of one kind leads to. `path` leads to that.
@@ -3072,6 +3095,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[*module].0.tests.insert(*node, test);
         }
+        for &(module, node, _, name) in &self.searched {
+            let test = InstanceTest::Property(name.to_owned());
+            found[module].0.tests.insert(node, test);
+        }
         for (module, node, root, others) in &self.others {
             let others = match others {
                 Lacking::Field(field) => Others::Field(ids[root], *field),
@@ -3248,6 +3275,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_cyclic: false,
             is_written: self.written.contains(&root),
             is_shown: self.shown.contains(&root),
+            is_searched: false,
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
                 it.frames().any(shares_this)
@@ -3306,6 +3334,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_captured: false,
             is_written: self.written.contains(&kind),
             is_shown: self.shown.contains(&kind),
+            is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
         }
     }
 
@@ -4433,6 +4462,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.walk(&it.left);
                 self.walk(&it.right);
             }
+            Expression::BinaryExpression(it) if let Some((kind, name)) = self.object_with(it) => {
+                self.walk(&it.right);
+                if self.is_checking {
+                    let test = (self.module, it.node_id.get(), kind, name);
+                    self.searched.push(test);
+                }
+            }
             Expression::BinaryExpression(it) if let Some(classes) = self.classes_with(it) => {
                 self.walk(&it.right);
                 if self.is_checking {
@@ -4648,6 +4684,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let right = *self.by_symbol.get(&self.symbol(right)?)?;
         let left = self.ty(&it.left);
         (left.class.is_none() || self.kept(left).is_some()).then_some((left.class, right))
+    }
+
+    /// The kind of literal whose objects an `in` with a constant name is for, and the name.
+    fn object_with(&self, it: &BinaryExpression<'a>) -> Option<(usize, &'a str)> {
+        let Expression::StringLiteral(name) = &it.left else {
+            return None;
+        };
+        let name = name.value.as_str()?;
+        let kind = self.ty(&it.right).only()?;
+        // All objects inherit some.
+        let is_own = it.operator == BinaryOperator::In && !is_inherited(name);
+        (is_own && self.form(kind) == Form::Object).then_some((kind, name))
     }
 
     /// The object and class of `it` in `it.constructor.name`, if all classes it can be of have a
@@ -5716,17 +5764,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_assignment(&mut self, it: &AssignmentExpression<'a>) {
         // The logical ones assign the right side or nothing.
         let is_plain = it.operator == AssignmentOperator::Assign || it.operator.is_logical();
-        if self.is_checking && it.operator.is_logical() {
-            // Lowered for instances only.
-            let left = it.left.as_simple_assignment_target();
-            let left = left.map_or(Ty::OTHER, |left| self.ty_of_updated(left));
-            if self.union(left).is_some() {
-                self.drop_class(left.class);
-            }
-        }
         if let Some(member) = self.target(&it.left)
             && let Some(setters) = self.setters(member)
         {
+            if self.is_checking && it.operator.is_logical() {
+                // Not lowered for what a getter returns.
+                let left = it.left.as_simple_assignment_target();
+                let left = left.map_or(Ty::OTHER, |left| self.ty_of_updated(left));
+                if self.union(left).is_some() {
+                    self.drop_class(left.class);
+                }
+            }
             let is_read = it.operator != AssignmentOperator::Assign;
             let nodes = (it.node_id.get(), is_read.then(|| it.left.node_id()));
             if is_plain {
@@ -5909,7 +5957,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.doubts.push((class, field));
                 }
                 if it.default.is_some() {
-                    self.check_default(value);
                     value.undefined = false;
                 }
                 if is_tracked {
@@ -5951,7 +5998,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let element = element.and_then(|(kind, index)| self.element_of(kind, index));
             if let Some((mut value, from)) = element {
                 if it.default.is_some() {
-                    self.check_default(value);
                     value.undefined = false;
                 }
                 let is_tracked = self.is_tracked(variable);
@@ -5973,13 +6019,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Some(default) = it.default {
                 self.flow(default, slot);
             }
-        }
-    }
-
-    /// A pattern can have no default value for a union.
-    fn check_default(&mut self, value: Ty) {
-        if self.is_checking && self.union(value).is_some() {
-            self.drop_class(value.class);
         }
     }
 
