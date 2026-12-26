@@ -183,7 +183,7 @@ impl Packages {
     }
 }
 
-fn is_in_package(path: &Path) -> bool {
+pub(crate) fn is_in_package(path: &Path) -> bool {
     path.components()
         .any(|part| part.as_os_str() == "node_modules")
 }
@@ -201,6 +201,8 @@ pub struct ModuleGraph {
     overrides: FxHashMap<PathBuf, Arc<str>>,
     entries: Vec<ModuleId>,
     entry_paths: FxHashSet<PathBuf>,
+    /// The modules that lost code nothing reaches.
+    shaken: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for ModuleGraph {
@@ -251,6 +253,7 @@ impl ModuleGraph {
             overrides: FxHashMap::default(),
             entries: Vec::new(),
             entry_paths: FxHashSet::default(),
+            shaken: Vec::new(),
         }
     }
 
@@ -355,6 +358,22 @@ impl ModuleGraph {
             }
         }
         (ids, warnings)
+    }
+
+    /// Leaves out what the entries can't reach of the packages in `node_modules`, by the rules of
+    /// bundlers. The modules keep their ids, and one that nothing needs has no code.
+    ///
+    /// Calling it again, with more entries, starts from the whole modules.
+    pub fn leave_out_unreached(&mut self) {
+        for path in std::mem::take(&mut self.shaken) {
+            self.overrides.remove(&path);
+            self.load(&path);
+        }
+        for (path, source) in crate::shake::shake(self) {
+            self.overrides.insert(path.clone(), source.into());
+            self.load(&path);
+            self.shaken.push(path);
+        }
     }
 
     /// Sets (`Some`) or clears (`None`) the in-memory source of `path`, which need not exist on
