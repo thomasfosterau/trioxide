@@ -1675,7 +1675,13 @@ impl<'a> Lowerer<'_, 'a> {
             ty: value.ty,
             ..Ex::value(name.clone())
         };
-        if let Some(code) = self.dispatch(it.call, it.of.of, &receiver, &[bound.clone()], "") {
+        if let Some(code) = self.dispatch(
+            it.call,
+            it.of.of,
+            &receiver,
+            std::slice::from_ref(&bound),
+            "",
+        ) {
             return format!("{{ let {name} = {held}; let _ = {}; }}", code.code);
         }
         let Some((place, function)) = self.called(it.call) else {
