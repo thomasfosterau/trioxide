@@ -139,6 +139,7 @@ const HOST_GLOBALS: &[(&str, bool)] = &[
 /// The globals of Node's that Cloudflare Workers have besides the web's.
 const WORKERS_GLOBALS: &[&str] = &[
     "Buffer",
+    "WebSocket",
     "clearImmediate",
     "global",
     "process",

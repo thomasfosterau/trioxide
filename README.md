@@ -31,8 +31,8 @@ Early, with no stable API yet. What works:
 Two experiments compile without a JavaScript fallback, so code they can't compile is an error:
 
 - **`trioxide native`** compiles a program to a native binary, following ECMA-262's abstract
-  operations. Most of the language works. Decorators, `Atomics`,
-  `SharedArrayBuffer` and Node's modules don't yet, and reference cycles aren't freed. The
+  operations. Most of the language works. Decorators and Node's modules don't yet, and
+  reference cycles aren't freed. The
   binaries can be much slower than Node. Programs that import `node:http` take a separate
   path, which runs on Tokio and supports a small subset of server code.
 - **`trioxide svelte`** compiles a small SvelteKit app to WASM. Its
@@ -94,10 +94,10 @@ with its types, it can prove that requests share nothing, and says so when this 
 
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry
-exports its handlers by default, as Workers do. `wrangler dev` and `wrangler deploy` build the
+exports its handlers by default, and Durable Objects and other entrypoints by name, as Workers do. `wrangler dev` and `wrangler deploy` build the
 project in that directory; its `wrangler.toml` is yours to add bindings to, and trioxide leaves it as
 it is from then on. Node's modules are there as far as Workers have them and they need no files,
-sockets or processes. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
+sockets or processes. Imports from `cloudflare:` other than `cloudflare:workers` don't work yet.
 
 For native programs, `environment` says which globals and Node modules there are, so a program
 meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`, `"workers"`

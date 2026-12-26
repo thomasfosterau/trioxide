@@ -2,7 +2,7 @@
 //! (§27.3-27.7).
 
 use crate::{
-    Abrupt, Attributes, Completion, FunctionKind, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, FunctionKind, JsString, Object, Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
@@ -194,8 +194,28 @@ fn create_function(_: &crate::Call<'_>, _: FunctionKind) -> Completion {
 
 /// `target.bind(this, ...arguments)`.
 pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Completion<Object> {
+    let (length, name) = length_and_name(target, arguments.len())?;
+    let name = name.map_or_else(|| "bound ".into(), |name| format!("bound {name}"));
+    let bound = Object::with_slots(
+        target.get_prototype_of()?,
+        Slots::BoundFunction(BoundFunction {
+            target: target.clone(),
+            this,
+            arguments,
+        }),
+    );
+    bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
+    bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
+    Ok(bound)
+}
+
+/// `CopyNameAndLength`: the length for a function that calls `target` with `bound_count` more
+/// arguments, and the name of `target` if that is a string.
+pub(super) fn length_and_name(
+    target: &Object,
+    bound_count: usize,
+) -> Completion<(f64, Option<JsString>)> {
     let of = Value::Object(target.clone());
-    let bound_count = arguments.len();
     let mut length = 0.0;
     if target.get_own_property(&key!("length"))?.is_some()
         && let Value::Number(own) = get_v_at(&of, site!("length"))?
@@ -211,19 +231,8 @@ pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Com
             (own - crate::value::length_to_number(bound_count)).max(0.0)
         };
     }
-    let name = match get_v_at(&of, site!("name"))? {
-        Value::String(name) => format!("bound {name}"),
-        _ => "bound ".into(),
-    };
-    let bound = Object::with_slots(
-        target.get_prototype_of()?,
-        Slots::BoundFunction(BoundFunction {
-            target: target.clone(),
-            this,
-            arguments,
-        }),
-    );
-    bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
-    bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
-    Ok(bound)
+    Ok(match get_v_at(&of, site!("name"))? {
+        Value::String(name) => (length, Some(name)),
+        _ => (length, None),
+    })
 }

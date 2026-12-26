@@ -518,6 +518,11 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
+                Some(ty) if !frame.is_derived_constructor => Ex {
+                    ty: Type::Instance(ty),
+                    borrows: Some(Lender::Scope),
+                    ..Ex::reference("this")
+                },
                 Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
                 None => Ex::reference("this"),
             };
@@ -2462,7 +2467,9 @@ impl<'a> Lowerer<'_, 'a> {
             LogicalOperator::Coalesce if left.ty.is_optional() => {
                 format!("{name}.is_undefined()")
             }
-            LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
+            LogicalOperator::Coalesce if matches!(left.ty, Type::Any | Type::Undefined) => {
+                format!("{name}.is_nullish()")
+            }
             LogicalOperator::Coalesce => return left,
         };
         let unit = left.unit.clone().filter(|_| {

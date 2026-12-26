@@ -2849,7 +2849,7 @@ impl Analysis {
         for (symbol, variable) in &mut self.variables {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.stored().is_copied(),
-                Storage::Fixed => matches!(variable.ty, Type::Instance(_) | Type::Mixed(_)),
+                Storage::Fixed => matches!(variable.ty, Type::Mixed(_)),
                 _ => false,
             };
             if is_shared {

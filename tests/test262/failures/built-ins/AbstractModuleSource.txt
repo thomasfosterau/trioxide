@@ -1,9 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-length.js | wrong
-name.js | wrong
-proto.js | wrong
-prototype.js | wrong
-prototype/Symbol.toStringTag.js | wrong
-prototype/constructor.js | wrong
-prototype/proto.js | wrong
-throw-from-constructor.js | wrong
