@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use crate::{Value, call, function::closure};
+use crate::{Completion, Value, call, function::closure};
 
 thread_local! {
     static CURRENT: RefCell<Value> = const { RefCell::new(Value::Undefined) };
@@ -61,7 +61,14 @@ pub(crate) fn forget_thrower() {
 }
 
 /// Runs code in a context.
+#[inline]
 pub(crate) fn run_in<T>(context: Value, run: impl FnOnce() -> T) -> T {
+    if context.is_undefined() && !has_context() {
+        // Whatever it leaves behind is gone too.
+        let result = run();
+        clear();
+        return result;
+    }
     let before = set_async_context(context);
     let result = run();
     drop(set_async_context(before));
@@ -76,22 +83,27 @@ pub fn bind_async_context(function: Value) -> Value {
     }
     let context = async_context();
     closure(0, move |it| {
-        run_in(context.clone(), || {
-            let result = call(&function, it.this, it.arguments);
-            if result.is_err() {
-                THREW_IN.set(async_context());
-            }
-            result
-        })
+        call_in(&context, &function, it.this, it.arguments)
     })
     .into()
 }
 
-/// [`bind_async_context`] for the runtime's own continuations: `None` if there is no context to
-/// bind to.
-pub(crate) fn runner() -> Option<impl Fn(&dyn Fn())> {
-    has_context().then(|| {
-        let context = async_context();
-        move |run: &dyn Fn()| run_in(context.clone(), run)
+/// Calls a function in a context, which an error that nothing catches is then from.
+#[inline]
+pub(crate) fn call_in(
+    context: &Value,
+    function: &Value,
+    this: &Value,
+    arguments: &[Value],
+) -> Completion {
+    if context.is_undefined() {
+        return call(function, this, arguments);
+    }
+    run_in(context.clone(), || {
+        let result = call(function, this, arguments);
+        if result.is_err() {
+            THREW_IN.set(async_context());
+        }
+        result
     })
 }

@@ -86,8 +86,27 @@ async function settling() {
   log(await outcome(own));
 }
 
+// Everything that waits for one promise goes on in the order in which it began to.
+async function waiting() {
+  let settle!: (value: unknown) => void;
+  const shared = new Promise((resolve) => { settle = resolve; });
+  const wait = async (name: string) => log(name, await shared);
+  const all = [wait("first"), shared.then((v) => log("second", v)), wait("third"), shared.finally(() => log("fourth"))];
+  settle("settled");
+  all.push(wait("fifth"), shared.then(() => log("sixth")));
+  await Promise.all(all);
+  let fail!: (reason: unknown) => void;
+  const failing = new Promise((_, reject) => { fail = reject; });
+  const caught = async (name: string) => { try { await failing; } catch (error) { log(name, error); } };
+  const more = [caught("first"), failing.catch((error) => log("second", error)), caught("third")];
+  fail("failed");
+  more.push(caught("fourth"));
+  await Promise.all(more);
+}
+
 export async function main() {
   await settling();
+  await waiting();
   await replacing();
   await order();
   await sleep(5);

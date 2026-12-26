@@ -97,6 +97,28 @@ function nesting() {
   });
 }
 
+// Several contexts that wait for one promise.
+async function sharing() {
+  let settle!: (value: string) => void;
+  const shared = new Promise<string>((resolve) => { settle = resolve; });
+  const note = (value: unknown) => console.log(value, storage.getStore());
+  const waiting = ['a', 'b'].flatMap((name) =>
+    storage.run(name, () => [
+      shared.then((value) => {
+        note(value);
+        storage.enterWith('left behind');
+        throw new Error(name);
+      }).catch((error) => note(error.message)),
+      (async () => note(await shared))(),
+      (async () => note(await name))(),
+    ]),
+  );
+  waiting.push(shared.then(note));
+  settle('settled');
+  await Promise.all(waiting);
+  note('after');
+}
+
 async function resources() {
   const { resource, bound } = storage.run('resource', () => ({
     resource: new AsyncResource('Thing'),
@@ -127,4 +149,5 @@ export async function main() {
   await callbacks();
   await sockets();
   await resources();
+  await sharing();
 }

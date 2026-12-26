@@ -9,7 +9,8 @@ use std::{
 use crate::{
     Completion, Object, Symbol, Throw, Value,
     builtins::Slots,
-    context::{self, async_context, bind_async_context, run_in},
+    context::{self, async_context, bind_async_context, call_in, run_in},
+    coroutine::Waiting,
     error,
     function::{closure, create_resolving_functions, get_prototype_from_constructor},
     get_v_at, hooks,
@@ -31,14 +32,40 @@ pub(crate) struct Promise {
 /// `[[PromiseState]]`, with what belongs to it.
 #[derive(Debug)]
 pub(crate) enum State {
-    Pending(Vec<Reaction>),
+    Pending(Reactions),
     Fulfilled(Value),
     Rejected(Value),
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self::Pending(Vec::new())
+        Self::Pending(Reactions::None)
+    }
+}
+
+/// `[[PromiseFulfillReactions]]` and `[[PromiseRejectReactions]]`, in order. Most promises have one.
+#[derive(Debug, Default)]
+pub(crate) enum Reactions {
+    #[default]
+    None,
+    One(Box<Reaction>),
+    #[expect(
+        clippy::vec_box,
+        reason = "a reaction moves on to its job without a copy or an allocation"
+    )]
+    Many(Vec<Box<Reaction>>),
+}
+
+impl Reactions {
+    fn push(&mut self, reaction: Box<Reaction>) {
+        *self = match std::mem::take(self) {
+            Self::None => Self::One(reaction),
+            Self::One(first) => Self::Many(vec![first, reaction]),
+            Self::Many(mut all) => {
+                all.push(reaction);
+                Self::Many(all)
+            }
+        };
     }
 }
 
@@ -53,7 +80,7 @@ pub(crate) struct Capability {
 #[derive(Debug, Clone)]
 enum Settling {
     /// `[[Resolve]]` and `[[Reject]]`.
-    Functions(Value, Value),
+    Functions(Box<(Value, Value)>),
     /// It is a promise of `%Promise%` whose functions nothing asked for, so nothing else can
     /// settle it.
     Directly,
@@ -63,8 +90,8 @@ impl Capability {
     /// Calls `[[Resolve]]`. One of this and [`reject`](Self::reject) can be called once.
     pub(crate) fn resolve(&self, value: Value) -> Completion<()> {
         match (&self.settling, &self.promise) {
-            (Settling::Functions(resolve, _), _) => {
-                crate::call(resolve, &Value::Undefined, &[value]).map(drop)
+            (Settling::Functions(both), _) => {
+                crate::call(&both.0, &Value::Undefined, &[value]).map(drop)
             }
             (Settling::Directly, Value::Object(promise)) => {
                 resolve_promise(promise, value);
@@ -77,8 +104,8 @@ impl Capability {
     /// Calls `[[Reject]]`.
     pub(crate) fn reject(&self, reason: Value) -> Completion<()> {
         match (&self.settling, &self.promise) {
-            (Settling::Functions(_, reject), _) => {
-                crate::call(reject, &Value::Undefined, &[reason]).map(drop)
+            (Settling::Functions(both), _) => {
+                crate::call(&both.1, &Value::Undefined, &[reason]).map(drop)
             }
             (Settling::Directly, Value::Object(promise)) => {
                 reject_promise(promise, reason);
@@ -92,20 +119,21 @@ impl Capability {
     pub(crate) fn functions(&mut self) -> (Value, Value) {
         if let (Settling::Directly, Value::Object(promise)) = (&self.settling, &self.promise) {
             let (resolve, reject) = create_resolving_functions(promise);
-            self.settling = Settling::Functions(resolve.into(), reject.into());
+            self.settling = Settling::Functions(Box::new((resolve.into(), reject.into())));
         }
         match &self.settling {
-            Settling::Functions(resolve, reject) => (resolve.clone(), reject.clone()),
+            Settling::Functions(both) => (**both).clone(),
             Settling::Directly => unreachable!("replaced above"),
         }
     }
 }
 
 /// The fulfil and reject `PromiseReaction` Records made by one `then`.
-#[derive(Clone)]
 pub(crate) struct Reaction {
     capability: Option<Capability>,
     handler: Handler,
+    /// The async context that it was made in, which the handler runs in.
+    context: Value,
 }
 
 impl std::fmt::Debug for Reaction {
@@ -114,15 +142,15 @@ impl std::fmt::Debug for Reaction {
     }
 }
 
-#[derive(Clone)]
-enum Handler {
+pub(crate) enum Handler {
     /// `onFulfilled` and `onRejected`: each a function or `undefined`.
     Functions(Value, Value),
-    /// The runtime continues with the outcome, as `Await` does.
-    Native(Rc<dyn Fn(Completion)>),
-    /// Another promise of `%Promise%` was resolved to this one, in an async context, and settles
-    /// in the same way.
-    Adopt(Object, Value),
+    /// An async function goes on with the outcome.
+    Await(Waiting),
+    /// The runtime continues with the outcome.
+    Native(Box<dyn FnOnce(Completion)>),
+    /// Another promise of `%Promise%` was resolved to this one, and settles in the same way.
+    Adopt(Object),
 }
 
 impl Trace for Promise {
@@ -140,12 +168,21 @@ impl Trace for State {
     }
 }
 
+impl Trace for Reactions {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::None => {}
+            Self::One(reaction) => reaction.trace(tracer),
+            Self::Many(all) => all.trace(tracer),
+        }
+    }
+}
+
 impl Trace for Capability {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.promise.trace(tracer);
-        if let Settling::Functions(resolve, reject) = &self.settling {
-            resolve.trace(tracer);
-            reject.trace(tracer);
+        if let Settling::Functions(both) = &self.settling {
+            both.trace(tracer);
         }
     }
 }
@@ -153,21 +190,25 @@ impl Trace for Capability {
 impl Trace for Reaction {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.capability.trace(tracer);
+        self.context.trace(tracer);
         match &self.handler {
             Handler::Functions(on_fulfilled, on_rejected) => {
                 on_fulfilled.trace(tracer);
                 on_rejected.trace(tracer);
             }
-            Handler::Adopt(promise, context) => {
-                promise.trace(tracer);
-                context.trace(tracer);
-            }
-            Handler::Native(_) => {}
+            Handler::Adopt(promise) => promise.trace(tracer),
+            Handler::Await(_) | Handler::Native(_) => {}
         }
     }
 }
 
-type Job = Box<dyn FnOnce()>;
+enum Job {
+    /// `NewPromiseReactionJob`.
+    Reaction(Box<Reaction>, Completion),
+    /// The same for an `await` of what has settled, with the async context to go on in.
+    GoOn(Waiting, Value, Value),
+    Other(Box<dyn FnOnce()>),
+}
 
 thread_local! {
     static JOBS: RefCell<VecDeque<Job>> = RefCell::default();
@@ -177,13 +218,22 @@ thread_local! {
 
 /// `HostEnqueuePromiseJob`.
 pub(crate) fn enqueue_job(job: impl FnOnce() + 'static) {
-    JOBS.with_borrow_mut(|jobs| jobs.push_back(Box::new(job)));
+    JOBS.with_borrow_mut(|jobs| jobs.push_back(Job::Other(Box::new(job))));
 }
 
 /// Runs jobs until there are none.
 pub(crate) fn run_jobs() {
     while let Some(job) = JOBS.with_borrow_mut(VecDeque::pop_front) {
-        job();
+        match job {
+            Job::Reaction(reaction, outcome) => {
+                let promise = reaction.capability.as_ref().map(|own| own.promise.clone());
+                hooks::within_promise(promise.as_ref(), || run_reaction(*reaction, outcome));
+            }
+            Job::GoOn(waiting, context, value) => {
+                run_in(context, || waiting.go_on(Ok(value)));
+            }
+            Job::Other(job) => job(),
+        }
         context::clear();
     }
 }
@@ -273,8 +323,14 @@ fn settle(promise: &Object, outcome: &Completion) {
     if outcome.is_err() && !slots.handled.get() {
         UNHANDLED.with_borrow_mut(|unhandled| unhandled.push((promise.clone(), async_context())));
     }
-    for reaction in reactions {
-        enqueue_reaction(reaction, outcome.clone());
+    match reactions {
+        Reactions::None => {}
+        Reactions::One(reaction) => enqueue_reaction(reaction, outcome.clone()),
+        Reactions::Many(all) => {
+            for reaction in all {
+                enqueue_reaction(reaction, outcome.clone());
+            }
+        }
     }
 }
 
@@ -309,14 +365,12 @@ pub(crate) fn resolve_promise(promise: &Object, resolution: Value) {
         let (promise, thenable, context) = (promise.clone(), thenable.clone(), async_context());
         enqueue_job(move || {
             if is_unpatched(&thenable) {
-                let handler = Handler::Adopt(promise, context);
-                perform_then(
-                    &thenable,
-                    Reaction {
-                        capability: None,
-                        handler,
-                    },
-                );
+                let reaction = Reaction {
+                    capability: None,
+                    handler: Handler::Adopt(promise),
+                    context,
+                };
+                perform_then(&thenable, reaction);
             } else {
                 run_in(context, || call_then(&promise, &thenable.into(), &then));
             }
@@ -384,7 +438,7 @@ pub(crate) fn new_promise_capability(constructor: &Value) -> Completion<Capabili
     }
     Ok(Capability {
         promise: promise.into(),
-        settling: Settling::Functions(resolve, reject),
+        settling: Settling::Functions(Box::new((resolve, reject))),
     })
 }
 
@@ -416,12 +470,13 @@ pub(crate) fn promise_resolve(constructor: &Object, value: &Value) -> Completion
 
 fn perform_then(promise: &Object, reaction: Reaction) {
     let slots = slots(promise);
-    if is_pending(promise) && !matches!(reaction.handler, Handler::Native(_)) {
+    let can_be_traced = matches!(reaction.handler, Handler::Functions(..) | Handler::Adopt(_));
+    if can_be_traced && is_pending(promise) {
         promise.add_candidate();
     }
     let outcome = match &mut *slots.state.borrow_mut() {
         State::Pending(reactions) => {
-            reactions.push(reaction);
+            reactions.push(Box::new(reaction));
             slots.handled.set(true);
             return;
         }
@@ -429,7 +484,7 @@ fn perform_then(promise: &Object, reaction: Reaction) {
         State::Rejected(reason) => Err(Throw::new(reason.clone())),
     };
     slots.handled.set(true);
-    enqueue_reaction(reaction, outcome);
+    enqueue_reaction(Box::new(reaction), outcome);
 }
 
 /// `PerformPromiseThen`.
@@ -441,7 +496,7 @@ pub(crate) fn perform_promise_then(
 ) {
     let callable = |handler: Value| {
         if handler.as_callable().is_some() {
-            bind_async_context(handler)
+            handler
         } else {
             Value::Undefined
         }
@@ -451,51 +506,93 @@ pub(crate) fn perform_promise_then(
         Reaction {
             capability,
             handler: Handler::Functions(callable(on_fulfilled), callable(on_rejected)),
+            context: async_context(),
         },
     );
 }
 
 /// `PerformPromiseThen`, for the runtime itself.
-pub(crate) fn then_native(promise: &Object, handler: impl Fn(Completion) + 'static) {
+pub(crate) fn then_native(promise: &Object, handler: impl FnOnce(Completion) + 'static) {
+    then_handle(promise, Handler::Native(Box::new(handler)));
+}
+
+/// [`then_native`] for any handler.
+pub(crate) fn then_handle(promise: &Object, handler: Handler) {
     // The specification has no promise for this. V8 makes one for hooks.
     let capability = hooks::hears_promises().then(|| own_capability(Some(promise)));
-    let handler: Rc<dyn Fn(Completion)> = match context::runner() {
-        None => Rc::new(handler),
-        Some(run) => Rc::new(move |outcome| run(&|| handler(outcome.clone()))),
-    };
     perform_then(
         promise,
         Reaction {
             capability,
-            handler: Handler::Native(handler),
+            handler,
+            context: async_context(),
         },
     );
 }
 
-/// `NewPromiseReactionJob`.
-fn enqueue_reaction(reaction: Reaction, outcome: Completion) {
-    enqueue_job(move || {
-        let promise = reaction.capability.as_ref().map(|own| own.promise.clone());
-        hooks::within_promise(promise.as_ref(), || run_reaction(reaction, outcome));
-    });
+/// `Await` of a promise.
+pub(crate) fn then_go_on(promise: &Object, waiting: Waiting) {
+    let slots = slots(promise);
+    let outcome = match &*slots.state.borrow() {
+        State::Fulfilled(value) if !hooks::hears_promises() => Some(value.clone()),
+        _ => None,
+    };
+    match outcome {
+        Some(value) => go_on(waiting, value),
+        None => then_handle(promise, Handler::Await(waiting)),
+    }
+}
+
+/// `Await` of what isn't a promise or a fulfilled one.
+pub(crate) fn go_on(waiting: Waiting, value: Value) {
+    let job = Job::GoOn(waiting, async_context(), value);
+    JOBS.with_borrow_mut(|jobs| jobs.push_back(job));
+}
+
+/// Runs a handler of the runtime in a job of its own.
+pub(crate) fn enqueue_handler(handler: Handler, outcome: Completion) {
+    let reaction = Reaction {
+        capability: None,
+        handler,
+        context: async_context(),
+    };
+    enqueue_reaction(Box::new(reaction), outcome);
+}
+
+fn enqueue_reaction(reaction: Box<Reaction>, outcome: Completion) {
+    JOBS.with_borrow_mut(|jobs| jobs.push_back(Job::Reaction(reaction, outcome)));
+}
+
+impl Handler {
+    /// Runs a handler of the runtime.
+    pub(crate) fn run(self, outcome: Completion) {
+        match self {
+            Self::Await(waiting) => waiting.go_on(outcome),
+            Self::Native(handler) => handler(outcome),
+            Self::Adopt(promise) => match outcome {
+                Ok(value) => resolve_promise(&promise, value),
+                Err(throw) => reject_promise(&promise, throw.into_value()),
+            },
+            Self::Functions(..) => unreachable!("only `run_reaction` calls functions"),
+        }
+    }
 }
 
 fn run_reaction(reaction: Reaction, outcome: Completion) {
-    let (on_fulfilled, on_rejected) = match reaction.handler {
-        Handler::Native(handler) => {
-            handler(outcome);
-            if let Some(capability) = reaction.capability {
+    let Reaction {
+        capability,
+        handler,
+        context,
+    } = reaction;
+    let (on_fulfilled, on_rejected) = match handler {
+        Handler::Functions(on_fulfilled, on_rejected) => (on_fulfilled, on_rejected),
+        handler => {
+            run_in(context, || handler.run(outcome));
+            if let Some(capability) = capability {
                 let _ = capability.resolve(Value::Undefined);
             }
             return;
         }
-        Handler::Adopt(promise, context) => {
-            return run_in(context, || match outcome {
-                Ok(value) => resolve_promise(&promise, value),
-                Err(throw) => reject_promise(&promise, throw.into_value()),
-            });
-        }
-        Handler::Functions(on_fulfilled, on_rejected) => (on_fulfilled, on_rejected),
     };
     let handler = if outcome.is_ok() {
         on_fulfilled
@@ -506,9 +603,9 @@ fn run_reaction(reaction: Reaction, outcome: Completion) {
         outcome
     } else {
         let argument = outcome.unwrap_or_else(Throw::into_value);
-        crate::call(&handler, &Value::Undefined, &[argument])
+        call_in(&context, &handler, &Value::Undefined, &[argument])
     };
-    let Some(capability) = reaction.capability else {
+    let Some(capability) = capability else {
         return;
     };
     let _ = match result {
