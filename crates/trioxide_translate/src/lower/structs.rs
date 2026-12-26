@@ -111,6 +111,11 @@ pub(super) struct FieldAccess {
 }
 
 impl FieldAccess {
+    /// Whether it is a Number that is stored as an integer.
+    fn is_integer(&self) -> bool {
+        self.ty == Type::Number && self.range.is_some()
+    }
+
     /// Reads the field of `object`, code that can be the receiver of a method.
     pub fn get(&self, object: &str) -> Ex {
         let receiver = if self.object.is_nullable {
@@ -122,7 +127,7 @@ impl FieldAccess {
         if self.is_tag {
             return tag_as(self.ty, code);
         }
-        if self.range.is_some() {
+        if self.is_integer() {
             return Ex::wide(code);
         }
         match self.ty {
@@ -131,6 +136,7 @@ impl FieldAccess {
             Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
                 Ex::optional(self.ty, code)
             }
+            Type::BigInt(width) => Ex::bigint(width, code),
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
@@ -143,8 +149,10 @@ impl FieldAccess {
         let code = format!("self.{}.get()", self.name);
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
-        } else if self.range.is_some() {
+        } else if self.is_integer() {
             format!("({code} as f64)")
+        } else if matches!(self.ty, Type::BigInt(_)) {
+            format!("js::Value::from(js::BigInt::from({code}))")
         } else {
             code
         }
@@ -207,7 +215,7 @@ impl FieldAccess {
     pub(super) fn stored(&self) -> Type {
         if self.is_tag {
             Type::Tag
-        } else if self.range.is_some() {
+        } else if self.is_integer() {
             Type::Integer
         } else {
             stored(self.ty)
@@ -964,6 +972,7 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Number => "f64".to_owned(),
             Type::Integer => "i64".to_owned(),
             Type::Boolean => "bool".to_owned(),
+            Type::BigInt(width) => width.representation().to_owned(),
             Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
@@ -1022,7 +1031,7 @@ impl<'a> Lowerer<'_, 'a> {
         for (field, rust) in structure.fields.iter().zip(&names.fields) {
             let ty = match field.ty {
                 _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
-                _ if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
+                Type::Number if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
                 ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }

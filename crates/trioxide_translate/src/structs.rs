@@ -5356,7 +5356,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::String
         | Type::OptionalString
         | Type::Tag
-        | Type::Integer => None,
+        | Type::Integer
+        | Type::BigInt(_) => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

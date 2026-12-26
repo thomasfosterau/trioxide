@@ -36,6 +36,7 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    bigints::Width,
     bounds,
     declared::declared_primitive,
     facts::Known,
@@ -153,6 +154,7 @@ impl Type {
                 | Self::Boolean
                 | Self::OptionalNumber
                 | Self::OptionalBoolean
+                | Self::BigInt(_)
         )
     }
 }
@@ -207,6 +209,8 @@ pub enum Type {
     OptionalString,
     /// An instance of a class that is a Rust struct.
     Instance(InstanceType),
+    /// A `BigInt` that a Rust integer of this width holds. While types are inferred, any `BigInt`.
+    BigInt(Width),
     /// Any ECMAScript language value.
     Any,
     /// How fields that [`structs::Field::is_tag`] is for keep a String or `undefined`. No value has
@@ -221,6 +225,7 @@ impl Type {
         match (self, other) {
             (Self::Unknown, ty) | (ty, Self::Unknown) => ty,
             (a, b) if a == b => a,
+            (Self::BigInt(_), Self::BigInt(_)) => Self::BigInt(Width::Unknown),
             (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
             (a, b) if a.is_optional() && a == b.or_undefined() => a,
             (a, b) if b.is_optional() && b == a.or_undefined() => b,
@@ -235,7 +240,9 @@ impl Type {
             Self::Number | Self::OptionalNumber => Self::OptionalNumber,
             Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
             Self::String | Self::OptionalString => Self::OptionalString,
-            Self::Instance(_) | Self::Any | Self::Tag | Self::Integer => Self::Any,
+            Self::Instance(_) | Self::BigInt(_) | Self::Any | Self::Tag | Self::Integer => {
+                Self::Any
+            }
         }
     }
 
@@ -285,7 +292,9 @@ impl Variable {
     /// The type of what the Rust variable holds.
     pub fn stored(self) -> Type {
         match self.storage {
-            Storage::Local | Storage::Cell if self.range.is_some() => Type::Integer,
+            Storage::Local | Storage::Cell if self.range.is_some() && self.ty == Type::Number => {
+                Type::Integer
+            }
             _ => self.ty,
         }
     }
@@ -373,6 +382,8 @@ pub struct Analysis {
     pub math_is_intrinsic: bool,
     /// What the program can change of the language.
     pub changes: Changes,
+    /// Whether it is known how large integers get, so that `BigInt`s have a width.
+    has_ranges: bool,
     /// The constants that hold a regular expression that is only used for `test`.
     pub patterns: FxHashMap<SymbolId, Pattern>,
     /// The constants whose array can be on the stack.
@@ -2246,6 +2257,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             items: Names::default(),
             math_is_intrinsic: collector.math_is_intrinsic,
             changes: Changes::default(),
+            has_ranges: false,
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
             argument_counts: collector.lasting_argument_counts(),
@@ -2761,9 +2773,9 @@ impl Direct {
 
     /// The type of what the Rust function returns.
     pub fn result(&self) -> Type {
-        match self.range {
-            Some(_) => Type::Integer,
-            None => self.returns,
+        match (self.range, self.returns) {
+            (Some(_), Type::Number) => Type::Integer,
+            _ => self.returns,
         }
     }
 
@@ -3152,7 +3164,12 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
-                        Assigned::Update(_) if matches!(current, Type::Number | Type::Unknown) => {
+                        Assigned::Update(_)
+                            if matches!(
+                                current,
+                                Type::Number | Type::BigInt(_) | Type::Unknown
+                            ) =>
+                        {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
@@ -3232,7 +3249,7 @@ impl Analysis {
                             .map_or(Type::Any, |operator| binary_type(operator, current, right))
                     }
                     structs::Assigned::Update(_) => match current {
-                        Type::Number | Type::Unknown => current,
+                        Type::Number | Type::BigInt(_) | Type::Unknown => current,
                         _ => Type::Any,
                     },
                     structs::Assigned::Property(object, name) => self
@@ -3408,8 +3425,17 @@ impl Analysis {
             ty if ty.is_optional() && self.known.node(expression.node_id()) == ty.defined() => {
                 ty.defined()
             }
+            Type::BigInt(_) if self.has_ranges => self
+                .bigint_range(scoping, expression)
+                .map_or(Type::Any, |range| Type::BigInt(Width::of(range))),
             ty => ty,
         }
+    }
+
+    /// The type of what a call or getter gives that calls functions directly.
+    pub fn type_of_called(&self, call: NodeId) -> Option<Type> {
+        let (ty, is_async) = self.called_function(call)?;
+        (!is_async).then_some(ty)
     }
 
     /// The call that an `await` is of, if that calls an async function directly.
@@ -3451,6 +3477,7 @@ impl Analysis {
                 Type::Number
             }
             Expression::NumericLiteral(_) => Type::Number,
+            Expression::BigIntLiteral(_) => Type::BigInt(Width::Unknown),
             Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Type::String,
             Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => Type::Boolean,
             Expression::Identifier(id) => self.type_of_reference(scoping, id),
@@ -3481,7 +3508,7 @@ impl Analysis {
             Expression::UpdateExpression(it) => match &it.argument {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     match self.type_of_reference(scoping, id) {
-                        ty @ (Type::Number | Type::Unknown) => ty,
+                        ty @ (Type::Number | Type::BigInt(_) | Type::Unknown) => ty,
                         _ => self.known.node(id.node_id.get()),
                     }
                 }
@@ -3550,6 +3577,7 @@ impl Analysis {
                 Type::Boolean
             }
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
+            it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if self.to_fixed(scoping, it).is_some() => Type::String,
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
@@ -4059,6 +4087,8 @@ fn has_string_methods(ty: Type) -> bool {
 fn numeric_type(left: Type, right: Type) -> Type {
     match (left.defined(), right.defined()) {
         (Type::Number, _) | (_, Type::Number) => Type::Number,
+        // They can't be mixed with others.
+        (Type::BigInt(_), _) | (_, Type::BigInt(_)) => Type::BigInt(Width::Unknown),
         (Type::Unknown, _) | (_, Type::Unknown) => Type::Unknown,
         _ => Type::Any,
     }
@@ -4070,7 +4100,10 @@ pub fn binary_type(operator: BinaryOperator, left: Type, right: Type) -> Type {
         BinaryOperator::Addition => match (left.defined(), right.defined()) {
             (Type::Number, Type::Number) => Type::Number,
             (Type::String, _) | (_, Type::String) => Type::String,
-            (Type::Unknown | Type::Number, Type::Unknown | Type::Number) => Type::Unknown,
+            (Type::BigInt(_), Type::BigInt(_)) => Type::BigInt(Width::Unknown),
+            (Type::Unknown | Type::Number, Type::Unknown | Type::Number)
+            | (Type::Unknown, Type::BigInt(_))
+            | (Type::BigInt(_), Type::Unknown) => Type::Unknown,
             _ => Type::Any,
         },
         BinaryOperator::ShiftRightZeroFill => Type::Number,

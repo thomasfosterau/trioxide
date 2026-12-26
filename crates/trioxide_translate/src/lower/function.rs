@@ -483,6 +483,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     writeln!(out, "let {name} = js::Binding::new(js::Value::Undefined);")
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
+                (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
                     writeln!(out, "let mut {name} = {};", super::undefined(ty))

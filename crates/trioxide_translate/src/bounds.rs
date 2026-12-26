@@ -14,7 +14,7 @@ use oxc_semantic::{AstNodes, Scoping};
 use oxc_syntax::{
     node::NodeId,
     operator::{BinaryOperator, LogicalOperator, UnaryOperator},
-    scope::ScopeFlags,
+    scope::{ScopeFlags, ScopeId},
     symbol::SymbolId,
 };
 use rustc_hash::FxHashSet;
@@ -56,6 +56,26 @@ impl Finder<'_, '_> {
         };
         self.symbol(id)
             .filter(|symbol| !self.scoping.symbol_is_mutated(*symbol))
+    }
+
+    /// Whether only the function that a variable is read in changes it, so that nothing does during
+    /// a call or an `await`.
+    fn is_only_changed_here(&self, symbol: SymbolId, read: &IdentifierReference<'_>) -> bool {
+        let Some(read) = read.reference_id.get() else {
+            return false;
+        };
+        let home = self.function_of(self.scoping.get_reference(read).scope_id());
+        self.scoping
+            .get_resolved_references(symbol)
+            .filter(|reference| reference.is_write())
+            .all(|reference| self.function_of(reference.scope_id()) == home)
+    }
+
+    /// The scope of the function, or of the module, that a scope is in.
+    fn function_of(&self, scope: ScopeId) -> Option<ScopeId> {
+        self.scoping
+            .scope_ancestors(scope)
+            .find(|scope| self.scoping.scope_flags(*scope).is_var())
     }
 
     /// The variable whose length this is.
@@ -105,6 +125,7 @@ impl Finder<'_, '_> {
                 };
                 if let Expression::Identifier(id) = index.get_inner_expression()
                     && let (Some(index), Some(text)) = (self.symbol(id), self.length_of(length))
+                    && self.is_only_changed_here(index, id)
                 {
                     found.push((index, text));
                 }

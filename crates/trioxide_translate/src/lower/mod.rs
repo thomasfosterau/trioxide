@@ -2,6 +2,7 @@
 
 mod assign;
 mod awaits;
+mod bigints;
 mod callbacks;
 mod class;
 mod closures;
@@ -267,6 +268,10 @@ impl Ex {
         if self.ty.is_optional() && self.ty.defined() == ty {
             return self.known_defined();
         }
+        if let (Type::Any, Type::BigInt(width)) = (self.ty, ty) {
+            let known = Self::bigint(width, self.in_width(width));
+            return if self.is_pure { known.pure() } else { known }.boxed(self);
+        }
         if (self.ty, ty) == (Type::Any, Type::String) {
             return Self {
                 ty,
@@ -330,6 +335,9 @@ impl Ex {
         match (self.ty, self.kind) {
             (Type::Number, _) => format!("js::Value::number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::boolean({})", self.code),
+            (Type::BigInt(_), _) => {
+                format!("js::Value::from(js::BigInt::from({}))", self.code)
+            }
             (Type::OptionalNumber | Type::OptionalBoolean, _) => {
                 format!("{}.value()", self.operand())
             }
@@ -371,6 +379,7 @@ impl Ex {
             }
             Type::Number => format!("js::number_to_boolean({})", self.code),
             ty if ty.is_optional() => format!("{}.is_true()", self.operand()),
+            Type::BigInt(_) => format!("({} != 0)", self.operand()),
             Type::String => format!("!{}.is_empty()", self.operand()),
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
@@ -408,6 +417,7 @@ impl Ex {
                 format!("js::Tag::of_string(&crate::TAGS, &{text})")
             }),
             (Type::Integer, _) => self.to_whole(),
+            (Type::BigInt(width), _) => self.in_width(width),
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::String, Type::OptionalString) => match self.kind {
@@ -934,7 +944,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         // Its value could change before it is used.
         let is_pure =
             variable.storage == Storage::Constant || !self.module.scoping.symbol_is_mutated(symbol);
-        if let Some(range) = variable.range {
+        if let Some(range) = variable.range.filter(|_| variable.ty == Type::Number) {
             return match variable.storage {
                 Storage::Local => Ex {
                     kind: Kind::Variable(Some(symbol)),

@@ -30,6 +30,11 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
         let ty = self.type_of(expression);
+        if let Type::BigInt(width) = ty
+            && let Some(value) = self.constant_bigint(expression)
+        {
+            return Ex::bigint(width, width.literal(value)).pure();
+        }
         self.evaluated(expression).known(ty)
     }
 
@@ -721,6 +726,9 @@ impl<'a> Lowerer<'_, 'a> {
                 operands[1].to_number()
             ));
         }
+        if let Some(call) = self.bigint_call(it) {
+            return call;
+        }
         if let Some(call) = self.global_call(it) {
             return call;
         }
@@ -1289,6 +1297,11 @@ impl<'a> Lowerer<'_, 'a> {
                 let value = self.expression(&it.argument);
                 Ex::number(value.to_number())
             }
+            UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
+                if let Some(result) = self.bigint_unary(it) =>
+            {
+                result
+            }
             UnaryOperator::UnaryNegation => {
                 let value = self.expression(&it.argument).defined();
                 match value.ty {
@@ -1424,6 +1437,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.type_test(it) {
+            return result;
+        }
+        if let Some(result) = self.bigint_binary(it) {
             return result;
         }
         let operands = self.operands(&[&it.left, &it.right]);
@@ -1933,6 +1949,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Integer => Ex::wide(code),
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
+        Type::BigInt(width) => Ex::bigint(width, code),
         Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
             Ex::optional(ty, code)
         }

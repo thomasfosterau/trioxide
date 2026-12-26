@@ -14,6 +14,7 @@
 //! What can't be compiled ahead of time (`eval`, `with`) is an error with its position.
 
 mod analysis;
+mod bigints;
 mod block_functions;
 mod bounds;
 mod commonjs;

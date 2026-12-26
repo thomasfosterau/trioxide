@@ -1032,6 +1032,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   follows sums itself, and code whose result can get that large rounds it as a Number would be.
   `-0` is no integer, so what could be `-0` stays an `f64`, and so does what comes from outside,
   such as `JSON.parse`.
+- A `BigInt` below 2^62 needs no memory of its own (`trioxide_ecma`'s `bigint.rs`). One in such a
+  place whose range is known is a plain `i64`, `u64` or `i128`, whichever is the smallest that
+  holds the range (`trioxide_translate`'s `bigints.rs`). As sums have no end, the range of what
+  is only added to is what 2^53 additions can reach, which no program has the time for. What
+  `BigInt.asUintN(64, …)`, `asIntN` or a mask keeps only needs the lowest bits of its operands,
+  so that is calculated with wrapping operators on `u64`s, however large the `BigInt`s would get.
+  Those with no such range, such as a factorial, can be of any size.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,

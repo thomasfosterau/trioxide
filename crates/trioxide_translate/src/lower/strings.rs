@@ -371,7 +371,11 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             around.place.clone()
         };
-        if method.rust == "char_code_at" && operands[1].integer.is_some() {
+        // An index such as `1.9` isn't one.
+        if method.rust == "char_code_at"
+            && operands[1].integer.is_some()
+            && (operands[1].is_counted() || operands[1].whole().is_some())
+        {
             let view = self.view(object).filter(|_| !is_optional);
             let text = view.map_or(text, |view| view.place);
             let index = operands[1].index();
