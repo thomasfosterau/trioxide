@@ -136,7 +136,7 @@ fn remove(call: &Call<'_>) -> Completion<bool> {
         return Ok(false);
     }
     let count = js::decrement(&js::get_v_at(emitter, js::site!("_eventsCount"))?)?;
-    let is_last = js::is_strictly_equal(&count, &0.0.into());
+    let is_last = js::is_strictly_equal(&count, 0.0);
     js::put_value_at(emitter, js::site!("_eventsCount"), count)?;
     if is_last {
         let empty = Object::new();
