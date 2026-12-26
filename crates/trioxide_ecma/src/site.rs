@@ -302,10 +302,18 @@ impl Object {
 /// [`get_v`] of a property with a fixed name.
 #[inline]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(own) = object.own_at(site)
+    {
+        return Ok(own);
+    }
+    get_v_further(value, site)
+}
+
+/// Not in [`get_v_at`], which would have to save registers for it.
+#[inline(never)]
+fn get_v_further(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
-        if let Some(own) = object.own_at(site) {
-            return Ok(own);
-        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }
