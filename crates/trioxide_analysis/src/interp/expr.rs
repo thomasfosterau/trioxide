@@ -188,6 +188,7 @@ impl<'a> Cx<'_, '_, 'a> {
                 self.or_declared(value, tagged.node_id.get(), tagged.span)
             }
             Expression::ChainExpression(chain) => {
+                self.stops.push(None);
                 let value = match &chain.expression {
                     oxc_ast::ast::ChainElement::CallExpression(call) => {
                         let value = self.call(call);
@@ -208,6 +209,7 @@ impl<'a> Cx<'_, '_, 'a> {
                     },
                 };
                 // Some link may have short-circuited.
+                self.leave_chain();
                 value.join(&Val::proven(Type::Undefined))
             }
             Expression::ThisExpression(this) => {
@@ -755,6 +757,25 @@ impl<'a> Cx<'_, '_, 'a> {
             let parent = self.expr(&heritage.expression);
             self.escape_value(&parent, Escape::Known);
             self.an.join_super(class_ref, &parent);
+            // `extends` throws for what isn't a constructor (or `null`, which types allow).
+            let is_constructor = |cx: &Self, value: &Val| {
+                value.pts.sites().is_some_and(|sites| {
+                    sites
+                        .iter()
+                        .all(|&it| match cx.an.heap(it).map(|it| it.kind) {
+                            Some(ObjKind::Class(_)) => true,
+                            Some(ObjKind::Function(unit)) => cx.an.world.is_constructor(unit),
+                            _ => false,
+                        })
+                })
+            };
+            let is_known = parent.pts.sites().is_some_and(|it| !it.is_empty());
+            let is_right = is_constructor(self, &parent);
+            self.effect(
+                EffectKind::Throws,
+                parent.trust == Trust::Proven && is_known && is_right,
+                !is_known || is_right,
+            );
             if parent.pts.sites().is_none() || parent.trust != Trust::Proven {
                 // Unknown code's constructor and methods run on our instances.
                 self.an.escape(&Pts::site(class_site), Escape::Unknown);
@@ -811,6 +832,7 @@ impl<'a> Cx<'_, '_, 'a> {
             self.write_symbol(symbol, class_value.clone(), Some(id.node_id.get()));
         }
         for element in &class.body.body {
+            self.static_name(element);
             match element {
                 // An overload or abstract method, which only is a type.
                 ClassElement::MethodDefinition(method) if method.value.body.is_none() => {}
@@ -884,6 +906,34 @@ impl<'a> Cx<'_, '_, 'a> {
         class_value
     }
 
+    /// Notes that a class can't have a static element named `prototype`.
+    fn static_name(&mut self, element: &'a ClassElement<'a>) {
+        let key = match element {
+            ClassElement::MethodDefinition(it) if it.r#static => &it.key,
+            ClassElement::PropertyDefinition(it) if it.r#static => &it.key,
+            ClassElement::AccessorProperty(it) if it.r#static => &it.key,
+            _ => return,
+        };
+        let name = static_key(key);
+        let name = name.or_else(|| self.constant_string(key.as_expression()?));
+        if let Some(name) = name {
+            if name == "prototype" {
+                self.always(EffectKind::Throws);
+            }
+            return;
+        }
+        // Well-known symbols are fine.
+        let is_symbol = matches!(
+            key.as_expression(),
+            Some(Expression::StaticMemberExpression(it))
+                if matches!(&it.object, Expression::Identifier(id)
+                    if id.name == "Symbol" && self.is_global(id))
+        );
+        if !is_symbol {
+            self.effect(EffectKind::Throws, false, true);
+        }
+    }
+
     /// Instance field initialisers, run with `this` the new instance (the class-init unit).
     pub fn class_fields(&mut self, class: &'a Class<'a>) {
         let class_ref = self.node(class.node_id.get());
@@ -934,8 +984,13 @@ impl<'a> Cx<'_, '_, 'a> {
                 inner => inner.as_member_expression(),
             };
             if let Some(member) = target {
+                self.stops.push(None);
                 let object = self.expr(member.object());
+                if member.optional() {
+                    self.may_stop();
+                }
                 let key = self.member_key(member);
+                self.leave_chain();
                 self.delete(&object, &key);
             } else {
                 let _ = self.expr(&unary.argument);
@@ -1279,7 +1334,9 @@ impl<'a> Cx<'_, '_, 'a> {
         };
         let value = if let Some(logical) = operator.to_logical_operator() {
             // `a ||= b` etc. assign only on one branch; the result is one of the two.
+            let before = self.env.clone();
             let right = self.expr(&assign.right);
+            self.env = self.env.join(&before);
             let kept = match logical {
                 LogicalOperator::Or => narrow_truthy(&old),
                 LogicalOperator::And => narrow_falsy(&old),
@@ -1371,6 +1428,11 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
+    fn is_inside(&self, node: oxc_syntax::node::NodeId, around: oxc_syntax::node::NodeId) -> bool {
+        let nodes = self.module.semantic.nodes();
+        nodes.ancestor_ids(node).any(|it| it == around)
+    }
+
     fn assign_identifier(&mut self, ident: &'a oxc_ast::ast::IdentifierReference<'a>, value: Val) {
         let scoping = self.module.semantic.scoping();
         let symbol = ident
@@ -1381,8 +1443,10 @@ impl<'a> Cx<'_, '_, 'a> {
             let flags = scoping.symbol_flags(symbol);
             if flags.contains(oxc_syntax::symbol::SymbolFlags::ConstVariable)
                 || self.module.info(symbol).import
+                || flags.contains(oxc_syntax::symbol::SymbolFlags::Class)
+                    && self.is_inside(ident.node_id.get(), scoping.symbol_declaration(symbol))
             {
-                // Assigning a const or an import throws.
+                // Assigning a const or an import throws, and the name of a class inside of it.
                 self.always(EffectKind::Throws);
                 return;
             }
@@ -1509,7 +1573,9 @@ impl<'a> Cx<'_, '_, 'a> {
     ) {
         match target {
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(with_default) => {
+                let before = self.env.clone();
                 let default = self.expr(&with_default.init);
+                self.env = self.env.join(&before);
                 let value = without_undefined(&value).join(&default);
                 self.assign_target(&with_default.binding, value, node);
             }
@@ -1588,6 +1654,23 @@ impl<'a> Cx<'_, '_, 'a> {
         }
     }
 
+    /// Notes that an optional chain may end here, so that nothing after it runs.
+    pub fn may_stop(&mut self) {
+        let env = &self.env;
+        if let Some(stopped) = self.stops.last_mut() {
+            *stopped = Some(match stopped.take() {
+                Some(stopped) => stopped.join(env),
+                None => env.clone(),
+            });
+        }
+    }
+
+    fn leave_chain(&mut self) {
+        if let Some(stopped) = self.stops.pop().flatten() {
+            self.env = self.env.join(&stopped);
+        }
+    }
+
     /// Evaluates a member read.
     pub fn member(&mut self, member: &'a MemberExpression<'a>) -> Val {
         let node = member.node_id();
@@ -1595,8 +1678,11 @@ impl<'a> Cx<'_, '_, 'a> {
             return value;
         }
         let object = self.expr(member.object());
-        let key = self.member_key(member);
         let optional = member.optional();
+        if optional {
+            self.may_stop();
+        }
+        let key = self.member_key(member);
         let mut value = self.read_prop_at(&object, &key, node, member);
         if optional && object.ty.may_be_nullish() {
             value = value.join(&Val::proven(Type::Undefined));

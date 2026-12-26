@@ -994,8 +994,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing a method through such an object throws. A
-  class and those that extend it share a struct, and have this together or not at all. Classes
-  with a public field that only some instances have, or that extend a built-in don't have this yet, nor do object literals: they are objects as a whole then. Classes whose instances are thrown are put in
+  class and those that extend it share a struct, and have this together or not at all. An instance
+  notes the order in which it gets the public fields that a method assigns first, or that
+  something could look for before (`js::Late`), so that its object only has those, in Node's order.
+  There is room for 16 such steps; a class with more, one that extends a built-in and an object
+  literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
@@ -1465,8 +1468,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
   `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
   fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
-  the whole-program analysis leave such files alone, so strict ones are faster. `with`, `eval` and a function's `caller` and `arguments`
-  are missing. `node:module` lacks what loads or
+  the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
+  object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
+  something outside. `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1521,7 +1525,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`,
+  to. Not supported yet: `eval` and `new Function`,
   Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
@@ -1535,8 +1539,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - Where ECMA-402 and Node 22 differ, `Intl` follows ECMA-402: `resolvedOptions().timeZone` is the
   name that was asked for, and a locale's extensions stay only if no option overrides them. It
   lacks the calendars `islamic` and `islamic-rgsa`. Currencies have the digits that they are
-  written with only in standard notation. Lists in about a hundred languages that ICU4X has no data for
-  are written as in the root locale.
+  written with only in standard notation. Lists in about a hundred languages that ICU4X has no data
+  for are written as in the root locale.
+- `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
+  write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
+  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
+  far.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.

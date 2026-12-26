@@ -1178,6 +1178,8 @@ pub(crate) struct Cx<'c, 'w, 'a> {
     pub continues: Vec<(Option<&'a str>, Env)>,
     /// Labels of the statement being entered (for labelled loops).
     pub pending_labels: Vec<&'a str>,
+    /// What the environment was where the optional chains around here may have ended.
+    pub stops: Vec<Option<Env>>,
     /// How many enclosing `try` blocks with a `catch` there are.
     pub catching: usize,
     /// Symbols assigned anywhere (for `catch` entry), while inside a `try`.
@@ -1227,6 +1229,7 @@ impl<'w, 'a> Analyzer<'w, 'a> {
             breaks: Vec::new(),
             continues: Vec::new(),
             pending_labels: Vec::new(),
+            stops: Vec::new(),
             catching: 0,
             try_writes: Vec::new(),
             pending_length: None,
@@ -1843,6 +1846,12 @@ impl Cx<'_, '_, '_> {
         }
         if info.lexical {
             self.note_tdz_read(symbol);
+        } else if info.unit == Some(self.unit.id)
+            && self.position < info.declared_at
+            && is_parameter(self.module, symbol)
+        {
+            // `(x = y, y)`.
+            self.always(EffectKind::Throws);
         }
         if info.tracked && info.unit == Some(self.unit.id) {
             if let Some(value) = self.env.vars.get(symbol) {
@@ -1912,7 +1921,12 @@ impl Cx<'_, '_, '_> {
     /// module-level in a module that is in an import cycle.
     fn note_tdz_read(&mut self, symbol: SymbolId) {
         let info = self.module.info(symbol);
-        let throws = if info.unit == Some(self.unit.id) {
+        let is_in_head = info
+            .looped
+            .is_some_and(|it| it.start <= self.position && self.position < it.end);
+        let throws = if is_in_head {
+            true
+        } else if info.unit == Some(self.unit.id) {
             info.in_switch || self.position < info.declared_at
         } else {
             // In an import cycle another module may call this code before the module's own

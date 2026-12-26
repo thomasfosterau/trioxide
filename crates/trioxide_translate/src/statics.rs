@@ -270,7 +270,16 @@ impl Statics {
                 };
                 let id = class.id.as_ref().and_then(|id| id.symbol_id.get());
                 let Some(symbol) = id else { continue };
-                let mut class_info = info(class, |id| resolve(module, &links[place], place, id));
+                let resolved =
+                    |id: &IdentifierReference<'_>| resolve(module, &links[place], place, id);
+                let mut class_info = info(class, resolved);
+                if class_info.is_none()
+                    && let Some(heritage) = &class.heritage
+                    && let Expression::Identifier(parent) = &heritage.expression
+                {
+                    // It keeps its members, so it has to inherit those of its parent.
+                    escaped.extend(resolved(parent));
+                }
                 if let Some(info) = &mut class_info {
                     let initial_of =
                         |it, in_block| Initial::of(it, symbol, in_block, &module.scoping);

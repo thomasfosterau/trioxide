@@ -63,7 +63,12 @@ use oxc_ast::{
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
-use oxc_syntax::{operator::UnaryOperator, scope::ScopeFlags, scope::ScopeId, symbol::SymbolId};
+use oxc_syntax::{
+    operator::UnaryOperator,
+    scope::ScopeFlags,
+    scope::ScopeId,
+    symbol::{SymbolFlags, SymbolId},
+};
 use oxc_traverse::{Ancestor, Traverse, TraverseCtx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{NodeId, NodeRef};
@@ -504,6 +509,11 @@ impl<'a> Visit<'a> for Scan<'_> {
             AstKind::PrivateIdentifier(_) => self.stop("uses private names"),
             AstKind::Super(_) => self.stop("uses `super`"),
             AstKind::NewTarget(_) => self.stop("uses `new.target`"),
+            AstKind::TaggedTemplateExpression(_) => {
+                self.stop(
+                    "has a tagged template (whose strings are the same object in every call)",
+                );
+            }
             AstKind::WithStatement(_) => self.stop("uses `with`"),
             AstKind::LabeledStatement(_) => self.stop("uses labels"),
             AstKind::ReturnStatement(_) => self.returns += 1,
@@ -564,6 +574,14 @@ impl<'a> Visit<'a> for Scan<'_> {
         match reference.symbol_id() {
             Some(symbol) if Some(symbol) == self.own => self.stop("is recursive"),
             Some(symbol) => {
+                if reference.is_write()
+                    && self
+                        .scoping
+                        .symbol_flags(symbol)
+                        .intersects(SymbolFlags::Class)
+                {
+                    self.stop("assigns a class (which throws inside of that class)");
+                }
                 let scope = self.scoping.symbol_scope_id(symbol);
                 if scope != self.scope && !self.scoping.scope_is_descendant_of(scope, self.scope) {
                     self.free.push((ident.name.to_string(), Some(symbol)));

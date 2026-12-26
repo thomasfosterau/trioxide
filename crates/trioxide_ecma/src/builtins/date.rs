@@ -609,6 +609,10 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("valueOf", 0, |call| Ok(this_time(call.this)?.into())),
     ]);
+    #[cfg(feature = "temporal")]
+    prototype.methods(&[("toTemporalInstant", 0, |call| {
+        super::temporal::instant_from_milliseconds(this_time(call.this)?)
+    })]);
     let to_utc_string = function::builtin("toUTCString", 0, |call| {
         let time = this_time(call.this)?;
         if time.is_nan() {

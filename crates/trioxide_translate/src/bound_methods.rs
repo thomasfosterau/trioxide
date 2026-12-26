@@ -37,7 +37,7 @@ pub fn bound_name(it: &ArrowFunctionExpression<'_>) -> Option<String> {
 }
 
 /// The name of a method that a constructor binds with `this.name = this.name.bind(this)`.
-pub fn own_method<'e>(it: &'e Expression<'_>) -> Option<&'e str> {
+pub fn own_method<'a>(it: &Expression<'a>) -> Option<&'a str> {
     let Expression::AssignmentExpression(it) = it else {
         return None;
     };
