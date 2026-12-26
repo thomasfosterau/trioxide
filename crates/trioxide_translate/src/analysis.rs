@@ -542,6 +542,8 @@ pub struct Direct {
     is_async: bool,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
+    /// What it yields, if that is an instance.
+    yields: Option<Type>,
     /// Whether it is what a constant at the top of a module holds. If something needs the object,
     /// that calls the function that direct calls call too.
     is_constant: bool,
@@ -1960,6 +1962,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: it.r#async,
             is_generator: it.generator,
+            yields: None,
             is_constant: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
@@ -2051,6 +2054,7 @@ impl<'a> Collector<'_, 'a> {
             uses_this: false,
             is_async: false,
             is_generator: false,
+            yields: None,
             is_constant: false,
         };
         Some((frame, direct))
@@ -3440,6 +3444,11 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
                 direct.returns = *ty;
             }
         }
+        for (function, ty) in &structs.yields {
+            if let Some(direct) = draft.direct.get_mut(function) {
+                direct.yields = Some(*ty);
+            }
+        }
     }
 }
 
@@ -3776,6 +3785,11 @@ impl Direct {
 
     pub fn is_generator(&self) -> bool {
         self.is_generator
+    }
+
+    /// What it yields, if that is an instance. No call of it needs an object then.
+    pub fn yields(&self) -> Option<Type> {
+        self.yields
     }
 
     /// Whether it is an async generator.

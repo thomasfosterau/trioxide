@@ -1025,6 +1025,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(assigned) = self.assigned(it) {
             return assigned;
         }
+        if let Some(list) = self.list_from(it) {
+            return list;
+        }
         if let Some(array) = self.array_of_generated(it) {
             return array;
         }
@@ -1045,9 +1048,6 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(first) = self.first_item(it) {
             return first;
-        }
-        if let Some(list) = self.list_from(it) {
-            return list;
         }
         if let Some(list) = self.items_list(it) {
             return list;
@@ -2720,8 +2720,16 @@ impl<'a> Lowerer<'_, 'a> {
             .as_ref()
             .filter(|_| it.delegate && !self.body.is_async);
         let body = delegated.and_then(|it| self.generating(it, None));
-        if let Some(body) = body {
+        if let Some((body, _)) = body {
             return self.resumed(format!("coroutine.delegate_to({body}).await"));
+        }
+        if let Some(ty) = self.body.yields {
+            let value = match &it.argument {
+                Some(argument) => self.expression(argument),
+                None => Ex::undefined(),
+            };
+            let value = value.represented_as(ty);
+            return self.resumed(format!("coroutine.yield_into(&yields, {value}).await"));
         }
         let value = match &it.argument {
             Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),
