@@ -1085,6 +1085,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Methods for `Symbol.dispose` and `Symbol.asyncDispose`, which `using` calls directly,
   `Symbol.toPrimitive` and a getter for `Symbol.toStringTag` are possible as well. An instance with
   the last two is still converted through its object.
+- Such a generator has no object at all where a direct call of its function, or an instance with
+  the method, is all that `for`-`of`, `yield*`, `...` in a list or a call, or `Array.from` goes
+  through. A loop holds the generator's future itself and polls it for each value
+  (`js::Generation`), and leaving the loop resumes it with a `return` completion, for its `finally`
+  blocks. The code of `yield* walk(node)` runs as part of the generator around it, with that one's
+  coroutine. Generators that go through others of themselves are boxed. A program that can reach
+  what generators inherit (`Changes::generators`) makes the objects.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.

@@ -28,6 +28,18 @@ pub struct Iterator {
     steps: Steps,
 }
 
+/// The first `N` elements of a value that is only taken apart. They are `undefined` where it has
+/// fewer.
+pub(crate) fn take_elements<const N: usize>(value: &Value) -> Completion<[Value; N]> {
+    let mut elements = iterate(value, ".for")?;
+    let mut taken = [const { Value::Undefined }; N];
+    for place in &mut taken {
+        *place = elements.next_or_undefined()?;
+    }
+    elements.close()?;
+    Ok(taken)
+}
+
 /// How an iterator is asked for its next value.
 #[derive(Debug, Clone)]
 enum Steps {
@@ -317,16 +329,8 @@ impl Iterator {
                 entry.next().unwrap_or_default()
             })));
         }
-        let Some(value) = self.step_value()? else {
-            return Ok(None);
-        };
-        let mut elements = iterate(&value, ".for")?;
-        let mut taken = [const { Value::Undefined }; N];
-        for place in &mut taken {
-            *place = elements.next_or_undefined()?;
-        }
-        elements.close()?;
-        Ok(Some(taken))
+        let value = self.step_value()?;
+        value.map(|it| take_elements(&it)).transpose()
     }
 
     /// The next value while destructuring: `undefined` once it is done.

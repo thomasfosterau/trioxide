@@ -894,8 +894,11 @@ struct ProgramNames {
     direct: Vec<FxHashMap<NodeId, String>>,
     /// Those that other modules call.
     shared: FxHashSet<FunctionPlace>,
-    /// The async functions that can await a call of themselves.
+    /// The functions that can await a call of themselves, or go through what their own code
+    /// yields.
     recursive: FxHashSet<FunctionPlace>,
+    /// The generators that loops go through without an object.
+    looped: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
     async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
@@ -922,6 +925,9 @@ struct Lowerer<'g, 'a> {
     disposables: Vec<String>,
     /// The calls that an `await` is of, which are lowered as a part of that.
     awaited: FxHashSet<NodeId>,
+    /// The calls of generators that need no object, until they are lowered, with the coroutine
+    /// that each gets, unless its code runs as part of the caller's.
+    generating: RefCell<FxHashMap<NodeId, Option<String>>>,
     /// The expression being lowered whose value goes where any can be, though it is an instance.
     own: Option<NodeId>,
     next_id: u32,
@@ -1141,6 +1147,7 @@ pub fn program(
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
+        looped: awaits::looped(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };
@@ -1186,6 +1193,7 @@ pub fn program(
             chains: Vec::new(),
             disposables: Vec::new(),
             awaited: FxHashSet::default(),
+            generating: RefCell::default(),
             own: None,
             next_id: 0,
             items: String::new(),
@@ -1896,6 +1904,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if let Some(slice) = self.slice(&spread.argument) =>
                 {
                     write!(code, "{list}.extend({slice}.iter().cloned());")
+                }
+                Argument::SpreadElement(spread)
+                    if let Some(values) = self.generated(&spread.argument) =>
+                {
+                    write!(code, "{list}.extend({values});")
                 }
                 Argument::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
