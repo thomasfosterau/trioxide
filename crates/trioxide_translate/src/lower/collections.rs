@@ -356,11 +356,12 @@ impl<'a> Lowerer<'_, 'a> {
                     Some(it) => it.represented_as(value),
                     None => "()".to_owned(),
                 };
-                let ty = self.module.analysis.structs.types.get(&it.node_id.get());
+                // Both return the collection. A call in an optional chain has no type of its own.
+                let (ty, ..) = self.module.analysis.collection(&member.object)?;
                 let store = format!("{map}.store({given}, {stored})");
                 let ty = InstanceType {
                     is_nullable: false,
-                    ..*ty?
+                    ..ty
                 };
                 Ex::instance(store, ty)
             }

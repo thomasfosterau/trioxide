@@ -61,6 +61,11 @@ impl<'a> Lowerer<'_, 'a> {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
         if let Some((claim, ty)) = types.claim(node) {
+            if let Expression::NewExpression(it) = expression
+                && claim.name.is_none()
+            {
+                return self.new_of_value(it, claim, *ty);
+            }
             let outer = types.open(Some(node));
             let value = self.expression(expression);
             self.module.analysis.structs.types.open(outer);
@@ -661,7 +666,8 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The instance that a value stands for because code uses a private name of its class on it.
     fn claimed(&self, value: &Ex, claim: &Claim, ty: InstanceType) -> Ex {
-        let (of, name) = (self.type_name(claim.of), self.private_name(claim.name));
+        let name = claim.name.map(|it| self.private_name(it));
+        let (of, name) = (self.type_name(claim.of), name.unwrap_or_default());
         let has_name = match &claim.classes {
             Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
             None => "|_| true".to_owned(),
@@ -1604,6 +1610,66 @@ impl<'a> Lowerer<'_, 'a> {
             Some(check) => Ex::instance(format!("{{ {check} {new} }}"), ty),
             None => Ex::instance(new, ty),
         }
+    }
+
+    /// `new` of a value that can only be one of the classes of a struct.
+    fn new_of_value(&mut self, it: &NewExpression<'a>, claim: &Claim, ty: InstanceType) -> Ex {
+        let source = quote(&self.describe(&it.callee));
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &argument_expressions(&it.arguments));
+        let constructor = constructor.by_ref();
+        let structure = &self.module.analysis.structs.all[claim.of.0];
+        let of = self.type_name(claim.of);
+        let is_own = match &claim.classes {
+            Some(classes) => format!("|it| matches!(it.class, {})", numbers(classes)),
+            None => "|_| true".to_owned(),
+        };
+        let class_name = quote(&structure.name);
+        let known =
+            |value: &str| format!("js::known_instance::<{of}>(&{value}, {class_name}, {is_own})?");
+        if it.arguments.iter().any(oxc_ast::ast::Argument::is_spread) {
+            let arguments = self.arguments(&it.arguments);
+            let value = format!("js::evaluate_new({constructor}, {arguments}, {source})?");
+            return Ex::instance(known(&value), ty);
+        }
+        let operands = self.passed_operands(&it.arguments);
+        let callee = self.temporary("constructor");
+        let (mut values, mut names) = (constructor, callee.clone());
+        let mut passed = Vec::new();
+        for (index, operand) in operands.iter().enumerate() {
+            let argument = self.temporary(&format!("argument_{index}"));
+            let _ = write!(values, ", {}", operand.represented_as(operand.ty));
+            let _ = write!(names, ", {argument}");
+            passed.push(Ex {
+                ty: operand.ty,
+                ..Ex::value(argument)
+            });
+        }
+        let mut code = format!("match ({values}) {{ ({names}) => ");
+        for (number, class) in structure.classes.iter().enumerate() {
+            let is_other = |classes: &Vec<usize>| !classes.contains(&number);
+            if !class.is_value || claim.classes.as_ref().is_some_and(is_other) {
+                continue;
+            }
+            let arguments = class.runs.and_then(|(place, function)| {
+                let direct = self.graph.0[place].analysis.direct.get(&function)?;
+                Some(self.all_passed(place, direct, &passed).join(", "))
+            });
+            let _ = write!(
+                code,
+                "if {}.with(|it| it.is_class({callee})) {{ {}({})? }} else ",
+                self.objects(claim.of, number),
+                self.class_maker(claim.of, number),
+                arguments.unwrap_or_default()
+            );
+        }
+        let arguments: Vec<String> = passed.into_iter().map(|it| it.handed().owned()).collect();
+        let value = format!(
+            "js::evaluate_new({callee}, &[{}], {source})?",
+            arguments.join(", ")
+        );
+        let _ = write!(code, "{{ {} }} }}", known(&value));
+        Ex::instance(code, ty)
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
@@ -2581,7 +2647,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
     /// `key` is Rust code for a `js::PropertyKey`.
     pub(super) fn named(&mut self, expression: &Expression<'a>, key: &str) -> Ex {
-        if let Some(function) = self.typed_function(expression) {
+        if let Some(function) = self.typed_function(expression, key) {
             return function;
         }
         match expression {

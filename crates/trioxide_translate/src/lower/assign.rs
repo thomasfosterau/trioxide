@@ -750,6 +750,24 @@ impl<'a> Lowerer<'_, 'a> {
             it.operator != AssignmentOperator::Assign,
             &mut code,
         );
+        if it.operator == AssignmentOperator::Assign
+            && let Some(value) = self.unfaced(&it.right)
+        {
+            // The target gets the object that stands for the instance, but this is the instance.
+            let name = self.temporary("assigned");
+            let _ = write!(code, "let {name} = {};", value.owned());
+            let bound = Ex {
+                ty: value.ty,
+                kind: Kind::Variable(None),
+                ..Ex::value(name)
+            };
+            let put = self.put(&place, &bound.clone().handed());
+            let _ = write!(code, "{put} {} }}", bound.code);
+            return Ex {
+                ty: value.ty,
+                ..Ex::value(code)
+            };
+        }
         let value = self.assigned_value(it, target, &place);
         let name = self.temporary("assigned");
         if value.is_counted() {

@@ -8,10 +8,10 @@ use oxc_ast::ast::{
 
 use oxc_syntax::node::NodeId;
 
-use super::{Ex, Lowerer, expression::accessor_name, quote};
+use super::{Ex, Lowerer, expression::accessor_name, quote, structs::VARIANT};
 use crate::{
     analysis::Type,
-    structs::{StructId, symbol_function, symbol_key},
+    structs::{Form, StructId, symbol_function, symbol_key},
 };
 
 impl Ex {
@@ -29,6 +29,11 @@ impl Ex {
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression whose value is an instance, but goes where any value can be.
     pub(super) fn faced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
+        self.unfaced(expression).map(Ex::handed)
+    }
+
+    /// The instance itself of such an expression.
+    pub(super) fn unfaced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
         let id = expression.node_id();
         let structs = &self.module.analysis.structs;
         // What a private name needs an instance of another class to be gets the object.
@@ -38,7 +43,7 @@ impl<'a> Lowerer<'_, 'a> {
         let outer = self.own.replace(id);
         let value = self.evaluated(expression);
         self.own = outer;
-        Some(value.handed())
+        Some(value)
     }
 
     /// What a call of a field gets, whose receiver is the object that stands for the instance.
@@ -66,33 +71,50 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Says how the objects that stand for a struct's instances use its fields.
-    pub(super) fn faced_struct(&mut self, id: StructId) {
+    pub(super) fn faced_struct(&self, id: StructId) -> String {
         let (structure, _) = self.structure(id);
         if !structure.is_opened {
-            return;
+            return String::new();
         }
         let is_family = structure.is_family();
+        let is_literal = structure.form == Form::Object;
+        // Which of these an instance is, what those have in common, and their fields in order.
+        let mut cases: Vec<(String, String, Vec<usize>)> = if is_literal {
+            self.literal_objects(id)
+        } else {
+            let used = structure.classes.iter().enumerate();
+            let used = used.filter(|(_, class)| class.is_constructed);
+            let cases = used.map(|(number, class)| {
+                let case = if is_family {
+                    number.to_string()
+                } else {
+                    "_".to_owned()
+                };
+                let fields = class.fields_shown().collect();
+                (case, self.objects(id, number), fields)
+            });
+            cases.collect()
+        };
         let name = self.type_name(id);
         let mut all = [(); 4].map(|()| String::new());
         let [classes, reads, writes, assigned] = &mut all;
-        let used = structure.classes.iter().enumerate();
-        for (number, class) in used.filter(|(_, class)| class.is_constructed) {
-            let case = if is_family {
-                number.to_string()
-            } else {
-                "_".to_owned()
-            };
-            let _ = write!(classes, "{case} => &{},", self.objects(id, number));
-            for (place, index) in class.fields_shown().enumerate() {
+        for (case, objects, fields) in &mut cases {
+            let _ = write!(classes, "{case} => &{objects},");
+            fields.extend(structure.late.filter(|it| !fields.contains(it)));
+            for (place, &index) in fields.iter().enumerate() {
                 let access = self.field_access(id, index);
                 let value = access.get("this").handed().owned();
                 let _ = write!(reads, "({case}, {place}) => {value},");
-                let fitting = format!(
-                    "js::fitting::<{}>(&value, {})?",
-                    self.representation(access.ty),
-                    access.key
-                );
-                let value = super::expression::returned(access.ty, fitting);
+                let key = &access.key;
+                if access.is_fixed {
+                    // The analysis found no code that could.
+                    let _ = write!(
+                        writes,
+                        "({case}, {place}) => return Err(js::unwritable({key})),"
+                    );
+                    continue;
+                }
+                let value = self.fitting_field(id, index, "&value");
                 let set = access.set("this", &value);
                 let _ = write!(writes, "({case}, {place}) => {{ {set} }}");
                 if structure.reassigned.contains(&index) {
@@ -103,14 +125,21 @@ impl<'a> Lowerer<'_, 'a> {
         let own = |instance: &str| {
             if is_family {
                 format!("{instance}.class")
-            } else {
+            } else if structure.variants.is_empty() {
                 "()".to_owned()
+            } else {
+                format!("&{instance}.{VARIANT}")
             }
         };
         let (own, this) = (own("self"), own("this"));
-        let _ = write!(
-            self.items,
-            "\nimpl js::Faced for {name} {{
+        format!(
+            "\nimpl js::Standing for {name} {{
+                fn object(this: &js::Instance<Self>) -> js::Object {{ js::face(this) }}
+                fn behind(value: &js::Value) -> ::std::option::Option<js::Instance<Self>> {{
+                    js::instance_behind(value)
+                }}
+            }}
+            impl js::Faced for {name} {{
                 fn face(&self) -> &js::Face {{ &self.face }}
                 fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {{
                     match {own} {{ {classes} {rest} }}
@@ -126,7 +155,8 @@ impl<'a> Lowerer<'_, 'a> {
                     match ({own}, field) {{ {assigned} _ => false }}
                 }}
                 {late}
-            }}\n",
+            }}\n{adopting}",
+            adopting = if is_literal { self.adopting(id) } else { String::new() },
             late = if structure.has_late_fields() {
                 "fn late(&self) -> ::std::option::Option<&js::Late> { Some(&self.late) }"
             } else {
@@ -137,7 +167,123 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 ""
             }
+        )
+    }
+
+    /// Says how an object that untyped code copied the properties of a literal's object to becomes
+    /// such an object, if functions of the kind can be called on others.
+    fn adopting(&self, id: StructId) -> String {
+        let (structure, _) = self.structure(id);
+        if !structure.is_adopting {
+            return String::new();
+        }
+        let variants = structure.variants.iter().enumerate();
+        let variants = variants.map(|(index, it)| (Some(index), it.given.clone()));
+        let mut makers: Vec<_> = variants.collect();
+        if makers.is_empty() {
+            makers.push((None, structure.given.clone()));
+        }
+        // An object with the properties of several has more than the smaller ones need.
+        makers.sort_by_key(|(_, given)| std::cmp::Reverse(given.len()));
+        let mut cases = String::new();
+        for (variant, given) in makers {
+            if given.is_empty() {
+                continue;
+            }
+            let late = structure.late.filter(|it| !given.contains(it));
+            let (mut values, mut later) = (String::new(), String::new());
+            for &index in &given {
+                let key = self.field_access(id, index).key;
+                let _ = write!(cases, "let value_{index} = own(&js::key!({key})); ");
+            }
+            let all = given.iter().map(|it| format!("Some(value_{it})"));
+            let all: Vec<_> = all.collect();
+            let names = given.iter().map(|it| format!("value_{it}"));
+            let names: Vec<_> = names.collect();
+            for index in self.given_fields(id, variant) {
+                let access = self.field_access(id, index);
+                if !given.contains(&index) {
+                    // Only objects of other literals have it.
+                    values.push_str("::std::default::Default::default(), ");
+                    continue;
+                }
+                let value = self.fitting_field(id, index, &format!("&value_{index}"));
+                let _ = write!(values, "{}, ", value.represented_as(access.stored()));
+            }
+            if let Some(index) = late {
+                let access = self.field_access(id, index);
+                let set = access.set("it", &self.fitting_field(id, index, "&value"));
+                let _ = write!(
+                    later,
+                    "if let Some(value) = own(&js::key!({})) {{ {set} }}",
+                    access.key
+                );
+            }
+            let new = self.object_maker(id, variant);
+            let _ = write!(
+                cases,
+                "if let ({},) = ({},) {{
+                    let it = {new}({values});
+                    {later}
+                    return Ok(Some(it));
+                }}\n",
+                all.join(", "),
+                names.join(", "),
+            );
+        }
+        let name = self.type_name(id);
+        format!(
+            "\nimpl js::Adopting for {name} {{
+                fn adopt(
+                    own: &dyn Fn(&js::PropertyKey) -> ::std::option::Option<js::Value>,
+                ) -> js::Completion<::std::option::Option<js::Instance<Self>>> {{
+                    {cases}
+                    Ok(None)
+                }}
+            }}\n"
+        )
+    }
+
+    /// `value`, code for a reference to any value, as one of the type of a field.
+    fn fitting_field(&self, id: StructId, index: usize, value: &str) -> Ex {
+        let access = self.field_access(id, index);
+        let fitting = format!(
+            "js::fitting::<{}>({value}, {})?",
+            self.representation(access.ty),
+            access.key,
         );
+        super::expression::returned(access.ty, fitting)
+    }
+
+    /// Declares what the objects that stand for those of a literal have in common, for each of
+    /// their variants.
+    pub(super) fn faced_literal(&self, id: StructId) -> String {
+        let mut out = String::new();
+        for (_, path, fields) in self.literal_objects(id) {
+            let variable = path.rsplit("::").next().unwrap_or(&path);
+            let late = self.structure(id).0.late;
+            let later = late.filter(|it| !fields.contains(it));
+            let (mut keys, mut given) = (String::new(), String::new());
+            for &index in fields.iter().chain(&later) {
+                let key = self.field_access(id, index).key;
+                let _ = write!(keys, "js::key!({key}), ");
+                let class = (later != Some(index)).then_some(0);
+                let _ = write!(
+                    given,
+                    "js::Given {{ key: js::key!({key}), field: {index}, class: {class:?}, is_bound: false }}, "
+                );
+            }
+            let late = late.map(|_| format!(".with_late(::std::vec![{given}])"));
+            let late = late.unwrap_or_default();
+            let _ = write!(
+                out,
+                "\n::std::thread_local! {{
+                    pub static {variable}: js::FacedClass =
+                        js::FacedClass::of_literal(::std::vec![{keys}]){late};
+                }}\n"
+            );
+        }
+        out
     }
 
     /// Declares what the objects that stand for the instances of a class have in common, if
