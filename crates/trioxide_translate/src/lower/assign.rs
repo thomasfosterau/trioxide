@@ -612,10 +612,16 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(Type::Instance(holds)) = holds {
             return self.logical_instance_assignment(it, target, &place, holds, is_used, code);
         }
+        // All parts are of the union that the place holds, if it is one with instances.
+        let mixed = holds.filter(|it| matches!(it, Type::Mixed(_)));
+        let ty = mixed.unwrap_or(Type::Any);
         let current = self.get(&place, Type::Any);
         let name = self.temporary("current");
-        let _ = write!(code, "let {name} = {};", current.owned());
-        let bound = Ex::value(name.clone());
+        let _ = write!(code, "let {name} = {};", current.represented_as(ty));
+        let bound = Ex {
+            ty,
+            ..Ex::value(name.clone())
+        };
         let test = match it.operator.to_logical_operator() {
             Some(LogicalOperator::And) => bound.condition(),
             Some(LogicalOperator::Or) => format!("!{}", bound.condition()),
@@ -625,8 +631,9 @@ impl<'a> Lowerer<'_, 'a> {
         let _ = write!(code, "if {test} {{");
         if is_used {
             let assigned = self.temporary("assigned");
-            let _ = write!(code, "let {assigned} = {};", value.owned());
+            let _ = write!(code, "let {assigned} = {};", value.represented_as(ty));
             let bound = Ex {
+                ty,
                 kind: Kind::Variable(None),
                 ..Ex::value(assigned)
             };
@@ -636,7 +643,22 @@ impl<'a> Lowerer<'_, 'a> {
             let put = self.put(&place, &value);
             let _ = write!(code, "{put} }} }}");
         }
-        Ex::value(code)
+        let whole = Ex {
+            ty,
+            ..Ex::value(code)
+        };
+        let known = self.module.analysis.structs.types.get(&it.node_id.get());
+        match known {
+            Some(known) if mixed.is_some() && is_used => {
+                let ty = Type::Instance(*known);
+                let known = whole.found(ty).owned();
+                Ex {
+                    ty,
+                    ..Ex::value(known)
+                }
+            }
+            _ => whole,
+        }
     }
 
     /// `a ??= b` and so on, where `a` holds instances, or is nullish. `code` evaluates its parts.
