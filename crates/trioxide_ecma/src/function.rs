@@ -16,7 +16,9 @@ use crate::{
     class::ClassFields,
     closure::Kept,
     environment::DerivedThis,
-    error, heap, key,
+    error,
+    face::FunctionBehind,
+    heap, key,
     promise::{reject_promise, resolve_promise},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
@@ -243,6 +245,8 @@ enum Behaviour {
     Closure(Box<dyn Fn(&Call<'_>) -> Completion>),
     /// One whose state other threads can have too.
     Shared(SharedCode),
+    /// One that code which knows it calls without an object.
+    Faced(FunctionBehind),
     /// One of the two functions that resolve and reject a promise.
     Settling {
         promise: Object,
@@ -460,8 +464,10 @@ impl<C: ?Sized> fmt::Debug for Function<C> {
 impl Trace for Function {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // What a `Behaviour::Closure` captured can't be looked into.
-        if let Behaviour::Settling { promise, .. } = self.behaviour.own() {
-            promise.trace(tracer);
+        match self.behaviour.own() {
+            Behaviour::Settling { promise, .. } => promise.trace(tracer),
+            Behaviour::Faced(behind) => behind.trace(tracer),
+            _ => {}
         }
         self.captured.bindings().trace(tracer);
         self.captured.values().trace(tracer);
@@ -527,6 +533,16 @@ impl Function {
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
         match self.behaviour.own() {
             Behaviour::Compiled(kind, _) => Some(*kind),
+            Behaviour::Faced(behind) => Some(behind.kind),
+            _ => None,
+        }
+    }
+
+    /// What the object stands for, if that is a function which code calls without an object.
+    #[inline]
+    pub(crate) fn behind(&self) -> Option<&FunctionBehind> {
+        match self.behaviour.own() {
+            Behaviour::Faced(behind) => Some(behind),
             _ => None,
         }
     }
@@ -540,6 +556,7 @@ impl Function {
                     | FunctionKind::Class
                     | FunctionKind::DerivedClass
             ),
+            Behaviour::Faced(behind) => behind.kind == FunctionKind::Normal,
             Behaviour::Builtin { constructor, .. } => *constructor,
             Behaviour::Closure(_)
             | Behaviour::Shared(_)
@@ -624,6 +641,7 @@ impl Function {
             Behaviour::Compiled(_, code) | Behaviour::Builtin { code, .. } => code(call),
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
+            Behaviour::Faced(behind) => behind.call(call),
             Behaviour::Settling {
                 promise,
                 is_settled,
@@ -680,7 +698,16 @@ impl Function {
         arguments: &[Value],
         new_target: &Object,
     ) -> Completion<Result<Object, Value>> {
+        let code_behind: Code = |call| match call.function.slots() {
+            Slots::Function(it) => it.behind().map_or(Ok(Value::Undefined), |it| it.call(call)),
+            _ => Ok(Value::Undefined),
+        };
         let (this, code) = match behaviour {
+            Behaviour::Faced(_) => {
+                let prototype =
+                    get_prototype_from_constructor(new_target, &intrinsics().object_prototype)?;
+                (Object::create(Some(prototype)).into(), &code_behind)
+            }
             Behaviour::Compiled(
                 kind @ (FunctionKind::Normal | FunctionKind::Sloppy | FunctionKind::Class),
                 code,
@@ -776,6 +803,13 @@ fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots)
         _ => &intrinsics.function_prototype,
     };
     Object::with_slots(Some(prototype.clone()), Slots::Function(function))
+}
+
+/// The object of a function that code which knows it calls without one.
+pub(crate) fn function_behind(behind: FunctionBehind, name: PropertyKey, length: u32) -> Object {
+    let function = Function::new(Behaviour::Faced(behind), name, length);
+    let prototype = intrinsics().function_prototype.clone();
+    Object::with_slots(Some(prototype), Slots::Function(Box::new(function)))
 }
 
 /// Gives a function that was just made its `[[SourceText]]`.

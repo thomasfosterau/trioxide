@@ -11,6 +11,13 @@
 //!   those are all fields.
 //! - It gives an instance a property instead of a method with a name that the program assigns to
 //!   such an object. Code that knows the class then looks for that before it calls the method.
+//!
+//! The same goes for objects that literals make, as long as each literal says for good which
+//! properties its objects have. Their prototype is `Object.prototype`. As they cost more than
+//! ordinary objects where only unknown code uses them, those that go there right from their literal
+//! stay ordinary ones.
+
+use std::collections::BTreeSet;
 
 use oxc_ast::ast::{
     CallExpression, Expression, Function, ObjectPropertyKind, PrivateFieldExpression,
@@ -22,7 +29,7 @@ use oxc_syntax::node::NodeId;
 use oxc_syntax::operator::UnaryOperator;
 use rustc_hash::FxHashSet;
 
-use super::{Assigned, Context, Direct, Key, Kinds, Property, Shown, Slot, Ty, Walker};
+use super::{Assigned, Context, Direct, Form, Key, Kinds, Property, Shown, Slot, Ty, Walker};
 use crate::analysis::Type;
 
 /// How many steps `js::Late` has room for.
@@ -34,7 +41,17 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(class) = ty.class else {
             return;
         };
-        if !self.open(class) {
+        let is_new = || {
+            class >= self.context.candidates.len()
+                && matches!(
+                    expression.get_inner_expression(),
+                    Expression::ObjectExpression(_)
+                        | Expression::ArrowFunctionExpression(_)
+                        | Expression::FunctionExpression(_)
+                )
+        };
+        self.note_loose(class);
+        if is_new() || !self.open(class) {
             self.drop_class(Some(class));
         } else if self.kept(ty).is_some() {
             self.faced.insert((self.module, expression.node_id()));
@@ -43,6 +60,20 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// The same for a value that no expression has.
     pub(super) fn hand_out(&mut self, ty: Ty) {
+        if let Some(class) = ty.class {
+            self.note_loose(class);
+        }
+        self.reveal(ty);
+    }
+
+    fn note_loose(&mut self, class: usize) {
+        if self.form(class) == Form::Function {
+            self.loose.insert(class);
+        }
+    }
+
+    /// The same for the value of a property of an object that untyped code gets.
+    fn reveal(&mut self, ty: Ty) {
         if let Some(class) = ty.class
             && !self.open(class)
         {
@@ -52,7 +83,28 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Whether instances of a class can be in any value.
     pub(super) fn is_opened(&self, class: usize) -> bool {
-        self.opened.contains(&self.context.families.root(class))
+        if class < self.context.candidates.len() {
+            return self.opened.contains(&self.context.families.root(class));
+        }
+        let mut literals = self.opened.range(self.context.candidates.len()..);
+        // Kinds can have become the same since.
+        literals.any(|it| self.kind(*it) == self.kind(class)) && self.can_open_literal(class)
+    }
+
+    fn can_open_literal(&self, literal: usize) -> bool {
+        matches!(self.form(literal), Form::Object | Form::Function)
+    }
+
+    /// The kinds of object literals and functions whose objects can be in any value.
+    fn opened_literals(&self) -> BTreeSet<usize> {
+        let literals = self.opened.range(self.context.candidates.len()..);
+        let kinds = literals.map(|it| self.kind(*it));
+        // Code that never runs makes none.
+        let is_made =
+            |it: &usize| !self.dropped[*it] && (!self.is_checking || self.evaluated.contains(it));
+        kinds
+            .filter(|it| self.can_open_literal(*it) && is_made(it))
+            .collect()
     }
 
     /// Lets instances of a class and those that share its struct be in any value, and returns
@@ -61,14 +113,18 @@ impl<'a> Walker<'_, '_, 'a> {
         if self.is_opened(class) {
             return true;
         }
-        if class >= self.context.candidates.len() {
-            return false;
-        }
+        let is_literal = class >= self.context.candidates.len();
         let root = self.context.families.root(class);
-        if !self.can_open(root) {
+        let can_open = if is_literal {
+            self.can_open_literal(class)
+        } else {
+            self.can_open(root)
+        };
+        if !can_open {
             return false;
         }
-        self.opened.insert(root);
+        self.opened
+            .insert(if is_literal { self.kind(class) } else { root });
         self.has_dropped = true;
         true
     }
@@ -78,7 +134,15 @@ impl<'a> Walker<'_, '_, 'a> {
             Key::Public(_) => self.direct(self.place(class, function)).is_some(),
             _ => true,
         };
+        // Methods need an instance as `this`, which an object with the same prototype isn't.
+        let has_methods = |class: &usize| {
+            let mut methods = self.context.candidates[*class].methods.iter();
+            methods.any(|(key, _)| matches!(key.property(), Key::Public(_)))
+        };
+        let mut members = self.context.families.members(root).iter();
+        let is_cloned = self.context.changes.clones && members.any(has_methods);
         self.can_show_fields(root)
+            && !is_cloned
             && self.context.families.members(root).iter().all(|&class| {
                 let candidate = &self.context.candidates[class];
                 let mut methods = candidate.methods.iter();
@@ -148,6 +212,9 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Whether instances of a family only get some of their public fields at some time.
     fn has_late_fields(&self, root: usize) -> bool {
+        if root >= self.context.candidates.len() {
+            return self.late_property(root).is_some();
+        }
         let mut members = self.context.families.members(root).iter();
         members.any(|class| {
             let given = self.shown(*class).unwrap_or_default();
@@ -173,7 +240,8 @@ impl<'a> Walker<'_, '_, 'a> {
             let mut members = self.context.families.members(*root).iter();
             members.any(|it| self.constructed.contains(it))
         };
-        let opened: Vec<usize> = self.opened.iter().copied().filter(is_made).collect();
+        let classes = self.opened.range(..self.context.candidates.len());
+        let opened: Vec<usize> = classes.copied().filter(is_made).collect();
         for root in opened {
             for (class, function) in self.public_methods(root) {
                 self.expose_method(class, function);
@@ -187,6 +255,102 @@ impl<'a> Walker<'_, '_, 'a> {
                 }
             }
         }
+        for kind in self.opened_literals() {
+            if self.form(kind) == Form::Function {
+                self.expose_function(kind);
+            } else {
+                self.expose_literal(kind);
+            }
+        }
+    }
+
+    /// The same for the properties of objects that literals make.
+    fn expose_literal(&mut self, kind: usize) {
+        let is_adopting = self.is_adopting(kind);
+        for name in self.names(kind).unwrap_or_default() {
+            let slot = Slot::Field(kind, name);
+            let written = self.written_names.get(self.literals.names[name]).copied();
+            let written = if self.writes_any {
+                Some(Ty::OTHER)
+            } else {
+                written
+            };
+            if is_adopting {
+                // Others can have other texts, say, than any object of the literal.
+                let given = match self.slot(slot) {
+                    _ if self.is_replaced(name) => Ty::OTHER,
+                    ty => ty.primitives(),
+                };
+                self.join(slot, given);
+            }
+            if let Some(ty) = written {
+                self.join(slot, ty);
+                self.has_changed |= self.changed.insert((kind, name));
+                self.assigned.insert((kind, name, None));
+            }
+            if self.is_checking {
+                let ty = self.slot(slot);
+                self.reveal(ty);
+                if written.is_some() || is_adopting {
+                    self.module = self.literals.modules[kind - self.context.candidates.len()];
+                    self.value(kind, name, Assigned::Known(any_of(ty)));
+                }
+            }
+        }
+    }
+
+    /// The one property that code gives objects of an opened kind which their literal didn't, if the
+    /// property is never `undefined`.
+    pub(super) fn late_property(&self, kind: usize) -> Option<usize> {
+        if !self.is_opened(kind) {
+            return None;
+        }
+        let is_it =
+            |(of, other): &(usize, usize), name: usize| *other == name && self.kind(*of) == kind;
+        let made = self.objects.iter().filter(|it| self.kind(it.kind) == kind);
+        let made: Vec<_> = made.collect();
+        let is_late = |name: &usize| {
+            let mut lacking = made.iter().filter(|it| !it.names.contains(name));
+            lacking.any(|it| self.may_get(it, *name))
+        };
+        let all = self.names(kind)?;
+        // `js::Late` has no room for the numbers of more.
+        if all.len() >= 0x7F {
+            return None;
+        }
+        let names: Vec<usize> = all.into_iter().filter(is_late).collect();
+        match names[..] {
+            [name] if !self.undefined.iter().any(|it| is_it(it, name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the properties of a kind of object that literals make are known for good, and other
+    /// code can't remove any of them or give an object one that only others of the kind have.
+    fn has_fixed_properties(&self, kind: usize) -> bool {
+        let Some(names) = self.names(kind) else {
+            return false;
+        };
+        let is_searched = self.searched.iter().any(|it| self.kind(it.2) == kind);
+        let is_plain = |&name: &usize| {
+            let text = self.literals.names[name];
+            let is_lacked = self.slot(Slot::Lacks(kind, name)) != Ty::default();
+            // Numbers come first, in their own order.
+            let is_number = text.starts_with(|first: char| first.is_ascii_digit());
+            let is_written = self.writes_any || self.written_names.contains_key(text);
+            let is_added = is_lacked && is_written;
+            !is_number && !is_added && !self.deleted.contains(text)
+        };
+        let late = self.late_property(kind);
+        let first: Vec<usize> = names
+            .iter()
+            .copied()
+            .filter(|it| Some(*it) != late)
+            .collect();
+        !self.deletes_any
+            && !is_searched
+            && names.iter().all(is_plain)
+            && self.has_shapes(kind, &first)
     }
 
     fn expose_method(&mut self, class: usize, function: &'a Function<'a>) {
@@ -223,14 +387,8 @@ impl<'a> Walker<'_, '_, 'a> {
             if self.is_checking {
                 let ty = self.slot(slot);
                 self.hand_out(ty);
-                // Which of those it is isn't known.
-                let ty = if ty.is_nullish() || ty == Ty::default() {
-                    Type::Any
-                } else {
-                    ty.item_type()
-                };
                 self.module = self.context.candidates[class].module;
-                self.value(root, field, Assigned::Known(ty));
+                self.value(root, field, Assigned::Known(any_of(ty)));
             }
         }
     }
@@ -276,29 +434,61 @@ impl<'a> Walker<'_, '_, 'a> {
         let class = self.ty(object).class;
         if class != self.this && !matches!(object, Expression::Super(_)) {
             self.known_uses
-                .extend(class.map(|it| self.context.families.root(it)));
+                .extend(class.map(|it| self.kind(self.context.families.root(it))));
         }
+    }
+
+    /// The same for a kind of function that code calls.
+    pub(super) fn note_known_kind(&mut self, kind: usize) {
+        self.known_uses.insert(self.kind(kind));
     }
 
     /// Drops open classes that can't be structs, or gain nothing from it: all code that uses instances gets
     /// them as objects then, which cost more than ordinary ones.
     pub(super) fn check_opened(&mut self) {
         let is_unused = |root: &usize| !self.known_uses.contains(root);
-        let opened = self.opened.iter().copied();
-        let given_up: Vec<usize> = opened
-            .filter(|it| is_unused(it) || self.is_frozen_but_assigned(*it))
-            .collect();
+        let is_given_up = |it: &usize| {
+            is_unused(it) || self.is_frozen_but_assigned(*it) || self.may_miss_copied(*it)
+        };
+        let first = self.context.candidates.len();
+        let classes = self.opened.range(..first).copied().filter(is_given_up);
+        let literals = self.opened_literals().into_iter();
+        let can_stay = |kind: usize| match self.form(kind) {
+            Form::Function => self.has_known_receiver(kind),
+            _ => self.has_fixed_properties(kind),
+        };
+        let literals = literals.filter(|it| is_given_up(it) || !can_stay(*it));
+        let given_up: Vec<usize> = classes.chain(literals).collect();
         for class in given_up {
             self.drop_class(Some(class));
         }
     }
 
+    /// Whether code copies the properties that a kind is known to have, while code that doesn't
+    /// know it may have added others.
+    fn may_miss_copied(&self, kind: usize) -> bool {
+        let families = &self.context.families;
+        let root_of = |it: usize| self.kind(families.root(it));
+        let is_known = |name: &str| match self.names(kind) {
+            Some(names) => names.iter().any(|it| self.literals.names[*it] == name),
+            None => families
+                .fields(kind)
+                .iter()
+                .any(|(key, _)| matches!(key, Key::Public(it) if *it == name)),
+        };
+        self.copied.iter().any(|it| root_of(*it) == kind)
+            && (self.writes_any
+                || self.writes_others
+                || self.written_names.keys().any(|it| !is_known(it)))
+    }
+
     /// Whether the program makes fields of instances read-only and also assigns to some. A
     /// struct's field can't throw then.
     fn is_frozen_but_assigned(&self, root: usize) -> bool {
+        let mut reassigned = self.reassigned.iter();
         self.frozen.contains(&root)
             && (self.has_late_fields(root)
-                || self.reassigned.iter().any(|(class, _)| *class == root))
+                || reassigned.any(|(class, _)| self.kind(*class) == root))
     }
 
     /// Notes a call that can make fields of an instance read-only.
@@ -312,9 +502,8 @@ impl<'a> Walker<'_, '_, 'a> {
             )
             && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
             && let Some(class) = self.ty(object).class
-            && class < self.context.candidates.len()
         {
-            let root = self.context.families.root(class);
+            let root = self.kind(self.context.families.root(class));
             let is_read_only =
                 !matches!(member.property.name.as_str(), "seal" | "preventExtensions");
             if is_read_only || self.has_late_fields(root) {
@@ -368,16 +557,20 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
-    /// Whether code uses an object without knowing what it is.
+    /// Whether code uses an object without knowing what it is. In a method of a class whose
+    /// instances aren't structs, `this` is none that is one for other code.
     fn is_unknown_object(&self, object: &Expression<'a>) -> bool {
+        if self.has_own_this && matches!(object, Expression::ThisExpression(_)) {
+            return false;
+        }
         let ty = self.ty(object);
-        let is_candidate = |class| class < self.context.candidates.len();
-        ty.others.has(Kinds::FACE) || ty.class.is_some_and(is_candidate)
+        let is_object = |class| matches!(self.form(class), Form::Class | Form::Object);
+        ty.others.has(Kinds::FACE) || ty.class.is_some_and(is_object)
     }
 
     /// Something of type `ty` is assigned to `name` of an object that this doesn't know.
     pub(super) fn note_written(&mut self, name: &str, ty: Ty) {
-        // Only those of classes matter, whose names live as long as the program.
+        // Only those of classes and literals matter, whose names live as long as the program.
         let candidates = self.context.candidates.iter();
         let mut keys = candidates.flat_map(|it| {
             let methods = it.methods.iter().map(|(key, _)| key.property());
@@ -387,7 +580,10 @@ impl<'a> Walker<'_, '_, 'a> {
             Key::Public(it) if it == name => Some(it),
             _ => None,
         });
+        let literal = || self.literals.by_name.get_key_value(name).map(|(it, _)| *it);
+        let known = known.or_else(literal);
         let Some(name) = known else {
+            self.writes_others = true;
             return;
         };
         let current = self.written_names.get(name).copied().unwrap_or_default();
@@ -426,7 +622,9 @@ impl<'a> Walker<'_, '_, 'a> {
                     return;
                 }
                 let key = self.ty(&it.expression);
-                if key != Ty::default() && !key.is_number() {
+                if key.is_number() {
+                    self.writes_others = true;
+                } else if key != Ty::default() {
                     self.may_write_any();
                 }
             }
@@ -442,15 +640,24 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.deleted.insert(name.to_owned());
                 self.has_changed = true;
             }
+        } else if let Expression::ComputedMemberExpression(it) = it
+            && self.is_unknown_object(&it.object)
+            && !self.ty(&it.expression).is_number()
+        {
+            self.deletes_any = true;
         }
     }
 
     /// Notes a use of a function of `Object` or `Reflect` that assigns or defines properties.
     pub(super) fn note_function(&mut self, it: &StaticMemberExpression<'a>) {
-        if is_writer(it)
+        if (is_writer(it) || is_deleter(it))
             && matches!(&it.object, Expression::Identifier(id) if self.symbol(id).is_none())
         {
-            self.may_write_any();
+            if is_deleter(it) {
+                self.deletes_any = true;
+            } else {
+                self.may_write_any();
+            }
         }
     }
 
@@ -473,6 +680,8 @@ impl<'a> Walker<'_, '_, 'a> {
         self.deleted
             .extend(writes.deleted.iter().map(|it| (*it).to_owned()));
         self.writes_any |= writes.any;
+        self.writes_others |= writes.numbers;
+        self.deletes_any |= writes.deletes_any;
     }
 
     /// Whether a call is `Object.assign` with a new object as its target.
@@ -519,6 +728,16 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 }
 
+/// The type of what a field of type `ty` holds when any code can have assigned it.
+fn any_of(ty: Ty) -> Type {
+    // Which of those it is isn't known.
+    if ty.is_nullish() || ty == Ty::default() {
+        Type::Any
+    } else {
+        ty.item_type()
+    }
+}
+
 /// Whether the name of a method stands for a well-known symbol, as `structs/iterables.rs` has them.
 pub(super) fn is_symbol(name: &str) -> bool {
     name.starts_with("Symbol(")
@@ -537,6 +756,12 @@ fn is_writer(it: &StaticMemberExpression<'_>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether this is `Reflect.deleteProperty`, if the name stands for the global.
+fn is_deleter(it: &StaticMemberExpression<'_>) -> bool {
+    it.property.name == "deleteProperty"
+        && matches!(&it.object, Expression::Identifier(object) if object.name == "Reflect")
 }
 
 /// The names of the properties that such a function gives its first argument, where the call has
@@ -587,6 +812,10 @@ pub(super) struct Writes<'a> {
     deleted: FxHashSet<&'a str>,
     /// It assigns some whose names it calculates.
     any: bool,
+    /// It assigns some that are named by a number.
+    numbers: bool,
+    /// It deletes some whose names it calculates.
+    deletes_any: bool,
 }
 
 impl<'a> Writes<'a> {
@@ -618,7 +847,7 @@ impl<'a> Visit<'a> for Writes<'a> {
             SimpleAssignmentTarget::ComputedMemberExpression(it)
                 if self.named.contains(&it.node_id.get()) => {}
             SimpleAssignmentTarget::ComputedMemberExpression(it) => match &it.expression {
-                Expression::NumericLiteral(_) => {}
+                Expression::NumericLiteral(_) => self.numbers = true,
                 Expression::StringLiteral(name) => self.assigned.extend(name.value.as_str()),
                 _ => self.any = true,
             },
@@ -634,14 +863,19 @@ impl<'a> Visit<'a> for Writes<'a> {
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         self.any |= is_writer(it);
+        self.deletes_any |= is_deleter(it);
         walk::walk_static_member_expression(self, it);
     }
 
     fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
-        if it.operator == UnaryOperator::Delete
-            && let Expression::StaticMemberExpression(member) = &it.argument
-        {
-            self.deleted.insert(member.property.name.as_str());
+        if it.operator == UnaryOperator::Delete {
+            match &it.argument {
+                Expression::StaticMemberExpression(member) => {
+                    self.deleted.insert(member.property.name.as_str());
+                }
+                Expression::ComputedMemberExpression(_) => self.deletes_any = true,
+                _ => {}
+            }
         }
         walk::walk_unary_expression(self, it);
     }

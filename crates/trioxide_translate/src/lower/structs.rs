@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The field with the enum.
-const VARIANT: &str = "variant";
+pub(super) const VARIANT: &str = "variant";
 
 /// Names that generated code or Rust's prelude gives a meaning.
 const TAKEN: &[&str] = &["Self", "Box", "Option", "Result", "String", "Vec"];
@@ -63,6 +63,8 @@ struct VariantNames {
     name: String,
     /// The function that makes an instance.
     new: String,
+    /// As `StructNames::objects`, for its objects.
+    objects: String,
 }
 
 /// The names of the functions of one of the classes that share a struct.
@@ -159,6 +161,7 @@ impl StructNames {
                 variants.push(VariantNames {
                     name: own.unique(name),
                     new: items.variable(&format!("{}_new_{snake}", structure.name)),
+                    objects: objects_name(&structure.name, items),
                 });
             }
         }
@@ -1175,6 +1178,26 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
+    /// The same for the objects that literals make: the pattern that `kind` matches, the path of
+    /// that variable and the fields they have, for each of the variants or for all.
+    pub(super) fn literal_objects(&self, id: StructId) -> Vec<(String, String, Vec<usize>)> {
+        let (structure, names) = self.structure(id);
+        let item = |name: &str| self.item(structure.module, name);
+        if structure.variants.is_empty() {
+            return vec![(
+                "_".to_owned(),
+                item(&names.objects),
+                structure.given.clone(),
+            )];
+        }
+        let variants = structure.variants.iter().zip(&names.variants);
+        let variants = variants.map(|(variant, own)| {
+            let pattern = format!("{}::{} {{ .. }}", item(&names.kinds), own.name);
+            (pattern, item(&own.objects), variant.given.clone())
+        });
+        variants.collect()
+    }
+
     /// Declares the top-level variables that hold instances and functions use.
     pub(super) fn instance_variables(&self) -> String {
         let analysis = &self.module.analysis;
@@ -1554,7 +1577,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The fields that the function which makes an object, of one of the variants if there are
     /// any, takes the values of.
-    fn given_fields(&self, of: StructId, variant: Option<usize>) -> Vec<usize> {
+    pub(super) fn given_fields(&self, of: StructId, variant: Option<usize>) -> Vec<usize> {
         let structure = self.structure(of).0;
         let own = variant.map_or(&[][..], |it| &structure.variants[it].fields);
         let is_given =
@@ -1588,6 +1611,12 @@ impl<'a> Lowerer<'_, 'a> {
                 if structure.is_cyclic {
                     values.push_str("header: js::Header::new(),");
                 }
+                if structure.is_opened {
+                    values.push_str("face: ::std::default::Default::default(),");
+                }
+                if structure.has_late_fields() {
+                    values.push_str("late: ::std::default::Default::default(),");
+                }
                 // The object is newer than all it refers to, so the collector needs no note of that.
                 for index in self.given_fields(id, variant) {
                     let access = self.field_access(id, index);
@@ -1614,6 +1643,10 @@ impl<'a> Lowerer<'_, 'a> {
                         js::Instance::new({name} {{ {values} }})
                     }}\n"
                 );
+            }
+            if structure.is_opened {
+                out.push_str(&self.faced_struct(id));
+                out.push_str(&self.faced_literal(id));
             }
             if structure.is_written {
                 out.push_str(&self.write_json(id));
@@ -1949,7 +1982,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The function that makes objects of a kind, of one of its variants if there are any.
-    fn object_maker(&self, id: StructId, variant: Option<usize>) -> String {
+    pub(super) fn object_maker(&self, id: StructId, variant: Option<usize>) -> String {
         let Some(variant) = variant else {
             return self.maker(id);
         };
@@ -2017,7 +2050,8 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
-        self.faced_struct(id);
+        let faced = self.faced_struct(id);
+        self.items.push_str(&faced);
         self.faced_class(it, id, 0);
         let (signature, arguments) = self.passed_on(class, false);
         if let Some(constructor) = &class.constructor {
@@ -2050,7 +2084,8 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if number == 0 {
             self.items.push_str(&declaration);
-            self.faced_struct(id);
+            let faced = self.faced_struct(id);
+            self.items.push_str(&faced);
         }
         if !class.is_used {
             return;

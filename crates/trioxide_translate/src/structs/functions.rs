@@ -14,7 +14,7 @@ use oxc_ast::ast::{Argument, CallExpression, Expression};
 use oxc_ast_visit::Visit as _;
 
 use super::{Assigned, Form, Literals, Results, Slot, Ty, Walker};
-use crate::analysis::Direct;
+use crate::analysis::{Direct, Type};
 
 /// Which field stands for what the functions return.
 const RETURNS: usize = 0;
@@ -70,12 +70,12 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     /// Whether a function of a kind uses `this`.
-    fn uses_this(&self, kind: usize) -> bool {
+    pub(super) fn uses_this(&self, kind: usize) -> bool {
         self.uses_this.borrow()[self.kind(kind) - self.context.candidates.len()]
     }
 
     /// The kind of object literal that a kind of function is always called on.
-    fn receiver(&self, kind: usize) -> Option<usize> {
+    pub(super) fn receiver(&self, kind: usize) -> Option<usize> {
         let ty = self.slot(Slot::Field(self.kind(kind), THIS));
         let of = ty.only()?;
         (self.form(of) == Form::Object).then_some(of)
@@ -112,6 +112,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a call of a kind of function.
     pub(super) fn walk_function_call(&mut self, it: &CallExpression<'a>, kind: usize) {
         self.walk(&it.callee);
+        self.note_known_kind(kind);
         self.give_this(&it.callee, kind);
         for (index, argument) in it.arguments.iter().enumerate() {
             let kind = self.kind(kind);
@@ -180,6 +181,30 @@ impl<'a> Walker<'_, '_, 'a> {
                 _ => {}
             }
         }
+    }
+
+    /// Goes through what code that doesn't know a kind of function can do with its functions, which
+    /// is to call them.
+    pub(super) fn expose_function(&mut self, kind: usize) {
+        for index in 0..self.parameter_count(kind) {
+            let field = parameter_field(index);
+            self.join(Slot::Field(kind, field), Ty::OTHER);
+            self.value(kind, field, Assigned::Known(Type::Any));
+        }
+        if self.is_checking {
+            self.hand_out(self.slot(Slot::Field(kind, RETURNS)));
+            if self.uses_this(kind) {
+                self.hand_out(self.slot(Slot::Field(kind, THIS)));
+            }
+        }
+    }
+
+    /// Whether each function of a kind uses `this`, or none does. Those that don't can be called
+    /// without an object.
+    pub(super) fn is_uniform(&self, kind: usize) -> bool {
+        let first = self.context.candidates.len();
+        let mut all = (first..self.dropped.len()).filter(|it| self.kind(*it) == kind);
+        !self.uses_this(kind) || all.all(|it| self.literals.uses_this[it - first])
     }
 
     /// Has the parameters that nothing is passed to be of any type, and the results of functions
