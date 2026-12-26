@@ -24,7 +24,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ty,
                 Type::Number | Type::Boolean | Type::String | Type::OptionalNumber
             ),
-            GlobalFunction::String => matches!(ty, Type::Number | Type::String),
+            GlobalFunction::String | GlobalFunction::Boolean => !matches!(ty, Type::Instance(_)),
             GlobalFunction::ParseFloat | GlobalFunction::ParseInt => ty == Type::String,
             _ => ty == Type::Number,
         };
@@ -47,7 +47,11 @@ impl<'a> Lowerer<'_, 'a> {
             }
             GlobalFunction::Number => number(value.to_number()),
             GlobalFunction::String if ty == Type::String => value,
-            GlobalFunction::String => Ex::string(format!("js::number_to_string({})", value.code)),
+            GlobalFunction::String if ty == Type::Number => {
+                Ex::string(format!("js::number_to_string({})", value.code))
+            }
+            GlobalFunction::String => Ex::string(format!("js::string_of({})?", value.by_ref())),
+            GlobalFunction::Boolean => Ex::boolean(value.condition()),
             GlobalFunction::ParseFloat => {
                 number(looking.wrap(&format!("js::parse_float({})", text())))
             }
@@ -64,17 +68,80 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
+    /// A call of a function of `Object` or `Array`.
+    pub(super) fn built_in(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let function = self.module.analysis.built_in(&self.module.scoping, it)?;
+        let arguments: Vec<_> = it
+            .arguments
+            .iter()
+            .map(super::expression::argument_expression)
+            .collect();
+        let operands = self.operands(&arguments);
+        let arguments: Vec<String> = operands.iter().map(Ex::by_ref).collect();
+        let code = format!("js::{}({})?", function.rust, arguments.join(", "));
+        Some(match function.returns {
+            Type::Boolean => Ex::boolean(code).simple(),
+            Type::String => Ex::string(code),
+            _ => Ex::value(code),
+        })
+    }
+
     /// `/pattern/.test(text)`.
     pub(super) fn pattern_test(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let analysis = &self.module.analysis;
         let (pattern, text) = analysis.pattern_test(&self.module.scoping, it)?;
-        if self.type_of(text) != Type::String {
+        let ty = self.type_of(text);
+        if matches!(ty, Type::Instance(_)) {
             return None;
         }
         let is_remembered = analysis.changes.last_match;
-        let text = self.expression(text).string_ref();
+        let text = self.expression(text);
+        let text = match ty {
+            Type::String => text.string_ref(),
+            _ => format!("&js::to_string({})?", text.by_ref()),
+        };
         let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
         let code = format!("js::regexp_test!({source}, {flags}, {text}, {is_remembered})?");
         Some(Ex::boolean(code).simple())
+    }
+
+    /// `text.replace(/pattern/, replacement)`.
+    pub(super) fn pattern_replace(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let call = analysis.pattern_replace(&self.module.scoping, it)?;
+        // Anything else than a String may throw before the replacement is evaluated.
+        let is_quiet = matches!(
+            call.replacement,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        ) || self.is_quiet(call.replacement);
+        if call.ty != Type::String && !is_quiet {
+            return None;
+        }
+        let is_remembered = analysis.changes.last_match;
+        let (source, flags) = (quote(&call.pattern.source), quote(&call.pattern.flags));
+        let operands = self.operands(&[call.object, call.replacement]);
+        let replacement = operands[1].by_ref();
+        if call.ty == Type::String {
+            let text = operands[0].string_ref();
+            return Some(Ex::string(format!(
+                "js::regexp_replace!({source}, {flags}, {text}, {replacement}, {is_remembered})?"
+            )));
+        }
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let (method, code) = (
+            quote(&member.property.name),
+            quote(&self.describe(&it.callee)),
+        );
+        let code = format!(
+            "js::regexp_replace_in!({source}, {flags}, {method}, {}, {replacement}, {is_remembered}, {code})?",
+            operands[0].by_ref()
+        );
+        Some(if call.ty == Type::OptionalString {
+            Ex::string(format!("js::known_string(&{code}).clone()"))
+        } else {
+            Ex::value(code)
+        })
     }
 }

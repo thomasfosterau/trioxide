@@ -19,7 +19,7 @@ use super::{
     structs::{self, FieldAccess},
 };
 use crate::analysis::{
-    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, binary_type, math_constant,
+    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, binary_type, math_constant,
 };
 use crate::{
     module::constant_specifier,
@@ -154,6 +154,13 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 if let Some(export) = self.namespace_member(&it.object, &it.property.name) {
                     return export;
+                }
+                if self
+                    .module
+                    .analysis
+                    .is_object_prototype(&self.module.scoping, expression)
+                {
+                    return Ex::value("js::object_prototype()");
                 }
                 let node = it.node_id.get();
                 if let Some(value) =
@@ -665,6 +672,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(function) = self.module.analysis.math_call(&self.module.scoping, it) {
             return self.math_call(function, it);
         }
+        if let Some(read) = self.module.analysis.view_read(&self.module.scoping, it) {
+            return self.view_read(read, it);
+        }
         let spread = self.module.analysis.math_spread(&self.module.scoping, it);
         if let Some((MathFunction::List(name), list)) = spread {
             let lowered = self.expression(list);
@@ -713,6 +723,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.string_call(it) {
             return call;
         }
+        if let Some(call) = self.pattern_replace(it) {
+            return call;
+        }
         if let Some((number, digits)) = self.module.analysis.to_fixed(&self.module.scoping, it) {
             let operands = self.operands(&[number, digits]);
             return Ex::string(format!(
@@ -725,6 +738,9 @@ impl<'a> Lowerer<'_, 'a> {
             return call;
         }
         if let Some(call) = self.pattern_test(it) {
+            return call;
+        }
+        if let Some(call) = self.built_in(it) {
             return call;
         }
         if let Some(call) = self.print(it) {
@@ -785,6 +801,38 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::value(format!(
             "js::evaluate_call(&{callee}, {arguments}, {source})?"
         ))
+    }
+
+    /// A call such as `view.getInt32(…)` that gives a Rust number.
+    fn view_read(&mut self, read: ViewRead, it: &CallExpression<'a>) -> Ex {
+        let source = quote(&self.describe(&it.callee));
+        let method = self.called_method(it).expect("calls a method");
+        let expressions: Vec<&Expression<'a>> =
+            it.arguments.iter().map(argument_expression).collect();
+        let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
+        let code = if matches!(types[..], [Type::Number] | [Type::Number, Type::Boolean]) {
+            let operands = self.operands(&expressions);
+            let index = operands[0].to_number();
+            let little_endian = operands
+                .get(1)
+                .map_or_else(|| "false".to_owned(), Ex::condition);
+            format!(
+                "{method}.{}({index}, {little_endian}, {source})?",
+                read.method
+            )
+        } else {
+            let arguments = self.arguments(&it.arguments);
+            let get = view_method(it).expect("the same names");
+            format!(
+                "js::view_number::<{}>(&{method}.{get}({arguments}, {source})?)?",
+                read.returns
+            )
+        };
+        match read.returns {
+            "i32" => Ex::integer(Integer::Signed(code)),
+            "u32" => Ex::integer(Integer::Unsigned(code)),
+            _ => Ex::number(code),
+        }
     }
 
     /// A call of a method of `console` that prints instances, which gets copies of them.

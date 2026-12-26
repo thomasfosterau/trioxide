@@ -101,6 +101,7 @@ fn translated_programs() {
         "extends",
         "numbers",
         "list-methods",
+        "built-ins",
         "callbacks",
         "nested",
         "spread",

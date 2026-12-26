@@ -305,6 +305,9 @@ impl Analysis {
             {
                 Range::I32
             }
+            Expression::CallExpression(it) if let Some(read) = self.view_read(scoping, it) => {
+                read.range?
+            }
             Expression::CallExpression(it) if self.inside.contains(&it.node_id.get()) => {
                 self.code_range(scoping, it, ranges)?
             }

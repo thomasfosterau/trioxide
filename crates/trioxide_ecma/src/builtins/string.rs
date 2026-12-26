@@ -580,7 +580,7 @@ fn replace(call: &Call<'_>, all: bool) -> Completion {
             let flags = to_string(&get_v_at(&search, site!("flags"))?)?;
             if flags.index_of(&"g".into(), 0).is_none() {
                 return Err(error::type_error(
-                    "replaceAll must be called with a global RegExp",
+                    "String.prototype.replaceAll called with a non-global RegExp argument",
                 ));
             }
         }

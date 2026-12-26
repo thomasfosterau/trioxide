@@ -224,10 +224,18 @@ impl<'a> Lowerer<'_, 'a> {
     /// `Object.entries(record)` and the like as a list.
     pub(super) fn items_list(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let (object, items) = object_items(it)?;
-        let (record, _) = self.module.analysis.record(object)?;
         let ty = *self.module.analysis.structs.types.get(&it.node_id.get())?;
         let element = stored_element(self.element_type(ty)?);
-        let record = self.iterated_record(object, record, items);
+        let record = match self.module.analysis.record(object) {
+            Some((record, _)) => self.iterated_record(object, record, items),
+            None => Iteration {
+                code: format!(
+                    "js::object_names({})?.into_iter()",
+                    self.expression(object).by_ref()
+                ),
+                items: vec![Type::String],
+            },
+        };
         let items = self.converted(record, element);
         let name = self.type_name(ty.of);
         let code = format!("js::Instance::<{name}>::collected({items}.collect())");

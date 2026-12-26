@@ -1,7 +1,7 @@
 //! `Object` (ECMA-262 §20.1).
 
 use crate::{
-    Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue,
+    Attributes, Call, Completion, JsString, Object, PropertyDescriptor, PropertyKey, PropertyValue,
     StringBuilder, Value,
     array::create_array_from_literal,
     builtins::Slots,
@@ -83,8 +83,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
             }
             Ok(result.into())
         }),
-        ("getOwnPropertyNames", 1, |call| own_keys(call, false)),
-        ("getOwnPropertySymbols", 1, |call| own_keys(call, true)),
+        ("getOwnPropertyNames", 1, |call| {
+            own_keys(call.borrowed(0), false)
+        }),
+        ("getOwnPropertySymbols", 1, |call| {
+            own_keys(call.borrowed(0), true)
+        }),
         ("getPrototypeOf", 1, |call| {
             Ok(to_object(call.borrowed(0))?
                 .get_prototype_of()?
@@ -117,23 +121,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Value::Object(object) => Ok(test_integrity_level(&object, false)?.into()),
             _ => Ok(true.into()),
         }),
-        ("keys", 1, |call| {
-            let object = to_object(call.borrowed(0))?;
-            if let Some(names) = object.plain_names() {
-                return Ok(create_array_from_literal(names).into());
-            }
-            let mut keys = Vec::new();
-            for key in object.own_property_keys()? {
-                if !key.is_symbol()
-                    && object
-                        .get_own_property(&key)?
-                        .is_some_and(|property| property.attributes.enumerable)
-                {
-                    keys.push(key.to_value());
-                }
-            }
-            Ok(create_array_from_list(keys).into())
-        }),
+        ("keys", 1, |call| keys(call.borrowed(0))),
         ("preventExtensions", 1, |call| {
             let value = call.argument(0);
             if let Value::Object(object) = &value
@@ -323,8 +311,42 @@ fn define_properties(object: &Object, properties: &Value) -> Completion {
     Ok(object.into())
 }
 
+/// `Object.keys`.
+pub(super) fn keys(value: &Value) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(names) = object.plain_names()
+    {
+        return Ok(create_array_from_literal(names).into());
+    }
+    let names = object_names(value)?;
+    Ok(create_array_from_list(names.into_iter().map(Value::String)).into())
+}
+
+/// The Strings in the array that `Object.keys` gives.
+pub fn object_names(value: &Value) -> Completion<Vec<JsString>> {
+    let object = to_object(value)?;
+    let text = |value: &Value| crate::known_string(value).clone();
+    if let Some(names) = object.plain_names() {
+        return Ok(names.iter().flatten().map(text).collect());
+    }
+    let mut names = Vec::new();
+    for key in object.own_property_keys()? {
+        if !key.is_symbol()
+            && object
+                .get_own_property(&key)?
+                .is_some_and(|property| property.attributes.enumerable)
+        {
+            names.push(text(&key.to_value()));
+        }
+    }
+    Ok(names)
+}
+
 /// `EnumerableOwnProperties`.
-fn own_enumerable(value: &Value, entry: impl Fn(&PropertyKey, Value) -> Value) -> Completion {
+pub(super) fn own_enumerable(
+    value: &Value,
+    entry: impl Fn(&PropertyKey, Value) -> Value,
+) -> Completion {
     let object = to_object(value)?;
     let mut entries = Vec::new();
     for key in object.own_property_keys()? {
@@ -340,8 +362,8 @@ fn own_enumerable(value: &Value, entry: impl Fn(&PropertyKey, Value) -> Value) -
     Ok(create_array_from_list(entries).into())
 }
 
-fn own_keys(call: &Call<'_>, symbols: bool) -> Completion {
-    let keys = to_object(call.borrowed(0))?.own_property_keys()?;
+pub(super) fn own_keys(value: &Value, symbols: bool) -> Completion {
+    let keys = to_object(value)?.own_property_keys()?;
     Ok(create_array_from_list(
         keys.iter()
             .filter(|key| key.is_symbol() == symbols)
