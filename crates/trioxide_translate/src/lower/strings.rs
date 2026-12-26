@@ -372,10 +372,10 @@ impl<'a> Lowerer<'_, 'a> {
             around.place.clone()
         };
         // An index such as `1.9` isn't one.
-        if method.rust == "char_code_at"
-            && operands[1].integer.is_some()
-            && (operands[1].is_counted() || operands[1].whole().is_some())
-        {
+        let is_index = operands
+            .get(1)
+            .is_some_and(|it| it.integer.is_some() && (it.is_counted() || it.whole().is_some()));
+        if method.rust == "char_code_at" && is_index {
             let view = self.view(object).filter(|_| !is_optional);
             let text = view.map_or(text, |view| view.place);
             let index = operands[1].index();
@@ -386,12 +386,12 @@ impl<'a> Lowerer<'_, 'a> {
             let code = format!("{text}.code_at({index})");
             return Some(returned(Type::Number, around.wrap(&code)));
         }
-        if method.rust == "point_at" && operands[1].integer.is_some() && !is_optional {
+        if method.rust == "point_at" && is_index && !is_optional {
             let view = self.view(object).map_or(text, |view| view.place);
             let point = around.wrap(&format!("{view}.point({})", operands[1].index()));
             return Some(returned(Type::OptionalNumber, point));
         }
-        if method.rust == "char_at" && operands[1].integer.is_some() && !is_optional {
+        if method.rust == "char_at" && is_index && !is_optional {
             let view = self.view(object).map_or(text, |view| view.place);
             let unit = around.wrap(&format!("{view}.unit({})", operands[1].index()));
             return Some(unit_as(Type::String, unit, true));
