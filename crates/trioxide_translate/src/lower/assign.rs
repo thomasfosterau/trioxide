@@ -112,6 +112,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.write_instance(&name, variable.storage, ty, value)
             }
             Storage::Static if let Type::Mixed(_) = variable.ty => write_mixed(&name, value),
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let hold = self.holding(of, "hold_mixed");
+                format!("{name}.{hold}({});", value.as_mixed())
+            }
             _ if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) => {
                 let js_name = quote(self.js_name(symbol));
                 format!("{name}.set({js_name}, {})?;", value.owned())
@@ -174,8 +178,22 @@ impl<'a> Lowerer<'_, 'a> {
                     && !self.is_hoisted(symbol) =>
             {
                 let value = value.represented_as(structs::stored(Type::Instance(ty)));
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 writeln!(out, "let {name} = js::Binding::{holding}({value});")
+            }
+            Storage::Shared if let Type::Mixed(of) = variable.ty => {
+                let is_declared = variable.is_early || self.is_hoisted(symbol);
+                if is_declared {
+                    let hold = self.holding(of, "hold_mixed");
+                    writeln!(out, "{name}.{hold}({});", value.as_mixed())
+                } else {
+                    let holding = self.holding(of, "holding_mixed");
+                    writeln!(
+                        out,
+                        "let {name} = js::Binding::{holding}({});",
+                        value.as_mixed()
+                    )
+                }
             }
             Storage::Shared
                 if !variable.is_early && !self.is_hoisted(symbol) && !self.is_slot(symbol) =>

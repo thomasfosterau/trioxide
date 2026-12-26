@@ -1206,8 +1206,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, and `??=`, `||=` and
-  `&&=` of what a getter returns. Of a Boolean, the analysis knows whether it can only be `false`
+  over a call keeps these objects dynamic. So do `??=`, `||=` and `&&=` of what a getter returns.
+  Closures share such a variable as a `js::Binding`, like one that holds instances. Of a Boolean, the analysis knows whether it can only be `false`
   or only `true`, so `if (retry)` leaves the object in `false | { times: number }`.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's

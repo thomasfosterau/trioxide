@@ -1125,6 +1125,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Static if let ty @ Type::Mixed(_) = variable.ty => {
                 Ex::of(ty, format!("{name}.with(js::MixedVariable::get)"))
             }
+            Storage::Shared if let ty @ Type::Mixed(of) = variable.ty => {
+                let of = self.type_name(of);
+                Ex::of(ty, format!("{name}.mixed::<{of}>()"))
+            }
             Storage::Shared | Storage::Static
                 if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>
             {

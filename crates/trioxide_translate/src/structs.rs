@@ -2244,7 +2244,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.is_checking = true;
         self.pass();
-        self.check_unions();
         if !self.has_dropped {
             for list in std::mem::take(&mut self.mixed) {
                 self.drop_literal(list);
@@ -2258,20 +2257,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if !self.has_dropped {
             self.check_written();
-        }
-    }
-
-    /// Drops the instances in unions that closures share.
-    fn check_unions(&mut self) {
-        let shared = self.slots.iter().filter_map(|(slot, ty)| match slot {
-            Slot::Variable((module, symbol)) if self.union(self.canonical(*ty)).is_some() => {
-                let is_shared = (self.context.modules[*module].is_shared)(*symbol);
-                is_shared.then_some(ty.class)
-            }
-            _ => None,
-        });
-        for class in shared.collect::<Vec<_>>() {
-            self.drop_class(class);
         }
     }
 
@@ -4668,7 +4653,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some(Slot::Field(kind, name)) => self.narrowed.fields.contains(&(kind, name)),
             _ => false,
         };
-        is_narrowed && self.reads_union(expression)
+        // It may hold only instances by now, but the program can still look for something else.
+        let slot = self.read(expression);
+        is_narrowed && slot.is_some_and(|slot| self.kept(self.slot(slot)).is_some())
     }
 
     /// The variable or property that an expression reads.
