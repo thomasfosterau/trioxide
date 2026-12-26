@@ -3,7 +3,7 @@
 
 import { checkFunction, codedError, invalidArgumentType } from 'internal/errors';
 import { provided } from 'internal/optional';
-import { current, enter } from 'native:async_context';
+import { current, enter, run } from 'native:async_context';
 
 // A context is a map from each storage to its store, which only `disable` changes once it is one.
 
@@ -32,15 +32,6 @@ export class AsyncLocalStorage {
     enter(new Map(current()).set(this, store));
   }
 
-  run(store, callback, ...args) {
-    const before = enter(new Map(current()).set(this, store));
-    try {
-      return callback(...args);
-    } finally {
-      enter(before);
-    }
-  }
-
   exit(callback, ...args) {
     return this.run(undefined, callback, ...args);
   }
@@ -54,6 +45,11 @@ export class AsyncLocalStorage {
     current()?.delete(this);
   }
 }
+Object.defineProperty(AsyncLocalStorage.prototype, 'run', {
+  value: Object.defineProperty(run, 'length', { value: 2 }),
+  writable: true,
+  configurable: true,
+});
 
 const hooks = provided('async_hooks');
 let lastId = 1;

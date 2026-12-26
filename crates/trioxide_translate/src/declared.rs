@@ -41,8 +41,8 @@ pub fn declared_primitive(name: &str) -> Option<Primitive> {
     }
 }
 
-/// The letters that stand for typed arrays of Numbers.
-const TYPED_ARRAYS: [(char, TypedArrayKind); 9] = [
+/// The letters that stand for typed arrays.
+const TYPED_ARRAYS: [(char, TypedArrayKind); 11] = [
     ('i', TypedArrayKind::Int8),
     ('u', TypedArrayKind::Uint8),
     ('c', TypedArrayKind::Uint8Clamped),
@@ -52,9 +52,11 @@ const TYPED_ARRAYS: [(char, TypedArrayKind); 9] = [
     ('d', TypedArrayKind::Uint32),
     ('f', TypedArrayKind::Float32),
     ('g', TypedArrayKind::Float64),
+    ('j', TypedArrayKind::BigInt64),
+    ('q', TypedArrayKind::BigUint64),
 ];
 
-/// The letter for a typed array, if its elements are Numbers.
+/// The letter for a typed array.
 pub fn letter_of(kind: TypedArrayKind) -> Option<char> {
     let mut letters = TYPED_ARRAYS.iter();
     letters
@@ -62,7 +64,7 @@ pub fn letter_of(kind: TypedArrayKind) -> Option<char> {
         .map(|(letter, _)| *letter)
 }
 
-/// The elements of a variable that is declared to be a typed array of Numbers.
+/// The elements of a variable that is declared to be a typed array.
 pub fn declared_elements(name: &str) -> Option<Elements> {
     let letter = declared_letter(name)?;
     let mut letters = TYPED_ARRAYS.iter();

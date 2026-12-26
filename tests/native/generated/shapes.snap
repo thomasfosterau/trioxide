@@ -147,7 +147,7 @@ fn main_direct(count: &js::Value) -> js::Completion<f64> {
                 results
                     .push(
                         js::Nullable::of(
-                            if ((index % 2_i64) != 0) {
+                            if (((index as u64 % 2_i64 as u64) as i64) != 0) {
                                 self::object_new_variant(
                                     js::OptionalNumber::from((index as f64)),
                                 )

@@ -124,6 +124,14 @@ impl PropertyKey {
         read(&ManuallyDrop::new(Self::String(atom)))
     }
 
+    /// Where the text of a String that is no array index is kept while there is such a key.
+    pub(crate) fn address(&self) -> Option<usize> {
+        match self {
+            Self::String(Atom(text)) => Some(text.address()),
+            Self::Index(_) | Self::Symbol(_) => None,
+        }
+    }
+
     /// The key for an integer index, which may be past the array indices.
     pub fn from_index(index: usize) -> Self {
         match u32::try_from(index) {

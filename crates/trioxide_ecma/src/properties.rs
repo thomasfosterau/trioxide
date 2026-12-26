@@ -241,6 +241,13 @@ pub(crate) struct Properties {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout(NonZeroUsize);
 
+impl Layout {
+    /// A number that no other layout has.
+    pub(crate) fn number(self) -> usize {
+        self.0.get()
+    }
+}
+
 #[derive(Debug)]
 enum Keys {
     Shared(&'static Shape),
