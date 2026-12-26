@@ -720,6 +720,30 @@ mod tests {
     }
 
     #[test]
+    fn adding_to_the_start_of_a_string_copies_it_rarely() {
+        let piece = JsString::from("0123456789");
+        let mut kept = Vec::new();
+        let mut text = JsString::from("x".repeat(600));
+        for step in 0..2000 {
+            text.surround(&[Piece::Text(&piece)], &[]);
+            if step % 2 == 0 {
+                kept.push(text.clone());
+            }
+        }
+        let ends = kept.iter().map(|text| match text.units() {
+            Units::Latin1(units) => units.as_ptr_range().end,
+            Units::Utf16(_) => unreachable!("they are narrow"),
+        });
+        let mut ends: Vec<_> = ends.collect();
+        ends.dedup();
+        assert!(ends.len() < 20, "{}", ends.len());
+        for (index, text) in kept.iter().enumerate() {
+            assert_eq!(text.len(), 610 + 20 * index);
+            assert_eq!(text.code_unit_at(10 + 20 * index), Some(u16::from(b'x')));
+        }
+    }
+
+    #[test]
     fn adding_to_a_string_copies_it_rarely() {
         let piece = JsString::from("0123456789");
         let mut kept = Vec::new();

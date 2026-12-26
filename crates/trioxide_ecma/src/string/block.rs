@@ -73,6 +73,8 @@ struct Growth {
     capacity: u32,
     /// How many are used, by this string or by one that shares its memory.
     used: u32,
+    /// How many bytes at the start of the block are used by neither.
+    front: u32,
 }
 
 /// What a rope is made of: each child follows some code units of the node's own, and the rest of
@@ -528,7 +530,8 @@ impl JsString {
         // written, and what is written after those is in no string yet.
         unsafe {
             let (owner, growth) = Self::growth(header)?;
-            let (own, Growth { capacity, used }) = ((*header).size(), *growth);
+            let Growth { capacity, used, .. } = *growth;
+            let own = (*header).size();
             let end = (*header).units.add(own);
             let is_last = end == (*owner).units.add(used as usize);
             if !is_last || size > (capacity - used) as usize {
@@ -572,6 +575,34 @@ impl JsString {
             let owner = ManuallyDrop::new(Self::from_header(NonNull::new_unchecked(owner)));
             let length = self.len() + (size >> u32::from(self.is_wide()));
             let units = (*header).units;
+            Some(Self::sharing(&owner, units, length, (*header).is_wide))
+        }
+    }
+
+    /// [`Self::extended`] with pieces before this string.
+    fn extended_before(&self, pieces: &[Piece<'_>]) -> Option<Self> {
+        let size = self.size_after(pieces)?;
+        let header = self.header();
+        // SAFETY: the header is there. The bytes at the start of a growing string's block that
+        // nothing uses are in no string yet.
+        unsafe {
+            if (*header).units.is_null() {
+                return None;
+            }
+            let (owner, growth) = Self::growth(header)?;
+            let front = (*growth).front as usize;
+            if (*owner).kind != Kind::Growing || size > front {
+                return None;
+            }
+            let first = payload::<Growth>(owner).add(1).cast::<u8>().add(front);
+            if first.cast_const() != (*header).units {
+                return None;
+            }
+            let units = first.sub(size);
+            Room::new(units, size, (*header).is_wide).fill(pieces);
+            (*growth).front -= short(size);
+            let owner = ManuallyDrop::new(Self::from_header(NonNull::new_unchecked(owner)));
+            let length = self.len() + (size >> u32::from(self.is_wide()));
             Some(Self::sharing(&owner, units, length, (*header).is_wide))
         }
     }
@@ -721,8 +752,13 @@ impl JsString {
             write_short(&last, units.add((*header).length as usize));
             write_short(&first, units.sub(front));
             #[expect(clippy::cast_possible_truncation, reason = "the block isn't larger")]
-            let (front, length) = (front as u32, (length + front) as u32);
+            let (front, left, length) = (
+                front as u32,
+                (room_before(header) - front) as u32,
+                (length + front) as u32,
+            );
             (*growth).capacity += front;
+            (*growth).front = left;
             (*growth).used = length;
             (*header).units = units.sub(front as usize);
             (*header).length = length;
@@ -740,8 +776,19 @@ impl JsString {
         // What is made by adding to a string will likely be added to again.
         if self.len() >= MIN_CHILD && (!is_own || matches!(kind, Kind::Whole | Kind::Part)) {
             let text = {
+                let longer = (!after.is_empty()).then(|| self.extended(after)).flatten();
+                let (text, after) = match &longer {
+                    Some(longer) => (longer, &[][..]),
+                    None => (&*self, after),
+                };
+                if after.is_empty()
+                    && let Some(text) = text.extended_before(before)
+                {
+                    *self = text;
+                    return;
+                }
                 let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::from_slice(before);
-                all.push(Piece::Text(self));
+                all.push(Piece::Text(text));
                 all.extend_from_slice(after);
                 Self::of_pieces(&all)
             };
@@ -780,6 +827,7 @@ impl JsString {
             payload::<Growth>(header.as_ptr()).write(Growth {
                 capacity: short(capacity),
                 used: short(size),
+                front: short(front),
             });
             let mut room = Room::new(units, size, is_wide);
             for piece in before.iter().chain(&[Piece::Text(self)]).chain(after) {
@@ -1022,6 +1070,7 @@ unsafe fn join(header: *mut Header, capacity: usize) {
         first.cast::<Growth>().write(Growth {
             capacity: short(capacity),
             used: short(size),
+            front: 0,
         });
         (*header).kind = Kind::Joined;
         (*header).units = units;
@@ -1482,6 +1531,7 @@ impl StringBuilder {
             payload::<Growth>(header.as_ptr()).write(Growth {
                 capacity: short(this.capacity),
                 used: short(this.size()),
+                front: 0,
             });
             JsString::from_header(header)
         }
