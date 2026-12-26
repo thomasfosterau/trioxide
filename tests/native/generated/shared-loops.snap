@@ -39,57 +39,68 @@ fn brighten_direct(
         {
             let mut y = 0_i64;
             if !(elements.is_known() && elements_2.is_known()
-                && js::share_rounds(
-                    js::Rounds::below(y, 0, (height as f64), 1),
-                    || Ok((4.0 + js::count_rounds(0.0, (width as f64), 1.0) * (19.0))),
-                    |rounds| {
-                        let span = js::Span::below(
-                            js::Span::of(0.0),
-                            js::Span::of((width as f64)) - js::Span::of(0.0),
-                        );
-                        let span_2 = ((js::Span::VARIABLE * js::Span::of((width as f64)))
-                            + span);
-                        Ok(
-                            rounds.are_apart(&[span_2], &[])
-                                && elements_2.is_apart(&elements),
-                        )
-                    },
-                    |mut y: i64, end: i64| -> js::Completion<()> {
-                        let (elements, elements_2, width, by, height) = (
-                            elements,
-                            elements_2,
-                            width,
-                            by,
-                            height,
-                        );
-                        while y < end {
-                            {
+                && {
+                    let (elements, elements_2, width, by, height) = (
+                        elements,
+                        elements_2,
+                        width,
+                        by,
+                        height,
+                    );
+                    js::share_rounds(
+                        js::Rounds::below(y, 0, (height as f64), 1),
+                        || Ok(
+                            (4.0 + js::count_rounds(0.0, (width as f64), 1.0) * (19.0)),
+                        ),
+                        |rounds| {
+                            let span = js::Span::below(
+                                js::Span::of(0.0),
+                                js::Span::of((width as f64)) - js::Span::of(0.0),
+                            );
+                            let span_2 = ((js::Span::VARIABLE
+                                * js::Span::of((width as f64))) + span);
+                            Ok(
+                                rounds.are_apart(&[span_2], &[])
+                                    && elements_2.is_apart(&elements),
+                            )
+                        },
+                        |mut y: i64, end: i64| -> js::Completion<()> {
+                            let (elements, elements_2, width, by, height) = (
+                                elements,
+                                elements_2,
+                                width,
+                                by,
+                                height,
+                            );
+                            while y < end {
                                 {
-                                    let mut x = 0_i64;
-                                    while x < width {
-                                        'next2: {
-                                            let at = js::rounded_integer(
-                                                js::rounded_integer(y * width) + x,
-                                            );
-                                            if elements.get(from, at)?.number() > 1.0 {
-                                                break 'next2;
+                                    {
+                                        let mut x = 0_i64;
+                                        while x < width {
+                                            'next2: {
+                                                let at = js::rounded_integer(
+                                                    js::rounded_integer(y * width) + x,
+                                                );
+                                                if elements.get(from, at)?.number() > 1.0 {
+                                                    break 'next2;
+                                                }
+                                                elements_2
+                                                    .put(
+                                                        to,
+                                                        at,
+                                                        elements.get(from, at)?.number() * (by as f64),
+                                                    )?;
                                             }
-                                            elements_2
-                                                .put(
-                                                    to,
-                                                    at,
-                                                    elements.get(from, at)?.number() * (by as f64),
-                                                )?;
+                                            x = js::rounded_integer(x + 1);
                                         }
-                                        x = js::rounded_integer(x + 1);
                                     }
                                 }
+                                y = js::rounded_integer(y + 1);
                             }
-                            y = js::rounded_integer(y + 1);
-                        }
-                        Ok(())
-                    },
-                ))
+                            Ok(())
+                        },
+                    )
+                })
             {
                 while y < height {
                     {

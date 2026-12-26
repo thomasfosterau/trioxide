@@ -22,9 +22,8 @@ use std::{
 use crate::{Completion, thread::lock};
 
 /// How much a loop has to do before threads share it, in operations as the compiler counts them.
-/// On one thread that takes 0.05 to 0.1 ms, about as long as until threads that sleep have
-/// started to help and are done.
-const WORTHWHILE: f64 = 400_000.0;
+/// On one thread that takes 0.1 to 0.25 ms. With half of it, some loops were slower when shared.
+const WORTHWHILE: f64 = 800_000.0;
 
 /// How much there has to be for each thread that helps.
 const SHARE: f64 = 150_000.0;

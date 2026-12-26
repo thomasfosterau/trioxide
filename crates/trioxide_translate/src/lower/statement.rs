@@ -531,7 +531,7 @@ impl<'a> Lowerer<'_, 'a> {
             }) => {
                 let _ = writeln!(
                     out,
-                    "if !{open} {label}while {variable} < {end} {{ {body} {update} }} Ok(()) }})) \
+                    "if !{open} {label}while {variable} < {end} {{ {body} {update} }} Ok(()) }}) }}) \
                      {{ {on_one_thread} }}"
                 );
             }

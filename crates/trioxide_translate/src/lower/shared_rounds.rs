@@ -151,6 +151,8 @@ impl<'a> Lowerer<'_, 'a> {
         for symbol in &found.outer {
             copied.push(self.name(Capture::Symbol(*symbol)));
         }
+        // The closures borrow copies: borrowed themselves, the variables would stay in memory in
+        // the ordinary loop, which made it up to 1.4 times slower.
         let copied = copied.join(", ");
         let Head {
             offset,
@@ -162,7 +164,7 @@ impl<'a> Lowerer<'_, 'a> {
         let spans = &found.spans;
         let _ = write!(
             open,
-            "js::share_rounds(js::Rounds::{until}({variable}, {offset}, {limit}, {step}), \
+            "{{ let ({copied},) = ({copied},); js::share_rounds(js::Rounds::{until}({variable}, {offset}, {limit}, {step}), \
              || Ok({cost}), |rounds| {{ {spans} Ok({apart}) }}, \
              |mut {variable}: i64, {end}: i64| -> js::Completion<()> {{ \
              let ({copied},) = ({copied},);"
