@@ -15,6 +15,7 @@ use crate::{
 
 /// A Private Name: equal only to itself.
 #[derive(Debug, Clone)]
+#[repr(transparent)]
 pub struct PrivateName(Symbol);
 
 impl PrivateName {
@@ -40,9 +41,11 @@ impl PrivateName {
     }
 
     /// The name in a binding made with [`to_value`](Self::to_value).
-    pub(crate) fn from_value(value: Value) -> Self {
+    #[inline]
+    pub(crate) fn of_value(value: &Value) -> &Self {
         match value {
-            Value::Symbol(name) => Self(name),
+            // SAFETY: a private name has the layout of its symbol.
+            Value::Symbol(name) => unsafe { &*std::ptr::from_ref(name).cast() },
             _ => unreachable!("compiled code resolves private names"),
         }
     }

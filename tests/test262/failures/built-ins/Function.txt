@@ -88,11 +88,8 @@ S15.3_A3_T4.js | wrong
 S15.3_A3_T5.js | wrong
 S15.3_A3_T6.js | wrong
 StrictFunction_restricted-properties.js | wrong
-call-bind-this-realm-undef.js | wrong
-call-bind-this-realm-value.js | wrong
 instance-name.js | wrong
 internals/Call/class-ctor-realm.js | wrong
-internals/Construct/base-ctor-revoked-proxy-realm.js | wrong
 internals/Construct/base-ctor-revoked-proxy.js | wrong
 internals/Construct/derived-return-val-realm.js | wrong
 internals/Construct/derived-this-uninitialized-realm.js | wrong
@@ -140,7 +137,6 @@ prototype/apply/S15.3.4.3_A8_T4.js | wrong
 prototype/apply/S15.3.4.3_A8_T5.js | wrong
 prototype/apply/S15.3.4.3_A8_T6.js | wrong
 prototype/apply/argarray-not-object-realm.js | wrong
-prototype/apply/this-not-callable-realm.js | wrong
 prototype/arguments/prop-desc.js | wrong
 prototype/bind/15.3.4.5-20-2.js | wrong
 prototype/bind/15.3.4.5-20-3.js | wrong

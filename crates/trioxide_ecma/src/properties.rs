@@ -240,6 +240,11 @@ pub(crate) struct Properties {
 pub(crate) struct Layout(NonZeroUsize);
 
 impl Layout {
+    /// That of objects of a shape.
+    pub(crate) fn of(shape: &'static Shape) -> Self {
+        Self(NonNull::from(shape).addr())
+    }
+
     /// A number that no other layout has.
     pub(crate) fn number(self) -> usize {
         self.0.get()
@@ -522,7 +527,7 @@ impl Properties {
     #[inline]
     pub(crate) fn layout(&self) -> Layout {
         match &self.keys {
-            Keys::Shared(_, shape) => Layout(NonNull::from(*shape).addr()),
+            Keys::Shared(_, shape) => Layout::of(shape),
             Keys::Own(_, own) => own.layout(),
         }
     }
@@ -577,15 +582,36 @@ impl Properties {
         self.push(Slot::Data(value));
     }
 
+    /// Adds the properties that `shape` has in addition to the present ones.
+    #[inline]
+    pub(crate) fn add_all<const N: usize>(&mut self, shape: &'static Shape, values: [Value; N]) {
+        self.keys = Keys::Shared(true, shape);
+        if self.slots.capacity() - self.slots.len() < N {
+            self.make_room(N + shape.likely_more());
+        }
+        self.slots.extend(values.into_iter().map(Slot::Data));
+        debug_assert_eq!(self.slots.len(), shape.len());
+    }
+
+    /// Makes room for the values of `more` properties.
+    #[inline]
+    fn make_room(&mut self, more: usize) {
+        if self.slots.capacity() == 0 {
+            // This takes fewer steps than making a list larger.
+            self.slots = Vec::with_capacity(more);
+        } else {
+            // At least doubling keeps adding properties linear.
+            self.slots.reserve_exact(more.max(self.slots.len()));
+        }
+    }
+
     /// Adds what the last of the keys holds.
     #[inline]
     fn push(&mut self, slot: Slot) {
         if self.slots.len() == self.slots.capacity()
             && let Keys::Shared(_, shape) = self.keys
         {
-            // At least doubling keeps adding properties linear.
-            let more = 1 + shape.likely_more();
-            self.slots.reserve_exact(more.max(self.slots.len()));
+            self.make_room(1 + shape.likely_more());
         }
         self.slots.push(slot);
         debug_assert_eq!(self.slots.len(), self.entries().len());

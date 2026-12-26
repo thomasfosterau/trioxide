@@ -77,6 +77,17 @@
       "description": "What a native program can use besides the language: `\"node\"` (everything trioxide has,\nthe default), `\"web\"` (the globals that web-interoperable runtimes share), `\"ecmascript\"`\n(nothing), or one of them with changes, e.g.\n`{ \"extends\": \"web\", \"globals\": { \"process\": true }, \"modules\": { \"node:buffer\": true } }`.\nOnly `trioxide native` reads it.",
       "default": "node"
     },
+    "serverThreads": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServerThreads"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "On how many threads a server compiled with `trioxide native` answers requests: a number, or\n`\"cores\"` for one on each core. Unset: one, as in Node.\n\nEach thread runs a copy of the program with variables of its own, and gets some of the\nconnections, as with `node:cluster`. What requests share through variables, such as a cache\nor a counter, is then only shared by those of the same thread. The environment variable\n`TRIOXIDE_THREADS` changes the number when such a server starts."
+    },
     "dev": {
       "$ref": "#/$defs/DevOptions",
       "description": "Settings that apply only to the Vite dev server.",
@@ -230,6 +241,11 @@
         },
         {
           "type": "string",
+          "const": "workers",
+          "description": "What Cloudflare Workers have of what trioxide has: the web's globals, `Buffer`, `process` and\nthose of Node's modules that need no sockets, files, processes or threads."
+        },
+        {
+          "type": "string",
           "const": "ecmascript",
           "description": "Only the language: ECMA-262 and `Intl`. Not even `console`."
         }
@@ -263,6 +279,32 @@
         }
       },
       "description": "A preset with changes."
+    },
+    "ServerThreads": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "This many."
+        },
+        {
+          "$ref": "#/$defs/EveryCore",
+          "description": "One on each core."
+        }
+      ],
+      "description": "On how many threads a server answers requests."
+    },
+    "EveryCore": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "cores",
+          "description": "One thread on each core that the process may use."
+        }
+      ],
+      "description": "Stands for as many threads as there are cores."
     },
     "DevOptions": {
       "type": "object",

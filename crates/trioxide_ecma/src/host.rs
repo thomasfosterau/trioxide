@@ -23,7 +23,7 @@ use crate::{
     lasting,
     promise::{run_jobs, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
-    site, thread, to_number, to_string,
+    replicas, site, thread, to_number, to_string,
 };
 
 mod embedded;
@@ -160,7 +160,7 @@ where
     let (sender, exited) = mpsc::channel();
     let program = move || {
         EXIT.with(|exit| exit.set(sender)).expect("a new thread");
-        exit(run_to_end(program));
+        finish(run_to_end(program));
     };
     drop(spawn::<()>(program).expect("a thread can be started"));
     match exited.recv() {
@@ -271,6 +271,17 @@ pub(crate) fn exit(code: i32) -> ! {
     }
 }
 
+/// Ends the program on this thread, and the process unless copies of the program go on.
+pub(crate) fn finish(code: i32) -> ! {
+    flush();
+    if let Some(code) = replicas::leave(code) {
+        exit(code);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
 static EXIT_ACTION: Mutex<Option<fn()>> = Mutex::new(None);
 
 /// What to do last, whatever ends the program.
@@ -329,6 +340,7 @@ pub(crate) fn report_uncaught(throw: &Throw) {
         thread::inbox().stop();
         return;
     }
+    replicas::hear_replica();
     let is_error = matches!(value, Value::Object(object) if object.is_error());
     let shown = inspect(value);
     write_error(&if is_error {
@@ -344,6 +356,9 @@ pub(crate) fn write_error(text: &str) {
 }
 
 fn write_error_bytes(bytes: &[u8]) {
+    if replicas::is_silent() {
+        return;
+    }
     flush();
     if embedded(|embedder| embedder.write(true, bytes)).is_none()
         && thread::with_owner(|owner| owner.write(true, bytes.to_vec())).is_none()
@@ -362,6 +377,9 @@ pub fn write_standard(is_error: bool, bytes: &[u8]) {
 }
 
 fn write_output(bytes: &[u8]) {
+    if replicas::is_silent() {
+        return;
+    }
     let is_long = OUTPUT.with_borrow_mut(|output| {
         output.extend_from_slice(bytes);
         output.len() > 1 << 14
@@ -1021,11 +1039,17 @@ fn set_up_process(realm: &Intrinsics) {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
+        // Cloudflare Workers say that they run on Linux.
+        "" => "linux",
         os => os,
     };
     process.define("platform", platform.into(), all);
     process.methods(&[
         ("cwd", 0, |_| {
+            if cfg!(target_family = "wasm") {
+                // Where Cloudflare Workers have the program's modules.
+                return Ok("/bundle".into());
+            }
             let directory = std::env::current_dir().unwrap_or_default();
             Ok(directory.to_string_lossy().into_owned().into())
         }),
@@ -1034,7 +1058,11 @@ fn set_up_process(realm: &Intrinsics) {
                 Value::Undefined => exit_code(),
                 code => crate::to_int32(&code)?,
             };
-            exit(tell_exit(code))
+            let code = tell_exit(code);
+            if replicas::is_ending() {
+                finish(code);
+            }
+            exit(code)
         }),
         ("nextTick", 1, |call| {
             let callback = function_argument(call, "TickObject", true, Value::Undefined)?;

@@ -1,6 +1,7 @@
-//! Typed arrays that a loop uses. Before the loop, the generated code finds out once where the
+//! Typed arrays and `DataView`s that a loop uses. Before the loop, the generated code finds out once where the
 //! elements are and how many there are. That can only change when other code runs, so it is only
-//! done for loops that run none.
+//! done for loops that run none, except functions of the program that are known to do no such thing
+//! ([`crate::analysis::Analysis::quiet`]).
 
 use std::fmt::Write as _;
 
@@ -28,7 +29,7 @@ enum Home {
     Field(Option<SymbolId>, String),
 }
 
-/// A variable for the elements of a typed array.
+/// A variable for the elements of a typed array, or the bytes of a `DataView`.
 pub(super) struct ArrayView {
     home: Home,
     frame: FrameId,
@@ -46,8 +47,10 @@ pub(super) struct Items {
 /// What a loop does, if it runs no code but its own.
 #[derive(Default)]
 struct Uses<'e, 'a> {
-    /// The typed arrays whose elements or length it uses.
-    arrays: Vec<(Home, &'e Expression<'a>, Elements)>,
+    /// The typed arrays whose elements or length it uses, and the `DataView`s, which have none.
+    arrays: Vec<(Home, &'e Expression<'a>, Option<Elements>)>,
+    /// Whether it calls functions of the program.
+    has_calls: bool,
     /// The variables that it declares or assigns.
     written: Vec<SymbolId>,
     /// The names of the fields that it assigns.
@@ -64,6 +67,14 @@ impl<'a> Lowerer<'_, 'a> {
             Some(view.name.clone())
         });
         Some(Items { elements, view })
+    }
+
+    /// The variable that says where the bytes are of the `DataView` that a variable holds.
+    pub(super) fn view_bytes(&self, view: &Expression<'a>) -> Option<&str> {
+        let home = self.home(view)?;
+        let mut views = self.array_views.iter();
+        let view = views.find(|it| it.home == home && it.frame == self.frame)?;
+        Some(&view.name)
     }
 
     /// If this is a loop that uses typed arrays and runs no code but its own, opens a block that
@@ -87,10 +98,18 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let Uses {
             mut arrays,
+            has_calls,
             written,
             fields,
         } = uses;
         let is_kept = |home: &Home| match home {
+            // A function could assign them.
+            Home::Variable(symbol) if has_calls => {
+                let scoping = &self.module.scoping;
+                let mut references = scoping.get_resolved_references(*symbol);
+                !written.contains(symbol) && !references.any(oxc_semantic::Reference::is_write)
+            }
+            Home::Field(..) if has_calls => false,
             Home::Variable(symbol) => !written.contains(symbol),
             Home::Field(object, name) => {
                 object.is_none_or(|object| !written.contains(&object)) && !fields.contains(name)
@@ -109,13 +128,20 @@ impl<'a> Lowerer<'_, 'a> {
         let mut names = Vec::new();
         out.push_str("{ ");
         for (home, array, elements) in &arrays {
-            let element = elements.representation()?;
-            let name = self.unique("elements");
-            let array = holder_of(&self.expression(array).by_ref());
-            let _ = write!(
-                out,
-                "let mut {name} = js::TypedView::<{element}>::of({array}, js::site!(\"length\")); "
-            );
+            let array = self.expression(array).by_ref();
+            let name = if let Some(elements) = elements {
+                let element = elements.representation()?;
+                let (name, array) = (self.unique("elements"), holder_of(&array));
+                let _ = write!(
+                    out,
+                    "let mut {name} = js::TypedView::<{element}>::of({array}, js::site!(\"length\")); "
+                );
+                name
+            } else {
+                let name = self.unique("bytes");
+                let _ = write!(out, "let mut {name} = js::ViewBytes::of({array}); ");
+                name
+            };
             self.array_views.push(ArrayView {
                 home: home.clone(),
                 frame: self.frame,
@@ -324,6 +350,36 @@ impl<'a> Lowerer<'_, 'a> {
                     .and_then(|it| self.reached(it, uses, true))
                     .is_some_and(is_primitive),
             },
+            Expression::CallExpression(it)
+                if self.module.analysis.quiet.contains(&it.node_id.get()) =>
+            {
+                uses.has_calls = true;
+                matches!(it.callee, Expression::Identifier(_))
+                    && !it.optional
+                    && it.arguments.iter().all(|it| {
+                        it.as_expression()
+                            .is_some_and(|it| self.calculates(it, uses))
+                    })
+            }
+            Expression::CallExpression(it)
+                if (self.module.analysis)
+                    .view_read(&self.module.scoping, it)
+                    .is_some() =>
+            {
+                let Expression::StaticMemberExpression(member) = &it.callee else {
+                    return false;
+                };
+                let Some(home) = self.home(&member.object) else {
+                    return false;
+                };
+                if uses.arrays.iter().all(|(other, ..)| *other != home) {
+                    uses.arrays.push((home, &member.object, None));
+                }
+                it.arguments.iter().all(|it| {
+                    it.as_expression()
+                        .is_some_and(|it| self.is_primitive(it) && self.calculates(it, uses))
+                })
+            }
             Expression::CallExpression(it) => {
                 let is_math = !it.optional
                     && self
@@ -451,7 +507,7 @@ impl<'a> Lowerer<'_, 'a> {
         elements.representation()?;
         let home = self.home(it)?;
         if uses.arrays.iter().all(|(other, ..)| *other != home) {
-            uses.arrays.push((home, it, elements));
+            uses.arrays.push((home, it, Some(elements)));
         }
         Some(if is_length || !elements.are_bigints() {
             Type::Number

@@ -213,10 +213,15 @@ pub fn is_array(value: &Value) -> Completion<bool> {
     let Value::Object(object) = value else {
         return Ok(false);
     };
+    is_array_object(object)
+}
+
+/// [`is_array`] of an object.
+pub(crate) fn is_array_object(object: &Object) -> Completion<bool> {
     match object.slots() {
         Slots::Array(_) => Ok(true),
         Slots::Proxy(proxy) => match proxy.target() {
-            Some(target) => is_array(&target.into()),
+            Some(target) => is_array_object(&target),
             None => Err(error::type_error(
                 "Cannot perform 'IsArray' on a proxy that has been revoked",
             )),

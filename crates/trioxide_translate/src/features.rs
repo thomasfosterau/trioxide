@@ -49,7 +49,6 @@ impl Features {
                 "localeCompare" => own.intl = true,
                 "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
-                "toLocaleString" => own.locale_string = true,
                 "Temporal" | "toTemporalInstant" => own.temporal = true,
                 "Intl" => {
                     own.intl = true;
@@ -57,6 +56,7 @@ impl Features {
                     own.dates |= is_whole;
                     own.names |= is_whole;
                 }
+                "toLocaleString" => own.locale_string = true,
                 _ => {}
             }
         }

@@ -4,12 +4,7 @@
 //! A variable no closure captures is a plain Rust variable on the stack; the rest are
 //! [`Binding`]s, which every closure over the variable shares.
 
-use std::{
-    any::Any,
-    cell::RefCell,
-    rc::{Rc, Weak},
-    thread::LocalKey,
-};
+use std::{any::Any, cell::RefCell, rc::Rc, thread::LocalKey};
 
 use crate::{
     Completion, Holder, JsString, PrivateName, Throw, Value, error,
@@ -78,15 +73,6 @@ impl Trace for Held {
     }
 }
 
-/// A reference that doesn't keep its binding alive.
-pub(crate) struct WeakBinding(Weak<Data>);
-
-impl WeakBinding {
-    pub(crate) fn upgrade(&self) -> Option<Binding> {
-        self.0.upgrade().map(Binding)
-    }
-}
-
 impl Binding {
     fn with(value: Option<Value>) -> Self {
         Self(Rc::new(Data {
@@ -101,10 +87,6 @@ impl Binding {
 
     pub(crate) fn strong_count(&self) -> usize {
         Rc::strong_count(&self.0)
-    }
-
-    pub(crate) fn downgrade(&self) -> WeakBinding {
-        WeakBinding(Rc::downgrade(&self.0))
     }
 
     /// Has to be called whenever the binding starts to refer to `value`.
@@ -316,16 +298,20 @@ impl Binding {
         self.lasting_of(name).map(Path::At)
     }
 
-    /// The value of a binding that is initialised, and never changes after that.
+    /// The value of a binding that is initialised, and never changes after that. A `var` can be
+    /// `undefined` before.
     #[inline]
     pub fn lasting(&self) -> &Value {
-        self.peek().unwrap_or(&Value::Undefined)
+        lasting(self.peek())
     }
 
     /// The same, but throws a `ReferenceError` before initialisation.
     #[inline]
     pub fn lasting_of(&self, name: &str) -> Completion<&Value> {
-        self.peek().ok_or_else(|| uninitialized(name))
+        match self.peek() {
+            None => Err(uninitialized(name)),
+            value => Ok(lasting(value)),
+        }
     }
 
     /// The value where it is stored, once it is initialised. Nothing may change the binding
@@ -383,8 +369,9 @@ impl Binding {
     }
 
     /// The private name this binding holds.
-    pub fn private_name(&self) -> PrivateName {
-        PrivateName::from_value(self.value())
+    #[inline]
+    pub fn private_name(&self) -> &PrivateName {
+        PrivateName::of_value(self.lasting())
     }
 
     /// One iteration's part of `CreatePerIterationEnvironment`: a new binding with the same
@@ -465,6 +452,16 @@ fn peek(value: &RefCell<Option<Held>>) -> Option<&Value> {
     held.as_ref().map(Held::value)
 }
 
+/// See [`Binding::lasting`]. `undefined` could be what a `var` holds before its declaration runs,
+/// so a reference to it can't be one to the binding.
+#[inline]
+fn lasting(value: Option<&Value>) -> &Value {
+    match value {
+        None | Some(Value::Undefined) => &Value::Undefined,
+        Some(value) => value,
+    }
+}
+
 /// See [`Binding::number`].
 #[inline]
 fn known_number(value: &RefCell<Option<Held>>) -> f64 {
@@ -525,13 +522,16 @@ impl<'s> Slot<'s> {
     /// See [`Binding::lasting`].
     #[inline]
     pub fn lasting(self) -> &'s Value {
-        peek(self.value).unwrap_or(&Value::Undefined)
+        lasting(peek(self.value))
     }
 
     /// See [`Binding::lasting_of`].
     #[inline]
     pub fn lasting_of(self, name: &str) -> Completion<&'s Value> {
-        peek(self.value).ok_or_else(|| uninitialized(name))
+        match peek(self.value) {
+            None => Err(uninitialized(name)),
+            value => Ok(lasting(value)),
+        }
     }
 
     /// See [`Binding::initialize`].
@@ -642,7 +642,7 @@ pub trait ModuleBinding {
     /// See [`Binding::set`].
     fn set(&'static self, name: &str, value: Value) -> Completion<()>;
     /// See [`Binding::private_name`].
-    fn private_name(&'static self) -> PrivateName;
+    fn private_name(&'static self) -> &'static PrivateName;
     /// The binding itself, for module namespace objects.
     fn binding(&'static self) -> Binding;
 }
@@ -695,12 +695,15 @@ impl ModuleBinding for LocalKey<Binding> {
 
     #[inline]
     fn lasting(&'static self) -> &'static Value {
-        peek_static(self).unwrap_or(&Value::Undefined)
+        lasting(peek_static(self))
     }
 
     #[inline]
     fn lasting_of(&'static self, name: &str) -> Completion<&'static Value> {
-        peek_static(self).ok_or_else(|| uninitialized(name))
+        match peek_static(self) {
+            None => Err(uninitialized(name)),
+            value => Ok(lasting(value)),
+        }
     }
 
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
@@ -715,8 +718,9 @@ impl ModuleBinding for LocalKey<Binding> {
         self.with(|binding| binding.set_number(number));
     }
 
-    fn private_name(&'static self) -> PrivateName {
-        self.with(Binding::private_name)
+    #[inline]
+    fn private_name(&'static self) -> &'static PrivateName {
+        PrivateName::of_value(self.lasting())
     }
 
     fn binding(&'static self) -> Binding {

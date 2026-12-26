@@ -3,7 +3,8 @@
 //! `function sum(...all) { … }` becomes `function sum(all) { … }`, and `sum(a, ...others)` becomes
 //! `sum([a, ...others])`, in other modules too. This is only done if the program does nothing
 //! with the function but call it, so that nothing can tell the difference. The list and what it
-//! holds can then be typed as those of any other parameter.
+//! holds can then be typed as those of any other parameter. Functions that pass the arguments on to
+//! code that isn't known take them as they are instead, see `slices`.
 
 use oxc_allocator::{Allocator, ArenaVec, TakeIn as _};
 use oxc_ast::{
@@ -21,6 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     module::{Graph, Links, Module, Variable},
+    slices,
     statics::resolve,
 };
 
@@ -69,6 +71,8 @@ impl Rests {
             uses.extend(calls.called.into_iter().map(|function| (place, function)));
         }
         functions.retain(|function, _| !escaped.contains(function));
+        let kept = slices::passed_on(&graph.0, links, &functions);
+        functions.retain(|function, _| !kept.contains(function));
         let homes = functions.keys().map(|(place, _)| *place);
         let users = uses.iter().filter(|(_, it)| functions.contains_key(it));
         let modules = homes.chain(users.map(|(place, _)| *place)).collect();

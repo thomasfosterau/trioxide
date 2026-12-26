@@ -18,8 +18,6 @@ mod plain_year_month;
 mod provider;
 mod zoned_date_time;
 
-use std::cell::OnceCell;
-
 use temporal_rs::{
     Calendar, Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime,
     PlainYearMonth, TemporalError, TimeZone, ZonedDateTime, error::ErrorKind,
@@ -92,7 +90,7 @@ impl TemporalSlots {
 }
 
 /// The prototypes of `Temporal`'s classes.
-struct Prototypes {
+pub(crate) struct Prototypes {
     duration: Object,
     instant: Object,
     plain_date: Object,
@@ -103,22 +101,40 @@ struct Prototypes {
     zoned_date_time: Object,
 }
 
-/// The prototypes, which live as long as the realm.
+impl Prototypes {
+    /// All of them, in the same order in every realm.
+    pub(crate) fn all(&self) -> [&Object; 8] {
+        [
+            &self.duration,
+            &self.instant,
+            &self.plain_date,
+            &self.plain_date_time,
+            &self.plain_month_day,
+            &self.plain_time,
+            &self.plain_year_month,
+            &self.zoned_date_time,
+        ]
+    }
+}
+
+/// The current realm's prototypes.
 fn prototypes() -> &'static Prototypes {
-    thread_local!(static PROTOTYPES: OnceCell<&'static Prototypes> = const { OnceCell::new() });
-    PROTOTYPES.with(|own| {
-        *own.get_or_init(|| {
-            let new = || Object::create(Some(intrinsics().object_prototype.clone()));
-            Box::leak(Box::new(Prototypes {
-                duration: new(),
-                instant: new(),
-                plain_date: new(),
-                plain_date_time: new(),
-                plain_month_day: new(),
-                plain_time: new(),
-                plain_year_month: new(),
-                zoned_date_time: new(),
-            }))
+    prototypes_of(intrinsics())
+}
+
+/// A realm's prototypes, which are made at the first use.
+pub(crate) fn prototypes_of(realm: &Intrinsics) -> &Prototypes {
+    realm.temporal.get_or_init(|| {
+        let new = || Object::create(Some(realm.object_prototype.clone()));
+        Box::new(Prototypes {
+            duration: new(),
+            instant: new(),
+            plain_date: new(),
+            plain_date_time: new(),
+            plain_month_day: new(),
+            plain_time: new(),
+            plain_year_month: new(),
+            zoned_date_time: new(),
         })
     })
 }
