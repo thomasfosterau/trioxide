@@ -61,7 +61,6 @@ RegExp/split-trace.js | wrong
 RegExp/unicode-back-reference.js | wrong
 RegExp/unicode-braced.js | wrong
 RegExp/unicode-class-lead-trail.js | wrong
-RegExp/unicode-class-raw.js | wrong
 RegExp/unicode-ignoreCase-escape.js | wrong
 RegExp/unicode-lead-trail.js | wrong
 RegExp/unicode-raw.js | wrong
@@ -115,14 +114,9 @@ class/boundFunctionSubclassing.js | wrong
 class/derivedConstructorArrowEvalClosed.js strict | wrong
 class/derivedConstructorArrowEvalEscapeUninitialized.js strict | wrong
 class/derivedConstructorTDZExplicitThis.js strict | wrong
-class/derivedConstructorTDZReturnAliasedTry.js sloppy | rust
-class/derivedConstructorTDZReturnAliasedTry.js strict | rejected
 class/extendBuiltinConstructors.js | wrong
-class/fields-instance-class-name-binding-eval.js | wrong
 class/fields-instance-class-name-binding.js | wrong
-class/fields-static-class-name-binding-eval.js | wrong
 class/fields-static-class-name-binding.js | wrong
-class/innerBinding.js | wrong
 class/methodOverwrites.js | wrong
 class/newTargetArrow.js sloppy | wrong
 class/newTargetCCW.js | wrong
@@ -134,7 +128,6 @@ class/strictExecution.js sloppy | wrong
 class/superCallOrder.js | wrong
 class/superElemDelete.js | unsupported: this syntax can't be compiled to Rust
 class/superPropDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropEvalInsideNested.js strict | rejected
 class/superPropOrdering.js | wrong
 class/superPropProxies.js | wrong
 destructuring/bug1396261.js | wrong

@@ -20,8 +20,10 @@ async-generator/unscopables-with.js | wrong
 call/eval-realm-indirect.js | wrong
 call/tco-call-args.js | wrong
 call/tco-member-args.js | wrong
+call/tco-non-eval-function-dynamic.js | wrong
 call/tco-non-eval-function.js | wrong
-call/tco-non-eval-with.js | unsupported: eval can't be compiled ahead of time
+call/tco-non-eval-global.js | wrong
+call/tco-non-eval-with.js | wrong
 class/elements/indirect-eval-contains-arguments.js | wrong
 class/elements/nested-indirect-eval-contains-arguments.js | wrong
 class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
@@ -265,6 +267,7 @@ dynamic-import/syntax/valid/new-covered-expression-is-valid.js | unsupported: ""
 dynamic-import/syntax/valid/top-level-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/top-level-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/top-level-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
+dynamic-import/usage-from-eval.js | wrong
 dynamic-import/usage/nested-arrow-assignment-expression-specifier-tostring.js | wrong
 dynamic-import/usage/nested-arrow-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/nested-async-arrow-function-await-specifier-tostring.js | wrong
@@ -306,6 +309,7 @@ logical-and/tco-right.js | wrong
 logical-not/S9.2_A6_T2.js | wrong
 logical-or/tco-right.js | wrong
 new/non-ctor-err-realm.js | wrong
+optional-chaining/eval-optional-call.js | wrong
 postfix-decrement/eval-nostrict.js | wrong
 postfix-increment/eval-nostrict.js | wrong
 prefix-decrement/eval-nostrict.js | wrong
