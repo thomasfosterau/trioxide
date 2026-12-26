@@ -133,6 +133,16 @@ pub struct Given {
     pub is_bound: bool,
 }
 
+/// What faces of instances that got their fields in the same order have.
+#[derive(Debug)]
+struct Presence {
+    steps: u128,
+    keys: Vec<PropertyKey>,
+    shape: Option<&'static Shape>,
+    /// The names of the methods that they have bound.
+    bound: Vec<PropertyKey>,
+}
+
 /// What the faces of a class's instances have in common.
 #[derive(Debug)]
 pub struct FacedClass {
@@ -145,6 +155,8 @@ pub struct FacedClass {
     shape: Option<&'static Shape>,
     /// When instances get each field, if they don't always have them all.
     given: Vec<Given>,
+    /// What such instances had lately.
+    presences: RefCell<Vec<Rc<Presence>>>,
     /// The names of the methods that an instance can have a property instead of.
     replaceable: Vec<PropertyKey>,
 }
@@ -161,6 +173,7 @@ impl FacedClass {
             fields,
             shape,
             given: Vec::new(),
+            presences: RefCell::default(),
             replaceable: Vec::new(),
         }
     }
@@ -185,6 +198,30 @@ impl FacedClass {
     #[must_use]
     pub fn with_late(self, given: Vec<Given>) -> Self {
         Self { given, ..self }
+    }
+
+    /// The properties that an instance has, which most have in common with others.
+    fn presence(&self, late: &Late) -> Rc<Presence> {
+        const MOST: usize = 16;
+        let steps = late.0.get();
+        let mut presences = self.presences.borrow_mut();
+        if let Some(it) = presences.iter().find(|it| it.steps == steps) {
+            return it.clone();
+        }
+        let given = self.present(late);
+        let keys: Vec<_> = given.iter().map(|it| it.key.clone()).collect();
+        let bound = given.into_iter().filter(|it| it.is_bound);
+        let presence = Rc::new(Presence {
+            steps,
+            shape: Shape::of(&keys),
+            keys,
+            bound: bound.map(|it| it.key).collect(),
+        });
+        if presences.len() == MOST {
+            presences.clear();
+        }
+        presences.push(presence.clone());
+        presence
     }
 
     /// The properties that an instance has, in the order that it got them.
@@ -665,24 +702,22 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
     }
     let behind = instance.clone().into_rc();
     let class = instance.class();
-    let mut bound = Vec::new();
+    let mut presence = None;
     let face = class.with(|class| {
         let prototype = class.prototype.clone();
         if let Some(late) = instance.late() {
             let count = None;
             let slots = Slots::Instance(FacedInstance { behind, count });
-            let given = class.present(late);
-            let keys: Vec<_> = given.iter().map(|it| it.key.clone()).collect();
-            bound = given;
-            return Object::face(prototype, slots, None, &keys);
+            let it = presence.insert(class.presence(late));
+            return Object::face(prototype, slots, it.shape, &it.keys);
         }
         let count = Some(class.fields.len());
         let slots = Slots::Instance(FacedInstance { behind, count });
         Object::face(prototype, slots, class.shape, &class.fields)
     });
     let _old = known.0.replace(Known::Weak(face.downgrade()));
-    for it in bound.iter().filter(|it| it.is_bound) {
-        bind_method(&face, &it.key);
+    for key in presence.iter().flat_map(|it| &it.bound) {
+        bind_method(&face, key);
     }
     face
 }
@@ -715,8 +750,14 @@ impl<T: 'static> Nullable<T> {
 }
 
 /// The instance that a value has to stand for, as `this` in a method that untyped code calls.
-pub fn known_instance<T: Faced>(value: &Value, class: &str) -> Completion<Instance<T>> {
+/// `is_own` says whether it is one of the method's class, as others can share its struct.
+pub fn known_instance<T: Faced>(
+    value: &Value,
+    class: &str,
+    is_own: impl Fn(&Instance<T>) -> bool,
+) -> Completion<Instance<T>> {
     instance_behind(value)
+        .filter(is_own)
         .ok_or_else(|| error::type_error(&format!("The value is not an instance of {class}")))
 }
 

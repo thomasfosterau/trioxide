@@ -58,7 +58,8 @@ use crate::{
     strings::StringMethod,
     structs::{
         self, Callback, Candidate, FieldValues, Form, InstanceType, Items, ListMethod,
-        LoopVariables, MapMethod, Others, Primitive, Results, Struct, StructId, Structs,
+        LoopVariables, MapMethod, NamedWrites, Others, Primitive, Results, Struct, StructId,
+        Structs,
     },
 };
 
@@ -3008,7 +3009,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
-        named_writes: FxHashSet::default(),
+        named_writes: NamedWrites::default(),
         claims: structs::Uses::default(),
     })
 }

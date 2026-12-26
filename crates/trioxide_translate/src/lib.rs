@@ -27,6 +27,7 @@ mod default_exports;
 mod environment;
 mod facts;
 mod features;
+mod forwards;
 mod globals;
 mod integers;
 mod intrinsics;
@@ -66,6 +67,7 @@ use crate::{
     analysis::Analysis,
     facts::Known,
     features::Features,
+    forwards::Forwards,
     intrinsics::Changes,
     keys::Constants,
     library::Library,
@@ -260,18 +262,21 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let mut links = graph.links(&cyclic);
     let statics = Statics::find(&graph, &links);
     let rests = Rests::find(&graph, &links);
+    let forwards = Forwards::find(&graph, &links);
     let mut constants = Constants::find(&graph, &links);
     let members = Members::find(&graph, &links);
     let mut changed = Vec::new();
     let moved: BTreeSet<usize> = statics
         .modules()
         .chain(rests.modules())
+        .chain(forwards.modules())
         .chain(constants.modules())
         .chain(members.modules())
         .collect();
     for place in moved {
         let (program, mut imports) = statics.moved(&allocator, &graph, &links, place);
         rests.lower(&allocator, program, &graph.0[place], &links[place], place);
+        forwards.lower(&allocator, program, place);
         constants.lower(&allocator, program, place);
         imports.extend(members.lower(&allocator, program, &graph, &links, place));
         let (source, syntax) = &sources[place];

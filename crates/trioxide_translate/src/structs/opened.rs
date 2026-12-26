@@ -511,6 +511,41 @@ impl<'a> Walker<'_, '_, 'a> {
         if !(is_constructor && matches!(it.object, Expression::ThisExpression(_))) {
             self.reassigned.insert((class, field));
         }
+        if self.is_checking {
+            self.check_has(it);
+        }
+    }
+
+    /// An assignment may give an instance a field that its class doesn't have, but one that
+    /// extends it does. Where a class only assigns the field, one that it extends may have declared
+    /// it, and TypeScript left that out.
+    fn check_has(&mut self, it: Property<'_, 'a>) {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let (Some(class), Key::Public(name)) = (self.ty(it.object).only(), it.key) else {
+            return;
+        };
+        if class >= candidates.len() {
+            return;
+        }
+        let facts = self.here().narrowing.facts(it.object.node_id());
+        let is_possible = |made: usize| {
+            let is = |other: usize| families.line(made).any(|it| it == other);
+            is(class)
+                && facts.is_none_or(|facts| {
+                    let mut others = facts.is.iter().filter_map(|it| self.class_in(*it));
+                    others.all(is) && !facts.not.iter().any(|not| self.is_always(made, *not))
+                })
+        };
+        let has_field = |class: usize| candidates[class].field(it.key).is_some();
+        let lacks = |made: usize| !families.line(made).any(has_field) && is_possible(made);
+        if !self.constructed.iter().any(|it| lacks(*it)) {
+            return;
+        }
+        if self.can_grow(class, name) {
+            self.grow(class, name);
+        } else if self.constructed.contains(&class) && lacks(class) {
+            self.drop_class(Some(class));
+        }
     }
 
     /// Whether code uses an object without knowing what it is. In a method of a class whose
@@ -556,7 +591,10 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Whether an assignment can't be one of a member of a class.
     fn is_named_write(&self, target: NodeId) -> bool {
-        self.context.named_writes.contains(&(self.module, target))
+        self.context
+            .named_writes
+            .targets
+            .contains(&(self.module, target))
     }
 
     /// Something of type `given` is assigned to `it`.
@@ -781,7 +819,7 @@ impl<'a> Writes<'a> {
         let is_own = inside.iter().any(|it| modules[*it].is_library);
         for (place, module) in modules.iter().enumerate() {
             if !inside.contains(&place) && (is_own || !module.is_library) {
-                let named = context.named_writes.iter();
+                let named = context.named_writes.targets.iter();
                 let named = named.filter(|(module, _)| *module == place);
                 writes.named = named.map(|(_, node)| *node).collect();
                 writes.visit_program(module.program);
