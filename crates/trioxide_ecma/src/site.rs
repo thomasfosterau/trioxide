@@ -301,12 +301,21 @@ impl Object {
 }
 
 /// [`get_v`] of a property with a fixed name.
-#[inline]
+#[inline(never)]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
+    // Most are own ones. What the others need is apart, so that these save no registers for it.
+    if let Value::Object(object) = value
+        && let Some(own) = object.own_at(site)
+    {
+        return Ok(own);
+    }
+    get_v_elsewhere(value, site)
+}
+
+/// The rest of [`get_v_at`].
+#[inline(never)]
+fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
-        if let Some(own) = object.own_at(site) {
-            return Ok(own);
-        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }
