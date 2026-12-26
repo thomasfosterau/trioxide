@@ -146,6 +146,7 @@ struct Presence {
 /// What a class that is a struct extends.
 #[derive(Debug)]
 pub enum Extends {
+    /// No class.
     Nothing,
     /// Another such class.
     Struct(&'static LocalKey<FacedClass>),

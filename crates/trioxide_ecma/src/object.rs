@@ -1979,14 +1979,13 @@ impl Object {
     fn face_at(&self, instance: &FacedInstance, site: &Site) -> Option<FaceFound<'_>> {
         // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
-        let place = match site.find(properties.layout(), || self.chain()) {
-            Some(place) => place,
-            None => {
-                let (position, is_writable) = Self::find_field(site, properties)?;
-                Place::Own {
-                    position,
-                    is_writable,
-                }
+        let place = if let Some(place) = site.find(properties.layout(), || self.chain()) {
+            place
+        } else {
+            let (position, is_writable) = Self::find_field(site, properties)?;
+            Place::Own {
+                position,
+                is_writable,
             }
         };
         let slot = match place {
