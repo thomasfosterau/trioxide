@@ -45,7 +45,7 @@ use trioxide_types::TypedArrayKind;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_elements, declared_primitive},
+    declared::{declared_class, declared_elements, declared_primitive},
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
@@ -2897,6 +2897,7 @@ fn find_structs<'a>(
         modules.push(structs::ModuleContext {
             program: module.program,
             is_library: module.is_library,
+            vouches: module.is_library && declares_classes(collector.scoping),
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
@@ -2926,6 +2927,16 @@ fn find_structs<'a>(
                 {
                     return Some(Primitive::Number);
                 }
+                if let Expression::CallExpression(it) = expression
+                    && let Some(function) = globals::global_call(&changes, collector.scoping, it)
+                {
+                    return match function.returns() {
+                        Type::Number => Some(Primitive::Number),
+                        Type::Boolean => Some(Primitive::Boolean),
+                        Type::String => Some(Primitive::String),
+                        _ => None,
+                    };
+                }
                 draft.known.primitive(expression.node_id())
             }),
             is_math_spread: Box::new(|call| {
@@ -2944,6 +2955,12 @@ fn find_structs<'a>(
         changes,
         has_plain_classes: false,
     })
+}
+
+/// Whether variables of a module are declared to be of a class.
+fn declares_classes(scoping: &Scoping) -> bool {
+    let mut names = scoping.symbol_names();
+    names.any(|it| declared_class(it).is_some())
 }
 
 /// Says which variables get no value but those in the source.

@@ -28,7 +28,7 @@ use trioxide_common::{
 use crate::{
     CODE, SourceModule,
     analysis::Analysis,
-    block_functions, block_variables,
+    annotations, block_functions, block_variables,
     bound_methods::{self, Methods},
     class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
@@ -222,6 +222,10 @@ pub fn parse<'a>(
         return None;
     }
     if is_changed {
+        scoping = trioxide_js::rebuild_scoping(program);
+    }
+    if assigned.is_none() {
+        annotations::note(allocator, program, &scoping);
         scoping = trioxide_js::rebuild_scoping(program);
     }
     let transformed =

@@ -134,6 +134,23 @@ fn untyped_servers() {
     diagnostics(&dir, program.untyped_because);
 }
 
+/// What Node's streams keep about themselves is in structs, as `node:stream` declares its types. No
+/// output shows whether it is.
+#[test]
+fn states_of_streams() {
+    let dir = repo().join("tests/native/unsupported");
+    let program = compile(&dir.join("server.ts")).unwrap();
+    let text = program_text(&program);
+    for class in ["ReadableState", "WritableState"] {
+        let (_, fields) = text.split_once(&format!("struct {class} {{")).unwrap();
+        let (fields, _) = fields.split_once('}').unwrap();
+        for (name, ty) in [("length", "f64"), ("ended", "bool"), ("destroyed", "bool")] {
+            let field = format!(" {name}: ::std::cell::Cell<{ty}>,");
+            assert!(fields.contains(&field), "{class}:{fields}");
+        }
+    }
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");

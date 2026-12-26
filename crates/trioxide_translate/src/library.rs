@@ -21,8 +21,14 @@ use crate::{
 };
 
 macro_rules! sources {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, concat!("node:", $name), include_str!(concat!("../../trioxide_host/lib/", $name, ".js")))),*]
+    ($($name:literal $($typed:ident)?),* $(,)?) => {
+        &[$(($name, concat!("node:", $name), sources!(@file $name $($typed)?))),*]
+    };
+    (@file $name:literal) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".js"))
+    };
+    (@file $name:literal ts) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".ts"))
     };
 }
 
@@ -229,7 +235,7 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream",
+    "stream" ts,
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -915,7 +921,7 @@ pub fn add<'a, 'm>(
             id,
             path: Path::new(specifier),
             source,
-            source_type: SourceType::mjs(),
+            source_type: SourceType::ts(),
             imports: &[],
         };
         if let Some(mut module) = parse(allocator, module, options, false, None, diagnostics) {

@@ -341,6 +341,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Something of type `given` is assigned to `it`.
     pub(super) fn note_target(&mut self, it: &SimpleAssignmentTarget<'a>, given: Ty) {
         match it {
+            _ if self.here().vouches => {}
             SimpleAssignmentTarget::StaticMemberExpression(it)
                 if self.is_unknown_object(&it.object) =>
             {
@@ -376,6 +377,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes a use of a function of `Object` or `Reflect` that assigns or defines properties.
     pub(super) fn note_function(&mut self, it: &StaticMemberExpression<'a>) {
         if is_writer(it)
+            && !self.here().vouches
             && matches!(&it.object, Expression::Identifier(id) if self.symbol(id).is_none())
         {
             self.may_write_any();
@@ -385,7 +387,7 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes the properties that a call of a function of `Object` or `Reflect` gives an object, if
     /// it names them.
     pub(super) fn note_given(&mut self, it: &CallExpression<'a>) {
-        if self.is_global_call(it) && !self.is_fresh_assign(it) {
+        if self.is_global_call(it) && !self.is_fresh_assign(it) && !self.here().vouches {
             for name in given_names(it) {
                 self.note_written(name, Ty::OTHER);
             }
@@ -521,6 +523,9 @@ impl<'a> Writes<'a> {
     pub(super) fn outside(modules: &[ModuleContext<'_, 'a>], inside: &[usize]) -> Self {
         let mut writes = Self::default();
         let is_own = inside.iter().any(|it| modules[*it].is_library);
+        if inside.iter().any(|it| modules[*it].vouches) {
+            return writes;
+        }
         for (place, module) in modules.iter().enumerate() {
             if !inside.contains(&place) && (is_own || !module.is_library) {
                 writes.visit_program(module.program);

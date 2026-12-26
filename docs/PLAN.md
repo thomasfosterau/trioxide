@@ -1327,6 +1327,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
   any object with the same members stand in for others, a name that no other class of the program
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
+- Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
+  (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
+  variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or
+  `undefined` or `null`, and throws a `TypeError` otherwise (`trioxide_translate`'s
+  `annotations.rs`). So values that a program or another package can give don't get a type. If a
+  module declares variables to be of its classes, code that assigns properties of objects of any
+  kind, in there or elsewhere, doesn't make the fields of those classes any value.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared

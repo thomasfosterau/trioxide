@@ -923,6 +923,10 @@ pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
+    /// Whether it is one that declares variables to be of a class. Then what assigns properties of
+    /// objects that nothing is known of, there or elsewhere, is taken to give the fields of its
+    /// classes only what fits. The field itself finds what doesn't, and throws.
+    pub vouches: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.

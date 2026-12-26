@@ -14,6 +14,7 @@
 //! What can't be compiled ahead of time (`eval`) is an error with its position.
 
 mod analysis;
+mod annotations;
 mod bigints;
 mod block_functions;
 mod block_variables;
