@@ -643,6 +643,10 @@ pub struct InstanceTypes {
     open: Cell<Option<NodeId>>,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "they are used as maps, together with others"
+)]
 impl InstanceTypes {
     pub fn get(&self, node: &NodeId) -> Option<&InstanceType> {
         self.all.get(node).filter(|_| !self.is_boxed(*node))
@@ -879,7 +883,7 @@ impl Key<'_> {
 #[derive(Clone, Copy)]
 struct Property<'e, 'a> {
     object: &'e Expression<'a>,
-    key: Key<'e>,
+    key: Key<'a>,
 }
 
 impl Property<'_, '_> {
@@ -3899,7 +3903,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn public<'e>(it: &'e StaticMemberExpression<'a>) -> Property<'e, 'a> {
         Property {
             object: &it.object,
-            key: Key::Public(&it.property.name),
+            key: Key::Public(it.property.name.as_str()),
         }
     }
 
@@ -6305,7 +6309,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.visit_expression(object);
         }
         for it in taken {
-            self.boxes.read.extend(self.literals.by_name.get_key_value(it.name).map(|(name, _)| *name));
+            self.boxes.read.insert(it.name);
             let slot = Slot::Variable((self.module, it.symbol));
             let is_tracked = self.is_tracked((self.module, it.symbol));
             let property = Property {
@@ -6756,7 +6760,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
 /// A variable that a pattern gives a property.
 pub struct Taken<'e, 'a> {
-    pub name: &'e str,
+    pub name: &'a str,
     pub symbol: SymbolId,
     pub default: Option<&'e Expression<'a>>,
 }
@@ -6764,7 +6768,7 @@ pub struct Taken<'e, 'a> {
 /// What a pattern takes from an object, if that is only properties with fixed names, or elements
 /// of an array, which it gives to variables.
 pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<'e, 'a>>> {
-    let taken = |name: &'e str, pattern: &'e BindingPattern<'a>| {
+    let taken = |name: &'a str, pattern: &'e BindingPattern<'a>| {
         let (variable, default) = match pattern {
             BindingPattern::AssignmentPattern(it) => (&it.left, Some(&it.right)),
             variable => (variable, None),
@@ -6799,7 +6803,7 @@ pub fn taken_apart<'e, 'a>(pattern: &'e BindingPattern<'a>) -> Option<Vec<Taken<
         let PropertyKey::StaticIdentifier(key) = &property.key else {
             return None;
         };
-        taken(&key.name, &property.value)
+        taken(key.name.as_str(), &property.value)
     });
     all.collect()
 }

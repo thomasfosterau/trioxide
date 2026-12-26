@@ -422,10 +422,14 @@ impl<'a> Lowerer<'_, 'a> {
         let value = match place {
             Place::Variable(symbol) => self.read(*symbol),
             Place::Global(name) => self.get_global(name),
-            Place::Property(object, site) => Ex::property(object, site, ty),
-            Place::Element(object, property, items) => {
-                Ex::element(object, property, items.as_ref(), ty)
-            }
+            Place::Property(object, site) => Ex::property(&Ex::reference(object.clone()), site, ty),
+            Place::Element(object, property, items) => Ex::element(
+                &Ex::reference(object.clone()),
+                property,
+                items.as_ref(),
+                ty,
+                false,
+            ),
             Place::Super(base, key, this) => {
                 Ex::value(format!("js::get_super({base}, {key}, {this})?"))
             }
@@ -963,7 +967,14 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> String {
         let source = self.unique("source");
-        let _ = writeln!(out, "let {source} = {};", value.owned());
+        let is_kept = value.ty == Type::Any
+            && value.boxed.is_none()
+            && (matches!(value.kind, Kind::Variable(_)) && value.is_pure || self.is_lasting(value));
+        if is_kept {
+            let _ = writeln!(out, "let {source} = {};", value.by_ref());
+        } else {
+            let _ = writeln!(out, "let {source} = &{};", value.owned());
+        }
         // Reading the first property throws the right error.
         if *named != Destructured::Nested || first.is_none() {
             let name = match named {
@@ -972,12 +983,12 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let _ = writeln!(
                 out,
-                "js::require_object_coercible(&{source}, {}, {})?;",
+                "js::require_object_coercible({source}, {}, {})?;",
                 quote(name),
                 quote(&first.unwrap_or_default())
             );
         }
-        format!("&{source}")
+        source
     }
 
     fn array_source(&mut self, value: &Ex, is_declaration: bool, out: &mut String) -> String {

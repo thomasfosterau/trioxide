@@ -1438,7 +1438,7 @@ impl<'a> Visitor<'a, '_> {
         };
         if self.copyable(receiver, scoping, call) {
             Receiver::Copy
-        } else if symbol.is_some_and(|symbol| !scoping.symbol_is_mutated(symbol)) {
+        } else if symbol.is_some_and(|symbol| !self.query.is_reassigned(symbol, scoping)) {
             Receiver::Read
         } else {
             Receiver::Local
@@ -1468,7 +1468,7 @@ impl<'a> Visitor<'a, '_> {
                 else {
                     return super::util::is_global_constant(ident, scoping);
                 };
-                !scoping.symbol_is_mutated(symbol) && self.query.pure(ident.node_id())
+                !self.query.is_reassigned(symbol, scoping) && self.query.pure(ident.node_id())
             }
             _ => false,
         }

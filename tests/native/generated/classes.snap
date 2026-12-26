@@ -66,17 +66,17 @@ fn shape_describe_direct(
     default0: &js::Value,
 ) -> js::Completion<js::Instance<List>> {
     let _depth = js::Depth::enter()?;
-    let source = if default0.is_undefined() {
+    let source = &if default0.is_undefined() {
         js::Value::Object(js::Object::new())
     } else {
         default0.clone()
     };
-    js::require_object_coercible(&source, "(intermediate value)", "unit")?;
+    js::require_object_coercible(source, "(intermediate value)", "unit")?;
     let unit = js::OptionalString::declared({
-        let value = js::get_v_at(&source, js::site!("unit"))?;
+        let value = js::get_v_at(source, js::site!("unit"))?;
         if value.is_undefined() { js::string!("cm") } else { value }
     })?;
-    let rest = js::rest_object(&source, &[js::key!("unit")])?;
+    let rest = js::rest_object(source, &[js::key!("unit")])?;
     let mut iterator = js::iterate(&this.tags.get(), "")?;
     let first = js::OptionalString::declared(iterator.next_or_undefined()?)?;
     let others = iterator.rest()?;

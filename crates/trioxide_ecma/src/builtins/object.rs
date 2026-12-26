@@ -252,14 +252,19 @@ fn object_argument(call: &Call<'_>, name: &str) -> Completion<Object> {
     }
 }
 
-fn prototype_argument(value: &Value) -> Completion<Option<Object>> {
+pub(super) fn prototype_argument(value: &Value) -> Completion<Option<Object>> {
     match value {
         Value::Object(object) => Ok(Some(object.clone())),
         Value::Null => Ok(None),
-        _ => Err(error::type_error(&format!(
-            "Object prototype may only be an Object or null: {}",
-            error::describe(value)
-        ))),
+        _ => {
+            let found = match value {
+                Value::String(text) => text.to_string(),
+                _ => error::describe(value),
+            };
+            Err(error::type_error(&format!(
+                "Object prototype may only be an Object or null: {found}"
+            )))
+        }
     }
 }
 
@@ -351,6 +356,10 @@ pub(super) fn own_enumerable(
     entry: impl Fn(&PropertyKey, Value) -> Value,
 ) -> Completion {
     let object = to_object(value)?;
+    if let Some(entries) = object.plain_entries() {
+        let entries = entries.into_iter().map(|(key, value)| entry(&key, value));
+        return Ok(create_array_from_list(entries).into());
+    }
     let mut entries = Vec::new();
     for key in object.own_property_keys()? {
         if !key.is_symbol()

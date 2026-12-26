@@ -175,13 +175,13 @@ fn check_object(value: &Value) -> Completion<()> {
 }
 
 /// A `SuppressedError` when there was already an error.
-fn suppress<T>(completion: StatementCompletion<T>, Throw(error): Throw) -> Throw {
+fn suppress<T>(completion: StatementCompletion<T>, throw: Throw) -> Throw {
     let Err(Abrupt::Throw(suppressed)) = completion else {
-        return Throw(error);
+        return throw;
     };
     let message = "An error was suppressed during disposal";
     let result = error::create(&intrinsics().suppressed_error_prototype, message);
-    result.define("error", error, Attributes::HIDDEN);
+    result.define("error", throw.into_value(), Attributes::HIDDEN);
     result.define("suppressed", suppressed, Attributes::HIDDEN);
-    Throw(result.into())
+    Throw::new(result.into())
 }
