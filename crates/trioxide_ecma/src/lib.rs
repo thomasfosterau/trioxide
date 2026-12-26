@@ -21,6 +21,7 @@
 mod allocator;
 mod array;
 mod bigint;
+mod boxed;
 mod builtins;
 mod class;
 mod closure;
@@ -75,6 +76,9 @@ pub use trioxide_rt::math;
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
+    boxed::{
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+    },
     builtins::{
         direct::{
             has_own_property, object_create, object_entries, object_has_own, object_keys,

@@ -76,10 +76,8 @@ pub fn is_marked(object: &Object, is_uncloneable: bool) -> bool {
 
 /// The clone steps for an object, if its class has any.
 pub(crate) fn steps_of(object: &Object) -> Option<Value> {
-    if !matches!(
-        object.slots(),
-        Slots::Ordinary | Slots::Event(_) | Slots::EventTarget(_)
-    ) {
+    let has_steps = matches!(object.slots(), Slots::Event(_) | Slots::EventTarget(_));
+    if !has_steps && !object.is_ordinary() {
         return None;
     }
     let mut prototype = object.get_prototype_of().ok()?;
@@ -211,10 +209,7 @@ impl Cloner {
             return Ok(copy.into());
         }
         // As in Node, only plain objects and those of its own classes can be marked.
-        if HAS_UNCLONEABLE.get()
-            && matches!(object.slots(), Slots::Ordinary)
-            && is_marked(object, true)
-        {
+        if HAS_UNCLONEABLE.get() && object.is_ordinary() && is_marked(object, true) {
             return Err(data_clone_error("Cannot clone object of unsupported type."));
         }
         if let Some(steps) = steps_of(object) {
@@ -250,7 +245,7 @@ impl Cloner {
                 Value::Object(copy) => copy,
                 _ => unreachable!("RegExpCreate returns an object"),
             },
-            Slots::Error => empty_error(object, value)?,
+            _ if object.is_error() => empty_error(object, value)?,
             Slots::ArrayBuffer(buffer) => match typed_array::shared_block(buffer) {
                 Some((block, max_length)) => typed_array::create_shared_buffer(block, max_length),
                 None => typed_array::copy_buffer(object).ok_or_else(|| {
@@ -269,6 +264,7 @@ impl Cloner {
                 }
             }
             Slots::Ordinary
+            | Slots::Boxed(_)
             | Slots::Event(_)
             | Slots::EventTarget(_)
             | Slots::AbortController(_)
@@ -290,7 +286,7 @@ impl Cloner {
                     target.set(self.clone(&key)?, Value::Undefined);
                 }
             }
-            (Slots::Error, _) => {
+            _ if object.is_error() => {
                 if !dom_exception::is_exception(object)
                     && object.get_own_property(&key!("cause"))?.is_some()
                 {

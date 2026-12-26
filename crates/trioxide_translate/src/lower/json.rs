@@ -8,7 +8,7 @@ use super::{Ex, Lowerer, quote, structs::stored_element};
 use crate::{
     analysis::Type,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, json_parse},
-    structs::{InstanceType, Parsed, Primitive, StructId, json_stringify},
+    structs::{Boxing, InstanceType, Parsed, Primitive, StructId, json_stringify},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -38,7 +38,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn copy_object(&self, id: StructId) -> String {
         let properties = self.each_field(id, |name, field| {
             let name = quote(name);
-            format!("object.literal_property(js::key!({name}), copies.copy(&{field})); ")
+            format!("object.copied_property(js::key!({name}), copies.copy(&{field})); ")
         });
         let name = self.type_name(id);
         let classes = &self.structure(id).0.classes;
@@ -61,10 +61,48 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             format!("fn empty(&self) -> js::Object {{ {empty} }}")
         };
+        let (boxed, whole) = match &self.structure(id).0.boxing {
+            Some(boxing) => (
+                self.box_struct(id, boxing),
+                "fn whole(instance: &js::Instance<Self>) -> Option<js::Value> { Some(instance.boxed()) }",
+            ),
+            None => (String::new(), ""),
+        };
         format!(
             "\nimpl js::CopyStruct for {name} {{
                 {empty}
+                {whole}
                 fn fill(&self, object: &js::Object, copies: &mut js::Copies) {{ {properties} }}
+            }}\n{boxed}"
+        )
+    }
+
+    /// Has instances of a class be put in objects.
+    fn box_struct(&self, id: StructId, boxing: &Boxing) -> String {
+        let structure = self.structure(id).0;
+        let classes = structure.classes.iter().map(|class| {
+            let extends = match class.parent {
+                Some(parent) => format!("Class({parent})"),
+                None => "Nothing".to_owned(),
+            };
+            format!(
+                "js::BoxedClass {{ name: {}, extends: js::Parent::{extends} }},",
+                quote(&class.name)
+            )
+        });
+        let classes: String = classes.collect();
+        let class = if structure.is_family() {
+            "fn class(&self) -> usize { self.class as usize }"
+        } else {
+            ""
+        };
+        let (name, is_fixed) = (self.type_name(id), boxing.is_fixed);
+        format!(
+            "\nimpl js::BoxStruct for {name} {{
+                const CLASSES: &'static [js::BoxedClass] = &[{classes}];
+                const IS_FIXED: bool = {is_fixed};
+                {class}
+                fn carrier(&self) -> &js::Carrier {{ &self.carrier }}
             }}\n"
         )
     }
