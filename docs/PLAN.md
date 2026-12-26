@@ -1621,8 +1621,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   for are written as in the root locale.
 - `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
   write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
-  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
-  far.
+  system's rules, through jiff as `Date` does. `Intl.DateTimeFormat`,
+  `Intl.DurationFormat` and `toLocaleString` write its values with the fields that each class has
+  (`intl/dates/temporal.rs`), the same as they write a `Date`, where V8 has other patterns for some
+  locales.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.
