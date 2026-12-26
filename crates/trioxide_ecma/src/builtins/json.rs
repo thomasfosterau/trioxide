@@ -710,6 +710,19 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
         if special == 0 {
             return output.push_bytes(&[b"\"", units, b"\""]);
         }
+        output.push_unit(0x22);
+        let mut rest = units;
+        while let Some(index) = rest
+            .iter()
+            .position(|unit| matches!(unit, 0..0x20 | b'"' | b'\\'))
+        {
+            output.push_units(Units::Latin1(&rest[..index]));
+            push_escaped(rest[index].into(), output);
+            rest = &rest[index + 1..];
+        }
+        output.push_units(Units::Latin1(rest));
+        output.push_unit(0x22);
+        return;
     }
     output.push_unit(0x22);
     let units = text.to_units();
@@ -722,18 +735,24 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
     };
     for (index, &unit) in units.iter().enumerate() {
         match unit {
-            8 => output.push_str("\\b"),
-            9 => output.push_str("\\t"),
-            10 => output.push_str("\\n"),
-            12 => output.push_str("\\f"),
-            13 => output.push_str("\\r"),
-            0x22 => output.push_str("\\\""),
-            0x5c => output.push_str("\\\\"),
-            0..0x20 | 0xd800..0xe000 if !in_pair(index) => {
-                output.push_str(&format!("\\u{unit:04x}"));
-            }
+            0..0x20 | 0x22 | 0x5c => push_escaped(unit, output),
+            0xd800..0xe000 if !in_pair(index) => push_escaped(unit, output),
             unit => output.push_unit(unit),
         }
     }
     output.push_unit(0x22);
+}
+
+/// Appends the escape sequence of a code unit in a JSON string.
+fn push_escaped(unit: u16, output: &mut StringBuilder) {
+    output.push_str(match unit {
+        8 => "\\b",
+        9 => "\\t",
+        10 => "\\n",
+        12 => "\\f",
+        13 => "\\r",
+        0x22 => "\\\"",
+        0x5c => "\\\\",
+        _ => return output.push_str(&format!("\\u{unit:04x}")),
+    });
 }

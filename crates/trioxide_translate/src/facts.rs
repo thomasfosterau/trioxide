@@ -200,7 +200,7 @@ fn proven(fact: &Fact<&ValueType>) -> Option<Type> {
         ValueType::Number(_) => Some(Type::Number),
         ValueType::Boolean => Some(Type::Boolean),
         ValueType::String => Some(Type::String),
-        ValueType::TypedArray(kind) => Elements::of(*kind).map(Type::Numbers),
+        ValueType::TypedArray(kind) => Some(Type::Numbers(Elements::One(*kind))),
         ValueType::Union(members) if members.contains(&ValueType::Undefined) => {
             let mut others = members.iter().filter(|it| **it != ValueType::Undefined);
             let (Some(other), None) = (others.next(), others.next()) else {

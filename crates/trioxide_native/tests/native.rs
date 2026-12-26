@@ -100,6 +100,7 @@ fn translated_programs() {
         "structs",
         "extends",
         "numbers",
+        "bigints",
         "list-methods",
         "built-ins",
         "callbacks",

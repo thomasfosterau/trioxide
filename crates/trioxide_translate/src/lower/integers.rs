@@ -137,6 +137,19 @@ pub(super) fn compared(symbol: &str, left: &Ex, right: &Ex) -> Option<Ex> {
     Some(if is_pure { result.pure() } else { result })
 }
 
+/// The unsigned Rust type for dividing integers in these ranges, if they have no sign. That is
+/// quicker than with one.
+pub(super) fn unsigned(left: Range, right: Range) -> Option<&'static str> {
+    let all = left.join(right);
+    (all.min >= 0 && all.max <= i64::MAX.into()).then(|| {
+        if all.max <= u32::MAX.into() {
+            "u32"
+        } else {
+            "u64"
+        }
+    })
+}
+
 /// `operator` on two integers in these ranges, whose result is in `result`.
 fn calculated(
     operator: BinaryOperator,
@@ -152,7 +165,13 @@ fn calculated(
         _ => return None,
     };
     let range = Range::calculate(operator, left_range, right_range)?;
-    let code = format!("({} {symbol} {})", left.to_whole(), right.to_whole());
+    let (x, y) = (left.to_whole(), right.to_whole());
+    let code = match unsigned(left_range, right_range) {
+        Some(ty) if operator == BinaryOperator::Remainder => {
+            format!("(({x} as {ty} % {y} as {ty}) as i64)")
+        }
+        _ => format!("({x} {symbol} {y})"),
+    };
     // Of the operators here, only `*` by one of these never rounds a Number.
     let is_scaled = operator == BinaryOperator::Multiplication && [left, right].iter().any(|it| {
         it.whole().is_some()

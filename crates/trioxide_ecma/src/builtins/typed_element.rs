@@ -4,11 +4,12 @@ use std::ptr;
 
 use super::{Slots, typed_array::Element};
 use crate::{
-    Completion, ListKey, Object, OptionalInteger, OptionalNumber, Value, get_number_element,
-    get_numbers_length, number_to_uint32, put_number_element, site::Site, value::length_to_number,
+    BigInt, Completion, ListKey, Object, OptionalBigInt, OptionalInteger, OptionalNumber, Value,
+    get_element, get_number_element, get_numbers_length, number_to_uint32, put_element,
+    put_number_element, site::Site, value::length_to_number,
 };
 
-/// The Rust type of a typed array's elements, which are Numbers.
+/// The Rust type of a typed array's elements.
 pub trait TypedElement: Copy {
     /// Which of the element types it is.
     const KIND: u8;
@@ -19,9 +20,15 @@ pub trait TypedElement: Copy {
     /// What it gives for this element.
     fn read(self) -> Self::Read;
 
-    /// What it gives for one that was read in another way.
-    fn known(number: OptionalNumber) -> Self::Read;
+    /// What it gives for one that isn't there.
+    fn missing() -> Self::Read;
 
+    /// Reads one in the way that works for any value.
+    fn read_other(value: &Value, index: f64) -> Completion<Self::Read>;
+}
+
+/// One that is a Number.
+pub trait NumberTypedElement: TypedElement {
     /// `NumericToRawBytes` of a Number.
     fn of_number(number: f64) -> Self;
 
@@ -29,38 +36,85 @@ pub trait TypedElement: Copy {
     fn of_integer(integer: i64) -> Self;
 }
 
-/// A Number that an element can be set to: an `f64`, or an `i64` that one holds exactly.
-pub trait TypedNumber: Copy {
+/// What an element of type `T` can be set to: for a Number an `f64`, or an `i64` that one holds
+/// exactly, and for a `BigInt` an `i128`.
+pub trait TypedValue<T: TypedElement>: Copy {
     /// As an element.
-    fn element<T: TypedElement>(self) -> T;
+    fn element(self) -> T;
 
-    /// As any Number.
-    fn number(self) -> f64;
+    /// Assigns it in the way that works for any value.
+    fn put_other(self, value: &Value, index: f64) -> Completion<()>;
 }
 
-impl TypedNumber for f64 {
+impl<T: NumberTypedElement> TypedValue<T> for f64 {
     #[inline]
-    fn element<T: TypedElement>(self) -> T {
+    fn element(self) -> T {
         T::of_number(self)
     }
 
-    #[inline]
-    fn number(self) -> f64 {
-        self
+    fn put_other(self, value: &Value, index: f64) -> Completion<()> {
+        put_number_element(value, index, self)
     }
 }
 
-impl TypedNumber for i64 {
+impl<T: NumberTypedElement> TypedValue<T> for i64 {
     #[inline]
-    fn element<T: TypedElement>(self) -> T {
+    fn element(self) -> T {
         T::of_integer(self)
     }
 
-    #[inline]
-    #[expect(clippy::cast_precision_loss, reason = "the compiler proved it exact")]
-    fn number(self) -> f64 {
-        self as f64
+    fn put_other(self, value: &Value, index: f64) -> Completion<()> {
+        put_number_element(value, index, exact(self))
     }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "the compiler proved it exact")]
+fn exact(integer: i64) -> f64 {
+    integer as f64
+}
+
+macro_rules! bigints {
+    ($($ty:ty: $element:ident,)*) => {$(
+        impl TypedElement for $ty {
+            const KIND: u8 = Element::$element as u8;
+            type Read = OptionalBigInt<i128>;
+
+            #[inline]
+            fn read(self) -> OptionalBigInt<i128> {
+                OptionalBigInt::of(self.into())
+            }
+
+            #[inline]
+            fn missing() -> OptionalBigInt<i128> {
+                OptionalBigInt::UNDEFINED
+            }
+
+            fn read_other(value: &Value, index: f64) -> Completion<OptionalBigInt<i128>> {
+                OptionalBigInt::declared(&get_element(value, &Value::number(index))?)
+            }
+        }
+
+        impl TypedValue<$ty> for i128 {
+            #[inline]
+            #[allow(clippy::allow_attributes, reason = "depends on the type")]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "modulo a power of 2"
+            )]
+            fn element(self) -> $ty {
+                self as $ty
+            }
+
+            fn put_other(self, value: &Value, index: f64) -> Completion<()> {
+                put_element(value, &Value::number(index), BigInt::from(self).into())
+            }
+        }
+    )*};
+}
+bigints! {
+    i64: BigInt64,
+    u64: BigUint64,
 }
 
 /// An element of a `Uint8ClampedArray`.
@@ -104,10 +158,17 @@ macro_rules! small_integers {
                 OptionalInteger::of(self.into())
             }
 
-            fn known(number: OptionalNumber) -> OptionalInteger {
-                OptionalInteger::known(number)
+            #[inline]
+            fn missing() -> OptionalInteger {
+                OptionalInteger::UNDEFINED
             }
 
+            fn read_other(value: &Value, index: f64) -> Completion<OptionalInteger> {
+                get_number_element(value, index).map(OptionalInteger::known)
+            }
+        }
+
+        impl NumberTypedElement for $ty {
             modulo!($ty);
         }
     )*};
@@ -130,10 +191,17 @@ macro_rules! large_integers {
                 f64::from(self).into()
             }
 
-            fn known(number: OptionalNumber) -> OptionalNumber {
-                number
+            #[inline]
+            fn missing() -> OptionalNumber {
+                OptionalNumber::UNDEFINED
             }
 
+            fn read_other(value: &Value, index: f64) -> Completion<OptionalNumber> {
+                get_number_element(value, index)
+            }
+        }
+
+        impl NumberTypedElement for $ty {
             modulo!($ty);
         }
     )*};
@@ -152,10 +220,17 @@ impl TypedElement for Clamped {
         OptionalInteger::of(self.0.into())
     }
 
-    fn known(number: OptionalNumber) -> OptionalInteger {
-        OptionalInteger::known(number)
+    #[inline]
+    fn missing() -> OptionalInteger {
+        OptionalInteger::UNDEFINED
     }
 
+    fn read_other(value: &Value, index: f64) -> Completion<OptionalInteger> {
+        get_number_element(value, index).map(OptionalInteger::known)
+    }
+}
+
+impl NumberTypedElement for Clamped {
     #[inline]
     #[expect(
         clippy::cast_possible_truncation,
@@ -184,10 +259,17 @@ macro_rules! floats {
                 f64::from(self).into()
             }
 
-            fn known(number: OptionalNumber) -> OptionalNumber {
-                number
+            #[inline]
+            fn missing() -> OptionalNumber {
+                OptionalNumber::UNDEFINED
             }
 
+            fn read_other(value: &Value, index: f64) -> Completion<OptionalNumber> {
+                get_number_element(value, index)
+            }
+        }
+
+        impl NumberTypedElement for $ty {
             #[inline]
             #[allow(clippy::allow_attributes, reason = "depends on the type")]
             #[allow(
@@ -260,7 +342,7 @@ pub fn get_typed_element<T: TypedElement>(
 #[cold]
 #[inline(never)]
 fn get_other<T: TypedElement>(value: &Value, index: f64) -> Completion<T::Read> {
-    get_number_element(value, index).map(T::known)
+    T::read_other(value, index)
 }
 
 /// [`put_number_element`] of what the program declares to be a typed array of this type.
@@ -268,7 +350,7 @@ fn get_other<T: TypedElement>(value: &Value, index: f64) -> Completion<T::Read> 
 pub fn put_typed_element<T: TypedElement>(
     holder: impl Holder,
     index: impl ListKey,
-    new: impl TypedNumber,
+    new: impl TypedValue<T>,
 ) -> Completion<()> {
     match holder.look(|value| place::<T>(value, index)) {
         Some(place) => {
@@ -276,14 +358,18 @@ pub fn put_typed_element<T: TypedElement>(
             unsafe { place.write_unaligned(new.element()) };
             Ok(())
         }
-        None => put_other(&holder.held(), index.number(), new.number()),
+        None => put_other::<T>(&holder.held(), index.number(), new),
     }
 }
 
 #[cold]
 #[inline(never)]
-fn put_other(value: &Value, index: f64, new: f64) -> Completion<()> {
-    put_number_element(value, index, new)
+fn put_other<T: TypedElement>(
+    value: &Value,
+    index: f64,
+    new: impl TypedValue<T>,
+) -> Completion<()> {
+    new.put_other(value, index)
 }
 
 /// Where the elements of a typed array are, for a loop that runs no code but its own.
@@ -365,7 +451,7 @@ impl<T: TypedElement> TypedView<T> {
         match self.place(index) {
             // SAFETY: the element is there, and any bytes are one.
             Some(place) => Ok(unsafe { place.read_unaligned() }.read()),
-            None if self.is_known => Ok(T::known(OptionalNumber::UNDEFINED)),
+            None if self.is_known => Ok(T::missing()),
             None => get_again::<T>(&holder.held(), index.number()),
         }
     }
@@ -376,7 +462,7 @@ impl<T: TypedElement> TypedView<T> {
         &self,
         holder: impl Holder,
         index: impl ListKey,
-        new: impl TypedNumber,
+        new: impl TypedValue<T>,
     ) -> Completion<()> {
         match self.place(index) {
             Some(place) => {
@@ -385,7 +471,7 @@ impl<T: TypedElement> TypedView<T> {
                 Ok(())
             }
             None if self.is_known => Ok(()),
-            None => put_again::<T>(&holder.held(), index.number(), new.number()),
+            None => put_again::<T>(&holder.held(), index.number(), new),
         }
     }
 
@@ -404,7 +490,7 @@ impl<T: TypedElement> TypedView<T> {
         if self.is_known {
             return Ok(index < self.count.cast_signed() as i64);
         }
-        Ok(TypedNumber::number(index) < length_again(&holder.held(), self.site)?)
+        Ok(exact(index) < length_again(&holder.held(), self.site)?)
     }
 }
 
@@ -423,7 +509,11 @@ fn get_again<T: TypedElement>(value: &Value, index: f64) -> Completion<T::Read> 
 
 #[cold]
 #[inline(never)]
-fn put_again<T: TypedElement>(value: &Value, index: f64, new: f64) -> Completion<()> {
+fn put_again<T: TypedElement>(
+    value: &Value,
+    index: f64,
+    new: impl TypedValue<T>,
+) -> Completion<()> {
     put_typed_element::<T>(value, index, new)
 }
 

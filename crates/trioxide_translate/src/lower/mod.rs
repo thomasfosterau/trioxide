@@ -474,7 +474,11 @@ impl Ex {
         is_quiet: bool,
     ) -> Self {
         let value = Self::plain_element(object, index, is_quiet);
-        if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
+        let are_bigints = items.is_some_and(|it| it.elements.are_bigints());
+        if are_bigints && index.ty != Type::Number {
+            return value.known(ty);
+        }
+        if !are_bigints && (index.ty, ty.defined()) != (Type::Number, Type::Number) {
             return value.known(ty);
         }
         let elements = items.map(|it| it.elements);
@@ -484,7 +488,9 @@ impl Ex {
                 Some(view) => format!("{view}.get({holder}, {index})?"),
                 None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
             };
-            if elements.and_then(Elements::small_range).is_some() {
+            if are_bigints {
+                Self::optional(Type::OptionalBigInt(crate::bigints::Width::Wide), code)
+            } else if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
                 Self::optional(Type::OptionalNumber, code)
@@ -1228,7 +1234,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     is_pure,
                     ..Ex::integer(Integer::Wide(name))
                 },
-                Storage::Cell => Ex::integer(Integer::Wide(format!("{name}.get()"))),
+                Storage::Cell | Storage::StaticCell => {
+                    Ex::integer(Integer::Wide(format!("{name}.get()")))
+                }
                 Storage::Constant => Ex {
                     integer: Some(match i32::try_from(range.min) {
                         Ok(value) if range.min == range.max => Integer::Literal(value.into()),
@@ -1244,7 +1252,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
         }
         if variable.stored() == Type::OptionalInteger {
-            return if variable.storage == Storage::Cell {
+            return if variable.storage.is_cell() {
                 Ex::optional_integer(format!("{name}.get()"))
             } else {
                 Ex {
@@ -1256,11 +1264,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         if matches!(variable.stored(), Type::Tag | Type::OptionalTag) {
             let code = match variable.storage {
-                Storage::Cell => format!("{name}.get()"),
+                Storage::Cell | Storage::StaticCell => format!("{name}.get()"),
                 _ => name,
             };
             return Ex {
-                is_pure: is_pure && variable.storage != Storage::Cell,
+                is_pure: is_pure && !variable.storage.is_cell(),
                 ..structs::tag_as(variable.ty, code)
             };
         }
@@ -1282,7 +1290,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
             },
-            Storage::Cell => Ex {
+            Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
                 ..Ex::value(format!("{name}.get()"))
             },
@@ -1731,6 +1739,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         out.push_str("NAMESPACE }\n");
         out.push_str(&self.instance_variables());
+        out.push_str(&self.cell_variables());
         out.push_str(&self.items);
         let _ = write!(
             out,

@@ -1138,6 +1138,38 @@ impl<'a> Lowerer<'_, 'a> {
         out
     }
 
+    /// The module's variables that are in static `Cell`s, which hold what a `var` starts with.
+    pub(super) fn cell_variables(&self) -> String {
+        let analysis = &self.module.analysis;
+        let mut all: Vec<_> = analysis
+            .variables
+            .iter()
+            .filter(|(_, variable)| variable.storage == Storage::StaticCell)
+            .map(|(symbol, variable)| {
+                let ty = variable.stored();
+                (self.name(Capture::Symbol(*symbol)), ty)
+            })
+            .collect();
+        all.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        all.iter().fold(String::new(), |mut out, (name, ty)| {
+            let initial = match ty {
+                Type::Number => "f64::NAN",
+                Type::Integer | Type::BigInt(_) => "0",
+                Type::Boolean => "false",
+                Type::Tag => "js::Tag::UNDEFINED",
+                ty => super::undefined(*ty),
+            };
+            let ty = self.representation(*ty);
+            let _ = write!(
+                out,
+                "\n::std::thread_local! {{
+                    static {name}: ::std::cell::Cell<{ty}> = const {{ ::std::cell::Cell::new({initial}) }};
+                }}\n",
+            );
+            out
+        })
+    }
+
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
     pub(super) fn holding(&self, of: StructId, name: &str) -> String {
         let structure = self.structure(of).0;
