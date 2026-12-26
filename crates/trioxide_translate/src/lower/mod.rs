@@ -99,6 +99,8 @@ struct Ex {
     is_slice: bool,
     /// Whether it points into something that is freed at the end of the Rust statement.
     is_fleeting: bool,
+    /// Whether it is a Rust closure on the stack, or a reference to one, see `analysis::passed`.
+    is_closure: bool,
 }
 
 /// What holds something that a reference points into.
@@ -224,6 +226,7 @@ impl Ex {
             is_spread: false,
             is_slice: false,
             is_fleeting: false,
+            is_closure: false,
         }
     }
 
@@ -809,6 +812,8 @@ struct Body {
     returns: Type,
     /// Whether it is called directly, with what it captures as parameters.
     is_direct: bool,
+    /// Whether it is on the stack of the code around it, whose variables it refers to.
+    is_passed: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -822,6 +827,7 @@ impl Body {
         is_derived_constructor: false,
         returns: Type::Any,
         is_direct: false,
+        is_passed: false,
         results: crate::structs::Results::Value,
         receiver: None,
     };
@@ -1311,6 +1317,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return Ex {
                 ty: variable.ty,
                 borrows: Some(Lender::Variable(symbol)),
+                is_closure: self.module.analysis.on_stack.parameters.contains(&symbol),
                 ..Ex::reference(name)
             };
         }
@@ -1385,6 +1392,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 is_spread: false,
                 is_slice: false,
                 is_fleeting: false,
+                is_closure: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
@@ -1572,7 +1580,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The `&js::Value`s that a function made here captures.
-    pub(super) fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
+    fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
         captures
             .map(|capture| {
@@ -1607,7 +1615,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The `&js::Binding`s a function made here captures.
-    pub(super) fn captures(&self, captures: &[Capture]) -> String {
+    fn captures(&self, captures: &[Capture]) -> String {
         let list: Vec<String> = captures
             .iter()
             .filter(|capture| !self.is_fixed(**capture))

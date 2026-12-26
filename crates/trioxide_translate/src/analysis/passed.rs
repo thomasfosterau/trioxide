@@ -6,10 +6,16 @@
 
 use oxc_ast::{AstKind, ast::Argument};
 use oxc_semantic::{AstNodes, Scoping};
-use oxc_syntax::{node::NodeId, symbol::SymbolId};
+use oxc_syntax::{
+    node::NodeId,
+    symbol::{SymbolFlags, SymbolId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Analysis, Capture, Direct, Frame, FrameKind, FunctionPlace, Parts, Storage, Type};
+use super::{
+    Analysis, Direct, Frame, FrameKind, FunctionPlace, Parts, Storage, Type, home, is_through_calls,
+};
+use crate::structs::{Form, StructId, THIS};
 
 /// The parameters and functions of a module that this is about.
 #[derive(Debug, Default)]
@@ -65,6 +71,11 @@ pub(super) fn find(analyses: &[Analysis], parts: &[Parts<'_, '_>]) -> Vec<Passed
             for symbol in function.parameters() {
                 if let Some(to) = finder.passes(*symbol, arguments) {
                     let parameter = (finder.place, *symbol);
+                    let ty = |(place, symbol): Parameter| analyses[place].variables[&symbol].ty;
+                    let is_same = to.iter().all(|to| ty(*to) == ty(parameter));
+                    if !is_same {
+                        continue;
+                    }
                     candidates.insert(parameter);
                     passes.extend(to.into_iter().map(|to| (parameter, to)));
                 }
@@ -74,7 +85,8 @@ pub(super) fn find(analyses: &[Analysis], parts: &[Parts<'_, '_>]) -> Vec<Passed
     let mut functions = Functions::default();
     for (finder, arguments) in finders.iter().zip(&arguments) {
         for (argument, to) in arguments {
-            if candidates.contains(to) && finder.needs_no_object(*argument) {
+            let wanted = analyses[to.0].variables[&to.1].ty;
+            if candidates.contains(to) && finder.needs_no_object(*argument, wanted) {
                 functions.insert((finder.place, *argument), *to);
             }
         }
@@ -140,7 +152,7 @@ impl Finder<'_, '_> {
         arguments: &FxHashMap<NodeId, Parameter>,
     ) -> Option<Vec<Parameter>> {
         let is_plain = self.analysis.variables.get(&symbol).is_some_and(|it| {
-            it.stored() == Type::Any && matches!(it.storage, Storage::Local | Storage::Fixed)
+            self.is_callable(it.ty) && matches!(it.storage, Storage::Local | Storage::Fixed)
         });
         let is_constant = is_plain
             && !self.scoping.symbol_is_mutated(symbol)
@@ -148,6 +160,10 @@ impl Finder<'_, '_> {
         if !is_constant {
             return None;
         }
+        let kind = match self.analysis.variables[&symbol].ty {
+            Type::Instance(ty) => Some(ty.of),
+            _ => None,
+        };
         let mut to = Vec::new();
         for reference in self.scoping.get_resolved_references(symbol) {
             let node = reference.node_id();
@@ -157,12 +173,33 @@ impl Finder<'_, '_> {
             }
             let parent = self.nodes.parent_kind(node);
             let is_call = matches!(parent, AstKind::CallExpression(call)
-                if !call.optional && call.callee.node_id() == node);
+                if !call.optional
+                    && call.callee.node_id() == node
+                    && self.kind_of(node) == kind);
             if !is_call {
                 return None;
             }
         }
         Some(to)
+    }
+
+    /// The struct of the functions that an expression evaluates to.
+    fn kind_of(&self, node: NodeId) -> Option<StructId> {
+        self.analysis.structs.types.get(&node).map(|it| it.of)
+    }
+
+    /// Whether a parameter of this type can be a reference to a Rust closure.
+    fn is_callable(&self, ty: Type) -> bool {
+        match ty {
+            Type::Any => true,
+            Type::Instance(ty) => {
+                let kind = &self.analysis.structs.all[ty.of.0];
+                !ty.is_nullable
+                    && kind.form == Form::Function
+                    && !matches!(kind.fields[THIS].ty, Type::Instance(_))
+            }
+            _ => false,
+        }
     }
 
     /// The functions between a reference and the function whose parameter it is of.
@@ -212,7 +249,8 @@ impl Finder<'_, '_> {
     }
 
     /// Whether this is a function that doesn't use its object or more of a call than arguments.
-    fn needs_no_object(&self, id: NodeId) -> bool {
+    /// `wanted` is the type of the parameter.
+    fn needs_no_object(&self, id: NodeId, wanted: Type) -> bool {
         let is_plain = match self.nodes.kind(id) {
             AstKind::ArrowFunctionExpression(it) => !it.r#async,
             AstKind::Function(it) => !it.r#async && !it.generator && it.id.is_none(),
@@ -221,6 +259,9 @@ impl Finder<'_, '_> {
         let Some(frame) = self.analysis.frame_of.get(&id) else {
             return false;
         };
+        if let Type::Instance(wanted) = wanted {
+            return is_plain && self.kind_of(id) == Some(wanted.of);
+        }
         let frame = &self.frames[frame.0];
         let uses_caller = frame.uses_this || frame.uses_call || frame.uses_super;
         is_plain
@@ -230,14 +271,43 @@ impl Finder<'_, '_> {
 }
 
 impl Analysis {
-    /// Has functions on the stack use the parameters around them where they are.
-    pub(super) fn pass(&mut self, passed: Passed) {
+    /// Has such functions use the variables around them where they are, as functions that are only
+    /// called do.
+    pub(super) fn pass(&mut self, passed: Passed, parts: &mut Parts<'_, '_>) {
+        let collector = &mut parts.collector;
+        let scoping = collector.scoping;
         for function in &passed.functions {
-            let frame = &mut self.frames[self.frame_of[function].0];
-            frame.captures.retain(
-                |it| !matches!(it, Capture::Symbol(symbol) if passed.parameters.contains(symbol)),
-            );
+            collector.frames[self.frame_of[function].0].is_called = true;
         }
         self.on_stack = passed;
+        let frames = &collector.frames;
+        // Those that functions with objects use too.
+        let mut shared: FxHashSet<SymbolId> = FxHashSet::default();
+        shared.extend(frames.iter().flat_map(|it| &it.mapped).flatten());
+        for it in collector.references.iter().chain(&parts.passed) {
+            if let Some(variable) = self.variables.get(&it.symbol)
+                && !is_through_calls(frames, home(frames, it.frame), variable.frame)
+            {
+                shared.insert(it.symbol);
+            }
+        }
+        for (symbol, variable) in &mut self.variables {
+            let flags = scoping.symbol_flags(*symbol);
+            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
+                && !collector.parameters.contains(symbol);
+            let is_other = flags.intersects(SymbolFlags::Class | SymbolFlags::Function);
+            if shared.contains(symbol) || variable.is_checked || variable.is_early {
+                continue;
+            }
+            match variable.storage {
+                Storage::Fixed => variable.storage = Storage::Local,
+                Storage::Shared
+                    if scoping.symbol_is_mutated(*symbol) && !is_variable && !is_other =>
+                {
+                    variable.storage = Storage::Cell;
+                }
+                _ => {}
+            }
+        }
     }
 }

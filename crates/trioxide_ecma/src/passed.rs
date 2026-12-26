@@ -1,15 +1,9 @@
 //! Functions that are only called while the function runs that they are passed to. They need no
-//! object, so they and what they capture are on the stack.
+//! object, so they are on the stack, and refer to the variables around them.
 
 use std::fmt;
 
-use crate::{
-    completion::Completion,
-    environment::Binding,
-    function::{Depth, Lent},
-    operations::call_function,
-    value::Value,
-};
+use crate::{completion::Completion, function::Depth, operations::call_function, value::Value};
 
 /// What a parameter holds that is only ever called.
 pub trait Callable: fmt::Debug {
@@ -32,13 +26,11 @@ impl Callable for Value {
 /// A call of a [`Passed`] function, with the methods of a [`Call`](crate::Call) that the code of
 /// such a function uses.
 #[derive(Debug)]
-pub struct PassedCall<'a, const C: usize, const V: usize> {
-    captures: &'a [Binding; C],
-    values: &'a [Value],
+pub struct PassedCall<'a> {
     arguments: &'a [Value],
 }
 
-impl<const C: usize, const V: usize> PassedCall<'_, C, V> {
+impl PassedCall<'_> {
     /// The argument at `index`, or `undefined`.
     #[inline]
     pub fn argument(&self, index: usize) -> Value {
@@ -56,60 +48,32 @@ impl<const C: usize, const V: usize> PassedCall<'_, C, V> {
     pub fn rest(&self, index: usize) -> Value {
         crate::create_array_from_list(self.arguments.iter().skip(index).cloned()).into()
     }
-
-    /// The bindings the function captured, in the order it was created with.
-    #[inline]
-    pub fn captures(&self) -> &[Binding; C] {
-        self.captures
-    }
-
-    /// The values the function captured, in the order it was created with.
-    #[inline]
-    pub fn values(&self) -> &[Value; V] {
-        self.values.try_into().expect("they are as many")
-    }
 }
 
 /// A function without an object.
-pub struct Passed<'v, const C: usize, const V: usize, F> {
-    captures: [Binding; C],
-    values: Lent<'v, V>,
-    code: F,
-}
+pub struct Passed<F>(F);
 
-/// A function whose `code` can use the bindings in `captures` and the variables in `values`.
+/// A function that `code` is the code of.
 #[inline]
-pub fn passed<'v, const C: usize, const V: usize, F>(
-    captures: [&Binding; C],
-    values: [&'v Value; V],
-    code: F,
-) -> Passed<'v, C, V, F>
+pub fn passed<F>(code: F) -> Passed<F>
 where
-    F: Fn(&PassedCall<'_, C, V>) -> Completion,
+    F: Fn(&PassedCall<'_>) -> Completion,
 {
-    Passed {
-        captures: captures.map(Clone::clone),
-        values: Lent::new(values),
-        code,
-    }
+    Passed(code)
 }
 
-impl<const C: usize, const V: usize, F> fmt::Debug for Passed<'_, C, V, F> {
+impl<F> fmt::Debug for Passed<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Passed")
     }
 }
 
-impl<const C: usize, const V: usize, F> Callable for Passed<'_, C, V, F>
+impl<F> Callable for Passed<F>
 where
-    F: Fn(&PassedCall<'_, C, V>) -> Completion,
+    F: Fn(&PassedCall<'_>) -> Completion,
 {
     fn call_passed(&self, arguments: &[Value], _source: &str) -> Completion {
         let _depth = Depth::enter()?;
-        (self.code)(&PassedCall {
-            captures: &self.captures,
-            values: &self.values,
-            arguments,
-        })
+        (self.0)(&PassedCall { arguments })
     }
 }

@@ -30,7 +30,13 @@ impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression whose value is an instance, but goes where any value can be.
     pub(super) fn faced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
         let id = expression.node_id();
-        if !self.module.analysis.structs.faced.contains_key(&id) {
+        let structs = &self.module.analysis.structs;
+        let faced = structs.faced.get(&id)?;
+        // What a private name takes the value for goes where the name is used. It is the value
+        // before that which goes anywhere.
+        if let Some((_, claimed)) = structs.types.claim(id)
+            && faced.structure() != Some(claimed.of)
+        {
             return None;
         }
         let outer = self.own.replace(id);

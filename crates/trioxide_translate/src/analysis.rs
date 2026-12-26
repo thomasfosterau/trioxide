@@ -655,6 +655,17 @@ struct Call {
     callee: Callee,
     /// How many arguments it has, if that is known.
     arguments: Option<usize>,
+    /// How many are left without those at the end that evaluating does nothing for.
+    needed: usize,
+}
+
+impl Call {
+    /// Whether a function with this many parameters can be called directly. If it has fewer than
+    /// there are arguments, those are left out.
+    fn fits(&self, count: usize) -> bool {
+        self.arguments
+            .is_some_and(|arguments| arguments <= count || self.needed <= count)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1054,6 +1065,41 @@ impl<'a> Collector<'_, 'a> {
         self.scoping
             .get_reference(id.reference_id.get()?)
             .symbol_id()
+    }
+
+    /// How many arguments there are without the last ones that evaluating does nothing for.
+    fn needed_arguments(&self, arguments: &[Argument<'a>]) -> usize {
+        let is_needed = |it: &Argument<'a>| {
+            it.as_expression().is_none_or(|it| match it {
+                Expression::Identifier(id) => {
+                    !self.symbol(id).is_some_and(|it| self.has_value(id, it))
+                }
+                it => !it.is_literal(),
+            })
+        };
+        arguments.iter().rposition(is_needed).map_or(0, |it| it + 1)
+    }
+
+    /// Whether a variable surely has a value where this reads it.
+    fn has_value(&self, id: &IdentifierReference<'a>, symbol: SymbolId) -> bool {
+        let declaration = self.scoping.symbol_declaration(symbol);
+        // Those of a loop over something have none in what that is.
+        let mut around = self.nodes.ancestor_kinds(declaration).skip(1);
+        let end = match around.next() {
+            Some(AstKind::ForOfStatement(it)) => it.right.span().end,
+            Some(AstKind::ForInStatement(it)) => it.right.span().end,
+            _ => self.nodes.kind(declaration).span().end,
+        };
+        let is_before = end <= id.span.start;
+        let function = |node: NodeId| {
+            let mut around = self.nodes.ancestor_ids(node);
+            around.find(|it| self.nodes.kind(*it).is_function_like())
+        };
+        let is_in_case = |node: NodeId| {
+            let mut around = self.nodes.ancestor_kinds(node);
+            around.any(|it| matches!(it, AstKind::SwitchCase(_)))
+        };
+        is_before && function(declaration) == function(id.node_id.get()) && !is_in_case(declaration)
     }
 
     fn suspend(&mut self) {
@@ -1652,6 +1698,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 node: it.node_id.get(),
                 callee,
                 arguments: argument_count(&it.arguments),
+                needed: self.needed_arguments(&it.arguments),
             });
         }
         if let Some((method, [this, list])) = applied(it)
@@ -1684,6 +1731,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             node: it.node_id.get(),
             callee: Callee::New,
             arguments: argument_count(&it.arguments),
+            needed: it.arguments.len(),
         });
         walk::walk_new_expression(self, it);
     }
@@ -1706,6 +1754,17 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             self.suspend();
         }
         walk::walk_variable_declaration(self, it);
+    }
+}
+
+/// The function in `(0, () => …)`, which gives it no name.
+pub(crate) fn nameless<'e, 'a>(value: &'e Expression<'a>) -> &'e Expression<'a> {
+    match value.get_inner_expression() {
+        Expression::SequenceExpression(it) => match &it.expressions[..] {
+            [Expression::NumericLiteral(_), function] => function,
+            _ => value,
+        },
+        _ => value,
     }
 }
 
@@ -1910,9 +1969,16 @@ impl<'a> Collector<'_, 'a> {
         );
         if is_lexical
             && is_statement
-            && let Some((params, body)) = self.code_of(init, false)
+            && let function = nameless(init)
+            && let Some((params, body)) = self.code_of(function, false)
         {
-            self.may_be_local(init.node_id(), symbol, params, body);
+            self.may_be_local(function.node_id(), symbol, params, body);
+            // The object would have the name of the constant.
+            if function.node_id() != init.node_id()
+                && let Some((_, direct)) = self.locals.get_mut(&function.node_id())
+            {
+                direct.is_constant = false;
+            }
         }
     }
 
@@ -2163,15 +2229,16 @@ pub fn analyse(
         parts.push(rest);
     }
     infer_types(&mut analyses, structs, &parts);
+    let passed = passed::find(&analyses, &parts);
+    for ((analysis, parts), passed) in analyses.iter_mut().zip(&mut parts).zip(passed) {
+        analysis.pass(passed, parts);
+    }
     tags::find(&mut analyses);
     ranges::find(&mut analyses, &parts);
     variants::find(&mut analyses);
     borrows::find(&mut analyses, &parts);
-    let passed = passed::find(&analyses, &parts);
-    let parts = parts.into_iter().zip(passed);
-    for ((analysis, (parts, passed)), links) in analyses.iter_mut().zip(parts).zip(links) {
+    for ((analysis, parts), links) in analyses.iter_mut().zip(parts).zip(links) {
         analysis.finish(parts, &links.exported);
-        analysis.pass(passed);
     }
     analyses
 }
@@ -3215,7 +3282,7 @@ fn call_directly(drafts: &mut [Draft<'_, '_>]) {
             };
             if let Some(&(module, symbol)) = draft.links.imports.get(&local)
                 && let Some(&(function, count)) = by_symbol[module].get(&symbol)
-                && call.arguments.is_some_and(|it| it <= count)
+                && call.fits(count)
             {
                 draft.imported_calls.insert(call.node, (module, function));
                 *calls.entry(local).or_default() += 1;
@@ -3242,10 +3309,12 @@ fn call_directly(drafts: &mut [Draft<'_, '_>]) {
                     .and_then(|class| draft.collector.constructors.get(&class).copied())
                     .filter(|function| direct.contains_key(function)),
             };
+            let fits = |function: &Direct| match call.callee {
+                Callee::Variable(_) if !function.has_rest => call.fits(function.count()),
+                _ => call.arguments.is_some_and(|count| function.takes(count)),
+            };
             if let Some(callee) = callee
-                && call
-                    .arguments
-                    .is_some_and(|count| direct[&callee].takes(count))
+                && fits(&direct[&callee])
             {
                 calls_of.entry(callee).or_default().push(call.node);
             }
