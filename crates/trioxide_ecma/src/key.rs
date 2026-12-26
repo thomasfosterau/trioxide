@@ -105,6 +105,9 @@ pub(crate) fn array_index(text: &JsString) -> Option<u32> {
     if !(0x30..=0x39).contains(&first) || first == 0x30 && text.len() > 1 {
         return None;
     }
+    if text.len() == 1 {
+        return Some(u32::from(first) - 0x30);
+    }
     let digits = text.as_ascii()?;
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;

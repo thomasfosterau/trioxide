@@ -832,6 +832,13 @@ impl Object {
         self.0.properties.borrow().enumerable_names()
     }
 
+    /// Whether it is an ordinary object or an array, and none of its keys is a Symbol. Only looks
+    /// at objects with few properties.
+    pub(crate) fn is_without_symbols(&self) -> bool {
+        matches!(self.slots(), Slots::Ordinary | Slots::Array(_))
+            && self.0.properties.borrow().has_no_symbols()
+    }
+
     /// The keys of an array's elements, if it has no other properties than those and its length.
     pub(crate) fn plain_indices(&self) -> Option<Vec<PropertyKey>> {
         let array = self.as_array()?;

@@ -4,7 +4,9 @@ pub use super::object::object_names;
 use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
 use crate::{
     Completion, JsString, Object, Operand, Value, create_array_from_list, key, name,
-    operations::object_for, realm::intrinsics, to_object, to_string,
+    operations::{exact_index, object_for},
+    realm::intrinsics,
+    text, to_object, to_string,
 };
 
 /// `Object.prototype`.
@@ -63,6 +65,14 @@ pub fn object_has_own(value: &Value, key: impl Operand) -> Completion<bool> {
 }
 
 fn has_own(object: &Object, key: impl Operand) -> Completion<bool> {
+    if let Some(index) = key.number()
+        && let Some(index) = exact_index(index)
+        && object
+            .as_array()
+            .is_some_and(|array| array.peek(index).is_some())
+    {
+        return Ok(true);
+    }
     if let Some(sites) = name::sites_of(key)
         && let Some(found) = object.has_own_at(&sites.get)
     {
@@ -91,8 +101,49 @@ pub fn has_own_property(value: &Value, key: impl Operand) -> Completion<bool> {
     key.with_key(|key| object_for(value)?.has_own(key))
 }
 
+/// `Object.prototype.toString.call(value).slice(8, -1)`, which is how programs ask what kind of
+/// object they have.
+pub fn object_tag(value: &Value) -> Completion<JsString> {
+    if let Some(is_array) = is_plain(value) {
+        return Ok(if is_array {
+            text!("Array")
+        } else {
+            text!("Object")
+        });
+    }
+    Ok(object_to_string(value)?.slice(Some(8.0), Some(-1.0)))
+}
+
+/// Whether `Object.prototype.toString` finds an array rather than an ordinary object, if it is
+/// one of the two and nothing changed what those inherit, so that no `Symbol.toStringTag` can say
+/// something else.
+fn is_plain(value: &Value) -> Option<bool> {
+    let realm = intrinsics();
+    let object = value.as_object()?;
+    let is_array = object.as_array().is_some();
+    let inherits = if is_array {
+        object.inherits_from(&realm.array_prototype)
+            && realm.array_prototype.is_as_set_up()
+            && realm.array_prototype.inherits_from(&realm.object_prototype)
+    } else {
+        object.inherits_from(&realm.object_prototype)
+    };
+    let is_plain = inherits
+        && realm.object_prototype.is_as_set_up()
+        && realm.function_prototype.is_as_set_up()
+        && object.is_without_symbols();
+    is_plain.then_some(is_array)
+}
+
 /// `Object.prototype.toString.call(value)`.
 pub fn object_to_string(value: &Value) -> Completion<JsString> {
+    if let Some(is_array) = is_plain(value) {
+        return Ok(if is_array {
+            text!("[object Array]")
+        } else {
+            text!("[object Object]")
+        });
+    }
     let text = if intrinsics().function_prototype.is_as_set_up() {
         to_string_method(value)?
     } else {

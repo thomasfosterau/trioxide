@@ -99,19 +99,12 @@ fn matches_2(
 }
 fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let type__whole = js::object_to_string(value)?;
-    let mut type__place = js::StackText::new();
-    let type_ = type__place
-        .slice(
-            &type__whole,
-            ::std::option::Option::Some(8.0),
-            ::std::option::Option::Some(-1.0),
-        );
+    let type_ = js::object_tag(value)?;
     if js::is_array(value)? {
         return Ok(
-            js::concat(
+            js::appended(
+                type_,
                 &[
-                    js::Part::text(type_),
                     js::Part::ascii("["),
                     js::Part::text(&js::to_string(&js::get_length(value)?)?),
                     js::Part::ascii("]"),
@@ -150,9 +143,9 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         }
     }
     return Ok(
-        js::concat(
+        js::appended(
+            type_,
             &[
-                js::Part::text(type_),
                 js::Part::ascii(" "),
                 js::Part::boolean(is_plain),
                 js::Part::ascii(" "),

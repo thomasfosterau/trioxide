@@ -5,9 +5,9 @@ use std::any::Any;
 use super::{Operand, assign_script_variable, read_script_variable};
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
-    object_for, put_value_at, realm::intrinsics, site, site::symbol_site, to_length,
-    to_property_key,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at,
+    key::array_index, name, object_for, put_value_at, realm::intrinsics, site, site::symbol_site,
+    to_length, to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -63,9 +63,17 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
     }
 }
 
-/// The same for what isn't an element of an array.
+/// The same for what isn't an element of an array, or whose index is a String.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(text) = property.text()
+        && let Some(array) = object.as_array()
+        && let Some(index) = array_index(text)
+        && let Some(element) = array.peek(index)
+    {
+        return Ok(element.clone());
+    }
     if let Value::Object(_) = value
         && let Some(sites) = name::sites_of(property)
     {
@@ -610,6 +618,18 @@ impl<'v> Push<'v> {
             Self::Method(method) => method.call(&[value], source),
         }
     }
+}
+
+/// `value.pop()`, where `site` is the access to the method.
+pub fn pop(value: &Value, site: &'static Site, source: &str) -> Completion {
+    if let Value::Object(object) = value
+        && let Some(array) = object.as_array()
+        && object.has_only_inherited(&intrinsics().array_prototype)
+        && let Some(last) = array.pop()
+    {
+        return Ok(last);
+    }
+    Method::member(value, site)?.call(&[], source)
 }
 
 fn push_value(object: &Object, value: Value) -> Completion {

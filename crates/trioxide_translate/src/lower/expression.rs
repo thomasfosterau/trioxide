@@ -1061,6 +1061,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(text) = self.stringify(it) {
             return text;
         }
+        if let Some(kind) = self.object_tag(it) {
+            return kind;
+        }
         if let Some(call) = self.string_call(it) {
             return call;
         }
@@ -1130,6 +1133,9 @@ impl<'a> Lowerer<'_, 'a> {
             ));
         }
         if let Some(call) = self.push_call(it) {
+            return call;
+        }
+        if let Some(call) = self.pop_call(it) {
             return call;
         }
         if !it.optional
@@ -1289,6 +1295,22 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::value(format!(
             "js::Push::of({object}, {site})?.call({value}, {source})?"
         )))
+    }
+
+    /// `object.pop()`, where the object is an array more often than not.
+    fn pop_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let is_super = matches!(member.object, Expression::Super(_));
+        let is_pop = member.property.name == "pop" && it.arguments.is_empty();
+        if it.optional || is_super || !is_pop {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let object = self.object_of(&member.object, member.optional).by_ref();
+        let site = super::site("pop");
+        Some(Ex::value(format!("js::pop({object}, {site}, {source})?")))
     }
 
     /// The function of a method call, as a `js::Method`.

@@ -1,6 +1,7 @@
 //! Calls of global functions and of `test` of regular expressions.
 
-use oxc_ast::ast::{CallExpression, Expression};
+use oxc_ast::ast::{Argument, CallExpression, Expression, NumericLiteral};
+use oxc_syntax::operator::UnaryOperator;
 
 use super::{Ex, Lowerer, quote};
 use crate::{analysis::Type, globals::GlobalFunction};
@@ -98,6 +99,41 @@ impl<'a> Lowerer<'_, 'a> {
         let is_entries = function.rust == "object_entries";
         let object = it.arguments.first()?.as_expression()?;
         is_entries.then(|| self.expression(object).by_ref())
+    }
+
+    /// `Object.prototype.toString.call(value).slice(8, -1)`.
+    pub(super) fn object_tag(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let Expression::CallExpression(text) = member.object.without_parentheses() else {
+            return None;
+        };
+        let [
+            Argument::NumericLiteral(start),
+            Argument::UnaryExpression(end),
+        ] = &it.arguments[..]
+        else {
+            return None;
+        };
+        let is = |it: &NumericLiteral<'_>, number: f64| it.value.to_bits() == number.to_bits();
+        let is_last = end.operator == UnaryOperator::UnaryNegation
+            && matches!(&end.argument, Expression::NumericLiteral(it) if is(it, 1.0));
+        let is_kind = member.property.name == "slice"
+            && !it.optional
+            && !member.optional
+            && is(start, 8.0)
+            && is_last;
+        let analysis = &self.module.analysis;
+        let function = (is_kind && !analysis.changes.strings)
+            .then(|| analysis.built_in(&self.module.scoping, text))
+            .flatten()?;
+        if function.rust != "object_to_string" {
+            return None;
+        }
+        let value = text.arguments.first()?.as_expression()?;
+        let value = self.expression(value).by_ref();
+        Some(Ex::string(format!("js::object_tag({value})?")))
     }
 
     /// A call of a function of `Object` or `Array`.
