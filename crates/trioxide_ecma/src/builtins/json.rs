@@ -1,9 +1,12 @@
 //! `JSON` (ECMA-262 §25.5).
 
+use rustc_hash::FxHashMap;
+
 use crate::{
-    Attributes, Completion, JsString, Object, PropertyKey, StringBuilder, Throw, Value,
-    builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, length_of_array_like,
-    operations::check_length, realm::Intrinsics, site, string::Units, to_number, to_string,
+    Attributes, Completion, JsString, Object, PropertyKey, PropertyValue, StringBuilder, Throw,
+    Value, builtins::Slots, call, create_array_from_list, error, get_v_at, is_array, key,
+    length_of_array_like, operations::check_length, realm::Intrinsics, same_value, site,
+    string::Units, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -11,14 +14,17 @@ pub(super) fn set_up(realm: &Intrinsics) {
     json.methods(&[
         ("parse", 2, |call| {
             let text = to_string(call.borrowed(0))?;
-            let value = parse(&text)?;
             let reviver = call.argument(1);
             if reviver.as_callable().is_none() {
-                return Ok(value);
+                return parse(&text);
             }
+            let mut parser = Parser::new(&text);
+            parser.keeps_records = true;
+            let value = parser.all()?;
+            let record = parser.record.take();
             let root = Object::new();
             root.define("", value, Attributes::ALL);
-            internalize(&root, &"".into(), &reviver)
+            internalize(&root, &"".into(), &reviver, record.as_ref())
         }),
         ("isRawJSON", 1, |call| {
             Ok(matches!(
@@ -54,9 +60,43 @@ pub(super) fn set_up(realm: &Intrinsics) {
     realm.define_global("JSON", json.into());
 }
 
+/// A `JSON Parse Record`: a value as it was parsed, for a reviver to know what it was in the text.
+struct Record {
+    value: Value,
+    parts: Parts,
+}
+
+enum Parts {
+    /// The text of a value that isn't an object.
+    Source(JsString),
+    Elements(Vec<Record>),
+    Entries(FxHashMap<PropertyKey, Record>),
+}
+
+impl Record {
+    fn part(&self, key: &PropertyKey) -> Option<&Self> {
+        match (&self.parts, key) {
+            (Parts::Elements(elements), PropertyKey::Index(index)) => elements.get(*index as usize),
+            (Parts::Entries(entries), _) => entries.get(key),
+            _ => None,
+        }
+    }
+}
+
 /// `InternalizeJSONProperty`.
-fn internalize(holder: &Object, key: &PropertyKey, reviver: &Value) -> Completion {
+fn internalize(
+    holder: &Object,
+    key: &PropertyKey,
+    reviver: &Value,
+    record: Option<&Record>,
+) -> Completion {
     let value = holder.get(key, &holder.into())?;
+    // The reviver can have changed it since it was parsed.
+    let record = record.filter(|record| same_value(&record.value, &value));
+    let context = Object::new();
+    if let Some(Parts::Source(source)) = record.map(|record| &record.parts) {
+        context.define(key!("source"), source.clone().into(), Attributes::ALL);
+    }
     if let Value::Object(object) = &value {
         let keys = if is_array(&value)? {
             (0..length_of_array_like(object)?)
@@ -66,7 +106,8 @@ fn internalize(holder: &Object, key: &PropertyKey, reviver: &Value) -> Completio
             enumerable_keys(object)?
         };
         for key in keys {
-            let new = internalize(object, &key, reviver)?;
+            let part = record.and_then(|record| record.part(&key));
+            let new = internalize(object, &key, reviver, part)?;
             if new.is_undefined() {
                 object.delete(&key)?;
             } else {
@@ -75,7 +116,8 @@ fn internalize(holder: &Object, key: &PropertyKey, reviver: &Value) -> Completio
             }
         }
     }
-    call(reviver, &holder.into(), &[key.to_value(), value])
+    let arguments = [key.to_value(), value, context.into()];
+    call(reviver, &holder.into(), &arguments)
 }
 
 /// `EnumerableOwnProperties` with kind key.
@@ -97,21 +139,14 @@ struct Parser {
     units: Vec<u16>,
     position: usize,
     depth: u32,
+    /// Whether to make records, and that of the value parsed last.
+    keeps_records: bool,
+    record: Option<Record>,
 }
 
 /// Parses JSON text (`ParseJSON`).
 pub(crate) fn parse(text: &JsString) -> Completion {
-    let mut parser = Parser {
-        units: text.to_units(),
-        position: 0,
-        depth: 0,
-    };
-    let value = parser.value()?;
-    parser.skip_space();
-    if parser.position < parser.units.len() {
-        return Err(parser.trailing());
-    }
-    Ok(value)
+    Parser::new(text).all()
 }
 
 /// The elements of a long array literal, which the compiler wrote as JSON.
@@ -122,6 +157,26 @@ pub fn constants(json: &'static str) -> Vec<Value> {
 }
 
 impl Parser {
+    fn new(text: &JsString) -> Self {
+        Self {
+            units: text.to_units(),
+            position: 0,
+            depth: 0,
+            keeps_records: false,
+            record: None,
+        }
+    }
+
+    /// The value that the whole text stands for.
+    fn all(&mut self) -> Completion {
+        let value = self.value()?;
+        self.skip_space();
+        if self.position < self.units.len() {
+            return Err(self.trailing());
+        }
+        Ok(value)
+    }
+
     fn peek(&self) -> Option<u8> {
         let unit = *self.units.get(self.position)?;
         Some(u8::try_from(unit).ok().filter(u8::is_ascii).unwrap_or(0xff))
@@ -194,15 +249,30 @@ impl Parser {
 
     fn value(&mut self) -> Completion {
         self.skip_space();
-        match self.peek() {
-            Some(b'{') => self.nested(Self::object),
-            Some(b'[') => self.nested(Self::array),
+        let start = self.position;
+        let value = match self.peek() {
+            Some(b'{') => return self.nested(Self::object),
+            Some(b'[') => return self.nested(Self::array),
             Some(b'"') => Ok(self.string()?.into()),
             Some(b'-' | b'0'..=b'9') => self.number(),
             Some(b't') => self.word("true", true.into()),
             Some(b'f') => self.word("false", false.into()),
             Some(b'n') => self.word("null", Value::Null),
             _ => Err(self.unexpected()),
+        }?;
+        self.keep(&value, |parser| {
+            Parts::Source(JsString::from_utf16(&parser.units[start..parser.position]))
+        });
+        Ok(value)
+    }
+
+    /// Makes the record of a value, if anything needs it.
+    fn keep(&mut self, value: &Value, parts: impl FnOnce(&Self) -> Parts) {
+        if self.keeps_records {
+            self.record = Some(Record {
+                value: value.clone(),
+                parts: parts(self),
+            });
         }
     }
 
@@ -229,19 +299,25 @@ impl Parser {
 
     fn array(&mut self) -> Completion {
         let mut values = Vec::new();
+        let mut records = Vec::new();
         self.skip_space();
         if self.peek() == Some(b']') {
             self.position += 1;
-            return Ok(create_array_from_list(values).into());
+            let array = create_array_from_list(values).into();
+            self.keep(&array, |_| Parts::Elements(records));
+            return Ok(array);
         }
         loop {
             values.push(self.value()?);
+            records.extend(self.record.take());
             self.skip_space();
             match self.peek() {
                 Some(b',') => self.position += 1,
                 Some(b']') => {
                     self.position += 1;
-                    return Ok(create_array_from_list(values).into());
+                    let array = create_array_from_list(values).into();
+                    self.keep(&array, |_| Parts::Elements(records));
+                    return Ok(array);
                 }
                 _ => return Err(self.error_at("Expected ',' or ']' after array element")),
             }
@@ -250,10 +326,13 @@ impl Parser {
 
     fn object(&mut self) -> Completion {
         let object = Object::new();
+        let mut records = FxHashMap::default();
         self.skip_space();
         if self.peek() == Some(b'}') {
             self.position += 1;
-            return Ok(object.into());
+            let object = object.into();
+            self.keep(&object, |_| Parts::Entries(records));
+            return Ok(object);
         }
         let mut first = true;
         loop {
@@ -272,12 +351,15 @@ impl Parser {
             }
             let value = self.value()?;
             object.define(&name, value, Attributes::ALL);
+            records.extend(self.record.take().map(|record| (name, record)));
             self.skip_space();
             match self.peek() {
                 Some(b',') => self.position += 1,
                 Some(b'}') => {
                     self.position += 1;
-                    return Ok(object.into());
+                    let object = object.into();
+                    self.keep(&object, |_| Parts::Entries(records));
+                    return Ok(object);
                 }
                 _ => return Err(self.error_at("Expected ',' or '}' after property value")),
             }
@@ -663,10 +745,23 @@ impl Serializer {
             crate::inspect::constructor_name(object).unwrap_or_else(|| "Object".into())
         };
         let property = |from: &Object, to: &Object| {
-            let keys = from.own_property_keys().unwrap_or_default();
-            let key = keys.into_iter().find(
-                |key| matches!(from.get(key, &from.into()), Ok(Value::Object(own)) if own == *to),
-            );
+            // Without calling anything: neither traps nor getters.
+            let is_plain = !matches!(from.slots(), Slots::Proxy(_));
+            let keys = is_plain.then(|| from.own_property_keys().ok()).flatten();
+            let value = |key: &PropertyKey| from.get_own_property(key).ok().flatten();
+            let is_to = |key: &&PropertyKey| {
+                value(key).is_some_and(
+                    |it| matches!(it.value, PropertyValue::Data(Value::Object(own)) if own == *to),
+                )
+            };
+            let keys = keys.unwrap_or_default();
+            let found = keys.iter().find(is_to);
+            let key = found.or_else(|| {
+                let mut keys = keys.iter();
+                keys.find(|key| {
+                    value(key).is_some_and(|it| matches!(it.value, PropertyValue::Accessor(..)))
+                })
+            });
             match key {
                 Some(PropertyKey::Index(index)) => format!("index {index}"),
                 Some(key) => format!("property '{}'", key.to_js_string()),

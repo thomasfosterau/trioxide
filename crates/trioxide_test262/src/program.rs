@@ -60,7 +60,10 @@ impl Variant {
 
     /// The ways that a test asks to be run.
     pub fn of(metadata: &Metadata) -> &'static [Self] {
-        if metadata.has_flag("module") {
+        // Agents of trioxide can always wait for others.
+        if metadata.has_flag("CanBlockIsFalse") {
+            &[]
+        } else if metadata.has_flag("module") {
             &[Self::Module]
         } else if metadata.has_flag("raw") || metadata.has_flag("noStrict") {
             &[Self::Sloppy]

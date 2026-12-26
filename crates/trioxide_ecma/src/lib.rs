@@ -122,7 +122,7 @@ pub use self::{
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
         set_literal_prototype, show_static, super_base, super_call, template_object,
     },
-    closure::Captures,
+    closure::{Captures, Kept, Lending},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
@@ -145,7 +145,7 @@ pub use self::{
     function::{
         Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
         function_create, lent, make_method, native_closure, native_function, shared_closure,
-        with_values,
+        with_instances, with_values,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
@@ -203,7 +203,8 @@ pub use self::{
         known_string, string_of, surround, to_text, unit_of,
     },
     thread::{
-        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
+        Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
+        start_worker,
     },
     value::{Boolean, Number, Symbol, Value, bigint_literal},
 };

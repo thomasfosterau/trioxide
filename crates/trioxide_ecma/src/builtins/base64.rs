@@ -317,6 +317,7 @@ pub(super) fn set_up(constructor: &Object, prototype: &Object) {
         ("setFromBase64", 1, |call| {
             let method = "Uint8Array.prototype.setFromBase64";
             let array = this_bytes(call, method)?;
+            typed_array::check_writable(array, || method.to_owned())?;
             let text = text(call)?;
             let (is_url, last_chunk) = decoding_options(call.borrowed(1))?;
             let decoder = Decoder {
@@ -330,6 +331,7 @@ pub(super) fn set_up(constructor: &Object, prototype: &Object) {
         ("setFromHex", 1, |call| {
             let method = "Uint8Array.prototype.setFromHex";
             let array = this_bytes(call, method)?;
+            typed_array::check_writable(array, || method.to_owned())?;
             let text = text(call)?;
             store(array, &decode_hex(&text, length_of(array, method)?))
         }),
