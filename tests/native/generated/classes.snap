@@ -49,7 +49,7 @@ fn shape_constructor_direct(
     this: &js::Instance<Shape>,
     default0: &js::JsString,
 ) -> js::Completion {
-    let name = default0.clone();
+    let name = default0;
     (this).name.set(js::OptionalString::from(name.clone()));
     SHAPE_MADE.set_number(SHAPE_MADE.number() + 1.0);
     Ok(js::Value::Undefined)

@@ -439,7 +439,7 @@ pub fn evaluate() -> js::Completion<()> {
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::String(self::names_direct(&js::Nullable::of(trunk.clone()))?),
+                js::Value::String(self::names_direct(trunk.as_nullable())?),
                 js::Value::number(
                     f64::from(trunk.branches.look(|it| Ok(it.known_ref().length()))?),
                 ),
