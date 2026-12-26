@@ -31,4 +31,10 @@ islamic-civil ah 1445 M07 30
 buddhist be 2567 M02 10
 2024-02-19[u-ca=hebrew] 13 2025-03-10[u-ca=hebrew]
 1/31/2024
+12:01:00 RangeError
+RangeError
+RangeError
+RangeError RangeError
+TypeError
+02-29
 [object Temporal] 3 TypeError

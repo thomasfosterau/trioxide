@@ -2,7 +2,7 @@
 
 use temporal_rs::{
     ZonedDateTime,
-    fields::ZonedDateTimeFields,
+    fields::{CalendarFields, ZonedDateTimeFields},
     options::{
         DifferenceSettings, Disambiguation, OffsetDisambiguation, Overflow, ToStringRoundingOptions,
     },
@@ -18,7 +18,8 @@ use super::{
     fields::{Fields, Names},
     get, getters, instant, locale, options, ordering, partial_argument,
     plain_date_time::optional_time,
-    provider, same_calendar, slots, string, this, time_getters, to_calendar, to_time_zone,
+    provider, same_calendar, slots, string, string_with_calendar, this, time_getters, to_calendar,
+    to_time_zone,
 };
 use crate::{BigInt, Completion, Object, Value, error, to_bigint, to_string};
 
@@ -36,7 +37,7 @@ fn from_options(options: &Value) -> Completion<(Disambiguation, OffsetDisambigua
 pub fn to_zoned_date_time(item: &Value, options: &Value) -> Completion<ZonedDateTime> {
     let zones = provider::zones();
     if item.as_object().is_none() {
-        let text = string(item, "Date, time and time zone")?;
+        let text = string_with_calendar(item, "Date, time and time zone")?;
         let parsed = check(ParsedZonedDateTime::from_utf8_with_provider(
             text.as_bytes(),
             zones,
@@ -57,7 +58,7 @@ pub fn to_zoned_date_time(item: &Value, options: &Value) -> Completion<ZonedDate
     let fields = Fields::read(&calendar, item, Names::ZONED, Some(&["timeZone"]))?;
     let (disambiguation, offset, overflow) = from_options(options)?;
     let partial = PartialZonedDateTime {
-        fields: zoned_fields(&fields, overflow)?,
+        fields: zoned_fields(&fields, fields.whole(true)?, overflow)?,
         timezone: fields.time_zone,
         calendar,
     };
@@ -70,9 +71,13 @@ pub fn to_zoned_date_time(item: &Value, options: &Value) -> Completion<ZonedDate
     ))
 }
 
-fn zoned_fields(fields: &Fields, overflow: Overflow) -> Completion<ZonedDateTimeFields> {
+fn zoned_fields(
+    fields: &Fields,
+    calendar_fields: CalendarFields,
+    overflow: Overflow,
+) -> Completion<ZonedDateTimeFields> {
     Ok(ZonedDateTimeFields {
-        calendar_fields: fields.calendar(),
+        calendar_fields,
         time: fields.time(overflow)?,
         offset: fields.offset,
     })
@@ -160,7 +165,7 @@ pub(super) fn set_up(temporal: &Object) {
             let offset = options::offset(options, OffsetDisambiguation::Prefer)?;
             let overflow = options::overflow(options)?;
             create(check(own.with_with_provider(
-                zoned_fields(&fields, overflow)?,
+                zoned_fields(&fields, fields.calendar(), overflow)?,
                 Some(disambiguation),
                 Some(offset),
                 Some(overflow),

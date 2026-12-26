@@ -65,6 +65,17 @@ function calendars(): void {
   console.log(String(leap), leap.monthsInYear, String(leap.add({ years: 1 })));
 }
 
+/** What `temporal_rs` allows and ECMA-262 doesn't, or the other way around. Chromium, which uses it too, prints
+ * something else here; Test262 agrees with expected.txt. */
+function strictness(): void {
+  console.log(attempt(() => Temporal.PlainTime.from('120100')), attempt(() => Temporal.PlainTime.from('1130')));
+  console.log(attempt(() => Temporal.PlainDate.from('2025-01-01[Bad/IANA/00]')));
+  console.log(attempt(() => Temporal.PlainDate.from('2025-01-01[u-ca=islamic]')));
+  console.log(attempt(() => Temporal.Duration.from('P1M2M')), attempt(() => Temporal.Duration.from('P18446744073709551615D')));
+  console.log(attempt(() => Temporal.PlainDate.from({ year: 1e9, day: 1 } as never)));
+  console.log(attempt(() => Temporal.PlainMonthDay.from({ year: 1e15 + 4, monthCode: 'M02', day: 30 })));
+}
+
 export function main(): void {
   plain();
   durations();
@@ -73,5 +84,6 @@ export function main(): void {
   calendars();
   // The only thing here that needs the locales' data.
   console.log(Temporal.PlainDate.from('2024-01-31').toLocaleString());
+  strictness();
   console.log(Object.prototype.toString.call(Temporal), Temporal.PlainDate.length, attempt(() => Temporal.PlainDate.from('2024-01-01').valueOf()));
 }

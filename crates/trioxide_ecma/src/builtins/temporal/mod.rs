@@ -365,6 +365,19 @@ fn string(value: &Value, what: &str) -> Completion<String> {
     Ok(text)
 }
 
+/// The text of a String that may name a calendar. `temporal_rs` takes `islamic` for
+/// `islamic-civil`, but ECMA-402 only has it in `Intl.DateTimeFormat`.
+fn string_with_calendar(value: &Value, what: &str) -> Completion<String> {
+    let text = string(value, what)?;
+    let named = text
+        .split_once("u-ca=")
+        .map_or(&*text, |(_, rest)| rest.split(']').next().unwrap_or(rest));
+    if named.eq_ignore_ascii_case("islamic") {
+        return Err(error::range_error("Unknown calendar: islamic"));
+    }
+    Ok(text)
+}
+
 /// `ToPrimitive` of something that has to become a String.
 fn primitive_string(value: &Value, what: &str) -> Completion<String> {
     string(&to_primitive(value, Hint::String)?, what)
@@ -374,7 +387,7 @@ fn primitive_string(value: &Value, what: &str) -> Completion<String> {
 fn calendar_argument(value: &Value) -> Completion<Calendar> {
     match value {
         Value::Undefined => Ok(Calendar::ISO),
-        value => calendar_of_name(&string(value, "Calendar")?),
+        value => calendar_of_name(&string_with_calendar(value, "Calendar")?),
     }
 }
 
@@ -388,7 +401,7 @@ fn to_calendar(value: &Value) -> Completion<Calendar> {
     if let Some(calendar) = slots(value).and_then(TemporalSlots::calendar) {
         return Ok(calendar.clone());
     }
-    check(string(value, "Calendar")?.parse())
+    check(string_with_calendar(value, "Calendar")?.parse())
 }
 
 /// Two dates have no difference if their calendars aren't the same.
