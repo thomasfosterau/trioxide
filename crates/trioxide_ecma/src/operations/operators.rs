@@ -26,7 +26,7 @@ pub fn add(x: &Value, y: &Value) -> Completion {
 }
 
 /// The longest string V8 makes.
-const MAX_LENGTH: usize = (1 << 29) - 24;
+pub(crate) const MAX_LENGTH: usize = (1 << 29) - 24;
 
 pub(crate) fn check_length(length: usize) -> Completion<()> {
     if length > MAX_LENGTH {

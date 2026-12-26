@@ -104,6 +104,12 @@ impl<'a> Lowerer<'_, 'a> {
             {
                 format!("js::append(&mut {name}, &[{added}])?;")
             }
+            Storage::Local
+                if matches!(variable.ty, Type::String | Type::OptionalString)
+                    && let Some((before, after)) = value.added_around_variable(&name) =>
+            {
+                format!("js::surround(&mut {name}, &[{before}], &[{after}])?;")
+            }
             Storage::Constant | Storage::Local | Storage::Fixed => {
                 format!("{name} = {};", value.represented_as(variable.stored()))
             }

@@ -3,6 +3,8 @@
 
 use std::{borrow::Cow, cmp::Ordering, thread::LocalKey};
 
+use smallvec::SmallVec;
+
 use crate::{
     Completion, JsString, Value,
     builtins::string::{Substitution, get_substitution, lower_case, upper_case},
@@ -137,11 +139,7 @@ fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
 /// The string-concatenation of all parts.
 ///
 /// This is inlined, as the compiler then knows most lengths and what each part is.
-#[expect(
-    clippy::inline_always,
-    reason = "what each part is is only known where it is made"
-)]
-#[inline(always)]
+#[inline]
 pub fn concat<const N: usize>(parts: &[Part<'_>; N]) -> Completion<JsString> {
     let pieces = pieces(parts);
     match JsString::of_short_pieces(&pieces) {
@@ -189,6 +187,48 @@ fn append_any(text: &mut JsString, pieces: &[Piece<'_>]) -> Completion<()> {
     Ok(())
 }
 
+/// `text = before + text + after`, where a program's variable holds `text`.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
+pub fn surround<const N: usize, const M: usize>(
+    text: &mut impl GrowingText,
+    before: &[Part<'_>; N],
+    after: &[Part<'_>; M],
+) -> Completion<()> {
+    let (text, before, after) = (text.growing(), pieces(before), pieces(after));
+    if text.surround_short(&before, &after) {
+        return Ok(());
+    }
+    surround_any(text, &before, &after)
+}
+
+#[inline(never)]
+fn surround_any(text: &mut JsString, before: &[Piece<'_>], after: &[Piece<'_>]) -> Completion<()> {
+    let added = before.iter().chain(after).map(|piece| piece.len());
+    let added = added.sum::<usize>();
+    check_length(text.len() + added)?;
+    if added > 0 {
+        text.surround(before, after);
+    }
+    Ok(())
+}
+
+/// `text + parts`, where nothing uses `text` after this.
+#[inline]
+pub fn appended<const N: usize>(mut text: JsString, parts: &[Part<'_>; N]) -> Completion<JsString> {
+    if text.is_only() {
+        append(&mut text, parts)?;
+        return Ok(text);
+    }
+    let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::new();
+    all.push(Piece::Text(&text));
+    all.extend(pieces(parts));
+    concat_any(&all)
+}
+
 /// A String that only its owner changes, or `undefined`.
 pub trait GrowingText {
     /// The String that it is once something is added to it.
@@ -214,49 +254,60 @@ impl GrowingText for OptionalString {
 
 /// Where a program keeps a String that several functions can change.
 pub trait TextPlace {
-    /// Has `change` change what is there, which must not run code of the program, and lets go of
-    /// `text` first. If something else than that text is there, `text` takes its place.
-    fn change<R>(&self, text: JsString, change: impl FnOnce(&mut JsString) -> R) -> R;
-}
-
-/// [`TextPlace::change`] of the memory where the text is.
-#[inline]
-fn change<R>(held: &mut JsString, text: JsString, change: impl FnOnce(&mut JsString) -> R) -> R {
-    if held.is_same(&text) {
-        // It can grow in place if nothing else has it.
-        drop(text);
-    } else {
-        *held = text;
-    }
-    change(held)
+    /// Has `change` change what is there, which must not run code of the program.
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R;
 }
 
 impl TextPlace for Field<OptionalString> {
     #[inline]
-    fn change<R>(&self, text: JsString, by: impl FnOnce(&mut JsString) -> R) -> R {
-        self.update(|held| change(held.growing(), text, by))
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
+        Self::update(self, |held| change(held.growing()))
     }
 }
 
 impl TextPlace for Binding {
     #[inline]
-    fn change<R>(&self, text: JsString, by: impl FnOnce(&mut JsString) -> R) -> R {
-        self.update_text(|held| change(held, text, by))
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
+        self.update_text(change)
     }
 }
 
 impl<T: TextPlace> TextPlace for &T {
     #[inline]
-    fn change<R>(&self, text: JsString, by: impl FnOnce(&mut JsString) -> R) -> R {
-        (*self).change(text, by)
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
+        T::update(self, change)
     }
 }
 
 impl TextPlace for &'static LocalKey<Binding> {
     #[inline]
-    fn change<R>(&self, text: JsString, by: impl FnOnce(&mut JsString) -> R) -> R {
-        self.with(|binding| binding.change(text, by))
+    fn update<R>(&self, change: impl FnOnce(&mut JsString) -> R) -> R {
+        self.with(|binding| binding.update_text(change))
     }
+}
+
+/// `place += parts`, where evaluating the parts can't change what is there.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
+pub fn grow<const N: usize>(place: impl TextPlace, parts: &[Part<'_>; N]) -> Completion<()> {
+    let pieces = pieces(parts);
+    if place.update(|text| text.append_short(&pieces)) {
+        return Ok(());
+    }
+    grow_any(&place, &pieces)
+}
+
+#[inline(never)]
+fn grow_any(place: &impl TextPlace, pieces: &[Piece<'_>]) -> Completion<()> {
+    let added = pieces.iter().map(|piece| piece.len()).sum::<usize>();
+    check_length(place.update(|text| text.len()) + added)?;
+    if added > 0 {
+        place.update(|text| text.append(pieces));
+    }
+    Ok(())
 }
 
 /// `place = text + parts`, where `text` is what was in `place` before the parts were evaluated.
@@ -273,7 +324,15 @@ pub fn append_to<const N: usize>(
     // What changes the place is only a text that isn't too long.
     let added = parts.iter().map(Part::len).sum::<usize>();
     check_length(text.len() + added)?;
-    place.change(text, |text| append(text, parts))
+    place.update(|held| {
+        if held.is_same(&text) {
+            // It can grow in place if nothing else has it.
+            drop(text);
+        } else {
+            *held = text;
+        }
+        append(held, parts)
+    })
 }
 
 /// The `length` of a concatenation.

@@ -19,6 +19,7 @@ use std::{
 use smallvec::SmallVec;
 
 use super::{JsString, Units};
+use crate::operations::MAX_LENGTH;
 
 /// The start of a string's block, or of a text that is part of the program.
 #[repr(C)]
@@ -63,11 +64,12 @@ enum Ascii {
     Yes,
 }
 
-/// The memory of code units that can have room after them.
+/// The memory of code units that can have room after them. In a [`Kind::Growing`] block, there can
+/// be room before them too.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Growth {
-    /// How many bytes there is room for.
+    /// How many bytes there is room for, from the first code unit on.
     capacity: u32,
     /// How many are used, by this string or by one that shares its memory.
     used: u32,
@@ -155,13 +157,15 @@ const CHILDREN_START: usize = START + size_of::<Node>();
 /// copy.
 const MIN_PART: usize = 128;
 /// Strings that are added to and have at least so many code units aren't copied.
-const MIN_CHILD: usize = 256;
+const MIN_CHILD: usize = 512;
 /// Up to so many bytes, the room for a string doubles.
 const MOST_DOUBLED: usize = 1 << 20;
 
 /// How much room to give code units of `size` bytes that will likely be added to.
 fn roomy(size: usize) -> usize {
-    (size + size.min(MOST_DOUBLED).max(size / 2)).max(FIRST_CAPACITY)
+    let room = size + size.min(MOST_DOUBLED).max(size / 2);
+    // What fills the room can't be too long then.
+    room.clamp(FIRST_CAPACITY, MAX_LENGTH.max(size))
 }
 
 /// How long it is as headers have it.
@@ -288,6 +292,13 @@ impl JsString {
         unsafe { (*self.header()).is_wide }
     }
 
+    /// Whether nothing else has this string.
+    #[inline]
+    pub(crate) fn is_only(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.header()).count == 1 }
+    }
+
     /// Its code units, joined if it was made of several parts.
     #[inline]
     pub fn units(&self) -> Units<'_> {
@@ -347,16 +358,9 @@ impl JsString {
     }
 
     /// The string of pieces, if that is short and its code units are all at most U+00FF.
-    #[expect(
-        clippy::inline_always,
-        reason = "what each part is is only known where it is made"
-    )]
-    #[inline(always)]
+    #[inline]
     pub(crate) fn of_short_pieces<const N: usize>(pieces: &[Piece<'_>; N]) -> Option<Self> {
-        let mut length = 0;
-        for piece in pieces {
-            length += piece.short_bytes()?.len();
-        }
+        let (length, all) = short_pieces(pieces)?;
         if length >= MIN_CHILD {
             return None;
         }
@@ -374,7 +378,7 @@ impl JsString {
             let units = block.add(START).as_ptr();
             let header = block.cast();
             header.write(Header::new(units, length, Kind::Whole, false));
-            write_short(pieces, units);
+            write_short(&all, units);
             Some(Self::from_header(header))
         }
     }
@@ -386,13 +390,9 @@ impl JsString {
     )]
     #[inline(always)]
     pub(crate) fn append_short<const N: usize>(&mut self, pieces: &[Piece<'_>; N]) -> bool {
-        let mut added = 0;
-        for piece in pieces {
-            let Some(bytes) = piece.short_bytes() else {
-                return false;
-            };
-            added += bytes.len();
-        }
+        let Some((added, all)) = short_pieces(pieces) else {
+            return false;
+        };
         let header = self.header();
         // SAFETY: the header is there, and nothing else reads it if there is one reference. No
         // other string is in its memory then, which has room for the bytes of all pieces.
@@ -406,7 +406,7 @@ impl JsString {
             if length > (*growth).capacity as usize {
                 return false;
             }
-            write_short(pieces, (*header).units.cast_mut().add(start));
+            write_short(&all, (*header).units.cast_mut().add(start));
             #[expect(clippy::cast_possible_truncation, reason = "the capacity isn't more")]
             let length = length as u32;
             (*growth).used = length;
@@ -689,11 +689,117 @@ impl JsString {
         true
     }
 
+    /// Adds short pieces before and after this string, if nothing else has it and there is room.
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
+    pub(crate) fn surround_short<const N: usize, const M: usize>(
+        &mut self,
+        before: &[Piece<'_>; N],
+        after: &[Piece<'_>; M],
+    ) -> bool {
+        let Some((front, first)) = short_pieces(before) else {
+            return false;
+        };
+        let Some((back, last)) = short_pieces(after) else {
+            return false;
+        };
+        let header = self.header();
+        // SAFETY: as in `append_short`. The room before the code units is in the block too.
+        unsafe {
+            if (*header).count != 1 || (*header).kind != Kind::Growing || (*header).is_wide {
+                return false;
+            }
+            let growth = payload::<Growth>(header);
+            let length = (*header).length as usize + back;
+            if front > room_before(header) || length > (*growth).capacity as usize {
+                return false;
+            }
+            let units = (*header).units.cast_mut();
+            write_short(&last, units.add((*header).length as usize));
+            write_short(&first, units.sub(front));
+            #[expect(clippy::cast_possible_truncation, reason = "the block isn't larger")]
+            let (front, length) = (front as u32, (length + front) as u32);
+            (*growth).capacity += front;
+            (*growth).used = length;
+            (*header).units = units.sub(front as usize);
+            (*header).length = length;
+            (*header).hash = 0;
+            (*header).ascii = Ascii::Unknown;
+        }
+        true
+    }
+
+    /// Adds pieces before and after this string.
+    pub(crate) fn surround(&mut self, before: &[Piece<'_>], after: &[Piece<'_>]) {
+        let header = self.header();
+        // SAFETY: the header is there.
+        let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
+        // What is made by adding to a string will likely be added to again.
+        if self.len() >= MIN_CHILD && (!is_own || matches!(kind, Kind::Whole | Kind::Part)) {
+            let text = {
+                let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::from_slice(before);
+                all.push(Piece::Text(self));
+                all.extend_from_slice(after);
+                Self::of_pieces(&all)
+            };
+            *self = text;
+            return;
+        }
+        // SAFETY: the header is there, with a growth if it is of that kind.
+        let (has_front, has_back) = unsafe {
+            if is_own && kind == Kind::Growing {
+                let room = (*payload::<Growth>(header)).capacity as usize;
+                (room_before(header) > 0, room > (*header).size())
+            } else {
+                (false, false)
+            }
+        };
+        let around = || before.iter().chain(after);
+        let is_wide = self.is_wide() || around().any(|piece| piece.is_wide());
+        let length = self.len() + around().map(|piece| piece.len()).sum::<usize>();
+        let size = length << u32::from(is_wide);
+        let (has_front, has_back) = (
+            has_front || !before.is_empty(),
+            has_back || !after.is_empty(),
+        );
+        // Even, as a code unit can take two bytes.
+        let room = (roomy(size) - size).div_ceil(if has_front && has_back { 2 } else { 1 });
+        let room = room.next_multiple_of(2);
+        let front = if has_front { room } else { 0 };
+        let capacity = size + if has_back { room } else { 0 };
+        let block = allocated(layout(GROWING_START + front + capacity));
+        // SAFETY: the block has room for the header, the growth, `front` bytes, and `size` ones
+        // after those, which `Room` checks.
+        let text = unsafe {
+            let units = block.add(GROWING_START + front).as_ptr();
+            let header = block.cast::<Header>();
+            header.write(Header::new(units, length, Kind::Growing, is_wide));
+            payload::<Growth>(header.as_ptr()).write(Growth {
+                capacity: short(capacity),
+                used: short(size),
+            });
+            let mut room = Room::new(units, size, is_wide);
+            for piece in before.iter().chain(&[Piece::Text(self)]).chain(after) {
+                room.write_piece(*piece);
+            }
+            assert!(room.left == 0, "the pieces are as long as they say");
+            Self::from_header(header)
+        };
+        *self = text;
+    }
+
     /// [`Self::append`] where there isn't room, or something else has this string.
     fn append_anew(&mut self, pieces: &[Piece<'_>]) {
         let header = self.header();
         // SAFETY: the header is there.
         let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
+        // SAFETY: as above, and its units are in its block.
+        if is_own && kind == Kind::Growing && unsafe { room_before(header) } > 0 {
+            return self.surround(&[], pieces);
+        }
         if self.len() >= MIN_CHILD && !(is_own && kind == Kind::Growing) {
             let text = {
                 let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::new();
@@ -739,16 +845,45 @@ impl JsString {
     }
 }
 
-/// Writes the bytes of short pieces.
+/// The bytes of pieces, and how many those are, if every piece is short.
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
+fn short_pieces<'p, const N: usize>(pieces: &'p [Piece<'_>; N]) -> Option<(usize, [&'p [u8]; N])> {
+    let (mut length, mut all) = (0, [&[][..]; N]);
+    for (bytes, piece) in all.iter_mut().zip(pieces) {
+        *bytes = piece.short_bytes()?;
+        length += bytes.len();
+    }
+    Some((length, all))
+}
+
+/// How many bytes there is room for before the code units.
 ///
 /// # Safety
 ///
-/// There is room for them, in no string yet, and [`Piece::short_bytes`] has given all.
+/// The header is that of a string of the kind [`Kind::Growing`].
 #[inline]
-unsafe fn write_short<const N: usize>(pieces: &[Piece<'_>; N], to: *mut u8) {
+unsafe fn room_before(header: *mut Header) -> usize {
+    // SAFETY: the code units are in the block, after a header and a growth.
+    unsafe {
+        (*header)
+            .units
+            .offset_from_unsigned(payload::<Growth>(header).add(1).cast())
+    }
+}
+
+/// Writes bytes one after another.
+///
+/// # Safety
+///
+/// There is room for them, in no string yet.
+#[inline]
+unsafe fn write_short<const N: usize>(all: &[&[u8]; N], to: *mut u8) {
     let mut to = to;
-    for piece in pieces {
-        let bytes = piece.short_bytes().unwrap_or_default();
+    for bytes in all {
         // SAFETY: there is room.
         unsafe {
             copy(bytes, to);
@@ -814,7 +949,10 @@ unsafe fn free(header: *mut Header) {
     unsafe {
         let size = match (*header).kind {
             Kind::Whole => START + (*header).size(),
-            Kind::Growing => GROWING_START + (*payload::<Growth>(header)).capacity as usize,
+            Kind::Growing => {
+                let capacity = (*payload::<Growth>(header)).capacity as usize;
+                GROWING_START + room_before(header) + capacity
+            }
             Kind::Rope => return free_rope(header),
             Kind::Joined => {
                 let growth = children(header).cast::<Growth>().read();
@@ -1134,7 +1272,7 @@ impl StringBuilder {
         // SAFETY: the header is there. The block is the builder's now.
         unsafe {
             assert!(
-                (*header).kind == Kind::Growing && (*header).count == 1,
+                (*header).kind == Kind::Growing && (*header).count == 1 && room_before(header) == 0,
                 "nothing else has it"
             );
             Self {

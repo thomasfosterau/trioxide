@@ -147,6 +147,48 @@ function ends(times: number): string {
   return check(text) + ' ' + all.map(check).join();
 }
 
+/** Strings that grow at the start, at both ends, or as they are returned. */
+function around(times: number): string {
+  const kept: string[] = [];
+  let front = '';
+  let both = 'middle';
+  let mixed = 'x'.repeat(520);
+  let missing: string | undefined;
+  for (let index = 0; index < times; index++) {
+    const name = NAMES[index % (index < 200 ? 3 : NAMES.length)];
+    front = name + index + front;
+    both = `<${name}>${both}</${name}>`;
+    if (index % 3 === 0) mixed = index + mixed;
+    else mixed += name;
+    missing = '(' + missing;
+    if (index % 41 === 0) kept.push(front, both, mixed, both);
+    if (index % 100 === 0) front = front + front;
+    if (index % 90 === 0) both = both + 'and ' + both;
+  }
+  return [front, both, mixed, missing ?? '', ...kept].map(check).join();
+}
+
+function ended(text: string, name: string): string {
+  let out = text;
+  for (const c of name) out += c;
+  const before = out;
+  if (name.length > 4) return out + before + name;
+  return name === '' ? out + '.' : before.length > 9 ? out + name + out : `${out}${name}!`;
+}
+
+function guarded(text: string): string {
+  let out = text + '1';
+  try {
+    if (text === 'a') return out + '2';
+    return out + NAMES[9].length;
+  } catch {
+    return out + '3';
+  } finally {
+    out += '4';
+    shared = out;
+  }
+}
+
 /** Several strings are made by adding to the same one. */
 function branches(): string {
   let base = '0123456789'.repeat(40);
@@ -208,6 +250,9 @@ export function main(): string {
     unmade(NAMES),
     ends(600),
     branches(),
+    around(700),
+    NAMES.map((name) => ended('to ', name) + ended(name, 'a')).join('|'),
+    guarded('a') + shared + guarded('b') + shared,
     deep(50_000),
     check(render(tree(6))),
     numbers(),

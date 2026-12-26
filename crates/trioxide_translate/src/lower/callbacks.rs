@@ -193,7 +193,12 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Results::Condition if !self.is_in_boundary() => self.condition(value),
             _ => {
+                let consumed = self.consumed.len();
+                if !self.is_in_boundary() && !self.body.suspends() {
+                    self.consume(value);
+                }
                 let value = self.expression(value);
+                self.consumed.truncate(consumed);
                 if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)
                 } else if self.keeps_result() {

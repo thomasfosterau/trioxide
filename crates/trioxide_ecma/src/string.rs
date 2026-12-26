@@ -673,13 +673,28 @@ mod tests {
                     let index = random(all.len());
                     drop(text);
                     let (text, units) = &mut all[index];
+                    let way = random(6);
                     for _ in 0..random(30) {
                         let pieces = [Piece::Units(Units::Utf16(short)), Piece::Text(&other)];
                         let count = 1 + random(1 + usize::from(other.len() < 100));
-                        text.append(&pieces[..count]);
-                        units.extend(short);
-                        if count > 1 {
-                            units.extend(&more);
+                        let pieces = &pieces[..count];
+                        let added = [short, if count > 1 { &more } else { &[] }].concat();
+                        match way {
+                            0 => {
+                                text.surround(pieces, &[]);
+                                units.splice(..0, added);
+                            }
+                            1 => {
+                                if !text.surround_short(&[pieces[0]], &[pieces[count - 1]]) {
+                                    text.surround(&pieces[..1], &pieces[count - 1..]);
+                                }
+                                units.splice(..0, short.iter().copied());
+                                units.extend(if count > 1 { &more[..] } else { short });
+                            }
+                            _ => {
+                                text.append(pieces);
+                                units.extend(added);
+                            }
                         }
                     }
                     continue;
@@ -708,7 +723,7 @@ mod tests {
     fn adding_to_a_string_copies_it_rarely() {
         let piece = JsString::from("0123456789");
         let mut kept = Vec::new();
-        let mut text = JsString::from("x".repeat(300));
+        let mut text = JsString::from("x".repeat(600));
         for _ in 0..1000 {
             text = text.concat(&piece);
             kept.push(text.clone());
@@ -721,7 +736,7 @@ mod tests {
         starts.dedup();
         assert!(starts.len() < 10, "{}", starts.len());
         for (index, text) in kept.iter().enumerate() {
-            assert_eq!(text.len(), 310 + 10 * index);
+            assert_eq!(text.len(), 610 + 10 * index);
             assert_eq!(text.code_unit_at(text.len() - 1), Some(u16::from(b'9')));
         }
     }

@@ -69,7 +69,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let flags = quote(&it.regex.flags.to_string());
                 Ex::value(format!("js::regexp!({source}, {flags})?"))
             }
-            Expression::TemplateLiteral(it) => self.template(it),
+            Expression::TemplateLiteral(it) => {
+                let value = self.template(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
@@ -107,7 +110,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block_value(code, last)
             }
             Expression::UnaryExpression(it) => self.unary(it),
-            Expression::BinaryExpression(it) => self.binary(it),
+            Expression::BinaryExpression(it) => {
+                let value = self.binary(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::LogicalExpression(it) => self.logical(it, self.type_of(expression)),
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);

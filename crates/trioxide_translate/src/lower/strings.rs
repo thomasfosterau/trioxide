@@ -5,7 +5,7 @@ use oxc_ast::ast::{
     StaticMemberExpression, TemplateLiteral,
 };
 use oxc_semantic::SymbolFlags;
-use oxc_syntax::{operator::BinaryOperator, symbol::SymbolId};
+use oxc_syntax::{node::NodeId, operator::BinaryOperator, symbol::SymbolId};
 
 use super::{
     Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote, tag_of,
@@ -42,13 +42,27 @@ impl Ex {
     pub(super) fn added_to_variable(&self, name: &str) -> Option<String> {
         let (first, rest) = self.parts.as_ref()?.split_first()?;
         let rest = rest.join(", ");
-        let mut words = rest.split(|it: char| !it.is_alphanumeric() && it != '_');
         let is_first = [
             format!("js::Part::text(&{name})"),
             format!("js::Part::optional(&{name})"),
         ]
         .contains(first);
-        (is_first && !words.any(|word| word == name)).then_some(rest)
+        (is_first && !has_word(&rest, name)).then_some(rest)
+    }
+
+    /// The code for what this adds before and after the String of the variable `name`, if it only
+    /// does that.
+    pub(super) fn added_around_variable(&self, name: &str) -> Option<(String, String)> {
+        let parts = self.parts.as_ref()?;
+        let (text, optional) = (
+            format!("js::Part::text(&{name})"),
+            format!("js::Part::optional(&{name})"),
+        );
+        let index = parts
+            .iter()
+            .position(|part| *part == text || *part == optional)?;
+        let (before, after) = (parts[..index].join(", "), parts[index + 1..].join(", "));
+        (!has_word(&before, name) && !has_word(&after, name)).then_some((before, after))
     }
 
     /// Whether this concatenation is the same as `other`, or the other way around, without making
@@ -170,6 +184,19 @@ impl Ex {
     }
 }
 
+/// Whether Rust code is only a variable, or a reference to one.
+fn is_variable(code: &str) -> bool {
+    let name = code.strip_prefix('&').unwrap_or(code);
+    name.bytes()
+        .all(|it| it.is_ascii_alphanumeric() || it == b'_')
+}
+
+/// Whether Rust code can use the variable `name`.
+fn has_word(code: &str, name: &str) -> bool {
+    code.split(|it: char| !it.is_alphanumeric() && it != '_')
+        .any(|word| word == name)
+}
+
 /// The String, or what may be `undefined`, that `unit`, an `Option<u16>`, stands for.
 pub(super) fn unit_as(ty: Type, unit: String, or_empty: bool) -> Ex {
     let method = if or_empty {
@@ -201,6 +228,24 @@ fn single_unit(text: &str) -> Option<String> {
 }
 
 impl<'a> Lowerer<'_, 'a> {
+    /// The variable that a concatenation starts with.
+    fn first_of(&self, mut it: &Expression<'a>) -> Option<SymbolId> {
+        loop {
+            it = match it.without_parentheses() {
+                Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
+                    &sum.left
+                }
+                Expression::TemplateLiteral(template)
+                    if template.quasis.first()?.value.raw.is_empty() =>
+                {
+                    template.expressions.first()?
+                }
+                Expression::Identifier(id) => return self.symbol(id),
+                _ => return None,
+            }
+        }
+    }
+
     /// Whether `one` or `other` adds to the String that the variable has.
     pub(super) fn is_growing(
         &self,
@@ -211,27 +256,46 @@ impl<'a> Lowerer<'_, 'a> {
         let is_text = self
             .variable(symbol)
             .is_some_and(|it| matches!(it.ty, Type::String | Type::OptionalString));
-        let adds = |mut it: &Expression<'a>| loop {
-            it = match it.without_parentheses() {
-                Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
-                    &sum.left
-                }
-                Expression::TemplateLiteral(template)
-                    if template
-                        .quasis
-                        .first()
-                        .is_some_and(|it| it.value.raw.is_empty()) =>
-                {
-                    match template.expressions.first() {
-                        Some(first) => first,
-                        None => return false,
-                    }
-                }
-                Expression::Identifier(id) => return self.symbol(id) == Some(symbol),
-                _ => return false,
+        is_text
+            && [one, other]
+                .map(|it| self.first_of(it))
+                .contains(&Some(symbol))
+    }
+
+    /// Remembers the concatenations that are the value of `returned` and start with a variable
+    /// of the function's own, which nothing uses after them.
+    pub(super) fn consume(&mut self, returned: &Expression<'a>) {
+        let node = match returned.without_parentheses() {
+            Expression::BinaryExpression(it) => it.node_id.get(),
+            Expression::TemplateLiteral(it) => it.node_id.get(),
+            Expression::ConditionalExpression(it) => {
+                self.consume(&it.consequent);
+                return self.consume(&it.alternate);
             }
+            _ => return,
         };
-        is_text && (adds(one) || adds(other))
+        if let Some(symbol) = self.first_of(returned)
+            && let Some(variable) = self.variable(symbol)
+            && variable.ty == Type::String
+            && variable.storage == Storage::Local
+            && variable.frame == self.frame
+            && !variable.is_checked
+        {
+            self.consumed.push((node, symbol));
+        }
+    }
+
+    /// The value of a concatenation, which grows in the memory of the variable that it starts
+    /// with if that is consumed.
+    pub(super) fn consuming(&self, node: NodeId, value: Ex) -> Ex {
+        let Some((_, symbol)) = self.consumed.iter().find(|(it, _)| *it == node) else {
+            return value;
+        };
+        let name = self.name(Capture::Symbol(*symbol));
+        match value.added_to_variable(&name) {
+            Some(added) => Ex::string(format!("js::appended({name}, &[{added}])?")),
+            None => value,
+        }
     }
 
     /// `place += …` as a statement, where a field or a variable that other functions have holds
@@ -258,6 +322,17 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let added = value.added_to(&held)?;
+        let is_simple = |part: &String| {
+            part.starts_with("js::Part::ascii(")
+                || part
+                    .split_once('(')
+                    .and_then(|(_, inner)| inner.strip_suffix(')'))
+                    .is_some_and(is_variable)
+        };
+        // Then nothing can change what the place holds meanwhile.
+        if value.parts.as_ref()?.iter().skip(1).all(is_simple) {
+            return Some(format!("js::grow({cell}, &[{added}])?;"));
+        }
         let held = held.string_owned();
         // The program sees what the place held before the rest was evaluated.
         Some(format!("js::append_to({cell}, {held}, &[{added}])?;"))
