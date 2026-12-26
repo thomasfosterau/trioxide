@@ -14,7 +14,7 @@ use oxc_ast::{
         ExportDefaultDeclarationKind, ExportSpecifier, Expression, ExpressionStatement,
         FormalParameterKind, FormalParameters, Function, FunctionBody, FunctionType,
         IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleDeclaration,
-        ModuleExportName, NewExpression, ObjectPropertyKind, PrivateIdentifier, Program,
+        ModuleExportName, NewExpression, NewTarget, ObjectPropertyKind, PrivateIdentifier, Program,
         PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StaticBlock,
         StringLiteral, Super, ThisExpression, VariableDeclaration, VariableDeclarationKind,
         VariableDeclarator,
@@ -220,6 +220,7 @@ impl Statics {
                 classes: &classes,
                 this: None,
                 within: None,
+                constructs: None,
                 escaped: &mut escaped,
                 has_uses: false,
                 mentions_constructor: false,
@@ -468,6 +469,8 @@ struct Finder<'f, 'a> {
     this: Option<Variable>,
     /// The class that has the static member that this goes through.
     within: Option<Variable>,
+    /// The class whose constructor this is in.
+    constructs: Option<Variable>,
     escaped: &'f mut FxHashSet<Variable>,
     /// Whether this uses members.
     has_uses: bool,
@@ -647,10 +650,17 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             it.value.as_str() == Some("constructor") && !self.only_compares(it.node_id.get());
     }
 
+    /// It is the class or one that extends it.
+    fn visit_new_target(&mut self, it: &NewTarget) {
+        if !self.only_compares(it.node_id.get()) {
+            self.escaped.extend(self.constructs);
+        }
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let outer = self.this.take();
+        let outer = (self.this.take(), self.constructs.take());
         walk::walk_function(self, it, flags);
-        self.this = outer;
+        (self.this, self.constructs) = outer;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -672,10 +682,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             self.visit_expression(&heritage.expression);
         }
         for element in &it.body.body {
-            let outer = (self.this, self.within);
+            let outer = (self.this, self.within, self.constructs.take());
             match element {
                 ClassElement::MethodDefinition(it) => {
-                    if !it.kind.is_constructor() {
+                    if it.kind.is_constructor() {
+                        self.constructs = own;
+                    } else {
                         self.visit_property_key(&it.key);
                     }
                     self.this = own.filter(|_| it.r#static);
@@ -700,7 +712,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                     walk::walk_class_element(self, element);
                 }
             }
-            (self.this, self.within) = outer;
+            (self.this, self.within, self.constructs) = outer;
         }
     }
 }
