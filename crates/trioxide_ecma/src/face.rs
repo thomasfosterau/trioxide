@@ -31,7 +31,7 @@ use crate::{
     object::WeakObject,
     properties::Shape,
     realm::intrinsics,
-    trace::{Reference, Tracer},
+    trace::{Reference, Trace as _, Tracer},
 };
 
 /// A class whose instances can have faces.
@@ -397,13 +397,11 @@ impl Face {
 
     /// Reports the face if the instance holds it, or lets go of it.
     pub(crate) fn trace(&self, tracer: &mut Tracer<'_>) {
-        if let Tracer::Visit(visit) = tracer {
-            if let Known::Held(face) = &*self.0.borrow() {
-                visit(Reference::Object(face));
-            }
-        } else {
+        if tracer.is_clearing() {
             // Dropped after the borrow ends.
             let _old = self.0.take();
+        } else if let Known::Held(face) = &*self.0.borrow() {
+            face.trace(tracer);
         }
     }
 }

@@ -162,7 +162,7 @@ impl Prototype {
 
     /// Traces the object, or drops it.
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        if let Tracer::Visit(_) = tracer {
+        if !tracer.is_clearing() {
             // SAFETY: visiting what nodes refer to changes none of them.
             if let Some(object) = unsafe { self.look() } {
                 object.trace(tracer);
