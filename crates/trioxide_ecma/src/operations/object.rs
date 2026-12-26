@@ -223,6 +223,14 @@ fn cannot_set(object: &Object, key: &PropertyKey) -> Completion<crate::Throw> {
         }
         holder = current.get_prototype_of()?;
     }
+    if object.is_extensible()?
+        && let Some(array) = object.as_array()
+        && !array.length_writable.get()
+    {
+        return Ok(error::type_error(&format!(
+            "Cannot assign to read only property 'length' of object '{on}'"
+        )));
+    }
     Ok(error::type_error(&format!(
         "Cannot add property {name}, object is not extensible"
     )))
@@ -431,6 +439,20 @@ impl<'v> Method<'v> {
         }
     }
 
+    /// The same for a method named `call`: the language's own only passes its arguments on.
+    pub fn call_as(&self, arguments: &[Value], source: &str) -> Completion {
+        if !crate::builtins::is_call(&self.function) {
+            return self.call(arguments, source);
+        }
+        let Some(function) = self.this.as_callable() else {
+            return Err(not_a_function(source));
+        };
+        match arguments {
+            [this, arguments @ ..] => function.call(this, arguments),
+            [] => function.call(&Value::Undefined, arguments),
+        }
+    }
+
     /// Calls it as `apply` with `arguments`, for which `object` makes the object if anything
     /// but the language's own `apply` needs it.
     pub fn apply(
@@ -448,6 +470,49 @@ impl<'v> Method<'v> {
         }
         self.call(&[this.clone(), object().into()], source)
     }
+}
+
+/// The function of a `value.push(…)`.
+#[derive(Debug)]
+pub enum Push<'v> {
+    /// An array whose `push` is the language's own.
+    Array(&'v Object),
+    /// Any other value.
+    Method(Method<'v>),
+}
+
+impl<'v> Push<'v> {
+    /// `value.push`, where `site` is that access.
+    pub fn of(value: &'v Value, site: &'static Site) -> Completion<Self> {
+        if let Value::Object(object) = value
+            && object.as_array().is_some()
+            && object.has_only_inherited(&intrinsics().array_prototype)
+        {
+            return Ok(Self::Array(object));
+        }
+        Method::member(value, site).map(Self::Method)
+    }
+
+    /// Calls it with one value.
+    pub fn call(&self, value: Value, source: &str) -> Completion {
+        match self {
+            Self::Array(object) => push_value(object, value),
+            Self::Method(method) => method.call(&[value], source),
+        }
+    }
+}
+
+fn push_value(object: &Object, value: Value) -> Completion {
+    if let Some(array) = object.as_array()
+        && array.length_writable.get()
+        && let Elements::Dense(elements) = &mut *array.elements.borrow_mut()
+        && let Ok(length) = u32::try_from(elements.len() + 1)
+    {
+        object.will_hold(&value);
+        elements.push(Some(value));
+        return Ok(f64::from(length).into());
+    }
+    crate::builtins::push(object, &[value])
 }
 
 /// `arguments[index]` in a function that has no object for `arguments`. `object` makes one, for
@@ -737,17 +802,19 @@ pub fn has_property(value: &Value, key: &Value) -> Completion<bool> {
 }
 
 /// Appends to an array without holes or changed attributes, as `push` would.
-pub(crate) fn push_dense(object: &Object, value: &Value) -> bool {
+pub(crate) fn push_dense(object: &Object, values: &[Value]) -> bool {
     let Some(array) = object.as_array() else {
         return false;
     };
     if !array.length_writable.get() {
         return false;
     }
-    object.will_hold(value);
+    for value in values {
+        object.will_hold(value);
+    }
     match &mut *array.elements.borrow_mut() {
-        Elements::Dense(elements) if elements.len() < u32::MAX as usize => {
-            elements.push(Some(value.clone()));
+        Elements::Dense(elements) if u32::try_from(elements.len() + values.len()).is_ok() => {
+            elements.extend(values.iter().cloned().map(Some));
             true
         }
         _ => false,

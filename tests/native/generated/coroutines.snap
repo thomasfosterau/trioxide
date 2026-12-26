@@ -134,8 +134,8 @@ pub async fn evaluate(coroutine: &js::Coroutine) -> js::StatementCompletion {
                                     &coroutine,
                                     async {
                                         let value = js::OptionalNumber::declared(&value_2)?;
-                                        js::Method::member(&all, js::site!("push"))?
-                                            .call(&[value.value()], "all.push")?;
+                                        js::Push::of(&all, js::site!("push"))?
+                                            .call(value.value(), "all.push")?;
                                         Ok::<(), js::Abrupt>(())
                                     }
                                         .await,

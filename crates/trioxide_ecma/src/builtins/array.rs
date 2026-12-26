@@ -1,11 +1,11 @@
 //! `Array` (ECMA-262 §23.1).
 
-use std::cell::RefCell;
+use std::{cell::RefCell, ops::Range};
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, PropertyKey, StringBuilder, Symbol, Value,
     array::{Array, Elements, array_create},
-    builtins::{callback, iterator},
+    builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
     function::{Code, get_prototype_from_constructor},
@@ -21,6 +21,29 @@ use crate::{
 };
 
 const MAX_LENGTH: usize = 9_007_199_254_740_991;
+
+/// `Array.prototype.push`.
+pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
+    if push_dense(object, values) {
+        return Ok(length_of_array_like(object)?.into());
+    }
+    let length = length_of_array_like(object)?;
+    if length + values.len() > MAX_LENGTH {
+        return Err(error::type_error(
+            "Pushing 1 elements on an array-like of length 9007199254740991 is disallowed by ECMA-262",
+        ));
+    }
+    for (index, value) in values.iter().enumerate() {
+        set(
+            object,
+            &PropertyKey::from_index(length + index),
+            value.clone(),
+        )?;
+    }
+    let length = length + values.len();
+    set_length(object, length)?;
+    Ok(length.into())
+}
 
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.array_prototype;
@@ -151,24 +174,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(value)
         }),
         ("push", 1, |call| {
-            let object = to_object(call.this)?;
-            if let [value] = call.arguments
-                && push_dense(&object, value)
-            {
-                return Ok(length_of_array_like(&object)?.into());
-            }
-            let length = length_of_array_like(&object)?;
-            if length + call.arguments.len() > MAX_LENGTH {
-                return Err(error::type_error(
-                    "Pushing 1 elements on an array-like of length 9007199254740991 is disallowed by ECMA-262",
-                ));
-            }
-            for (index, value) in call.arguments.iter().enumerate() {
-                set(&object, &PropertyKey::from_index(length + index), value.clone())?;
-            }
-            let length = length + call.arguments.len();
-            set_length(&object, length)?;
-            Ok(length.into())
+            push(&to_object(call.this)?, call.arguments)
         }),
         ("shift", 0, |call| {
             let (object, length) = this_array_like(call)?;
@@ -348,7 +354,7 @@ pub(super) fn array_iterator(object: Object, items: Items) -> Value {
     let mut index = 0;
     iterator::create(iterator::Brand::Array, move || {
         let length = match object.slots() {
-            crate::builtins::Slots::TypedArray(array) => array.length().ok_or_else(|| {
+            Slots::TypedArray(array) => array.length().ok_or_else(|| {
                 error::type_error(
                     "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer",
                 )
@@ -422,6 +428,9 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
             }
             let start = relative_index(call.borrowed(1), length, 0)?;
             let search = call.argument(0);
+            if let Some(found) = R::find(&object, start..length, &search) {
+                return Ok((found >= 0.0).into());
+            }
             for index in start..length {
                 if same_value_zero(&at(&object, index)?, &search) {
                     return Ok(true.into());
@@ -436,6 +445,9 @@ pub(super) fn shared_methods<R: Receiver>() -> [(&'static str, u32, Code); 16] {
             }
             let start = relative_index(call.borrowed(1), length, 0)?;
             let search = call.argument(0);
+            if let Some(found) = R::find(&object, start..length, &search) {
+                return Ok(found.into());
+            }
             for index in start..length {
                 if present(&object, index)?.is_some_and(|own| is_strictly_equal(&own, &search)) {
                     return Ok(index.into());
@@ -514,6 +526,12 @@ pub(super) trait Receiver {
 
     /// The element that a callback gets for `index`. `None` if it gets no call.
     fn element(object: &Object, index: usize) -> Completion<Option<Value>>;
+
+    /// What `indexOf` returns for a value among the elements in `range`, if that needs no look at
+    /// each element.
+    fn find(_object: &Object, _range: Range<usize>, _search: &Value) -> Option<f64> {
+        None
+    }
 }
 
 /// Any object, with a `length` property and maybe holes.
@@ -561,6 +579,9 @@ fn present(object: &Object, index: usize) -> Completion<Option<Value>> {
         && let Some(value) = array.get(index)
     {
         return Ok(Some(value));
+    }
+    if let Slots::TypedArray(array) = object.slots() {
+        return Ok(array.get(index));
     }
     let key = PropertyKey::from_index(index);
     if object.has_property(&key)? {

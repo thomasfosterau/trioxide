@@ -123,25 +123,23 @@ fn cyclic_direct() -> js::Completion<f64> {
     let list = js::Value::Object(
         js::create_array_from_list([js::Value::number(1.0), js::Value::Null]),
     );
-    js::Method::member(&list, js::site!("push"))?
+    js::Push::of(&list, js::site!("push"))?
         .call(
-            &[
-                js::Value::Object(
-                    js::with_values(
-                        js::function_create(
-                            js::FunctionKind::Method,
-                            &js::key!(""),
-                            0,
-                            [],
-                            |call| {
-                                let [list] = call.values();
-                                Ok(js::get_v_at(list, js::site!("length"))?)
-                            },
-                        ),
-                        [&list],
+            js::Value::Object(
+                js::with_values(
+                    js::function_create(
+                        js::FunctionKind::Method,
+                        &js::key!(""),
+                        0,
+                        [],
+                        |call| {
+                            let [list] = call.values();
+                            Ok(js::get_v_at(list, js::site!("length"))?)
+                        },
                     ),
+                    [&list],
                 ),
-            ],
+            ),
             "list.push",
         )?;
     return Ok(

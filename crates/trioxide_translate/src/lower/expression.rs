@@ -862,6 +862,9 @@ impl<'a> Lowerer<'_, 'a> {
                 function.by_ref()
             ));
         }
+        if let Some(call) = self.push_call(it) {
+            return call;
+        }
         if !it.optional
             && let Some(method) = self.called_method(it)
         {
@@ -880,7 +883,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             let arguments = self.arguments(&it.arguments);
-            let call = view_method(it).unwrap_or("call");
+            let is_call = matches!(&it.callee, Expression::StaticMemberExpression(member)
+                if member.property.name == "call");
+            let call = view_method(it).unwrap_or(if is_call { "call_as" } else { "call" });
             return Ex::value(format!("{method}.{call}({arguments}, {source})?"));
         }
         let mut callee = self.callee(&it.callee);
@@ -991,6 +996,30 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let binding = analysis.statics.get(&Capture::Symbol(symbol))?;
         Some(format!("{}.value()", self.item(home, binding)))
+    }
+
+    /// `object.push(value)`, where the object is an array more often than not.
+    fn push_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Expression::StaticMemberExpression(member) = &it.callee else {
+            return None;
+        };
+        let [argument] = it.arguments.as_slice() else {
+            return None;
+        };
+        let argument = argument.as_expression()?;
+        let is_super = matches!(member.object, Expression::Super(_));
+        if it.optional || is_super || member.property.name != "push" {
+            return None;
+        }
+        let source = quote(&self.describe(&it.callee));
+        let mut object = self.object_of(&member.object, member.optional);
+        self.keep(&mut object, &[argument]);
+        let object = object.by_ref();
+        let value = self.iterable(argument, false).owned();
+        let site = super::site("push");
+        Some(Ex::value(format!(
+            "js::Push::of({object}, {site})?.call({value}, {source})?"
+        )))
     }
 
     /// The function of a method call, as a `js::Method`.
