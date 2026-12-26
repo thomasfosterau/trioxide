@@ -295,7 +295,7 @@ macro_rules! well_known_symbols {
             )*
 
             /// Every well-known symbol, with its name in `Symbol`.
-            pub(crate) fn well_known() -> Vec<(&'static str, Self)> {
+            pub fn well_known() -> Vec<(&'static str, Self)> {
                 vec![$(($text.trim_start_matches("Symbol."), Self::$name())),*]
             }
         }

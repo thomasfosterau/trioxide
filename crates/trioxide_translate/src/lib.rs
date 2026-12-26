@@ -129,6 +129,8 @@ pub struct Program {
     pub main: String,
     /// A file in `src` for each module: path and contents.
     pub modules: Vec<(String, String)>,
+    /// `src/index.js` for [`Target::Workers`], which gives the engine what the entry exports.
+    pub script: Option<String>,
     /// The features of the runtime it needs.
     pub features: Vec<&'static str>,
     /// The modules of `trioxide_host` it calls, which are also that crate's features.

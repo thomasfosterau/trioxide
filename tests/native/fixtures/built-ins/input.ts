@@ -4,6 +4,7 @@ import { URL, URLSearchParams } from "node:url";
 
 /** What Node 22 doesn't have yet. */
 const newer = new Set([
+  "Atomics.pause",
   "DataView.prototype.getFloat16", "DataView.prototype.setFloat16", "Date.prototype.toTemporalInstant", "Error.isError",
   "Intl.DurationFormat", "Intl.Locale.prototype.firstDayOfWeek", "Intl.Locale.prototype.getCalendars",
   "Intl.Locale.prototype.getCollations", "Intl.Locale.prototype.getHourCycles", "Intl.Locale.prototype.getNumberingSystems",

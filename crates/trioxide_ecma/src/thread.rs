@@ -220,8 +220,7 @@ pub fn start_worker(
     set_up: impl FnOnce() -> Box<dyn Owner> + Send + 'static,
 ) -> io::Result<()> {
     let workers = WORKERS.get().expect("the program has workers");
-    let thread = host::spawn(move || {
-        lasting::remember();
+    start(move || {
         let _ = inbox.thread.set(std::thread::current());
         let _ = INBOX.with(|own| own.set(inbox));
         let _ = OWNER.with(|own| own.set(set_up()));
@@ -248,6 +247,33 @@ pub fn start_worker(
         };
         host::flush();
         with_owner(|owner| owner.end(code));
+    })
+}
+
+/// Starts a thread that runs code of the runtime, and then its event loop. It has a realm and
+/// objects of its own, the globals of this thread's program, and no owner: what it doesn't catch
+/// ends the program.
+pub fn start_agent(code: impl FnOnce() -> Completion + Send + 'static) -> io::Result<()> {
+    let hidden = crate::realm::hidden_globals();
+    start(move || {
+        host::run_to_end(async move |_| {
+            if !hidden.is_empty() {
+                crate::hide_globals(hidden);
+            }
+            if let Err(throw) = code() {
+                host::report_uncaught(&throw);
+            }
+            Ok(Value::Undefined)
+        });
+        host::flush();
+    })
+}
+
+/// Starts a thread, whose objects and realm are freed once `run` returns.
+fn start(run: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let thread = host::spawn(move || {
+        lasting::remember();
+        run();
         host::tear_down();
         // SAFETY: who joins the thread frees them, so not before it has ended.
         unsafe { lasting::take() }
