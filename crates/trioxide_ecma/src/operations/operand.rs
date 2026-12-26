@@ -1,0 +1,153 @@
+//! What operators and property reads work on: any value, or one whose type the compiler knows.
+//!
+//! The operations are generic over it, so that Rust compiles each for the types it is used with. A
+//! Number then stays in a register, and a String isn't counted once more, where a [`Value`] would
+//! have to be made, passed in memory and dropped.
+
+use std::{mem::ManuallyDrop, ptr};
+
+use crate::{Completion, JsString, PropertyKey, Value};
+
+/// A reference to a language value or to a String, or a Number or Boolean as it is.
+pub trait Operand: Copy {
+    /// Whether the compiler knows its type.
+    const IS_KNOWN: bool = true;
+
+    /// The Number, if it is one.
+    #[inline]
+    fn number(self) -> Option<f64> {
+        None
+    }
+
+    /// The String, if it is one.
+    #[inline]
+    fn text<'s>(self) -> Option<&'s JsString>
+    where
+        Self: 's,
+    {
+        None
+    }
+
+    /// Lends it as a language value.
+    fn with<T>(self, read: impl FnOnce(&Value) -> T) -> T;
+
+    /// `IsStrictlyEqual`.
+    fn equals(self, other: &Value) -> bool;
+
+    /// `ToPropertyKey`.
+    fn to_key(self) -> Completion<PropertyKey>;
+}
+
+impl Operand for &Value {
+    const IS_KNOWN: bool = false;
+
+    #[inline]
+    fn number(self) -> Option<f64> {
+        match self {
+            Value::Number(number) => Some(number.get()),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn text<'s>(self) -> Option<&'s JsString>
+    where
+        Self: 's,
+    {
+        match self {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn with<T>(self, read: impl FnOnce(&Value) -> T) -> T {
+        read(self)
+    }
+
+    #[inline]
+    fn equals(self, other: &Value) -> bool {
+        super::compare::are_strictly_equal(self, other)
+    }
+
+    #[inline]
+    fn to_key(self) -> Completion<PropertyKey> {
+        super::convert::value_to_key(self)
+    }
+}
+
+impl Operand for f64 {
+    #[inline]
+    fn number(self) -> Option<f64> {
+        Some(self)
+    }
+
+    #[inline]
+    fn with<T>(self, read: impl FnOnce(&Value) -> T) -> T {
+        // Nothing has to be dropped, which the optimizer doesn't see once `read` has the reference.
+        read(&ManuallyDrop::new(Value::number(self)))
+    }
+
+    #[inline]
+    #[expect(clippy::float_cmp, reason = "`===` compares exactly")]
+    fn equals(self, other: &Value) -> bool {
+        matches!(other, Value::Number(other) if other.get() == self)
+    }
+
+    fn to_key(self) -> Completion<PropertyKey> {
+        self.with(super::convert::value_to_key)
+    }
+}
+
+impl Operand for bool {
+    #[inline]
+    fn with<T>(self, read: impl FnOnce(&Value) -> T) -> T {
+        read(&ManuallyDrop::new(Value::boolean(self)))
+    }
+
+    #[inline]
+    fn equals(self, other: &Value) -> bool {
+        matches!(other, Value::Boolean(other) if other.get() == self)
+    }
+
+    fn to_key(self) -> Completion<PropertyKey> {
+        self.with(super::convert::value_to_key)
+    }
+}
+
+impl Operand for &JsString {
+    #[inline]
+    fn text<'s>(self) -> Option<&'s JsString>
+    where
+        Self: 's,
+    {
+        Some(self)
+    }
+
+    #[inline]
+    fn with<T>(self, read: impl FnOnce(&Value) -> T) -> T {
+        // SAFETY: the copy is never dropped, and `self` outlives it.
+        let text = unsafe { ptr::read(self) };
+        read(&ManuallyDrop::new(Value::String(text)))
+    }
+
+    #[inline]
+    fn equals(self, other: &Value) -> bool {
+        crate::is_string(other, self)
+    }
+
+    #[inline]
+    fn to_key(self) -> Completion<PropertyKey> {
+        Ok(self.into())
+    }
+}
+
+/// Lends two operands as language values.
+#[inline]
+pub(super) fn with_both<T>(
+    x: impl Operand,
+    y: impl Operand,
+    read: impl FnOnce(&Value, &Value) -> T,
+) -> T {
+    x.with(|x| y.with(|y| read(x, y)))
+}

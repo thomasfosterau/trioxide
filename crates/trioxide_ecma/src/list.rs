@@ -4,6 +4,7 @@
 //! is here: element access, `length`, `in`, some methods and `for`-`of`. Nothing else can see
 //! such an array. A hole is stored as `undefined`, and noted apart from the elements.
 
+mod bigint;
 mod callbacks;
 mod changes;
 mod dense;
@@ -17,6 +18,7 @@ use rustc_hash::FxHashMap;
 
 use self::dense::Dense;
 pub use self::{
+    bigint::OptionalBigInt,
     changes::ListPart,
     integer::{OptionalInteger, is_at_least, is_at_most, is_greater, is_less},
     view::Elements,

@@ -171,7 +171,7 @@ impl Packer {
                 let regexp = regexp.borrow();
                 Packed::RegExp(regexp.source.to_flat(), regexp.flags.to_flat())
             }
-            Slots::Error => self.error(object, value)?,
+            _ if object.is_error() => self.error(object, value)?,
             Slots::ArrayBuffer(buffer) => {
                 if let Some((block, max_length)) = typed_array::shared_block(buffer) {
                     Packed::Shared(block, max_length)

@@ -708,7 +708,7 @@ unsafe impl GlobalAlloc for Allocator {
 mod tests {
     use std::{collections::HashSet, sync::mpsc, thread};
 
-    use super::{Allocator, GlobalAlloc, LARGEST, Layout, PAGE, memory_usage};
+    use super::{Allocator, GlobalAlloc, HEAP, Heap, LARGEST, Layout, PAGE, memory_usage};
 
     /// A block filled with a number, which `check` finds changed if another block overlaps it.
     struct Filled {
@@ -815,8 +815,9 @@ mod tests {
 
     #[test]
     fn memory_in_use_is_counted() {
-        // On a thread of its own, whose heap no other test uses.
+        // On a thread of its own, with a heap that no ended thread has left blocks in.
         let measure = || {
+            HEAP.set(Box::leak(Box::new(Heap::new())));
             let before = memory_usage();
             let small: Vec<Filled> = (0..5000).map(|_| Filled::new(48, 8, 1)).collect();
             let large = Filled::new(300_000, 8, 1);

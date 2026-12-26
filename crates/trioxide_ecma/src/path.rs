@@ -2,8 +2,8 @@
 //! between: a copy of an object counts another reference to it, and then one less.
 
 use crate::{
-    Completion, Site, Value, get_element, get_element_at, get_length, get_v_at, is_strictly_equal,
-    is_text, is_type, known_number, to_boolean,
+    Completion, Operand, Site, Value, get_element, get_element_at, get_length, get_v_at,
+    is_strictly_equal, is_text, is_type, known_number, to_boolean,
 };
 
 /// Where a chain of property reads has got to.
@@ -67,7 +67,7 @@ impl<'v> Path<'v> {
 
     /// `[property]`, as the next step.
     #[inline]
-    pub fn element(self, property: &Value) -> Completion<Self> {
+    pub fn element(self, property: impl Operand) -> Completion<Self> {
         if let Self::At(value) = self
             && let Some(found) = crate::operations::peek_element(value, property)
         {
@@ -78,7 +78,7 @@ impl<'v> Path<'v> {
 
     /// `[property]`, as the end of the chain.
     #[inline]
-    pub fn get_element(self, property: &Value) -> Completion {
+    pub fn get_element(self, property: impl Operand) -> Completion {
         if let Self::At(value) = self
             && let Some(found) = crate::operations::peek_element(value, property)
         {
@@ -129,7 +129,7 @@ impl<'v> Path<'v> {
     }
 
     #[inline(never)]
-    fn read_element(self, property: &Value) -> Completion {
+    fn read_element(self, property: impl Operand) -> Completion {
         get_element(&self.value(), property)
     }
 
@@ -188,7 +188,7 @@ impl<'v> Path<'v> {
 
     /// `===`.
     #[inline]
-    pub fn is_strictly_equal(self, other: &Value) -> bool {
+    pub fn is_strictly_equal(self, other: impl Operand) -> bool {
         is_strictly_equal(self.look(), other)
     }
 }
