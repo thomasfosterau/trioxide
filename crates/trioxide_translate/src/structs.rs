@@ -95,7 +95,8 @@ use crate::{
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive, json_parse,
+        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive,
+        has_any_receiver, json_parse,
     },
     globals::Pattern,
     integers::Range,
@@ -1481,6 +1482,12 @@ impl<'a> Candidate<'a> {
         };
         for element in &class.body.body {
             match element {
+                ClassElement::MethodDefinition(it)
+                    if let Some(body) = &it.value.body
+                        && has_any_receiver(&body.directives) =>
+                {
+                    return None;
+                }
                 // Only a type.
                 ClassElement::MethodDefinition(it) if it.value.body.is_none() => {}
                 ClassElement::MethodDefinition(it) if it.kind.is_constructor() => {
