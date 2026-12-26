@@ -163,8 +163,6 @@ const/cptn-value.js | unsupported: eval can't be compiled ahead of time
 const/syntax/const-invalid-assignment-next-expression-for.js | rust
 const/syntax/const-invalid-assignment-statement-body-for-of.js strict | rust
 continue/S12.7_A7.js | unsupported: eval can't be compiled ahead of time
-continue/labeled-continue-label-set-nested.js strict | timeout
-continue/labeled-continue-label-set.js strict | timeout
 do-while/S12.6.1_A3.js | unsupported: eval can't be compiled ahead of time
 do-while/S12.6.1_A5.js | unsupported: eval can't be compiled ahead of time
 do-while/S12.6.1_A7.js | unsupported: eval can't be compiled ahead of time

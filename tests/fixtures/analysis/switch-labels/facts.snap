@@ -8,10 +8,12 @@ functions:
   <module> (1:1): allocates
   classify (3:1): pure
   search (19:1): reads
-  main (33:8) open: reads writes allocates throws calls-unknown
-    calls 34:15 -> classify
-    calls 34:28 -> classify
-    calls 34:42 -> search
+  countPasses (34:1): pure
+  main (45:8) open: reads writes allocates throws calls-unknown
+    calls 46:15 -> classify
+    calls 46:28 -> classify
+    calls 46:42 -> search
+    calls 46:71 -> countPasses
 nodes:
   3:10 bind `classify`: function@proven
   3:19 bind `n`: number[3, 13] int nonNaN nonNegZero@proven
@@ -69,16 +71,36 @@ nodes:
   27:16 ref `row`: number[0, 1] int nonNaN nonNegZero@proven
   27:21 ref `column`: number[0, 1] int nonNaN nonNegZero@proven
   30:10 ref `found`: number[-1, 11] int nonNaN nonNegZero@proven
-  33:17 bind `main`: function@proven
-  34:3 call `console.log(classify(3), classify(13)...`: unknown
-  34:3 member `console.log`: unknown
-  34:3 ref `console`: unknown
-  34:15 call `classify(3)`: string@proven
-  34:15 ref `classify`: function@proven
-  34:28 call `classify(13)`: string@proven
-  34:28 ref `classify`: function@proven
-  34:42 call `search([[1, 2], [3, 4]], 3)`: number[-1, 11] int nonNaN nonNegZero@proven
-  34:42 ref `search`: function@proven
-  34:49 array `[[1, 2], [3, 4]]`: (number[1, 4] int nonNaN nonNegZero)[][]@proven escape=known stable-shape
-  34:50 array `[1, 2]`: (number[1, 2] int nonNaN nonNegZero)[]@proven escape=known stable-shape
-  34:58 array `[3, 4]`: (number[3, 4] int nonNaN nonNegZero)[]@proven escape=known stable-shape
+  34:10 bind `countPasses`: function@proven
+  34:22 bind `limit`: 3@proven
+  35:7 bind `passes`: 0@proven
+  36:7 bind `i`: undefined@proven
+  37:17 assign `i = 0`: 0@proven
+  37:17 ref `i`: 0@proven
+  37:24 binary `i < limit`: boolean@proven
+  37:24 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
+  37:28 ref `limit`: 3@proven
+  37:35 unary `i++`: number[0, 2] int nonNaN nonNegZero@proven
+  37:35 ref `i`: number[0, 3] int nonNaN nonNegZero@proven
+  38:5 unary `passes++`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  38:5 ref `passes`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  39:9 binary `i === 1`: boolean@proven
+  39:9 ref `i`: number[0, 2] int nonNaN nonNegZero@proven
+  42:10 binary `passes /*@proven number int*/ + i`: number[3, inf] int nonNaN nonNegZero@proven
+  42:10 ref `passes`: number[0, 9007199254740992] int nonNaN nonNegZero@proven
+  42:42 ref `i`: 3@proven
+  45:17 bind `main`: function@proven
+  46:3 call `console.log(classify(3), classify(13)...`: unknown
+  46:3 member `console.log`: unknown
+  46:3 ref `console`: unknown
+  46:15 call `classify(3)`: string@proven
+  46:15 ref `classify`: function@proven
+  46:28 call `classify(13)`: string@proven
+  46:28 ref `classify`: function@proven
+  46:42 call `search([[1, 2], [3, 4]], 3)`: number[-1, 11] int nonNaN nonNegZero@proven
+  46:42 ref `search`: function@proven
+  46:49 array `[[1, 2], [3, 4]]`: (number[1, 4] int nonNaN nonNegZero)[][]@proven escape=known stable-shape
+  46:50 array `[1, 2]`: (number[1, 2] int nonNaN nonNegZero)[]@proven escape=known stable-shape
+  46:58 array `[3, 4]`: (number[3, 4] int nonNaN nonNegZero)[]@proven escape=known stable-shape
+  46:71 call `countPasses(3)`: number[3, inf] int nonNaN nonNegZero@proven
+  46:71 ref `countPasses`: function@proven
