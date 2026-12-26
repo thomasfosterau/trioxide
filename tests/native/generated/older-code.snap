@@ -45,7 +45,7 @@ fn scoped_direct(all: &js::Value) -> js::Completion<js::Instance<Function>> {
     scope.slot(7).initialize(js::get_v_at(all, js::site!("h"))?);
     return Ok(
         js::Instance::new(Function {
-            captures: js::Captures::new([&scope], []),
+            captures: js::Captures::new([&scope], [], []),
             code: |call| {
                 let _depth = js::Depth::enter()?;
                 let [scope] = call.captures();

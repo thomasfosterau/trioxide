@@ -325,11 +325,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if captures.is_empty() || self.body.is_direct {
             return String::new();
         }
-        let (values, bindings): (Vec<&Capture>, Vec<&Capture>) = captures
+        let (fixed, bindings): (Vec<&Capture>, Vec<&Capture>) = captures
             .iter()
             .partition(|capture| self.is_fixed(**capture));
+        let (instances, values): (Vec<&Capture>, Vec<&Capture>) = fixed
+            .into_iter()
+            .partition(|capture| self.kept_type(**capture).is_some());
         let mut list = String::new();
-        for (captures, method) in [(bindings, "captures"), (values, "values")] {
+        for (captures, method) in [
+            (bindings, "captures"),
+            (values, "values"),
+            (instances, "instances"),
+        ] {
             if !captures.is_empty() {
                 let names = captures.into_iter().map(|it| self.captured_name(*it));
                 let names: Vec<String> = names.collect();
@@ -344,6 +351,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             {
                 let name = self.captured_name(*capture);
                 let value = match variable.ty {
+                    Type::Instance(ty) => {
+                        let of = self.type_name(ty.of);
+                        let get = if ty.is_nullable { "nullable" } else { "known" };
+                        format!("{name}.{get}::<{of}>()")
+                    }
                     Type::Number => format!("js::known_number({name})"),
                     Type::Boolean => format!("js::known_boolean({name})"),
                     Type::String => format!("js::known_string({name})"),

@@ -14,6 +14,7 @@ use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
+    closure::{Kept, trace_kept},
     error, heap, key,
     realm::intrinsics,
     site,
@@ -73,6 +74,19 @@ impl Call<'_> {
         match self.function.slots() {
             Slots::Function(function) => {
                 function.values.get().and_then(|it| (&**it).try_into().ok())
+            }
+            _ => None,
+        }
+        .expect("compiled code knows what it captured")
+    }
+
+    /// The instances the function captured, in the order that [`with_instances`] got them.
+    #[inline]
+    pub fn instances<const N: usize>(&self) -> &[Kept; N] {
+        match self.function.slots() {
+            Slots::Function(function) => {
+                let instances = function.instances.get();
+                instances.and_then(|it| (&**it).try_into().ok())
             }
             _ => None,
         }
@@ -238,6 +252,8 @@ pub(crate) struct Function {
     captures: Box<[Binding]>,
     /// The captured variables that keep the value they had when the function was made.
     values: OnceCell<Box<[Value]>>,
+    /// The same for those that hold instances.
+    instances: OnceCell<Box<[Kept]>>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
@@ -257,6 +273,9 @@ impl Trace for Function {
         self.captures.trace(tracer);
         if let Some(values) = self.values.get() {
             values.trace(tracer);
+        }
+        if let (Tracer::Visit(_), Some(instances)) = (&*tracer, self.instances.get()) {
+            trace_kept(instances, tracer);
         }
         tracer.cell(&self.home_object);
         tracer.cell(&self.class);
@@ -290,6 +309,7 @@ impl Function {
             behaviour,
             captures: Box::default(),
             values: OnceCell::new(),
+            instances: OnceCell::new(),
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
@@ -446,6 +466,15 @@ pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Obj
     if let Slots::Function(slots) = function.slots() {
         let values = values.into_iter().cloned().collect();
         let _ = slots.values.set(values);
+    }
+    function
+}
+
+/// Gives a function that was just made the variables it captures that hold instances and don't
+/// change.
+pub fn with_instances<const N: usize>(function: Object, instances: [Kept; N]) -> Object {
+    if let Slots::Function(slots) = function.slots() {
+        let _ = slots.instances.set(Box::new(instances));
     }
     function
 }

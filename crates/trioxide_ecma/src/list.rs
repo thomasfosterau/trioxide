@@ -1001,7 +1001,7 @@ pub fn is_newer<L: Cyclic, T: Cyclic>(list: &L, value: &Nullable<T>) -> bool {
 #[inline]
 pub fn added<L: Cyclic>(list: &Instance<L>, is_newer: bool) {
     if is_newer {
-        heap::add_candidate(Reference::Instance(list));
+        heap::add_candidate(Reference::instance(list));
     }
 }
 

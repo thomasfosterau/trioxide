@@ -1555,18 +1555,56 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
-    /// `function` with those of its captures that are values.
-    fn with_values(&self, function: String, captures: &[Capture]) -> String {
-        let values = self.captured_values(captures);
-        if values.is_empty() {
-            return function;
+    /// The type of a variable that holds instances and whose value functions capture.
+    fn kept_type(&self, capture: Capture) -> Option<crate::structs::InstanceType> {
+        let Capture::Symbol(symbol) = capture else {
+            return None;
+        };
+        let variable = self.variable(symbol)?;
+        match variable.ty {
+            Type::Instance(ty) if variable.storage == Storage::Fixed => Some(ty),
+            _ => None,
         }
-        format!("js::with_values({function}, [{}])", values.join(", "))
+    }
+
+    /// `function` with those of its captures that are values.
+    fn with_values(&self, mut function: String, captures: &[Capture]) -> String {
+        let values = self.captured_values(captures);
+        if !values.is_empty() {
+            function = format!("js::with_values({function}, [{}])", values.join(", "));
+        }
+        let instances = self.captured_instances(captures);
+        if !instances.is_empty() {
+            function = format!("js::with_instances({function}, [{}])", instances.join(", "));
+        }
+        function
+    }
+
+    /// The `js::Kept`s that a function made here captures.
+    fn captured_instances(&self, captures: &[Capture]) -> Vec<String> {
+        let kept = |capture: &Capture| {
+            let ty = self.kept_type(*capture)?;
+            let name = self.captured_name(*capture);
+            let new = if self.structure(ty.of).0.is_cyclic {
+                "cyclic"
+            } else {
+                "new"
+            };
+            let instance = if ty.is_nullable {
+                format!("&{name}")
+            } else {
+                format!("{name}.as_nullable()")
+            };
+            Some(format!("js::Kept::{new}({instance})"))
+        };
+        captures.iter().filter_map(kept).collect()
     }
 
     /// The `&js::Value`s that a function made here captures.
     fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
-        let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
+        let captures = captures
+            .iter()
+            .filter(|capture| self.is_fixed(**capture) && self.kept_type(**capture).is_none());
         captures
             .map(|capture| {
                 let name = self.captured_name(*capture);

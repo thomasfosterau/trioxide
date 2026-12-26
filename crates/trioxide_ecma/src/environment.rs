@@ -358,6 +358,14 @@ impl Binding {
         Ok(())
     }
 
+    /// Whether it leads nowhere now, so that the collector needn't look at it.
+    #[inline]
+    pub(crate) fn holds_primitive(&self) -> bool {
+        // SAFETY: this only looks at what kind of value it is.
+        let held = unsafe { self.0.value.try_borrow_unguarded() };
+        matches!(held, Ok(Some(Held::Value(value))) if !matches!(value, Value::Object(_)))
+    }
+
     /// Traces what the binding refers to.
     pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
         // SAFETY: nothing replaces the slots of a scope, see `slot`.
