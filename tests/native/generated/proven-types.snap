@@ -47,7 +47,7 @@ struct Account {
     balance: ::std::cell::Cell<i64>,
     open: ::std::cell::Cell<bool>,
     owner: ::std::cell::Cell<js::Tag>,
-    count: js::Field<js::Value>,
+    count: ::std::cell::Cell<js::OptionalNumber>,
 }
 fn account_constructor_direct(
     this: &js::Instance<Account>,
@@ -74,13 +74,7 @@ fn account_deposit_direct(
     );
 }
 fn account_visit_direct(this: &js::Instance<Account>) -> js::Completion {
-    (this)
-        .count
-        .set(
-            js::Value::number(
-                js::OptionalNumber::declared(&(this).count.get())?.number() + 1.0,
-            ),
-        );
+    (this).count.set(js::OptionalNumber::from((this).count.get().number() + 1.0));
     Ok(js::Value::Undefined)
 }
 fn account_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Account>> {
@@ -137,7 +131,7 @@ pub fn evaluate() -> js::Completion<()> {
                     ) as f64),
                 ),
                 js::add(&lied, 1.0)?,
-                accounts.read_at(0.0, |it| Ok(it.reading("count")?.count.get()))?,
+                accounts.read_at(0.0, |it| Ok(it.reading("count")?.count.get()))?.value(),
             ],
             "console.log",
         )?;

@@ -3921,6 +3921,8 @@ impl Analysis {
                     }
                     structs::Assigned::Update(_) => match current {
                         Type::Number | Type::BigInt(_) | Type::Unknown => current,
+                        // `undefined` becomes `NaN`.
+                        Type::Undefined | Type::OptionalNumber => Type::OptionalNumber,
                         _ => Type::Any,
                     },
                     structs::Assigned::Property(object, name) => self

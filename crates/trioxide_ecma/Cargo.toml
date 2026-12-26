@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # On for the workspace's checks. A program gets only the features it uses.
-default = ["intl", "intl-dates", "intl-names"]
+default = ["intl", "intl-dates", "intl-names", "temporal"]
 # `Intl` and the methods that take a locale. Their data takes megabytes.
 intl = [
     "dep:icu_casemap",
@@ -28,6 +28,8 @@ intl = [
 intl-dates = ["intl", "dep:icu_calendar"]
 # `Intl.DisplayNames`.
 intl-names = ["intl"]
+# `Temporal`, with the data of its calendars.
+temporal = ["dep:temporal_rs", "dep:timezone_provider"]
 
 # Pinned here rather than in the workspace: the native builder copies this table into the
 # manifest it generates (trioxide_native `runtime_manifest`).
@@ -48,6 +50,8 @@ regress = { version = "=0.12.0", features = ["utf16"] }
 rustc-hash = "=2.1.5"
 ryu-js = "=1.0.4"
 smallvec = "=1.16.3"
+temporal_rs = { version = "=0.2.6", default-features = false, features = ["float64_representable_durations"], optional = true }
+timezone_provider = { version = "=0.2.6", default-features = false, optional = true }
 trioxide_rt = { workspace = true, features = ["std"] }
 unicode-normalization = "=0.1.26"
 

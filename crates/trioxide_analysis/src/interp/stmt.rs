@@ -476,7 +476,9 @@ impl<'a> Cx<'_, '_, 'a> {
                 let value = if value.ty.members().contains(&Type::Undefined)
                     || value.trust == Trust::Unknown
                 {
+                    let before = self.env.clone();
                     let default = self.expr(&assignment.right);
+                    self.env = self.env.join(&before);
                     without_undefined(&value).join(&default)
                 } else {
                     value
@@ -507,12 +509,15 @@ impl<'a> Cx<'_, '_, 'a> {
                     if value.trust == Trust::Unknown
                         || value.ty.members().contains(&Type::Undefined) =>
                 {
+                    let before = self.env.clone();
                     let default = self.expr(initializer);
+                    self.env = self.env.join(&before);
                     without_undefined(&value).join(&default)
                 }
                 _ => value,
             };
             self.bind_pattern(&param.pattern, value);
+            self.position = param.span.end;
             // `constructor(public x)` assigns `this.x`.
             if constructor
                 && (param.accessibility.is_some() || param.readonly || param.r#override)

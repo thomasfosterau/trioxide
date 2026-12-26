@@ -47,7 +47,7 @@ nodes:
   12:7 bind `Square`: function@proven
   12:22 ref `Shape`: function@proven
   13:23 bind `side`: 2@proven
-  14:5 call `super()`: undefined@proven
+  14:5 call `super()`: unknown
   17:12 binary `this.side * this.side`: 4@proven
   17:12 member `this.side`: 2@proven
   17:12 this `this`: undefined | Square@proven
@@ -56,7 +56,7 @@ nodes:
   21:7 bind `Circle`: function@proven
   21:22 ref `Shape`: function@proven
   22:23 bind `radius`: 1@proven
-  23:5 call `super()`: undefined@proven
+  23:5 call `super()`: unknown
   26:12 binary `Math.PI * this.radius ** 2`: number@proven
   26:12 member `Math.PI`: number nonNaN@proven
   26:12 ref `Math`: unknown

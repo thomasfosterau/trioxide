@@ -7,7 +7,8 @@ use oxc_ast::{
     ast::{
         ArrayAssignmentTargetElement, ArrayPatternElement, AssignmentExpression, AssignmentTarget,
         AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern, Expression,
-        PropertyKey as AstPropertyKey, SimpleAssignmentTarget, UpdateExpression,
+        IdentifierReference, PropertyKey as AstPropertyKey, SimpleAssignmentTarget,
+        UpdateExpression,
     },
 };
 use oxc_semantic::SymbolFlags;
@@ -29,11 +30,14 @@ use crate::{
     bigints::Width,
     statics::is_member,
     structs::{InstanceType, element_name},
+    with_statements::ScopedName,
 };
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
 pub(super) enum Place {
     Variable(SymbolId),
+    /// The name of a class inside of it, which can't be assigned.
+    Class(SymbolId),
     Global(String),
     /// `object.key`, both as references.
     Property(String, String),
@@ -41,6 +45,8 @@ pub(super) enum Place {
     Element(String, Ex, Option<Items>),
     /// The base object, key and `this`.
     Super(String, String, String),
+    /// The same with a value that becomes the key once the assigned value is there.
+    SuperElement(String, String, String),
     Private(String, String),
     /// A field of an instance, by a reference to that.
     Field(String, FieldAccess),
@@ -50,6 +56,9 @@ pub(super) enum Place {
     ListElement(String, ElementAccess),
     /// The `length` of a list, by a reference to that.
     Length(String),
+    /// A name that an object of a `with` may have: the variable with that object, the name, and
+    /// what it is otherwise.
+    Scoped(String, String, Box<Place>),
     Unsupported,
 }
 
@@ -299,6 +308,24 @@ impl<'a> Lowerer<'_, 'a> {
             )
     }
 
+    pub(super) fn named_place(&self, id: &IdentifierReference<'a>) -> Place {
+        let Some(symbol) = self.symbol(id) else {
+            return Place::Global(id.name.to_string());
+        };
+        let scoping = &self.module.scoping;
+        let class = scoping.symbol_declaration(symbol);
+        if scoping.symbol_flags(symbol).intersects(SymbolFlags::Class)
+            && self
+                .module
+                .nodes
+                .ancestor_ids(id.node_id.get())
+                .any(|it| it == class)
+        {
+            return Place::Class(symbol);
+        }
+        Place::Variable(symbol)
+    }
+
     /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
     fn place(
         &mut self,
@@ -309,15 +336,18 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> Place {
         match target {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => match self.symbol(id) {
-                Some(symbol) => Place::Variable(symbol),
-                None => Place::Global(id.name.to_string()),
-            },
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => self.named_place(id),
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.scoped_place(&name, out);
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     let key = format!("&js::key!({})", quote(&it.property.name));
-                    let base = format!("&{}", self.super_base());
-                    return Place::Super(base, key, self.this().by_ref());
+                    out.push_str(&self.check_this());
+                    let base = self.super_base();
+                    let name = self.temporary("base");
+                    let _ = write!(out, "let {name} = {base};");
+                    return Place::Super(format!("&{name}"), key, self.this().by_ref());
                 }
                 let object = self.part("object", &it.object, later, out);
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
@@ -337,11 +367,23 @@ impl<'a> Lowerer<'_, 'a> {
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).as_operand();
+                    out.push_str(&self.check_this());
+                    let property = self.expression(&it.expression).owned();
                     let key = self.temporary("key");
-                    let _ = write!(out, "let {key} = js::to_property_key({property})?;");
-                    let base = format!("&{}", self.super_base());
-                    return Place::Super(base, format!("&{key}"), self.this().by_ref());
+                    let base = self.temporary("base");
+                    let _ = write!(
+                        out,
+                        "let {key} = {property}; let {base} = {};",
+                        self.super_base()
+                    );
+                    let place = if is_read {
+                        let _ = write!(out, "let {key} = js::to_property_key(&{key})?;");
+                        Place::Super
+                    } else {
+                        Place::SuperElement
+                    };
+                    let this = self.this().by_ref();
+                    return place(format!("&{base}"), format!("&{key}"), this);
                 }
                 let mut all = vec![&it.expression];
                 all.extend(later);
@@ -450,7 +492,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// `GetValue` of a target that holds a value of type `ty`.
     fn get(&mut self, place: &Place, ty: Type) -> Ex {
         let value = match place {
-            Place::Variable(symbol) => self.read(*symbol),
+            Place::Variable(symbol) | Place::Class(symbol) => self.read(*symbol),
             Place::Global(name) => self.get_global(name),
             Place::Property(object, site) => Ex::property(&Ex::reference(object.clone()), site, ty),
             Place::Element(object, property, items) => Ex::element(
@@ -469,8 +511,12 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
+            Place::Scoped(found, key, variable) => {
+                let variable = self.get(variable, Type::Any);
+                self.get_scoped(found, key, &variable)
+            }
             // Only assigned.
-            Place::Length(_) | Place::Unsupported => Ex::undefined(),
+            Place::SuperElement(..) | Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -493,10 +539,14 @@ impl<'a> Lowerer<'_, 'a> {
             let length = value.represented_as(Type::Number);
             return format!("{object}.set_length({length})?;");
         }
+        if let Place::Scoped(found, key, variable) = place {
+            return self.put_scoped(found, key, variable, value);
+        }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match place {
             Place::Variable(symbol) => self.write(*symbol, value),
+            Place::Class(_) => format!("let _ = {owned}; js::assign_to_constant::<()>()?;"),
             Place::Global(name) => {
                 format!("{js}::put_global(&js::key!({}), {owned})?;", quote(name))
             }
@@ -533,11 +583,15 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Super(base, key, this) => {
                 format!("{js}::put_super({base}, {key}, {owned}, {this})?;")
             }
+            Place::SuperElement(base, property, this) => format!(
+                "{{ let value = {owned}; {js}::put_super({base}, &js::to_property_key({property})?, value, {this})?; }}"
+            ),
             Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
             Place::Field(..)
             | Place::Accessor(..)
             | Place::ListElement(..)
             | Place::Length(_)
+            | Place::Scoped(..)
             | Place::Unsupported => String::new(),
         }
     }
@@ -610,8 +664,14 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> Ex {
         let Some(operator) = it.operator.to_binary_operator() else {
             return match target {
-                SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                // Not `(name) = …`.
+                SimpleAssignmentTarget::AssignmentTargetIdentifier(id)
+                    if it.span.start == id.span.start =>
+                {
                     self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
+                }
+                target if let Some(scoped) = ScopedName::of_target(target) => {
+                    self.named(&it.right, &format!("js::key!({})", quote(scoped.name)))
                 }
                 _ => self.expression(&it.right),
             };
@@ -969,6 +1029,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             BindingPattern::ArrayPattern(it) => {
                 let iterator = self.array_source(value, true, out);
+                self.patterns.push(iterator.clone());
                 for element in &it.elements {
                     match element {
                         ArrayPatternElement::Elision(_) => {
@@ -986,6 +1047,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     let _ = writeln!(out, "{iterator}.close()?;");
                 }
+                self.patterns.pop();
             }
         }
     }
@@ -1104,6 +1166,7 @@ impl<'a> Lowerer<'_, 'a> {
         match target {
             AssignmentTarget::ArrayAssignmentTarget(it) => {
                 let iterator = self.array_source(value, false, out);
+                self.patterns.push(iterator.clone());
                 for element in &it.elements {
                     match element {
                         ArrayAssignmentTargetElement::Elision(_) => {
@@ -1125,6 +1188,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     let _ = writeln!(out, "{iterator}.close()?;");
                 }
+                self.patterns.pop();
             }
             AssignmentTarget::ObjectAssignmentTarget(it) => {
                 let named = std::mem::take(&mut self.destructured);
@@ -1154,18 +1218,16 @@ impl<'a> Lowerer<'_, 'a> {
                             if let Some(default) = &property.init {
                                 value = self.with_default(&value, default, &key);
                             }
-                            let place = match self.symbol(&property.binding) {
-                                Some(symbol) => Place::Variable(symbol),
-                                None => Place::Global(name.to_string()),
-                            };
+                            let place = self.named_place(&property.binding);
                             let put = self.put(&place, &value);
                             let _ = writeln!(out, "{put}");
                         }
                         AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                            let is_first = property.name.is_expression();
                             let value = self.property_value(
                                 &source,
                                 &property.name,
-                                has_rest,
+                                has_rest || is_first,
                                 &mut keys,
                                 out,
                             );
@@ -1202,8 +1264,15 @@ impl<'a> Lowerer<'_, 'a> {
         match target {
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(it) => {
                 let key = match &it.binding {
-                    AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                    AssignmentTarget::AssignmentTargetIdentifier(id)
+                        if it.span.start == id.span.start =>
+                    {
                         format!("js::key!({})", quote(&id.name))
+                    }
+                    AssignmentTarget::StaticMemberExpression(member)
+                        if let Some(scoped) = ScopedName::of(member) =>
+                    {
+                        format!("js::key!({})", quote(scoped.name))
                     }
                     _ => "js::key!(\"\")".to_owned(),
                 };
