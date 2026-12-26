@@ -76,23 +76,20 @@ fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion
             .call(
                 &[
                     js::Value::Object(
-                        js::with_values(
-                            js::function_create(
-                                js::FunctionKind::Method,
-                                &js::key!(""),
-                                1,
-                                [],
-                                |call| {
-                                    let [this] = call.values();
-                                    let factor = js::to_number(&call.argument(0))?;
-                                    Ok(
-                                        js::Value::number(
-                                            factor * js::get_number_at(this, js::site!("x"))?,
-                                        ),
-                                    )
-                                },
-                            ),
-                            [this],
+                        js::function_create(
+                            js::FunctionKind::Method,
+                            &js::key!(""),
+                            1,
+                            js::captured([], [this]),
+                            |call| {
+                                let [this] = call.values();
+                                let factor = js::to_number(&call.argument(0))?;
+                                Ok(
+                                    js::Value::number(
+                                        factor * js::get_number_at(this, js::site!("x"))?,
+                                    ),
+                                )
+                            },
                         ),
                     ),
                 ],

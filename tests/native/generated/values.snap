@@ -126,18 +126,15 @@ fn cyclic_direct() -> js::Completion<f64> {
     js::Push::of(&list, js::site!("push"))?
         .call(
             js::Value::Object(
-                js::with_values(
-                    js::function_create(
-                        js::FunctionKind::Method,
-                        &js::key!(""),
-                        0,
-                        [],
-                        |call| {
-                            let [list] = call.values();
-                            Ok(js::get_length(list)?)
-                        },
-                    ),
-                    [&list],
+                js::function_create(
+                    js::FunctionKind::Method,
+                    &js::key!(""),
+                    0,
+                    js::captured([], [&list]),
+                    |call| {
+                        let [list] = call.values();
+                        Ok(js::get_length(list)?)
+                    },
                 ),
             ),
             "list.push",
