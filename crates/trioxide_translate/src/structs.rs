@@ -73,7 +73,7 @@ pub use self::{
     },
     families::Families,
     functions::parameter_field,
-    iterables::{implied_call, symbol_key, symbol_name},
+    iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
     narrowing::Narrowing,
 };
 use crate::{
@@ -181,6 +181,8 @@ pub struct StructClass {
     pub name: String,
     /// Where its module is in the graph.
     pub module: usize,
+    /// Nothing for what classes have in common that extend nothing.
+    pub node: Option<NodeId>,
     /// The one it extends, by its number.
     pub parent: Option<usize>,
     /// Whether anything makes instances of it, or of one that extends it.
@@ -3417,6 +3419,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
                 has_initializers: candidate.initializers().next().is_some(),
                 frames: candidate.frames().collect(),
+                node: candidate.node(),
             }
         });
         let module = candidates[root].module;

@@ -158,6 +158,8 @@ pub(super) struct FieldAccess {
     pub is_tag: bool,
     pub is_fixed: bool,
     pub is_nested: bool,
+    /// Whether nothing changes it while the program uses the value that is read here.
+    pub is_lent: bool,
     pub range: Option<Range>,
     pub place: Place,
 }
@@ -211,6 +213,9 @@ impl FieldAccess {
                 is_pure: false,
                 ..Ex::reference(format!("(&{})", self.fixed(&receiver)))
             };
+        }
+        if self.is_lent {
+            return lent(self.ty, format!("{receiver}.{}.peek()", self.name));
         }
         let code = match self.place {
             Place::Struct if self.is_fixed => format!("{receiver}.{}", self.name),
@@ -278,11 +283,8 @@ impl FieldAccess {
                 };
             }
             return Ex {
-                is_pure: object.is_pure && !self.object.is_nullable,
-                borrows: match object.kind {
-                    Kind::Variable(symbol) => symbol,
-                    _ => object.borrows,
-                },
+                is_pure: object.is_pure && !self.object.is_nullable && !self.is_lent,
+                borrows: object.lender(),
                 ..value
             };
         }
@@ -346,7 +348,7 @@ impl FieldAccess {
     }
 
     /// Whether reading it makes a copy without counting a reference.
-    fn is_copied(&self) -> bool {
+    pub fn is_copied(&self) -> bool {
         self.is_tag || self.range.is_some() || self.ty.is_copied()
     }
 
@@ -411,6 +413,20 @@ pub(super) fn stored_element(ty: Type) -> Type {
     }
 }
 
+/// A value that is a reference to where it is stored, in the representation of fields and lists.
+pub(super) fn lent(ty: Type, code: String) -> Ex {
+    let code = match ty {
+        Type::String => format!("{code}.known_text()"),
+        Type::Instance(ty) if !ty.is_nullable => format!("{code}.known_ref()"),
+        _ => code,
+    };
+    Ex {
+        ty,
+        is_pure: false,
+        ..Ex::reference(code)
+    }
+}
+
 /// How a member expression names an element of a list, or a property of a dictionary.
 pub(super) struct ElementAccess {
     pub list: InstanceType,
@@ -434,6 +450,22 @@ impl ElementAccess {
         }
         let check = if self.list.is_nullable { "?" } else { "" };
         format!("{list}.at({index}){check}")
+    }
+
+    /// The element where it is stored, if it isn't copied and nothing changes the list while the
+    /// program uses it.
+    fn lend(&self, list: &Ex) -> Option<Ex> {
+        let element = stored_element(self.element);
+        let around = list.place();
+        if self.is_record || element.is_copied() || !around.open.is_empty() {
+            return None;
+        }
+        let check = if self.list.is_nullable { "?" } else { "" };
+        let code = format!("{}.peek({}){check}", around.place, self.index);
+        Some(Ex {
+            borrows: list.lender(),
+            ..lent(element, code)
+        })
     }
 
     /// Reads the element of a list where that is stored.
@@ -755,10 +787,14 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(name) = element_name(it)
             && let Some(field) = self.instance_field(&it.object, name)
         {
-            let object = self.object_of(&it.object, it.optional);
-            return Some(field.read(&object));
+            return Some(self.field_of(it.node_id.get(), &it.object, it.optional, field));
         }
         let (object, access) = self.element_access(it)?;
+        if self.module.analysis.unchanged.contains(&it.node_id.get())
+            && let Some(element) = access.lend(&object)
+        {
+            return Some(element);
+        }
         let is_plain = if access.is_record {
             self.is_quiet(&it.expression)
         } else {
@@ -1177,6 +1213,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_tag: field.is_tag,
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
+            is_lent: false,
             range: field.range,
             place: field.place,
         })
@@ -1454,6 +1491,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_tag: field.is_tag,
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
+            is_lent: false,
             range: field.range,
             place: field.place,
         }
@@ -2707,10 +2745,7 @@ impl Ex {
             (own, ty) if own == ty => self,
             (Type::Instance(_) | Type::Mixed(_), Type::Instance(to)) if !to.is_nullable => Self {
                 ty,
-                borrows: match self.kind {
-                    Kind::Variable(symbol) => symbol,
-                    _ => None,
-                },
+                borrows: self.lender(),
                 ..Self::reference(format!("{place}.known_ref()"))
             },
             (Type::Mixed(_), Type::Instance(_)) => Self {

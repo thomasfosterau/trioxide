@@ -289,6 +289,8 @@ impl<T: 'static> Nests for Mixed<T> {
 }
 
 impl<T: 'static> ListElement for Mixed<T> {
+    const MISSING: &'static Self = &Self::Undefined;
+
     fn free_later(self) {
         Nests::free_later(self);
     }

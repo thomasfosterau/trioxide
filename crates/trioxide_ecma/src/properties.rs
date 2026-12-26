@@ -476,10 +476,9 @@ impl Properties {
         self.position(key).map(|position| &self.slots[position])
     }
 
-    /// The value under `key`, if it is that of a writable data property.
+    /// The value at a position of the layout, if it is that of a writable data property.
     #[inline]
-    pub(crate) fn writable(&mut self, key: &PropertyKey) -> Option<&mut Value> {
-        let position = self.position(key)?;
+    pub(crate) fn writable_at(&mut self, position: usize) -> Option<&mut Value> {
         if !self.entries()[position].1.writable {
             return None;
         }
@@ -523,6 +522,13 @@ impl Properties {
             }
             return Some(std::mem::replace(&mut self.slots[position], value.into()));
         }
+        self.append(key, attributes, value.into());
+        None
+    }
+
+    /// Adds a property that isn't there.
+    pub(crate) fn append(&mut self, key: &PropertyKey, attributes: Attributes, slot: Slot) {
+        self.is_changed = true;
         let next = match &self.keys {
             Keys::Shared(shape) => shape.with(key, attributes),
             Keys::Own(_) => None,
@@ -531,8 +537,7 @@ impl Properties {
             Some(shape) => self.keys = Keys::Shared(shape),
             None => self.own_keys().push(key.clone(), attributes),
         }
-        self.push(value.into());
-        None
+        self.push(slot);
     }
 
     /// Adds the property that `shape` has in addition to the present one.
@@ -646,8 +651,8 @@ mod tests {
         insert(&mut changed, "a", Attributes::NONE);
         insert(&mut changed, "b", Attributes::ALL);
         assert_eq!(names(&changed), ["a", "c", "b"]);
-        assert!(changed.writable(&"a".into()).is_none());
-        assert!(changed.writable(&"b".into()).is_some());
+        assert!(changed.writable_at(0).is_none());
+        assert!(changed.writable_at(1).is_some());
         assert_eq!(names(&other), ["a", "b", "c"]);
         assert_eq!(other.get(&"a".into()).unwrap().attributes, Attributes::ALL);
     }

@@ -104,7 +104,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("hasOwn", 2, |call| {
             let object = to_object(call.borrowed(0))?;
             let key = to_property_key(call.borrowed(1))?;
-            Ok(object.get_own_property(&key)?.is_some().into())
+            Ok(object.has_own(&key)?.into())
         }),
         ("is", 2, |call| {
             Ok(same_value(call.borrowed(0), call.borrowed(1)).into())
@@ -175,10 +175,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("hasOwnProperty", 1, |call| {
             let key = to_property_key(call.borrowed(0))?;
-            Ok(to_object(call.this)?
-                .get_own_property(&key)?
-                .is_some()
-                .into())
+            Ok(to_object(call.this)?.has_own(&key)?.into())
         }),
         ("__lookupGetter__", 1, |call| lookup_accessor(call, true)),
         ("__lookupSetter__", 1, |call| lookup_accessor(call, false)),

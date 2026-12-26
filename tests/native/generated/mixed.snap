@@ -76,12 +76,11 @@ fn render_direct(node: &js::Mixed<Object>) -> js::Completion<js::JsString> {
         ],
     )?;
     {
-        let mut iterator = (&*node.nullable().reading("children")?.children)
-            .clone()
-            .iterate();
+        let list = (&*node.nullable().reading("children")?.children).clone();
+        let mut iterator = list.lend();
         while let Some(value) = iterator.next() {
-            let child: js::Mixed<Object> = value;
-            js::append(&mut out, &[js::Part::text(&self::render_direct(&child)?)])?;
+            let child = value;
+            js::append(&mut out, &[js::Part::text(&self::render_direct(child)?)])?;
         }
     }
     return Ok(
