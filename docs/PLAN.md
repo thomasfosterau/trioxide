@@ -958,6 +958,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   declaration of one of those still finds that out, and one that could come before the function's
   own `const` keeps it an object. So do `this`, `arguments`, `async`, generators, patterns and
   default values.
+- A parameter that such a function only calls, or passes on to one that does, gets a function
+  expression without an object: `js::passed` has the code and refers to what it captures on the
+  stack of the caller, and the parameter is a `&dyn js::Callable`, which values are too
+  (`trioxide_translate`'s `analysis/passed.rs`). A function that is passed so can call such
+  parameters of the function around it. It has an object if it is async, a generator or named, if it
+  uses its own `this` or `arguments`, or if a function with an object needs the parameter.
 - So is a method of a top-level class, which takes `this` as its first parameter. `a.m(x)` calls
   it directly where the analysis proves which method that is: nothing overrides or replaces it
   for the objects that get there. Only the receiver is checked, for `null` and `undefined`.

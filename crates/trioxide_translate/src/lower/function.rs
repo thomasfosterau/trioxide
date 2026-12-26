@@ -27,6 +27,9 @@ use crate::{
 /// How many bytes of Rust are too many for a closure.
 const LONG_CODE: usize = 4000;
 
+/// The type of a parameter that is only called.
+const CALLABLE: &str = "&dyn js::Callable";
+
 /// What a function runs.
 #[derive(Clone, Copy)]
 pub(super) enum Code<'l, 'a> {
@@ -100,6 +103,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.direct_object(it, function, &key);
         }
         let (frame, code) = self.function_code(it, false);
+        if self.is_on_stack(id) {
+            return self.passed_function(frame, &code);
+        }
         let code = self.compiled_code(&code);
         self.create(frame, function_kind(it, is_method), &key, &it.params, &code)
     }
@@ -117,6 +123,21 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             "\nfn {name}(call: &js::Call<'_>) -> js::Completion {{ {code} }}"
         );
         format!("self::{name}")
+    }
+
+    /// Whether a function expression is passed to a parameter that is only called.
+    pub(super) fn is_on_stack(&self, function: NodeId) -> bool {
+        self.module.analysis.on_stack.functions.contains(&function)
+    }
+
+    /// The function without an object that such a parameter gets.
+    fn passed_function(&self, frame: FrameId, code: &str) -> String {
+        let captures = &self.module.analysis.frames[frame.0].captures;
+        format!(
+            "js::passed({}, [{}], |call| {{ {code} }})",
+            self.captures(captures),
+            self.captured_values(captures).join(", ")
+        )
     }
 
     /// The captured variables of a function are only in its frame, so this comes last.
@@ -185,6 +206,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             let code =
                 self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
+            if self.is_on_stack(id) {
+                return self.passed_function(frame, &code);
+            }
             self.compiled_code(&code)
         };
         let kind = if it.r#async { "Async" } else { "Method" };
@@ -880,6 +904,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     return SLICE.to_owned();
                 }
                 let (symbol, ty) = analysis.parameter(function, index);
+                if analysis.on_stack.parameters.contains(&symbol) {
+                    return CALLABLE.to_owned();
+                }
                 self.parameter_type(ty, analysis.by_reference.contains(&symbol))
             })
             .collect()
@@ -952,7 +979,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     continue;
                 }
                 let is_reference = analysis.by_reference.contains(&symbol);
-                let representation = this.parameter_type(ty, is_reference);
+                let representation = if analysis.on_stack.parameters.contains(&symbol) {
+                    CALLABLE.to_owned()
+                } else {
+                    this.parameter_type(ty, is_reference)
+                };
                 types.push(representation.clone());
                 let is_local = this.variable(symbol).is_some_and(Variable::is_held);
                 if is_local {

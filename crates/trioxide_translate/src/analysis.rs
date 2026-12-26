@@ -8,6 +8,7 @@
 mod borrows;
 mod data_views;
 mod math_names;
+mod passed;
 mod ranges;
 mod set_first;
 mod tags;
@@ -607,6 +608,8 @@ pub struct Analysis {
     /// The calls of functions of the program that run nothing but the program's own code, which
     /// can be seen as a whole, and don't wait for anything.
     pub quiet: FxHashSet<NodeId>,
+    /// The parameters that are only called, and the functions without an object that they get.
+    pub on_stack: passed::Passed,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -2164,8 +2167,11 @@ pub fn analyse(
     ranges::find(&mut analyses, &parts);
     variants::find(&mut analyses);
     borrows::find(&mut analyses, &parts);
-    for ((analysis, parts), links) in analyses.iter_mut().zip(parts).zip(links) {
+    let passed = passed::find(&analyses, &parts);
+    let parts = parts.into_iter().zip(passed);
+    for ((analysis, (parts, passed)), links) in analyses.iter_mut().zip(parts).zip(links) {
         analysis.finish(parts, &links.exported);
+        analysis.pass(passed);
     }
     analyses
 }
@@ -2703,6 +2709,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             ),
             unchanged: FxHashSet::default(),
             quiet: FxHashSet::default(),
+            on_stack: passed::Passed::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {

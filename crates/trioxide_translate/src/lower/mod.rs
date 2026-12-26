@@ -1572,7 +1572,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The `&js::Value`s that a function made here captures.
-    fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
+    pub(super) fn captured_values(&self, captures: &[Capture]) -> Vec<String> {
         let captures = captures.iter().filter(|capture| self.is_fixed(**capture));
         captures
             .map(|capture| {
@@ -1607,7 +1607,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The `&js::Binding`s a function made here captures.
-    fn captures(&self, captures: &[Capture]) -> String {
+    pub(super) fn captures(&self, captures: &[Capture]) -> String {
         let list: Vec<String> = captures
             .iter()
             .filter(|capture| !self.is_fixed(**capture))
