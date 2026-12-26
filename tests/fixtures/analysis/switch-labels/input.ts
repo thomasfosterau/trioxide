@@ -30,6 +30,18 @@ function search(grid: number[][], target: number): number {
   return found /*@proven number int*/;
 }
 
+// `continue` takes any label of the loop.
+function countPasses(limit: number): number {
+  let passes = 0;
+  let i: number;
+  a: b: c: for (i = 0; i < limit; i++) {
+    passes++;
+    if (i === 1) continue b;
+    continue a;
+  }
+  return passes /*@proven number int*/ + i;
+}
+
 export function main(): void {
-  console.log(classify(3), classify(13), search([[1, 2], [3, 4]], 3));
+  console.log(classify(3), classify(13), search([[1, 2], [3, 4]], 3), countPasses(3));
 }

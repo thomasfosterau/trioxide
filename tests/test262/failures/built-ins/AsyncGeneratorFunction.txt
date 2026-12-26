@@ -1,0 +1,15 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+has-instance.js | wrong
+instance-await-expr-in-param.js | wrong
+instance-construct-throws.js | wrong
+instance-length.js | wrong
+instance-name.js | wrong
+instance-prototype.js | wrong
+instance-yield-expr-in-param.js | wrong
+invoked-as-constructor-no-arguments.js | wrong
+invoked-as-function-multiple-arguments.js | wrong
+invoked-as-function-no-arguments.js | wrong
+invoked-as-function-single-argument.js | wrong
+is-a-constructor.js | wrong
+proto-from-ctor-realm-prototype.js | wrong
+proto-from-ctor-realm.js | wrong

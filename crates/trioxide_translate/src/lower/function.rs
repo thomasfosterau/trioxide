@@ -367,7 +367,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             if *shared == Capture::This
                 && let Some(ty) = self.receiver_of(self.frame)
             {
-                let holding = self.holding(ty, "holding");
+                let holding = self.holding(ty.of, "holding");
                 let value = format!("js::Nullable::of({value})");
                 let _ = writeln!(out, "let {name} = js::Binding::{holding}({value});");
                 continue;
@@ -556,7 +556,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
-                (Storage::Shared, Type::Instance(_)) => {
+                (Storage::Shared, Type::Instance(_) | Type::Mixed(_)) => {
                     writeln!(out, "let {name} = js::Binding::uninitialized();")
                 }
                 (Storage::Shared, _) => {

@@ -15,6 +15,7 @@ use crate::{
     Completion, Holder, PrivateName, Throw, Value, error,
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
+    mixed::Mixed,
     operations::disproved,
     path::Path,
     trace::{Reference, Trace, Tracer},
@@ -205,14 +206,60 @@ impl Binding {
         binding
     }
 
+    /// Initialises or assigns a binding for a union of primitive values and such instances.
+    pub fn hold_mixed<T: 'static>(&self, value: Mixed<T>) {
+        match value {
+            Mixed::Object(instance) => self.hold(Nullable::of(instance)),
+            value => self.hold_primitive(value.value()),
+        }
+    }
+
+    /// The same for instances that can lead back to the binding.
+    pub fn hold_mixed_cyclic<T: Cyclic>(&self, value: Mixed<T>) {
+        match value {
+            Mixed::Object(instance) => self.hold_cyclic(Nullable::of(instance)),
+            value => self.hold_primitive(value.value()),
+        }
+    }
+
+    fn hold_primitive(&self, value: Value) {
+        let _old = self.0.put(Held::Value(value));
+    }
+
+    /// A binding that starts with a value of a union, as `hold_mixed` holds it.
+    pub fn holding_mixed<T: 'static>(value: Mixed<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold_mixed(value);
+        binding
+    }
+
+    /// A binding that starts with a value of a union, as `hold_mixed_cyclic` holds it.
+    pub fn holding_mixed_cyclic<T: Cyclic>(value: Mixed<T>) -> Self {
+        let binding = Self::uninitialized();
+        binding.hold_mixed_cyclic(value);
+        binding
+    }
+
+    /// The value of a binding for a union, or `undefined` before it has one.
+    #[inline]
+    pub fn mixed<T: 'static>(&self) -> Mixed<T> {
+        // SAFETY: cloning a value doesn't change any binding.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Value(value))) => value.clone().into(),
+            _ => self.instance().into(),
+        }
+    }
+
     /// The value of a binding for instances, or `undefined` before it has one.
+    #[inline]
     pub fn instance<T: 'static>(&self) -> Nullable<T> {
-        let instance: Rc<dyn Any> = match &*self.0.value.borrow() {
-            None => return Nullable::UNDEFINED,
-            Some(Held::Value(value)) => return Nullable::from_nullish(value),
-            Some(Held::Instance(instance)) => instance.clone(),
-            Some(Held::Cyclic(instance)) => instance.clone(),
-            Some(Held::Scope(_)) => disproved(),
+        // SAFETY: counting a reference doesn't change any binding.
+        let instance: Rc<dyn Any> = match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Instance(instance))) => instance.clone(),
+            Ok(Some(Held::Cyclic(instance))) => instance.clone(),
+            Ok(Some(Held::Value(value))) => return Nullable::from_nullish(value),
+            Ok(None) => return Nullable::UNDEFINED,
+            _ => disproved(),
         };
         match instance.downcast() {
             Ok(instance) => Nullable::of(Instance::from_rc(instance)),

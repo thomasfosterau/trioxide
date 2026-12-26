@@ -1080,7 +1080,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `pop`, `shift`, `unshift`, `splice`, `concat`, `at`, `indexOf`, `includes`, `slice`, `fill`,
   `reverse` and, except for instances, `join` and `sort` without a function. Its elements can be
   assigned with `+=`, `??=` and so on. A list that would hold instances and other values makes
-  objects of the instances (`Walker::check_list`), and stays a list. It can be spread into another array literal, into `push`,
+  objects of the instances (`Walker::check_list`), and stays a list. Assigning its `length` works too,
+  and one that isn't 0 may leave holes. It can be spread into another array literal, into `push`,
   `unshift` and `splice`, and into `Math.max` and the like (`trioxide_ecma`'s
   `list/changes.rs`). What it is spread into or concatenated with is the same kind of list. `map`, `filter` and the like count too where the pipelines pass makes loops of them,
   which for native programs includes a `map` alone. `new Array(length)` makes a list as well.
@@ -1206,8 +1207,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, and `??=`, `||=` and
-  `&&=` of what a getter returns. Of a Boolean, the analysis knows whether it can only be `false`
+  over a call keeps these objects dynamic. So do `??=`, `||=` and `&&=` of what a getter returns.
+  Closures share such a variable as a `js::Binding`, like one that holds instances.
+  A constant that starts with a literal of an object or list, or with `new`, can also be used by
+  functions made before that, such as the object's own: reading it too early throws the
+  `ReferenceError` that Node throws. Of a Boolean, the analysis knows whether it can only be `false`
   or only `true`, so `if (retry)` leaves the object in `false | { times: number }`.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's

@@ -1513,6 +1513,29 @@ impl Object {
         }
     }
 
+    /// Whether reading its `length`, as that of a typed array, calls the language's own getter.
+    pub(crate) fn has_typed_array_length(&self) -> bool {
+        let key = crate::key!("length");
+        let mut object = self.clone();
+        loop {
+            if !matches!(object.slots(), Slots::TypedArray(_) | Slots::Ordinary) {
+                return false;
+            }
+            let found = object.0.properties.borrow().get(&key).map(|it| it.value);
+            match found {
+                Some(PropertyValue::Accessor(getter, _)) => {
+                    return typed_array::is_length_getter(&getter);
+                }
+                Some(PropertyValue::Data(..)) => return false,
+                None => {}
+            }
+            let Some(prototype) = object.0.prototype.borrow().clone() else {
+                return false;
+            };
+            object = prototype;
+        }
+    }
+
     /// The `length` of a typed array, if `site` finds the language's own getter for it.
     pub(crate) fn typed_array_length_at(&self, site: &Site) -> Option<usize> {
         let Slots::TypedArray(array) = self.slots() else {

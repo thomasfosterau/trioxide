@@ -1,5 +1,6 @@
 //! Lowering: Rust source text for each module.
 
+mod array_views;
 mod assign;
 mod awaits;
 mod bigints;
@@ -34,6 +35,8 @@ use oxc_syntax::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{Diagnostic, ModuleId};
+
+use array_views::Items;
 
 use crate::{
     CODE, Program,
@@ -420,13 +423,13 @@ impl Ex {
         })
     }
 
-    /// The element of `object` at an index, which is proven to be of type `ty`. `elements` are
+    /// The element of `object` at an index, which is proven to be of type `ty`. `items` are
     /// those of `object`, if it is a typed array, and `is_quiet` is as for
     /// [`plain_element`](Self::plain_element).
     fn element(
         object: &Self,
         index: &Self,
-        elements: Option<Elements>,
+        items: Option<&Items>,
         ty: Type,
         is_quiet: bool,
     ) -> Self {
@@ -434,9 +437,13 @@ impl Ex {
         if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
             return value.known(ty);
         }
+        let elements = items.map(|it| it.elements);
         let element = if let Some(element) = elements.and_then(Elements::representation) {
             let (holder, index) = (holder_of(&object.by_ref()), index.index());
-            let code = format!("js::get_typed_element::<{element}>({holder}, {index})?");
+            let code = match items.and_then(|it| it.view.as_ref()) {
+                Some(view) => format!("{view}.get({holder}, {index})?"),
+                None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
+            };
             if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
@@ -776,6 +783,8 @@ struct Lowerer<'g, 'a> {
     destructured: Destructured,
     /// The strings whose code units the loops around here have at hand.
     views: Vec<views::View>,
+    /// The typed arrays whose elements the loops around here have at hand.
+    array_views: Vec<array_views::ArrayView>,
     /// The variables that hold a code unit for a String of at most one, and whether they are the
     /// empty String without one, and not `undefined`.
     units: FxHashMap<SymbolId, bool>,
@@ -979,6 +988,7 @@ pub fn program(
             uses_import_meta: false,
             destructured: Destructured::Nested,
             views: Vec::new(),
+            array_views: Vec::new(),
             units: FxHashMap::default(),
             borrowed: FxHashSet::default(),
         };
@@ -1210,6 +1220,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
             Storage::Static if let ty @ Type::Mixed(_) = variable.ty => {
                 Ex::of(ty, format!("{name}.with(js::MixedVariable::get)"))
+            }
+            Storage::Shared if let ty @ Type::Mixed(of) = variable.ty => {
+                let of = self.type_name(of);
+                Ex::of(ty, format!("{name}.mixed::<{of}>()"))
             }
             Storage::Shared | Storage::Static
                 if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>

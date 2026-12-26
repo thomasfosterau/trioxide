@@ -116,6 +116,28 @@ impl Buffer {
         }
     }
 
+    /// Writes the same element of `new.len()` bytes over and over from `start` to `end`.
+    fn fill(&self, start: usize, end: usize, new: &[u8]) {
+        match (&mut *self.change(), &self.shared) {
+            (Some(bytes), _) => {
+                let bytes = &mut bytes[start..end];
+                if let [byte] = new {
+                    bytes.fill(*byte);
+                    return;
+                }
+                for element in bytes.chunks_exact_mut(new.len()) {
+                    element.copy_from_slice(new);
+                }
+            }
+            (None, Some(block)) => {
+                for start in (start..end).step_by(new.len()) {
+                    block.write(start, new);
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// The bytes of an element, unless the buffer is detached.
     #[inline]
     fn element(&self, start: usize, size: usize) -> Option<[u8; 8]> {
@@ -447,6 +469,23 @@ impl TypedArray {
         // SAFETY: the element is among the buffer's bytes.
         (start + size_of::<T>() <= buffer.count.get())
             .then(|| unsafe { buffer.first.get().add(start).cast() })
+    }
+
+    /// Where its first element is, and how many there are, unless they are in shared memory. `T` has
+    /// to be as large as the elements are.
+    pub(super) fn elements<T>(&self) -> Option<(*mut T, usize)> {
+        // SAFETY: as in `place`.
+        let buffer = unsafe { self.buffer.as_ref() };
+        if buffer.is_shared() {
+            return None;
+        }
+        let count = self.length().unwrap_or(0);
+        if count == 0 {
+            return Some((ptr::null_mut(), 0));
+        }
+        // SAFETY: the view is inside the buffer, as it has a length.
+        let first = unsafe { buffer.first.get().add(self.view.offset) };
+        Some((first.cast(), count))
     }
 
     /// The `length` of this one, which is `object`, if all elements are there and `object` is known
@@ -1496,8 +1535,12 @@ fn set_up_own_methods(prototype: &Object) {
             let end = relative_index(call.borrowed(2), length, length)?;
             // The arguments' conversions can have changed the length.
             let (_, length) = validate(call)?;
-            for index in start..end.min(length) {
-                array.set(index, &value)?;
+            let end = end.min(length);
+            if start < end {
+                let size = array.element.size();
+                let bytes = array.element.to_bytes(&value)?;
+                let [start, end] = [start, end].map(|index| array.view.offset + index * size);
+                buffer(&array.view.buffer).fill(start, end, &bytes[..size]);
             }
             Ok(call.this.clone())
         }),
