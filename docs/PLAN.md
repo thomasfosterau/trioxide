@@ -1087,6 +1087,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A function with a rest parameter that the program does nothing with but call takes a list, which
   its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
   in other modules too. Its elements are then followed like those of any other list.
+- A method or constructor with a rest parameter is called directly too, by the class or by code that
+  knows only its type (`Direct::rest`). Its last parameter is an ordinary array, which the call makes
+  of the other arguments. An argument like `...values` can only be among those: `super(...args)`
+  passes a constructor's own rest parameter on, but `new Point(...pair)` for two plain parameters
+  makes the class an object, as it isn't known how many of them it gives.
 - A pattern in an object pattern is taken apart by a declaration of its own, in the same order
   (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through

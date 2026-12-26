@@ -519,11 +519,22 @@ pub fn iterable_to_list(value: &Value, name: &str) -> Completion<Vec<Value>> {
     Ok(values)
 }
 
+/// The array of what `...value` passes to a rest parameter.
+pub fn spread_argument(value: &Value, name: &str) -> Completion<Value> {
+    let values = spread_arguments(value, name)?;
+    Ok(Value::Object(crate::array::create_array_from_list(values)))
+}
+
 /// `ArgumentListEvaluation` of `...value`.
 pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
     if value.is_nullish() {
+        let value = if matches!(value, Value::Null) {
+            "null"
+        } else {
+            "undefined"
+        };
         return Err(error::type_error(&format!(
-            "{name} is not iterable (cannot read property undefined)"
+            "{name} is not iterable (cannot read property {value})"
         )));
     }
     if get_v_at(value, symbol_site!(iterator))?

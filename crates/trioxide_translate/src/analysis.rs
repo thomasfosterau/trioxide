@@ -487,6 +487,8 @@ pub struct Direct {
     /// The variable of a function. Methods and constructors have none.
     symbol: Option<SymbolId>,
     parameters: Vec<SymbolId>,
+    /// Whether the last of these is a rest parameter, which is an array of the other arguments.
+    has_rest: bool,
     /// Whether anything needs its object: it is exported, or used other than by a direct call.
     pub needs_object: bool,
     /// The type of what it returns.
@@ -1704,9 +1706,19 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        let (Some(parameters), Some(body)) = (plain_parameters(&it.params), &it.body) else {
+        // A method can have a rest parameter. Functions with one take a list, see `rests`.
+        let rest = it.params.rest.as_ref();
+        let rest = rest.filter(|it| symbol.is_none() && it.decorators.is_empty());
+        let rest = match rest.map(|it| &it.rest.argument) {
+            Some(BindingPattern::BindingIdentifier(id)) => id.symbol_id.get(),
+            Some(_) => return,
+            None if it.params.rest.is_some() => return,
+            None => None,
+        };
+        let (Some(mut parameters), Some(body)) = (plain_items(&it.params), &it.body) else {
             return;
         };
+        parameters.extend(rest);
         let frame = self.frame_of[&it.node_id.get()];
         let mut return_statements = std::mem::take(&mut self.frames[frame.0].returns);
         return_statements.sort_unstable();
@@ -1715,6 +1727,7 @@ impl<'a> Collector<'_, 'a> {
             name,
             symbol,
             parameters,
+            has_rest: rest.is_some(),
             needs_object: symbol.is_none(),
             returns: if it.generator {
                 return_statements.clear();
@@ -1789,6 +1802,7 @@ impl<'a> Collector<'_, 'a> {
             name: "callback".to_owned(),
             symbol: None,
             parameters,
+            has_rest: false,
             needs_object: false,
             returns: if can_complete {
                 Type::Undefined
@@ -3147,7 +3161,7 @@ fn call_directly(drafts: &mut [Draft<'_, '_>]) {
             if let Some(callee) = callee
                 && call
                     .arguments
-                    .is_some_and(|count| count <= direct[&callee].count())
+                    .is_some_and(|count| direct[&callee].takes(count))
             {
                 calls_of.entry(callee).or_default().push(call.node);
             }
@@ -3301,6 +3315,11 @@ fn plain_parameters(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     if params.rest.is_some() {
         return None;
     }
+    plain_items(params)
+}
+
+/// The same without looking at a rest parameter.
+fn plain_items(params: &FormalParameters<'_>) -> Option<Vec<SymbolId>> {
     let mut found = Vec::with_capacity(params.items.len());
     for item in &params.items {
         let BindingPattern::BindingIdentifier(id) = &item.pattern else {
@@ -3412,6 +3431,16 @@ impl Direct {
         self.parameters.len()
     }
 
+    /// Whether a call can pass it that many arguments directly.
+    pub fn takes(&self, count: usize) -> bool {
+        self.has_rest || count <= self.count()
+    }
+
+    /// The index of its rest parameter, if it has one.
+    pub fn rest(&self) -> Option<usize> {
+        self.has_rest.then(|| self.parameters.len() - 1)
+    }
+
     /// Notes that its parameters only start with what direct calls pass, of which `calls` are
     /// those in the same module.
     fn note_arguments(&self, assigned: &mut FxHashMap<SymbolId, Vec<Assigned>>, calls: &[NodeId]) {
@@ -3424,6 +3453,9 @@ impl Direct {
         how: impl Fn(usize) -> Assigned,
     ) {
         for (index, parameter) in self.parameters.iter().enumerate() {
+            if self.rest() == Some(index) {
+                continue;
+            }
             // What a parameter starts with is noted before what is assigned to it.
             if let Some(first) = assigned.get_mut(parameter).and_then(|all| all.first_mut()) {
                 *first = how(index);

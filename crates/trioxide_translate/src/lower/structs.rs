@@ -16,7 +16,8 @@ use oxc_syntax::{
 };
 
 use super::{
-    Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of, undefined,
+    Body, Ex, Integer, Kind, Lowerer, Stored, argument_expressions, expression::returned, quote,
+    tag_of, undefined,
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
@@ -2229,7 +2230,7 @@ impl<'a> Lowerer<'_, 'a> {
             format!("{{ {start}")
         } else {
             let of = (id, class.parent?);
-            arguments.extend(self.constructor_arguments(call, Some(of), &expressions));
+            arguments.extend(self.constructor_arguments(call, Some(of), &it.arguments));
             format!(
                 "{{ {}({})?;",
                 self.class_init(of.0, of.1),
@@ -2251,8 +2252,6 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn dispatched_call(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
         let call = it.node_id.get();
         self.module.analysis.dispatches.get(&call)?;
-        let expressions = it.arguments.iter();
-        let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
         let error = format!("{} is not a function", self.describe(&it.callee));
         match &it.callee {
             Expression::StaticMemberExpression(member) => {
@@ -2262,7 +2261,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     name,
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2273,7 +2272,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     name,
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2286,7 +2285,7 @@ impl<'a> Lowerer<'_, 'a> {
                     &member.object,
                     member.optional,
                     function.symbol_name(),
-                    &expressions,
+                    &it.arguments,
                     &error,
                 )
             }
@@ -2403,7 +2402,7 @@ impl<'a> Lowerer<'_, 'a> {
         object: &Expression<'a>,
         is_optional: bool,
         name: &str,
-        expressions: &[&Expression<'a>],
+        arguments: &[Argument<'a>],
         error: &str,
     ) -> Option<Ex> {
         self.module.analysis.dispatches.get(&call)?;
@@ -2411,10 +2410,10 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         };
         let mut object = self.object_of(object, is_optional);
-        self.keep(&mut object, expressions);
+        self.keep(&mut object, &argument_expressions(arguments));
         // Temporary values live as long as what is matched.
         let instance = receiver(&object, name);
-        let operands = self.operands(expressions);
+        let operands = self.passed_operands(arguments);
         self.dispatch(call, of.of, &instance, &operands, error)
     }
 
@@ -2441,6 +2440,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(names, ", {argument}");
             operands.push(Ex {
                 ty: operand.ty,
+                is_spread: operand.is_spread,
                 ..Ex::value(argument)
             });
         }
@@ -2478,11 +2478,7 @@ impl<'a> Lowerer<'_, 'a> {
                 .direct
                 .get(&target.function)?;
             let mut arguments = vec![receiver.clone()];
-            for index in 0..function.count() {
-                let argument = operands.get(index).cloned();
-                let argument = argument.unwrap_or_else(Ex::undefined);
-                arguments.push(self.passed_to(target.module, function, index, &argument));
-            }
+            arguments.extend(self.all_passed(target.module, function, &operands));
             let path = &self.names.direct[target.module][&target.function];
             let path = self.item(target.module, path);
             let place = (target.module, target.function);
