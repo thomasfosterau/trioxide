@@ -1468,8 +1468,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
   `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
   fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
-  the whole-program analysis leave such files alone, so strict ones are faster. `with`, direct `eval` and a function's `caller` and `arguments`
-  are missing. `node:module` lacks what loads or
+  the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
+  object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
+  something outside. Direct `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1524,7 +1525,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: direct calls of `eval`, `with`,
+  to. Not supported yet: direct calls of `eval`,
   Node's other modules, and npm packages without source.
 - Functions made of strings (`new Function`) and `eval` called indirectly run in an interpreter that
   is part of the runtime (`trioxide_ecma/src/interpret`): oxc parses the text and checks it for early
