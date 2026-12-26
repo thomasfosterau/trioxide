@@ -171,7 +171,6 @@ global/eval-01.js | wrong
 global/eval-native-callback-is-indirect.js | wrong
 global/parenthesized-eval-is-direct.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
-lexical-environment/block-scoped-functions-annex-b-with.js | wrong
 lexical-environment/const-declaration-in-for-loop.js | wrong
 lexical-environment/for-loop.js | wrong
 misc/function-definition-eval.js | wrong

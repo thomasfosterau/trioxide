@@ -1,9 +1,5 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 async-function/evaluation-body.js | wrong
-async-function/unscopables-with-in-nested-fn.js | wrong
-async-function/unscopables-with.js | wrong
-async-generator/unscopables-with-in-nested-fn.js | wrong
-async-generator/unscopables-with.js | wrong
 async-generator/yield-star-return-then-getter-ticks.js | wrong
 await-using/throws-if-initializer-not-object.js | wrong
 block/tco-stmt-list.js | wrong
@@ -76,17 +72,10 @@ function/13.2-6-s.js | wrong
 function/13.2-7-s.js | wrong
 function/13.2-8-s.js | wrong
 function/13.2-9-s.js | wrong
-function/S13.2.2_A18_T1.js | wrong
-function/S13.2.2_A18_T2.js | wrong
-function/S13.2.2_A19_T7.js | wrong
 function/S13.2.2_A8_T3.js | wrong
 function/S13_A15_T4.js | wrong
 function/dflt-params-ref-later.js strict | wrong
-function/unscopables-with-in-nested-fn.js | wrong
-function/unscopables-with.js | wrong
 generators/restricted-properties.js | wrong
-generators/unscopables-with-in-nested-fn.js | wrong
-generators/unscopables-with.js | wrong
 if/tco-else-body.js | wrong
 if/tco-if-body.js | wrong
 labeled/tco.js | wrong

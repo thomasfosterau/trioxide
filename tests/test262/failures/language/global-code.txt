@@ -1,8 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-S10.4.1_A1_T1.js | wrong
-decl-func.js | wrong
-decl-lex-restricted-global.js | wrong
-decl-var.js | wrong
 script-decl-func-dups.js | wrong
 script-decl-func-err-non-configurable.js | wrong
 script-decl-func-err-non-extensible.js | wrong

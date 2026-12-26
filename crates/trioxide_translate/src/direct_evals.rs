@@ -28,7 +28,7 @@ use oxc_semantic::{AstNodes, Scoping};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use oxc_str::Ident;
 use oxc_syntax::{node::NodeId, scope::ScopeId, symbol::SymbolId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::parameter_scopes::is_in_parameters;
 
@@ -78,14 +78,18 @@ impl<'a> Visit<'a> for HasEval {
 #[derive(Debug)]
 pub struct DirectEval {
     pub node: NodeId,
-    /// The scope that its variables go to, if it is sloppy.
+    /// The scope that its variables go to, if it is sloppy and that isn't the global one.
     pub home: Option<ScopeId>,
     /// Whether it is in the parameters of that scope's function.
     pub is_in_parameters: bool,
 }
 
 /// Finds the direct `eval`s of a program.
-pub fn find(scoping: &Scoping, nodes: &AstNodes<'_>) -> Vec<DirectEval> {
+pub fn find(
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    scripts: &FxHashSet<ScopeId>,
+) -> Vec<DirectEval> {
     let calls = nodes
         .iter()
         .filter(|node| matches!(node.kind(), AstKind::CallExpression(it) if is_direct(it)));
@@ -93,7 +97,7 @@ pub fn find(scoping: &Scoping, nodes: &AstNodes<'_>) -> Vec<DirectEval> {
         let mut around = scoping.scope_ancestors(node.scope_id());
         let is_sloppy = !scoping.scope_flags(node.scope_id()).is_strict_mode();
         let home = around.find(|it| scoping.scope_flags(*it).is_var());
-        let home = home.filter(|_| is_sloppy);
+        let home = home.filter(|it| is_sloppy && !scripts.contains(it));
         DirectEval {
             node: node.id(),
             home,
@@ -112,6 +116,8 @@ pub struct Scopes<'s, 'n, 'a> {
     pub names: &'s FxHashMap<ScopeId, Ident<'a>>,
     /// Those for `eval`s in the parameters of functions.
     pub parameter_names: &'s FxHashMap<ScopeId, Ident<'a>>,
+    /// Those of the functions that hold scripts.
+    pub scripts: &'s FxHashSet<ScopeId>,
     /// What none of the program's names starts with.
     pub prefix: &'s str,
 }
@@ -309,6 +315,14 @@ impl Scopes<'_, '_, '_> {
         }
         out.has_function = !is_arrow;
         match kind {
+            // A script has none of what a function has.
+            AstKind::Function(function)
+                if let Some(scope) = function.scope_id.get()
+                    && self.scripts.contains(&scope) =>
+            {
+                out.label("function");
+                out.constant("%this", "() => this");
+            }
             AstKind::Function(function) => {
                 let (has_super, is_derived) = self.method(node);
                 let mut label = "function target".to_owned();

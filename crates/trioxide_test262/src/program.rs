@@ -1,10 +1,8 @@
 //! From a test to a program that trioxide can compile.
 //!
-//! Test262's tests are scripts, or modules if they say so. trioxide has no scripts: a program is a
-//! module, or a `CommonJS` file, whose code is in a function and may be sloppy. So a test in
-//! strict code becomes a module where it means the same as one, and any other is put in a
-//! function as a `CommonJS` file is. What only scripts do, such as making properties of the global
-//! object with `var`, tests can't see that way, and those that look for it fail.
+//! Test262's tests are scripts, or modules if they say so. No file of a program for trioxide is a
+//! script, but code in a function that is passed to `$script` is compiled as one. A test in strict
+//! code becomes a module where it means the same as one, since that is what programs are.
 
 use std::{
     fmt::Write as _,
@@ -19,7 +17,7 @@ use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use oxc_syntax::scope::ScopeFlags;
-use trioxide_common::sloppy::{SLOPPY_CODE, SLOPPY_START};
+use trioxide_common::sloppy::{SCRIPT, SCRIPT_CODE, SCRIPT_START};
 
 use crate::metadata::{Metadata, Phase};
 
@@ -28,6 +26,9 @@ const HOST: &str = include_str!("host.js");
 const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
 /// What a test prints when it ends, unless it says itself how it ended.
 pub const FINISHED: &str = "Test262:Finished";
+
+/// What finds the variables of a script on the global object, besides `this`.
+const LOOKS_AT_GLOBALS: [&str; 3] = ["globalThis", "$262", "fnGlobalObject"];
 
 /// How the code of a test is run. Most tests are run as sloppy and as strict code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -131,7 +132,12 @@ pub fn program(
     };
     if variant != Variant::Sloppy {
         let entry = format!("{before}{test}{after}");
-        if variant == Variant::Module || !is_raw && means_the_same_in_a_module(&entry) {
+        // A test that expects an error may clash with a global variable.
+        let looks_at_globals =
+            metadata.negative.is_some() || LOOKS_AT_GLOBALS.iter().any(|it| test.contains(it));
+        if variant == Variant::Module
+            || !is_raw && !looks_at_globals && means_the_same_in_a_module(&entry)
+        {
             return Ok(entry);
         }
     }
@@ -139,12 +145,13 @@ pub fn program(
         Variant::Strict => "\"use strict\";\n",
         _ => "",
     };
-    // The test has a function of its own, so its directives stay at the start of one.
+    // The test is a script of its own, so its directives stay at the start of one. It is in that of
+    // the harness, whose `let`s and classes it sees.
     let define = harness.define.display().to_string();
-    let mut entry = format!("{SLOPPY_START}{define:?};$sloppy({SLOPPY_CODE}{before}");
+    let mut entry = format!("{SCRIPT_START}{define:?};{SCRIPT}({SCRIPT_CODE}{before}");
     let _ = write!(
         entry,
-        "(function(){{{directive}{test}\n}}).call(this);{after}\n}});\n"
+        "{SCRIPT}({SCRIPT_CODE}{directive}{test}\n}});{after}\n}});\n"
     );
     Ok(entry)
 }

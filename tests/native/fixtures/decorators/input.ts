@@ -277,6 +277,12 @@ export async function main() {
     @(decorators['mark']) second() {}
   }
   new Marked();
+  // Literals whose functions don't use `this` can be structs otherwise.
+  const plain = { mark: (_: any, _context: any) => {}, count: 1 };
+  class Plain {
+    @plain.mark first = plain.count;
+  }
+  console.log(new Plain());
   flush('receivers');
   errors();
   captured();

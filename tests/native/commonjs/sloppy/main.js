@@ -323,3 +323,28 @@ console.log(twice(1, 2, 3), twice(1));
   }
   console.log(g());
 })();
+
+// Functions in blocks inside of a `catch` with their name
+(function () {
+  try {
+    throw 1;
+  } catch (f) {
+    {
+      function f() { return 2; }
+      console.log(f(), typeof f);
+    }
+    console.log(f);
+  }
+  console.log(typeof f);
+})();
+(function () {
+  try {
+    throw { f: 1 };
+  } catch ({ f }) {
+    {
+      function f() {}
+    }
+    console.log(f);
+  }
+  console.log(typeof f);
+})();

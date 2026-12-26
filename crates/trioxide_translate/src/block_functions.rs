@@ -101,12 +101,22 @@ fn split(
             own_symbols.insert((it.scope, variable), it.symbol);
             it.scope
         };
-        for id in scoping.get_resolved_reference_ids(variable).to_vec() {
-            let scope = scoping.get_reference(id).scope_id();
-            if scoping.scope_ancestors(scope).any(|it| it == block) {
-                scoping.delete_resolved_reference(variable, id);
-                scoping.get_reference_mut(id).set_symbol_id(it.symbol);
-                scoping.add_resolved_reference(it.symbol, id);
+        // With the function out of its block, its uses there may mean what is between, too.
+        let between = scoping.scope_ancestors(it.scope);
+        let between = between.take_while(|it| !scoping.scope_flags(*it).is_var());
+        let between = between.filter_map(|scope| scoping.get_binding(scope, id.name));
+        let taken: FxHashSet<SymbolId> = between
+            .filter(|other| *other != it.symbol)
+            .chain([variable])
+            .collect();
+        for from in taken {
+            for id in scoping.get_resolved_reference_ids(from).to_vec() {
+                let scope = scoping.get_reference(id).scope_id();
+                if scoping.scope_ancestors(scope).any(|it| it == block) {
+                    scoping.delete_resolved_reference(from, id);
+                    scoping.get_reference_mut(id).set_symbol_id(it.symbol);
+                    scoping.add_resolved_reference(it.symbol, id);
+                }
             }
         }
         let others = scoping.symbol_redeclarations(variable).iter();
@@ -175,10 +185,13 @@ fn assigned_variable(
         let Some(found) = found.map(|it| scoping.symbol_flags(it)) else {
             continue;
         };
-        // `var` would be an error next to these. As in V8, other functions in blocks don't count.
+        // `var` would be an error next to these, and next to what `catch ({ … })` declares. As in
+        // V8, other functions in blocks don't count.
         let is_plain =
             found.is_function() && !found.contains(SymbolFlags::AsyncOrGeneratorFunction);
-        if !found.is_catch_variable() && !is_plain {
+        let is_caught =
+            found.is_catch_variable() && found.contains(SymbolFlags::FunctionScopedVariable);
+        if !is_caught && !is_plain {
             return None;
         }
     };
@@ -195,8 +208,12 @@ fn assigned_variable(
 
 /// Finds the variable that the declaration of each function in a block of sloppy code assigns.
 /// Notes that as references, and gives each function a symbol of its own, which oxc doesn't
-/// always do.
-pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) -> FxHashMap<NodeId, SymbolId> {
+/// always do. Those in the scopes of `scripts` assign global variables, which [`crate::scripts`] does.
+pub fn find(
+    scoping: &mut Scoping,
+    nodes: &AstNodes<'_>,
+    scripts: &FxHashSet<ScopeId>,
+) -> FxHashMap<NodeId, SymbolId> {
     let mut functions = block_functions(scoping, nodes);
     let mut unassigned = split(scoping, nodes, &mut functions);
     let mut found = FxHashMap::default();
@@ -204,6 +221,9 @@ pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) -> FxHashMap<NodeId, Sy
         let Some(variable) = assigned_variable(scoping, nodes, it) else {
             continue;
         };
+        if scripts.contains(&scoping.symbol_scope_id(variable)) {
+            continue;
+        }
         unassigned.remove(&variable);
         found.insert(it.node, variable);
         for (symbol, flags) in [
