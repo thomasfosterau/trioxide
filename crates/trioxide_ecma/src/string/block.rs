@@ -333,12 +333,6 @@ impl JsString {
         unsafe { (*self.header()).is_interned }
     }
 
-    /// The address of its block, unique while it lives.
-    #[inline]
-    pub(crate) fn address(&self) -> usize {
-        self.0.as_ptr().addr()
-    }
-
     /// Whether nothing else has the string.
     #[inline]
     pub(crate) fn is_unique(&self) -> bool {

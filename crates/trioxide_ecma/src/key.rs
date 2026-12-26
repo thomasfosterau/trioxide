@@ -71,16 +71,8 @@ impl std::borrow::Borrow<JsString> for ByContent {
     }
 }
 
-/// How many atoms that were used lately can be found without searching the table.
-const RECENT: usize = 256;
-
-/// Longer ones aren't kept for that, as they would stay in memory.
-const MAX_RECENT: usize = 64;
-
 #[derive(Default)]
 struct Interner {
-    /// Atoms that were used lately, each at the place that its hash gives.
-    recent: Vec<Option<Atom>>,
     atoms: FxHashSet<ByContent>,
     /// Unused atoms are dropped when the table grows to this.
     sweep_at: usize,
@@ -88,41 +80,13 @@ struct Interner {
 
 thread_local!(static INTERNER: RefCell<Interner> = RefCell::default());
 
-/// The place of a text in [`Interner::recent`].
-#[inline]
-fn place(text: &JsString) -> usize {
-    text.content_hash() as usize % RECENT
-}
-
-/// The atom with the text, if it was used lately.
-#[inline]
-fn recent(text: &JsString) -> Option<Atom> {
-    let place = place(text);
-    INTERNER.with_borrow(|interner| {
-        let atom = interner.recent.get(place)?.as_ref();
-        atom.filter(|atom| atom.0 == *text).cloned()
-    })
-}
-
-/// The atom with the text, which [`recent`] finds from now on.
+#[inline(never)]
 fn intern(text: &JsString) -> Atom {
-    let atom = find_or_add(text);
-    if text.len() <= MAX_RECENT {
-        INTERNER.with_borrow_mut(|interner| {
-            interner.recent.resize(RECENT, None);
-            interner.recent[place(text)] = Some(atom.clone());
-        });
-    }
-    atom
-}
-
-fn find_or_add(text: &JsString) -> Atom {
     INTERNER.with_borrow_mut(|interner| {
         if let Some(atom) = interner.atoms.get(text) {
             return Atom(atom.0.clone());
         }
         if interner.atoms.len() >= interner.sweep_at.max(1024) {
-            interner.recent.clear();
             interner.atoms.retain(|atom| !atom.0.is_unique());
             interner.sweep_at = interner.atoms.len() * 2;
         }
@@ -233,9 +197,6 @@ impl PropertyKey {
     /// The key of a String that isn't interned.
     #[inline(never)]
     fn of_other(text: &JsString) -> Self {
-        if let Some(atom) = recent(text) {
-            return Self::String(atom);
-        }
         array_index(text).map_or_else(|| Self::String(intern(text)), Self::Index)
     }
 }

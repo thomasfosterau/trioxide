@@ -352,6 +352,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/list/lent.rs"),
     ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
+    ("name.rs", include_str!("../../trioxide_ecma/src/name.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
     (
         "object.rs",

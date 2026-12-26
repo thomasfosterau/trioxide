@@ -48,6 +48,7 @@ mod list;
 mod literal;
 mod mixed;
 mod module;
+mod name;
 mod object;
 mod operations;
 mod path;
