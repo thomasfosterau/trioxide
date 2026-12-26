@@ -31,6 +31,48 @@ class Handler {
   }
 }
 
+// One that code which doesn't know it goes through.
+class Bag {
+  items: string[] = [];
+  add(item: string): this {
+    this.items.push(item);
+    return this;
+  }
+  [Symbol.iterator](): Iterator<string> {
+    return this.items[Symbol.iterator]();
+  }
+}
+
+function spread(it: any): string {
+  return [...it].join() + Object.keys(it).join();
+}
+
+// Things like that, which something throws.
+class Problems extends Error {
+  all: string[];
+  constructor(all: string[]) {
+    super('problems');
+    this.all = all;
+  }
+  [Symbol.iterator](): Iterator<string> {
+    return this.all[Symbol.iterator]();
+  }
+}
+class Stop {
+  all: string[];
+  constructor(all: string[]) {
+    this.all = all;
+  }
+  [Symbol.iterator](): Iterator<string> {
+    return this.all[Symbol.iterator]();
+  }
+}
+function fail(kind: number): never {
+  if (kind > 1) throw new Stop(['x', 'y']);
+  throw new Problems(['p', 'q']);
+}
+
+
 // An error, which has more than its properties.
 class Failure extends Error {
   code: number;
@@ -52,7 +94,7 @@ function show(it: any): string {
 }
 
 export function main(): void {
-  const handlers: any = { render };
+  const handlers: any = { render, spread };
   const made = new Entries([{ load: true }, {}]);
   const name = ['ren', 'der'].join('');
   console.log(made.count(), handlers[name]('/', made), render('/a', handlers.none ?? made));
@@ -64,4 +106,16 @@ export function main(): void {
 
   const failure = new Failure('no', 1);
   console.log(failure.next(), show(failure), failure.next(), String(failure));
+
+  const bag = new Bag().add('a').add('b');
+  console.log(bag.add('c').items.join(), handlers[['spr', 'ead'].join('')](bag), bag.items.length);
+
+  for (const kind of [1, 2]) {
+    try {
+      fail(kind);
+    } catch (error) {
+      const it: any = error;
+      console.log([...it].join());
+    }
+  }
 }

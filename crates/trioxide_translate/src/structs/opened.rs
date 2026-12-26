@@ -65,7 +65,7 @@ impl<'a> Walker<'_, '_, 'a> {
             |(key, function): &(Key<'a>, &'a oxc_ast::ast::Function<'a>)| match key.property() {
                 Key::Public(name) => {
                     let direct = self.direct(self.place(class, function));
-                    direct.is_some_and(|it| !it.is_coroutine()) && !name.starts_with('[')
+                    direct.is_some_and(|it| !it.is_coroutine()) && !is_symbol(name)
                 }
                 _ => true,
             };
@@ -291,6 +291,11 @@ impl<'a> Walker<'_, '_, 'a> {
             self.drop_class(Some(owner));
         }
     }
+}
+
+/// Whether the name of a method stands for a well-known symbol, as `structs/iterables.rs` has them.
+pub(super) fn is_symbol(name: &str) -> bool {
+    name.starts_with("Symbol(")
 }
 
 /// Whether this is a function of `Object` or `Reflect` that assigns or defines properties, if the

@@ -33,7 +33,7 @@ pub(super) struct Boxes<'a> {
 
 /// Whether the language or its library looks for a method with this name in any value.
 fn is_special(name: &str) -> bool {
-    name.starts_with(['[', '@'])
+    super::opened::is_symbol(name)
         || matches!(
             name,
             "toJSON" | "toString" | "toLocaleString" | "valueOf" | "then" | "next" | "return"
