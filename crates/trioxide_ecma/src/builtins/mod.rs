@@ -15,7 +15,7 @@ mod disposable;
 pub(crate) mod dom_exception;
 mod errors;
 pub mod events;
-mod function;
+pub(crate) mod function;
 pub mod global;
 #[cfg(feature = "intl")]
 pub(crate) mod intl;
