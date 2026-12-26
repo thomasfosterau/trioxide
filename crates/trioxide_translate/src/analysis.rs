@@ -54,6 +54,7 @@ use crate::{
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
+    named_callbacks,
     names::Names,
     slices, stack,
     statics::is_member,
@@ -2104,7 +2105,8 @@ impl<'a> Collector<'_, 'a> {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
-        if params.items.len() > most {
+        let is_relay = named_callbacks::relayed(function, most).is_some();
+        if params.items.len() > most + usize::from(is_relay) {
             return;
         }
         let Some((frame, direct)) = self.describe(id, params, body) else {

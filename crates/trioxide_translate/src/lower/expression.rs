@@ -484,7 +484,7 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::StringLiteral(_) => return,
-            Expression::CallExpression(it) if let Some(code) = self.assign_fields(it) => {
+            Expression::CallExpression(it) if let Some(code) = self.assign_fields(it, None) => {
                 out.push_str(&code);
                 return;
             }
@@ -1021,6 +1021,9 @@ impl<'a> Lowerer<'_, 'a> {
             let lowered = self.expression(list);
             let list = self.spread_list(list, &lowered);
             return Ex::number(format!("js::math::{name}(&{list}.numbers())")).simple();
+        }
+        if let Some(assigned) = self.assigned(it) {
+            return assigned;
         }
         if let Some(test) = self.array_test(it) {
             return test;

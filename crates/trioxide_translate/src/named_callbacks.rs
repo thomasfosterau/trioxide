@@ -44,6 +44,36 @@ pub fn argument<'e, 'a>(call: &'e CallExpression<'a>) -> Option<(&'e Expression<
     (is_name && !call.optional).then_some((function.as_expression()?, most))
 }
 
+/// Whether `symbol` is a parameter that always has the value that its function was called with.
+/// What a call `xs.map(symbol)` gives it is unknown, so the function that is made for that passes on
+/// the array too, as [`relayed`] finds out.
+pub fn is_parameter(module: &Module<'_>, symbol: SymbolId) -> bool {
+    let scoping = &module.scoping;
+    !scoping.symbol_is_mutated(symbol)
+        && scoping.symbol_redeclarations(symbol).is_empty()
+        && matches!(
+            module.nodes.kind(scoping.symbol_declaration(symbol)),
+            AstKind::FormalParameter(it) if it.pattern.is_binding_identifier() && it.initializer.is_none()
+        )
+}
+
+/// The call in a function that was made to pass on `most` arguments and the array.
+pub fn relayed<'e, 'a>(it: &'e Expression<'a>, most: usize) -> Option<&'e CallExpression<'a>> {
+    let Expression::ArrowFunctionExpression(it) = it else {
+        return None;
+    };
+    let last = it
+        .params
+        .items
+        .get(most)?
+        .pattern
+        .get_binding_identifier()?;
+    match it.body.as_expression()? {
+        Expression::CallExpression(call) if last.name.starts_with(PARAMETER) => Some(call),
+        _ => None,
+    }
+}
+
 /// How many parameters the function has that `symbol`, a variable of `module`, always holds where
 /// `used` reads it. `None` if that isn't known.
 pub fn parameters(
