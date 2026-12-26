@@ -1,16 +1,16 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-import-attributes/json-extensibility-array.js | rust
-import-attributes/json-extensibility-object.js | rust
-import-attributes/json-idempotency.js | rust
-import-attributes/json-invalid.js | rust
-import-attributes/json-named-bindings.js | rust
-import-attributes/json-value-array.js | rust
-import-attributes/json-value-boolean.js | rust
-import-attributes/json-value-null.js | rust
-import-attributes/json-value-number.js | rust
-import-attributes/json-value-object.js | rust
-import-attributes/json-value-string.js | rust
-import-attributes/json-via-namespace.js | rust
+import-attributes/json-extensibility-array.js | unsupported: this runner has no trioxide_host
+import-attributes/json-extensibility-object.js | unsupported: this runner has no trioxide_host
+import-attributes/json-idempotency.js | unsupported: this runner has no trioxide_host
+import-attributes/json-invalid.js | unsupported: this runner has no trioxide_host
+import-attributes/json-named-bindings.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-array.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-boolean.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-null.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-number.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-object.js | unsupported: this runner has no trioxide_host
+import-attributes/json-value-string.js | unsupported: this runner has no trioxide_host
+import-attributes/json-via-namespace.js | unsupported: this runner has no trioxide_host
 import-attributes/text-empty.js | unsupported: "./text-empty_FIXTURE" can't be compiled to Rust: only modules with source in the program can be imported
 import-attributes/text-javascript.js | rejected
 import-attributes/text-self.js | unsupported: "./text-self.js" does not provide an export for this name

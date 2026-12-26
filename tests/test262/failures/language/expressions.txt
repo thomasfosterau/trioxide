@@ -448,9 +448,9 @@ dynamic-import/import-attributes/2nd-param-evaluation-abrupt-throw.js | unsuppor
 dynamic-import/import-attributes/2nd-param-get-with-error.js | wrong
 dynamic-import/import-attributes/2nd-param-non-object.js | wrong
 dynamic-import/import-attributes/2nd-param-with-enumeration-abrupt.js | wrong
-dynamic-import/import-attributes/2nd-param-with-enumeration-enumerable.js | rust
+dynamic-import/import-attributes/2nd-param-with-enumeration-enumerable.js | unsupported: this runner has no trioxide_host
 dynamic-import/import-attributes/2nd-param-with-non-object.js | wrong
-dynamic-import/import-attributes/2nd-param-with-type-text.js | rust
+dynamic-import/import-attributes/2nd-param-with-type-text.js | unsupported: this runner has no trioxide_host
 dynamic-import/import-attributes/2nd-param-with-value-abrupt.js | wrong
 dynamic-import/import-attributes/2nd-param-with-value-non-string.js | wrong
 dynamic-import/import-defer/import-defer-transitive-async-module/main.js | wrong
