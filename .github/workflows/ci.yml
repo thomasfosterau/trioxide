@@ -128,8 +128,9 @@ jobs:
           - { name: fixtures 1/3, tests: '*.test.js', part: 1/3 }
           - { name: fixtures 2/3, tests: '*.test.js', part: 2/3 }
           - { name: fixtures 3/3, tests: '*.test.js', part: 3/3 }
-          - { name: programs 1/2, tests: '--test-shard=1/2 */*.test.js' }
-          - { name: programs 2/2, tests: '--test-shard=2/2 */*.test.js' }
+          - { name: programs 1/3, tests: '--test-shard=1/3 */*.test.js' }
+          - { name: programs 2/3, tests: '--test-shard=2/3 */*.test.js' }
+          - { name: programs 3/3, tests: '--test-shard=3/3 */*.test.js' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
