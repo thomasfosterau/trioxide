@@ -111,6 +111,12 @@ impl<T> Nullable<T> {
     /// `undefined`.
     pub const UNDEFINED: Self = Self(None, PhantomData);
 
+    /// The same as [`Instance::as_nullable`], which it already is.
+    #[inline]
+    pub fn as_nullable(&self) -> &Self {
+        self
+    }
+
     /// `null`. An instance is behind the counts of its `Rc`, so never at this address.
     pub const NULL: Self = Self(
         Some(NonNull::without_provenance(NonZero::<usize>::MIN)),

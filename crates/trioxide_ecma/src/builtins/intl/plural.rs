@@ -3,7 +3,7 @@
 use icu_locale::Locale;
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list, data,
+    IntlSlots, Service, canonicalize_locale_list, construct, data,
     decimal::{Amount, DigitOptions},
     define_class, locale_matcher, lookup,
     number::{Formatter, Settings, Style},
@@ -11,9 +11,7 @@ use super::{
     prototypes, record, slots, string_option, supported_locales_of,
 };
 use crate::{
-    Call, Completion, Object, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
-    create_array_from_list, error,
+    Call, Completion, Object, Value, builtins::incompatible_receiver, create_array_from_list, error,
 };
 
 const NAME: &str = "Intl.PluralRules";
@@ -213,12 +211,9 @@ fn create(call: &Call<'_>) -> Completion<Rules> {
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().plural;
     let constructor = define_class(intl, "PluralRules", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(call, NAME, &prototypes().plural, Slots::Ordinary)
-                .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::Plural(Box::new(create(call)?))));
-        Ok(create_from_constructor(call, NAME, &prototypes().plural, slots)?.into())
+        construct(call, NAME, &prototypes().plural, || {
+            Ok(IntlSlots::Plural(Box::new(create(call)?)))
+        })
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Plural, NAME)

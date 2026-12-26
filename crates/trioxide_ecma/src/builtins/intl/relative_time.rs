@@ -1,7 +1,7 @@
 //! `Intl.RelativeTimeFormat` (ECMA-402 §18).
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list,
+    IntlSlots, Service, canonicalize_locale_list, construct,
     data::{self, FIELD},
     decimal::DigitOptions,
     define_class, locale_matcher,
@@ -9,9 +9,8 @@ use super::{
     prototypes, record, resolve_numbering, slots, string_option, supported_locales_of, type_option,
 };
 use crate::{
-    Call, Completion, Object, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
-    create_array_from_list, error, to_number, to_object, to_string,
+    Call, Completion, Object, Value, builtins::incompatible_receiver, create_array_from_list,
+    error, to_number, to_object, to_string,
 };
 
 const NAME: &str = "Intl.RelativeTimeFormat";
@@ -144,17 +143,9 @@ fn create(call: &Call<'_>) -> Completion<RelativeTimeFormat> {
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().relative_time;
     let constructor = define_class(intl, "RelativeTimeFormat", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(
-                call,
-                NAME,
-                &prototypes().relative_time,
-                Slots::Ordinary,
-            )
-            .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::RelativeTime(Box::new(create(call)?))));
-        Ok(create_from_constructor(call, NAME, &prototypes().relative_time, slots)?.into())
+        construct(call, NAME, &prototypes().relative_time, || {
+            Ok(IntlSlots::RelativeTime(Box::new(create(call)?)))
+        })
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Any, NAME)

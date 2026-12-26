@@ -1,6 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Object/preventExtensions/preventExtensions-variable-length-typed-arrays.js | wrong
-Object/seal/seal-variable-length-typed-arrays.js | wrong
-Reflect/preventExtensions/preventExtensions-variable-length-typed-arrays.js | wrong
-RegExp/named-groups/duplicate-named-groups-replace.js | wrong
-RegExp/named-groups/duplicate-named-groups.js | wrong

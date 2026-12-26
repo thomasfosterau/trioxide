@@ -19,7 +19,7 @@ use crate::{
     builtins::{
         Slots,
         shared_memory::SharedBlock,
-        typed_array::{Element, TypedArray},
+        typed_array::{self, Element, TypedArray},
     },
     clock::Instant,
     error, host, index_or, promise,
@@ -103,12 +103,15 @@ fn place<'v>(call: &'v Call<'_>, waitable: bool) -> Completion<Place<'v>> {
         ))
     })?;
     let length = checked_length(array)?;
-    let outside = || error::range_error("Invalid atomic access index");
-    let index = index_or(call.borrowed(1), outside)?;
+    let index = index_or(call.borrowed(1), outside_error)?;
     if index >= length {
-        return Err(outside());
+        return Err(outside_error());
     }
     Ok(Place { array, index })
+}
+
+fn outside_error() -> crate::Throw {
+    error::range_error("Invalid atomic access index")
 }
 
 fn checked_length(array: &TypedArray) -> Completion<usize> {
@@ -134,8 +137,7 @@ impl Place<'_> {
         if self.index < checked_length(self.array)? {
             return Ok(());
         }
-        // V8 throws the same as for a detached buffer.
-        Err(detached())
+        Err(outside_error())
     }
 
     /// The element.
@@ -177,8 +179,14 @@ impl Place<'_> {
     }
 }
 
+/// [`place`] of an element that will be written to.
+fn writable_place<'v>(call: &'v Call<'_>) -> Completion<Place<'v>> {
+    typed_array::check_writable(call.borrowed(0), || "an atomic operation".to_owned())?;
+    place(call, false)
+}
+
 fn read_modify_write(call: &Call<'_>, modify: fn(u64, u64) -> u64) -> Completion {
-    let place = place(call, false)?;
+    let place = writable_place(call)?;
     let operand = place.operand(call.borrowed(2))?;
     place.modify(&operand, modify)
 }
@@ -197,13 +205,21 @@ struct Wait<'v> {
 impl<'v> Wait<'v> {
     /// The first steps of `DoWait`, which check the arguments.
     fn new(call: &'v Call<'_>) -> Completion<Self> {
-        let place = place(call, true)?;
-        let (block, position) = place.array.shared(place.index).ok_or_else(|| {
+        let unshared = || {
             error::type_error(&format!(
                 "{} is not a shared typed array.",
                 describe(call.borrowed(0))
             ))
-        })?;
+        };
+        // Before the index is converted, which code can see.
+        if let Some(Slots::TypedArray(array)) = call.borrowed(0).as_object().map(Object::slots)
+            && matches!(array.element, Element::Int32 | Element::BigInt64)
+            && array.shared(0).is_none()
+        {
+            return Err(unshared());
+        }
+        let place = place(call, true)?;
+        let (block, position) = place.array.shared(place.index).ok_or_else(unshared)?;
         let expected: Value = if place.array.element.is_bigint() {
             to_bigint(call.borrowed(2))?.into()
         } else {
@@ -350,7 +366,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     object.methods(&[
         ("load", 2, |call| place(call, false)?.load()),
         ("store", 3, |call| {
-            let place = place(call, false)?;
+            let place = writable_place(call)?;
             let value = place.operand(call.borrowed(2))?;
             place.modify(&value, |_, new| new)?;
             Ok(value)
@@ -362,7 +378,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("xor", 3, |call| read_modify_write(call, |old, by| old ^ by)),
         ("exchange", 3, |call| read_modify_write(call, |_, new| new)),
         ("compareExchange", 4, |call| {
-            let place = place(call, false)?;
+            let place = writable_place(call)?;
             let expected = place.operand(call.borrowed(2))?;
             let replacement = place.operand(call.borrowed(3))?;
             let (expected, replacement) = (place.bits(&expected)?, place.bits(&replacement)?);
@@ -371,6 +387,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("isLockFree", 1, |call| {
             let size = to_integer_or_infinity(call.borrowed(0))?;
             Ok([1.0, 2.0, 4.0, 8.0].contains(&size).into())
+        }),
+        ("pause", 0, |call| {
+            match call.argument(0) {
+                Value::Undefined => {}
+                Value::Number(times) if times.get().fract() == 0.0 => {}
+                _ => return Err(error::type_error("Atomics.pause needs an integer")),
+            }
+            std::hint::spin_loop();
+            Ok(Value::Undefined)
         }),
         ("wait", 4, wait),
         ("waitAsync", 4, wait_async),

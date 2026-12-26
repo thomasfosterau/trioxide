@@ -1270,7 +1270,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
   over a call keeps these objects dynamic. So do `??=`, `||=` and `&&=` of what a getter returns.
-  Closures share such a variable as a `js::Binding`, like one that holds instances.
+  Closures share such a variable as a `js::Binding`, like one that holds instances and changes.
+  Of `this` in a struct's method, and of a variable that holds an instance and never changes, a
+  function holds the instance itself (`trioxide_ecma::closure::Kept`), so an arrow function that
+  uses `this` costs no more than in a method of an object.
   A constant that starts with a literal of an object or list, or with `new`, can also be used by
   functions made before that, such as the object's own: reading it too early throws the
   `ReferenceError` that Node throws. Of a Boolean, the analysis knows whether it can only be `false`
@@ -1630,6 +1633,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   code can change them. If the code is a constant, it gets only the names that are in it. What sloppy
   code declares goes to an object of the function around the call, and names in that function are looked up
   there first, as in the object of a `with`. Other functions aren't slower.
+- A thread can have several realms (`trioxide_ecma/src/realm.rs`), each with its own built-ins. Compiled code
+  belongs to the first, and only functions made of strings to others. `ShadowRealm` makes such realms, with the
+  globals of the program's environment. `importValue` rejects, since modules can't be loaded into one yet.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's

@@ -10,12 +10,11 @@ use icu_list::{
 use writeable::{Part, PartsWrite, Writeable};
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list, define_class, locale_matcher, lookup,
+    IntlSlots, Service, canonicalize_locale_list, construct, define_class, locale_matcher, lookup,
     options_object, prototypes, record, slots, string_option, supported_locales_of, tag::Tag,
 };
 use crate::{
-    Call, Completion, JsString, Object, StringBuilder, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
+    Call, Completion, JsString, Object, StringBuilder, Value, builtins::incompatible_receiver,
     create_array_from_list, error, get_iterator,
 };
 
@@ -166,12 +165,9 @@ fn create(call: &Call<'_>) -> Completion<ListFormat> {
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().list;
     let constructor = define_class(intl, "ListFormat", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(call, NAME, &prototypes().list, Slots::Ordinary)
-                .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::List(create(call)?)));
-        Ok(create_from_constructor(call, NAME, &prototypes().list, slots)?.into())
+        construct(call, NAME, &prototypes().list, || {
+            Ok(IntlSlots::List(create(call)?))
+        })
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::List, NAME)
