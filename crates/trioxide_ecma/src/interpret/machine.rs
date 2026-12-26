@@ -1525,20 +1525,16 @@ pub(super) fn enter(call: &Call<'_>) -> Completion {
         Exit::Throw(throw) => return Err(throw),
         _ => unreachable!("only code in async functions and generators suspends"),
     };
-    if code.kind != FunctionKind::DerivedClass {
+    // Whoever constructs it throws the errors about anything else that this returns.
+    if code.kind != FunctionKind::DerivedClass || !matches!(result, Value::Undefined) {
         return Ok(result);
     }
-    let this = Binding::uninitialized();
     let slot = code.context.this;
-    if let Some(slot) = slot
-        && let Some(value) = machine.scopes[code.outer.len()]
-            .binding
-            .slot(slot.into())
-            .initialized()
-    {
-        this.initialize(value);
-    }
-    crate::derived_constructor_result(result, &this)
+    let this = slot.and_then(|slot| {
+        let scope = &machine.scopes[code.outer.len()].binding;
+        scope.slot(slot.into()).initialized()
+    });
+    Ok(this.unwrap_or_default())
 }
 
 /// Runs code that can suspend.

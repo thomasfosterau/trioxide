@@ -4,7 +4,6 @@ assignment/dstr/array-elem-init-simple-no-strict.js | wrong
 assignment/dstr/array-elem-target-simple-no-strict.js | wrong
 assignment/fn-name-lhs-cover.js strict | wrong
 async-arrow-function/prototype.js | wrong
-async-generator/eval-body-proto-realm.js | wrong
 call/tco-call-args.js | wrong
 call/tco-member-args.js | wrong
 call/tco-non-eval-function-dynamic.js | wrong
@@ -256,7 +255,6 @@ dynamic-import/usage/nested-if-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/nested-while-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/syntax-nested-block-labeled-specifier-tostring.js | wrong
 dynamic-import/usage/top-level-import-then-specifier-tostring.js | wrong
-generators/eval-body-proto-realm.js | wrong
 instanceof/S11.8.6_A7_T3.js | wrong
 instanceof/S15.3.5.3_A1_T1.js | wrong
 instanceof/S15.3.5.3_A1_T2.js | wrong

@@ -37,10 +37,6 @@ S15.3_A3_T4.js | wrong
 S15.3_A3_T5.js | wrong
 S15.3_A3_T6.js | wrong
 StrictFunction_restricted-properties.js | wrong
-internals/Construct/base-ctor-revoked-proxy.js | wrong
-internals/Construct/derived-return-val-realm.js | wrong
-internals/Construct/derived-this-uninitialized-realm.js | wrong
-proto-from-ctor-realm-prototype.js | wrong
 prototype/arguments/prop-desc.js | wrong
 prototype/bind/15.3.4.5-20-2.js | wrong
 prototype/bind/15.3.4.5-20-3.js | wrong

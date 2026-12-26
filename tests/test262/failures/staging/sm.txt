@@ -38,21 +38,12 @@ TypedArray/prototype-constructor-identity.js | wrong
 async-functions/constructor.js | wrong
 async-functions/inner-caller.js | wrong
 async-functions/toString.js | wrong
-class/boundFunctionSubclassing.js | wrong
-class/derivedConstructorArrowEvalClosed.js strict | wrong
-class/derivedConstructorArrowEvalEscapeUninitialized.js strict | wrong
 class/derivedConstructorTDZExplicitThis.js strict | wrong
-class/extendBuiltinConstructors.js | wrong
-class/fields-instance-class-name-binding.js | wrong
-class/fields-static-class-name-binding.js | wrong
-class/methodOverwrites.js | wrong
-class/newTargetDirectInvoke.js | wrong
+class/methodOverwrites.js strict | wrong
 class/parenExprToString.js | wrong
 class/strictExecution.js sloppy | wrong
 class/superCallOrder.js | wrong
-class/superElemDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropOrdering.js | wrong
+class/superCallProperBase.js strict | wrong
 eval/exhaustive-global-strictcaller-indirect-normalcode.js | wrong
 expressions/destructuring-array-default-call.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-class.js | unsupported: eval can't be compiled ahead of time

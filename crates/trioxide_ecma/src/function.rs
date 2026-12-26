@@ -368,6 +368,8 @@ impl Function {
         let Some((name, length)) = self.initial.take() else {
             return;
         };
+        let is_elsewhere = matches!(self.behaviour, Behaviour::Elsewhere(_));
+        let _entered = is_elsewhere.then(|| Entered::new(self.behaviour.realm()));
         let name = match &name {
             PropertyKey::Symbol(symbol) => symbol
                 .description()
@@ -442,7 +444,8 @@ impl Function {
         if heap::is_stack_full() {
             return self.construct_from_elsewhere(function, arguments, new_target);
         }
-        self.run_constructor(&self.behaviour, function, arguments, new_target)
+        let result = self.run_constructor(&self.behaviour, function, arguments, new_target);
+        result?.map_err(wrong_result)
     }
 
     /// [`call_from_elsewhere`](Self::call_from_elsewhere) for `[[Construct]]`.
@@ -454,17 +457,21 @@ impl Function {
         new_target: &Object,
     ) -> Completion<Object> {
         let _depth = Depth::enter()?;
-        let _entered = Entered::new(self.behaviour.realm());
-        self.run_constructor(self.behaviour.own(), function, arguments, new_target)
+        let entered = Entered::new(self.behaviour.realm());
+        let result = self.run_constructor(self.behaviour.own(), function, arguments, new_target);
+        drop(entered);
+        // These errors are those of the realm that made the call.
+        result?.map_err(wrong_result)
     }
 
+    /// The object, or what a derived class's constructor returned instead.
     fn run_constructor(
         &self,
         behaviour: &Behaviour,
         function: &Object,
         arguments: &[Value],
         new_target: &Object,
-    ) -> Completion<Object> {
+    ) -> Completion<Result<Object, Value>> {
         let (this, code) = match behaviour {
             Behaviour::Compiled(kind @ (FunctionKind::Normal | FunctionKind::Class), code) => {
                 let prototype =
@@ -481,7 +488,9 @@ impl Function {
                 (Value::Undefined, code)
             }
             Behaviour::Elsewhere(_) => {
-                return self.construct_from_elsewhere(function, arguments, new_target);
+                return self
+                    .construct_from_elsewhere(function, arguments, new_target)
+                    .map(Ok);
             }
             Behaviour::Closure(_) | Behaviour::Shared(_) => {
                 return Err(error::type_error("not a constructor"));
@@ -493,12 +502,20 @@ impl Function {
             arguments,
             new_target: Some(new_target),
         })?;
-        match (result, this) {
+        Ok(match (result, this) {
             (Value::Object(object), _) | (_, Value::Object(object)) => Ok(object),
-            _ => Err(error::type_error(
-                "Derived constructors may only return object or undefined",
-            )),
-        }
+            (other, _) => Err(other),
+        })
+    }
+}
+
+/// The error for a derived class's constructor that returned this and has no `this`.
+#[cold]
+fn wrong_result(result: Value) -> Throw {
+    let this = Binding::uninitialized();
+    match derived_constructor_result(result, &this) {
+        Err(throw) => throw,
+        Ok(_) => unreachable!("neither is an object"),
     }
 }
 
