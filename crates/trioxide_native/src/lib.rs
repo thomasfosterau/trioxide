@@ -16,6 +16,7 @@
 mod build;
 mod lower;
 pub mod numeric;
+mod parts;
 mod training;
 mod value;
 pub mod workspace;
