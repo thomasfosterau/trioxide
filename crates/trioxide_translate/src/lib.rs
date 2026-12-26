@@ -21,6 +21,7 @@ mod bound_methods;
 mod bounds;
 mod class_variables;
 mod commonjs;
+mod comparisons;
 mod declared;
 mod default_exports;
 mod environment;

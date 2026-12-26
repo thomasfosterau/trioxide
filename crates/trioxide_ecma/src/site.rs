@@ -24,6 +24,7 @@ const MORE: usize = 3;
 pub struct Site {
     pub(crate) key: PropertyKey,
     pub(crate) is_length: bool,
+    pub(crate) is_byte_length: bool,
     /// The kinds of keys that this is among.
     pub(crate) special: Special,
     first: Entry,
@@ -201,6 +202,7 @@ impl Site {
         let is_length = key == key!("length");
         crate::lasting::keep(Self {
             is_length,
+            is_byte_length: key == key!("byteLength"),
             special: Special::of_key(is_length, numeric_index(&key).is_some()),
             key,
             first: Entry::default(),
@@ -349,6 +351,34 @@ fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
         return found;
     }
     get_v(value, &site.key)
+}
+
+/// One `instanceof` in the program: how it reads the function on its right.
+#[derive(Debug)]
+pub struct InstanceSite {
+    pub(crate) test: &'static Site,
+    pub(crate) prototype: &'static Site,
+}
+
+impl InstanceSite {
+    /// For [`instance_site!`](crate::instance_site!).
+    pub fn create() -> &'static Self {
+        crate::lasting::keep(Self {
+            test: Site::of(crate::Symbol::has_instance().into()),
+            prototype: Site::of(key!("prototype")),
+        })
+    }
+}
+
+/// The [`InstanceSite`] of an `instanceof`.
+#[macro_export]
+macro_rules! instance_site {
+    () => {{
+        ::std::thread_local!(
+            static SITE: &'static $crate::InstanceSite = $crate::InstanceSite::create()
+        );
+        SITE.with(|site| *site)
+    }};
 }
 
 /// Whether an object has a property with a fixed name: `name in object`.
