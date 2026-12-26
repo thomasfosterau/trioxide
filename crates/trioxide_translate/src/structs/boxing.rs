@@ -85,11 +85,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(facts) = here.narrowing.facts(expression) else {
             return ty;
         };
-        let classes = facts.is.iter().filter_map(|symbol| {
-            let imported = here.imports.get(symbol).copied();
-            let class = imported.unwrap_or((self.module, *symbol));
-            self.by_symbol.get(&class).copied()
-        });
+        let classes = facts.is.iter().filter_map(|it| self.class_in(*it));
         let families = &self.context.families;
         classes
             .filter(|class| self.is_boxable(*class))

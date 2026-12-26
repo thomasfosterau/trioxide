@@ -1,9 +1,16 @@
 //! The global object's own functions and values (ECMA-262 §19).
 
 use crate::{
-    Attributes, Call, Code, Completion, JsString, StringBuilder, Value, builtins::callback,
-    digits_to_number, error, is_whitespace, operations::short_decimal, promise::enqueue_job,
-    realm::Intrinsics, string::Units, to_int32, to_number, to_string,
+    Attributes, Call, Code, Completion, JsString, StringBuilder, Value,
+    builtins::callback,
+    digits_to_number, error,
+    function::builtin,
+    is_whitespace,
+    operations::short_decimal,
+    promise::enqueue_job,
+    realm::{IntrinsicFunction, Intrinsics},
+    string::Units,
+    to_int32, to_number, to_string,
 };
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -14,6 +21,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
     global.define("undefined", Value::Undefined, Attributes::NONE);
     global.define("NaN", f64::NAN.into(), Attributes::NONE);
     global.define("Infinity", f64::INFINITY.into(), Attributes::NONE);
+    let eval = builtin("eval", 1, evaluate);
+    global.define("eval", (&eval).into(), Attributes::HIDDEN);
+    realm.set_function(IntrinsicFunction::eval, eval);
     global.methods(&[
         ("isFinite", 1, |call| {
             Ok(to_number(call.borrowed(0))?.is_finite().into())
@@ -65,6 +75,20 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(Value::Undefined)
         }),
     ]);
+}
+
+#[cfg(feature = "interpret")]
+use crate::interpret::evaluate_indirectly as evaluate;
+
+/// `eval`, for programs that seemed not to use it: they have no parser.
+#[cfg(not(feature = "interpret"))]
+fn evaluate(call: &Call<'_>) -> Completion {
+    match call.borrowed(0) {
+        Value::String(_) => Err(error::type_error(
+            "this program was compiled without support for eval",
+        )),
+        value => Ok(value.clone()),
+    }
 }
 
 /// `parseFloat` or `parseInt`, with its length.

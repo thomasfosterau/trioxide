@@ -2,10 +2,10 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::IdentifierReference;
+use oxc_ast::ast::{Expression, IdentifierReference};
 
 use super::{Ex, Lowerer, assign::Place, quote};
-use crate::with_statements::ScopedName;
+use crate::{direct_evals::SCOPE, with_statements::ScopedName};
 
 impl<'a> Lowerer<'_, 'a> {
     /// `ResolveBinding`: code for the object that has the name, as an `Option<js::Value>`.
@@ -63,13 +63,23 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::boolean(self.either(it, &found, &variable)).simple()
     }
 
-    /// As a `js::Callee`: the object that has the name is `this`.
+    /// As a `js::Callee`: the object of a `with` that has the name is `this`.
     pub(super) fn scoped_callee(&mut self, it: &ScopedName<'_, 'a>) -> String {
         let variable = self.variable_value(it.variable).owned();
         let function = self.get_binding_value("&object", &key(it.name));
+        let is_with = |it: &&&Expression<'a>| !is_scope(it);
+        let mut objects = it.objects.iter().filter(is_with).peekable();
+        let this = if objects.peek().is_none() {
+            "js::Value::Undefined".to_owned()
+        } else if objects.clone().count() == it.objects.len() {
+            "object".to_owned()
+        } else {
+            let objects: Vec<String> = objects.map(|it| self.expression(it).by_ref()).collect();
+            format!("js::with_base_object(object, &[{}])", objects.join(", "))
+        };
         self.either(
             it,
-            &format!("js::Callee {{ function: {function}, this: object }}"),
+            &format!("js::Callee {{ function: {function}, this: {this} }}"),
             &format!("js::Callee {{ function: {variable}, this: js::Value::Undefined }}"),
         )
     }
@@ -110,6 +120,11 @@ impl<'a> Lowerer<'_, 'a> {
             "{{ let {new} = {value}; match &{found} {{ Some({object}) => {{ js::set_mutable_binding({object}, &{key}, {new}, {is_strict})?; }} None => {{ {put} }} }} }}"
         )
     }
+}
+
+/// Whether this is the object for what `eval` declares.
+fn is_scope(it: &Expression<'_>) -> bool {
+    matches!(it, Expression::Identifier(id) if id.name.starts_with(SCOPE))
 }
 
 fn key(name: &str) -> String {

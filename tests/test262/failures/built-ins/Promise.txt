@@ -4,7 +4,6 @@ allKeyed/ctx-non-ctor.js | wrong
 allSettled/ctx-non-ctor.js | wrong
 allSettledKeyed/ctx-non-ctor.js | wrong
 any/ctx-non-ctor.js | wrong
-proto-from-ctor-realm.js | wrong
 race/ctx-non-ctor.js | wrong
 reject/ctx-non-ctor.js | wrong
 resolve/ctx-non-ctor.js | wrong

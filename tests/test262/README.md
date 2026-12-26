@@ -32,7 +32,7 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 
 | | |
 |---|---|
-| `unsupported` | trioxide says it can't compile the program, as with `eval`; or the runner lacks `trioxide_host` |
+| `unsupported` | trioxide says it can't compile the program, as with source phase imports; or the runner lacks `trioxide_host` |
 | `rejected` | trioxide says a correct program is wrong |
 | `accepted` | trioxide compiles what should be a syntax error |
 | `panic` | trioxide panics |
@@ -54,8 +54,8 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 - A test passes once its code has run to the end, or has called `$DONE` if it is `async`. A promise
   that is rejected without a handler ends a program in Node, but Test262 doesn't mind.
 - `$262` is in `crates/trioxide_test262/runtime/host.rs`, which is part of the shared library. It has
-  `global`, `createRealm`, `detachArrayBuffer` and `gc`. Its other functions throw: they need `eval` or
-  threads.
+  `global`, `createRealm`, `detachArrayBuffer`, `evalScript` and `gc`. Its other functions throw: they
+  need threads.
 - Where the harness makes functions from strings for tests of something else, that is replaced
   (`REPLACED` in `crates/trioxide_test262/src/program.rs`).
 - A test that must be rejected early passes if trioxide's parser rejects it as it is, or if trioxide

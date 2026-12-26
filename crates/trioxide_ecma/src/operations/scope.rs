@@ -4,7 +4,7 @@
 use super::{object::not_defined, sloppy};
 use crate::{
     Attributes, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value,
-    define_property_or_throw, error, put_value, realm::intrinsics, to_boolean,
+    define_property_or_throw, error, is_strictly_equal, put_value, realm::intrinsics, to_boolean,
 };
 
 /// `ResolveBinding`: the first of `objects`, innermost first, that has a name.
@@ -17,6 +17,16 @@ pub fn find_binding(objects: &[&Value], key: &PropertyKey) -> Completion<Option<
         }
     }
     Ok(None)
+}
+
+/// `WithBaseObject`: `this` for a function found in `object`, which is one of `objects` if it is of
+/// a `with`, and otherwise has what `eval` declared.
+pub fn with_base_object(object: Value, objects: &[&Value]) -> Value {
+    if objects.iter().any(|it| is_strictly_equal(*it, &object)) {
+        object
+    } else {
+        Value::Undefined
+    }
 }
 
 /// `HasBinding`: whether an object has a name that its `Symbol.unscopables` doesn't exclude.

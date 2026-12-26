@@ -1,4 +1,3 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 ctor-custom-get-prototype-poison-throws.js | wrong
 ctor-custom-prototype.js | wrong
-proto-from-ctor-realm.js | wrong
