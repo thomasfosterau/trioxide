@@ -1,19 +1,7 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Date/non-iso.js | wrong
-Function/function-caller.js strict | wrong
 RegExp/unicode-braced.js | wrong
 RegExp/unicode-class-lead-trail.js | wrong
 RegExp/unicode-lead-trail.js | wrong
 RegExp/unicode-raw.js | wrong
-async-functions/toString.js | wrong
-class/parenExprToString.js | wrong
-extensions/arguments-property-access-in-function.js | wrong
-extensions/function-caller-skips-eval-frames.js | wrong
-extensions/function-properties.js | wrong
-regress/regress-577648-1.js | wrong
-regress/regress-577648-2.js | wrong
-regress/regress-584355.js | wrong
-regress/regress-586482-1.js | wrong
-regress/regress-586482-2.js | wrong
-regress/regress-586482-3.js | wrong
-regress/regress-586482-4.js | wrong
+async-functions/toString.js strict | wrong

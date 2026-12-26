@@ -126,6 +126,8 @@ pub struct Frame {
     reads_arguments: bool,
     /// Whether its code isn't strict.
     pub is_sloppy: bool,
+    /// Whether its parameters are only names. The `arguments` of others is as in strict code.
+    pub has_simple_parameters: bool,
     /// Whether its code is a script, where `arguments` is a global variable.
     pub is_script: bool,
     /// Whether something else may change its `arguments`, or see changes of its parameters there.
@@ -738,6 +740,14 @@ pub(crate) struct Collector<'s, 'a> {
     quiet: Vec<(u32, u32)>,
 }
 
+/// `IsSimpleParameterList`.
+fn is_simple(params: &FormalParameters<'_>) -> bool {
+    params.rest.is_none()
+        && params.items.iter().all(|it| {
+            it.initializer.is_none() && matches!(it.pattern, BindingPattern::BindingIdentifier(_))
+        })
+}
+
 impl<'a> Collector<'_, 'a> {
     /// Whether this is of a `let` that gives its variable `undefined`, not one that a `for`-`in`
     /// or `for`-`of` loop gives its values.
@@ -799,6 +809,7 @@ impl<'a> Collector<'_, 'a> {
             uses_argument_count: false,
             reads_arguments: false,
             is_sloppy: false,
+            has_simple_parameters: false,
             is_script: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -898,12 +909,7 @@ impl<'a> Collector<'_, 'a> {
         params: &FormalParameters<'a>,
     ) -> Vec<Option<SymbolId>> {
         let frame = &self.frames[frame.0];
-        let is_simple = params.rest.is_none()
-            && params.items.iter().all(|it| {
-                it.initializer.is_none()
-                    && matches!(it.pattern, BindingPattern::BindingIdentifier(_))
-            });
-        if !frame.is_sloppy || !frame.uses_arguments || !is_simple {
+        if !frame.is_sloppy || !frame.uses_arguments || !is_simple(params) {
             return Vec::new();
         }
         let ids = params.items.iter();
@@ -1530,6 +1536,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             this.note_strictness(it.scope_id.get());
             walk::walk_function(this, it, flags);
             this.settle_arguments(&it.params);
+            this.frames[this.current.0].has_simple_parameters = is_simple(&it.params);
             this.frames[this.current.0].mapped = this.mapped_parameters(this.current, &it.params);
         });
         if let Some(variable) = self.block_assignments.get(&it.node_id.get()) {
@@ -2155,6 +2162,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
             uses_argument_count: false,
             reads_arguments: false,
             is_sloppy: false,
+            has_simple_parameters: false,
             is_script: false,
             shares_arguments: false,
             mapped: Vec::new(),
@@ -2206,6 +2214,13 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         quiet: Vec::new(),
     };
     collector.visit_program(module.program);
+    if module.tracks_calls {
+        // The runtime only sees the calls of functions that are objects.
+        collector.direct.clear();
+        collector.callbacks.clear();
+        collector.functions.clear();
+        collector.locals.clear();
+    }
     collector
 }
 

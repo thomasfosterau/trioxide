@@ -25,6 +25,7 @@ use crate::{
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
     names::Names,
+    scripts,
     stack::is_leaf,
     statics::function_name,
 };
@@ -112,6 +113,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let (frame, code) = self.function_code(it, false);
         let code = self.compiled_code(&code);
         let kind = function_kind(it, is_method);
+        let is_script = matches!(self.module.nodes.parent_kind(it.node_id.get()),
+            AstKind::CallExpression(call) if scripts::script(call).is_some());
+        // Nothing is a function whose code is a script's, so nothing's `caller` is.
+        let kind = if is_script { "Method" } else { kind };
         let function = self.create(frame, kind, &key, &it.params, &code);
         self.with_source(function, self.function_span(it.node_id.get(), it.span))
     }
@@ -585,7 +590,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Code that makes the object.
     pub(super) fn arguments_object(&self) -> String {
         let frame = &self.module.analysis.frames[self.frame.0];
-        if frame.is_sloppy {
+        if frame.is_sloppy && frame.has_simple_parameters {
             let mapped = frame.mapped.iter().map(|symbol| match symbol {
                 Some(symbol) => format!("Some(&{})", self.name(Capture::Symbol(*symbol))),
                 None => "None".to_owned(),

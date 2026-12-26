@@ -7,8 +7,9 @@ use num_traits::Num as _;
 
 use super::Operand;
 use crate::{
-    BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
-    operations::get_method_at, realm::intrinsics, site::symbol_site, string::Units,
+    BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error,
+    html_dda::emulates_undefined, key, operations::get_method_at, realm::intrinsics,
+    site::symbol_site, string::Units,
 };
 
 /// The type `ToPrimitive` should prefer.
@@ -76,7 +77,8 @@ pub fn to_boolean(value: &Value) -> bool {
         Value::Number(value) => number_to_boolean(value.get()),
         Value::String(value) => !value.is_empty(),
         Value::BigInt(value) => !value.is_zero(),
-        Value::Symbol(_) | Value::Object(_) => true,
+        Value::Symbol(_) => true,
+        Value::Object(object) => !emulates_undefined(object),
     }
 }
 

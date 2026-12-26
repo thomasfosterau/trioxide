@@ -23,6 +23,8 @@ mod array;
 mod bigint;
 mod boxed;
 mod builtins;
+#[cfg(feature = "callers")]
+mod callers;
 mod class;
 pub mod clock;
 mod closure;
@@ -40,6 +42,7 @@ mod function;
 mod heap;
 mod hooks;
 mod host;
+mod html_dda;
 mod inspect;
 mod instance;
 #[cfg(feature = "interpret")]
@@ -79,8 +82,10 @@ static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub use allocator::{MemoryUsage, memory_usage};
-#[cfg(feature = "interpret")]
+#[cfg(feature = "source")]
 pub use function::with_source;
+#[cfg(feature = "html-dda")]
+pub use html_dda::emulate_undefined;
 #[cfg(feature = "interpret")]
 pub use interpret::{evaluate_in_scopes, evaluate_script, share_script_scope};
 pub use trioxide_rt::math;
@@ -182,7 +187,8 @@ pub use self::{
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleRequest, evaluate_module,
         has_process_module, import_call, import_deferred_module, import_meta, import_module,
-        import_module_source, process_module, require_async_module, require_module,
+        import_module_source, process_module, register_modules, require_async_module,
+        require_module,
     },
     object::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, deferred_namespace_create,
