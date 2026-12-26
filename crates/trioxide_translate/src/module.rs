@@ -23,8 +23,8 @@ use trioxide_common::{
 };
 
 use crate::{
-    CODE, SourceModule, analysis::Analysis, block_functions, commonjs, names::Names, patterns,
-    statics::is_hidden_export,
+    CODE, SourceModule, analysis::Analysis, block_functions, class_variables, commonjs,
+    names::Names, patterns, statics::is_hidden_export,
 };
 
 /// What a name of a module refers to.
@@ -210,6 +210,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
+    class_variables::declare(allocator, program);
     let has_swaps = patterns::lower(allocator, program, can_swap);
     let syntax = Syntax {
         program,

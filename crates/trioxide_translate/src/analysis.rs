@@ -1303,10 +1303,10 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                     }
                     _ => None,
                 };
-                if method.kind.is_get() {
+                if method.kind.is_get() || method.kind.is_set() {
                     self.only_for_structs.push(method.value.node_id.get());
                 }
-                if (method.kind.is_method() || method.kind.is_get())
+                if !method.kind.is_constructor()
                     && let Some(name) = name
                 {
                     let name = format!("{class} {name}");
@@ -1575,8 +1575,12 @@ impl<'a> Collector<'_, 'a> {
             parents.next(),
             Some(AstKind::VariableDeclaration(it)) if !it.kind.is_var() && !it.kind.is_using()
         );
+        let mut parent = parents.next();
+        if let Some(AstKind::ExportDeclaration(_)) = parent {
+            parent = parents.next();
+        }
         let is_statement = matches!(
-            parents.next(),
+            parent,
             Some(
                 AstKind::Program(_)
                     | AstKind::FunctionBody(_)
@@ -1774,19 +1778,25 @@ pub fn analyse(
         .map(|((module, links), known)| Draft::new(collect(module), links, known))
         .collect();
     call_directly(&mut drafts);
-    for draft in &mut drafts {
-        draft.drop_locals(|it| it.needs_object);
-        draft.inline_callbacks();
+    for place in 0..drafts.len() {
+        let dropped = drafts[place].drop_locals(|it| it.needs_object);
+        forget_calls(&mut drafts, place, &dropped);
+        drafts[place].inline_callbacks();
     }
     let (structs, found) = loop {
-        for draft in &mut drafts {
-            draft.find_variables();
+        for place in 0..drafts.len() {
+            drafts[place].find_variables();
             // A call before the declaration of a constant throws.
-            while draft.drop_early_locals() {
-                draft.find_variables();
+            loop {
+                let dropped = drafts[place].drop_early_locals();
+                if dropped.is_empty() {
+                    break;
+                }
+                forget_calls(&mut drafts, place, &dropped);
+                drafts[place].find_variables();
             }
-            draft.add_values();
         }
+        drafts.iter_mut().for_each(Draft::add_values);
         let (structs, found) = find_structs(graph, &drafts, changes);
         // Those that something else than a list's method calls need objects after all.
         let mut is_done = true;
@@ -1822,6 +1832,17 @@ pub fn analyse(
     analyses
 }
 
+/// Has no module call these functions of the module at `place` directly.
+fn forget_calls(drafts: &mut [Draft<'_, '_>], place: usize, functions: &[NodeId]) {
+    if functions.is_empty() {
+        return;
+    }
+    for draft in drafts {
+        let calls = &mut draft.imported_calls;
+        calls.retain(|_, (home, function)| *home != place || !functions.contains(function));
+    }
+}
+
 /// What is known of a module before the structs are.
 struct Draft<'s, 'a> {
     collector: Collector<'s, 'a>,
@@ -1853,8 +1874,8 @@ impl<'s, 'a> Draft<'s, 'a> {
         let (uses, mut direct) = direct_functions(&mut collector);
         let own = collector.uses_of_others();
         for (function, (frame, it)) in std::mem::take(&mut collector.locals) {
-            let is_exported = it.symbol.is_some_and(|it| links.exported.contains(&it));
-            if !own.contains(&frame) && !is_exported {
+            let is_opaque = it.symbol.is_some_and(|it| links.opaque.contains(&it));
+            if !own.contains(&frame) && !is_opaque {
                 collector.frames[frame.0].is_called = true;
                 direct.insert(function, it);
             }
@@ -1872,8 +1893,9 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
     }
 
-    /// Has those functions inside others that need an object not be called directly.
-    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> bool {
+    /// Has those functions inside others that need an object not be called directly, and returns
+    /// them.
+    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> Vec<NodeId> {
         let frame_of = &self.collector.frame_of;
         let frames = &self.collector.frames;
         let dropped: Vec<NodeId> = self
@@ -1890,10 +1912,10 @@ impl<'s, 'a> Draft<'s, 'a> {
             }
             self.direct_calls.retain(|_, called| called != function);
         }
-        !dropped.is_empty()
+        dropped
     }
 
-    fn drop_early_locals(&mut self) -> bool {
+    fn drop_early_locals(&mut self) -> Vec<NodeId> {
         let checked = self.variables.iter().filter(|(_, it)| it.is_checked);
         let checked: FxHashSet<SymbolId> = checked.map(|(symbol, _)| *symbol).collect();
         self.drop_locals(|it| it.symbol.is_some_and(|symbol| checked.contains(&symbol)))
@@ -3383,6 +3405,17 @@ impl Analysis {
         let arguments = match nodes.kind(call) {
             AstKind::CallExpression(call) => &call.arguments[..],
             AstKind::NewExpression(new) => &new.arguments[..],
+            // What a setter gets.
+            AstKind::AssignmentExpression(it) if it.operator.is_logical() => {
+                return self.type_of(scoping, &it.right);
+            }
+            AstKind::AssignmentExpression(it) => return self.type_of_assignment(scoping, it),
+            AstKind::UpdateExpression(it) => {
+                let target = it.argument.node_id();
+                let before = self.type_of_getter(target);
+                let before = before.unwrap_or_else(|| self.known.node(target));
+                return numeric_type(before, before);
+            }
             _ => &[],
         };
         if index >= arguments.len() && !arguments.iter().any(Argument::is_spread) {
@@ -3406,7 +3439,11 @@ impl Analysis {
             _ => Type::Any,
         };
         let left = match left {
-            Type::Any => self.known.node(it.left.node_id()),
+            Type::Any => {
+                let node = it.left.node_id();
+                let getter = self.type_of_getter(node);
+                getter.unwrap_or_else(|| self.known.node(node))
+            }
             ty => ty,
         };
         match it.operator.to_binary_operator() {
@@ -3718,6 +3755,12 @@ impl Analysis {
         let (value, _) = structs::json_stringify(it)?;
         let ty = *self.structs.types.get(&value.node_id())?;
         self.structs.all[ty.of.0].is_written.then_some(ty)
+    }
+
+    /// The type of a member expression that calls getters.
+    pub fn type_of_getter(&self, member: NodeId) -> Option<Type> {
+        self.type_of_dispatch(member)
+            .or_else(|| self.getter_result(member))
     }
 
     /// What the getter returns that a member expression calls directly.

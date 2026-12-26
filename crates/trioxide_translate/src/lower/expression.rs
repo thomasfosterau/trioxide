@@ -39,7 +39,13 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
             Expression::NumericLiteral(it) => Ex::integer(Integer::Literal(it.value)).pure(),
             Expression::BigIntLiteral(it) => {
-                Ex::value(format!("js::bigint!({})", quote(&it.value))).pure()
+                // Those that never need an `Rc` are made as they are used.
+                let small = it.value.parse::<i64>().ok().filter(|it| *it < 1 << 62);
+                Ex::value(match small {
+                    Some(value) => format!("js::Value::from(js::BigInt::from({value}_i64))"),
+                    None => format!("js::bigint!({})", quote(&it.value)),
+                })
+                .pure()
             }
             Expression::StringLiteral(it) => match it.value.as_str() {
                 Some(text) => Ex {

@@ -13,13 +13,14 @@ use oxc_ast::{
 use oxc_semantic::SymbolFlags;
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
+    node::NodeId,
     operator::{AssignmentOperator, LogicalOperator, UpdateOperator},
     symbol::SymbolId,
 };
 
 use super::{
     Destructured, Ex, Kind, Lowerer, Unit, quote,
-    structs::{self, ElementAccess, FieldAccess},
+    structs::{self, Accessor, ElementAccess, FieldAccess},
 };
 use crate::{
     analysis::{Capture, Storage, Type, Variable},
@@ -40,6 +41,8 @@ pub(super) enum Place {
     Private(String, String),
     /// A field of an instance, by a reference to that.
     Field(String, FieldAccess),
+    /// A property of an instance that has a setter, by a reference to that.
+    Accessor(String, Accessor),
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
     Unsupported,
@@ -234,6 +237,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
     fn place(
         &mut self,
+        assignment: NodeId,
         target: &SimpleAssignmentTarget<'a>,
         later: &[&Expression<'a>],
         is_read: bool,
@@ -253,6 +257,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let object = self.part("object", &it.object, later, out);
                 if let Some(field) = self.instance_field(&it.object, &it.property.name) {
                     return Place::Field(format!("({object})"), field);
+                }
+                let (member, name) = (it.node_id.get(), &it.property.name);
+                if let Some(accessor) = self.accessor(assignment, member, &it.object, name) {
+                    return Place::Accessor(format!("({object})"), accessor);
                 }
                 if let Some(access) = self.named_access(it) {
                     return Place::ListElement(format!("({object})"), access);
@@ -315,6 +323,10 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return Place::Field(format!("({object})"), field);
                 }
+                let (member, name) = (it.node_id.get(), &it.field.name);
+                if let Some(accessor) = self.accessor(assignment, member, &it.object, name) {
+                    return Place::Accessor(format!("({object})"), accessor);
+                }
                 let name = self.private_name(it.field.node_id.get());
                 Place::Private(object, format!("&{name}"))
             }
@@ -361,6 +373,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, {name})?"))
             }
             Place::Field(object, field) => field.get(object),
+            Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
             Place::Unsupported => Ex::undefined(),
         };
@@ -374,6 +387,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Place::ListElement(object, element) = place {
             return element.set(object, value);
+        }
+        if let Place::Accessor(object, accessor) = place {
+            return self.set_accessor(accessor, object, value);
         }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
@@ -395,7 +411,10 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("{js}::put_super({base}, {key}, {owned}, {this})?;")
             }
             Place::Private(object, name) => format!("js::private_set({object}, {name}, {owned})?;"),
-            Place::Field(..) | Place::ListElement(..) | Place::Unsupported => String::new(),
+            Place::Field(..)
+            | Place::Accessor(..)
+            | Place::ListElement(..)
+            | Place::Unsupported => String::new(),
         }
     }
 
@@ -414,6 +433,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let mut code = String::new();
         let place = self.place(
+            it.node_id.get(),
             target,
             &[&it.right],
             it.operator != AssignmentOperator::Assign,
@@ -497,6 +517,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let mut code = "{ ".to_owned();
         let place = self.place(
+            it.node_id.get(),
             target,
             &[&it.right],
             it.operator != AssignmentOperator::Assign,
@@ -533,11 +554,12 @@ impl<'a> Lowerer<'_, 'a> {
         is_used: bool,
     ) -> Ex {
         let mut code = "{ ".to_owned();
-        let place = self.place(target, &[&it.right], true, &mut code);
+        let place = self.place(it.node_id.get(), target, &[&it.right], true, &mut code);
         let holds = match &place {
             Place::Variable(symbol) => self.variable(*symbol).map(|it| it.ty),
             Place::Field(_, field) => Some(field.ty),
             Place::ListElement(_, access) => Some(access.element),
+            Place::Accessor(..) => self.module.analysis.type_of_getter(target.node_id()),
             _ => None,
         };
         if let Some(Type::Instance(holds)) = holds {
@@ -637,7 +659,7 @@ impl<'a> Lowerer<'_, 'a> {
             UpdateOperator::Decrement => ("-=", "decrement"),
         };
         let mut code = "{ ".to_owned();
-        let place = self.place(&it.argument, &[], true, &mut code);
+        let place = self.place(it.node_id.get(), &it.argument, &[], true, &mut code);
         if let Place::Variable(symbol) = place
             && let Some(variable) = self.variable(symbol)
             && let (Storage::Local, Some(all)) = (variable.storage, variable.range)
@@ -971,7 +993,7 @@ impl<'a> Lowerer<'_, 'a> {
             target => {
                 if let Some(target) = target.as_simple_assignment_target() {
                     let mut code = String::new();
-                    let place = self.place(target, &[], false, &mut code);
+                    let place = self.place(target.node_id(), target, &[], false, &mut code);
                     let put = self.put(&place, value);
                     let _ = if code.is_empty() {
                         writeln!(out, "{put}")
