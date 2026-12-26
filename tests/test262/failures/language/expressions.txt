@@ -7,14 +7,11 @@ arrow-function/arrow/binding-tests-3.js | unsupported: eval can't be compiled ah
 arrow-function/arrow/capturing-closure-variables-1.js | unsupported: eval can't be compiled ahead of time
 arrow-function/arrow/capturing-closure-variables-2.js | unsupported: with can't be compiled to Rust
 arrow-function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
-arrow-function/lexical-supercall-from-immediately-invoked-arrow.js strict | wrong
 arrow-function/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 arrow-function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-arrow-function/scope-paramsbody-var-open.js | wrong
-arrow-function/throw-new.js strict | wrong
 arrow-function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
 arrow-function/unscopables-with.js | unsupported: with can't be compiled to Rust
 assignment/S11.13.1_A5_T1.js | unsupported: with can't be compiled to Rust
@@ -27,17 +24,8 @@ assignment/assignment-operator-calls-putvalue-lref--rval-.js | unsupported: with
 assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order-with-bindings.js | unsupported: with can't be compiled to Rust
 assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js | wrong
 assignment/dstr/array-elem-init-simple-no-strict.js | wrong
-assignment/dstr/array-elem-iter-rtrn-close-err.js | wrong
-assignment/dstr/array-elem-iter-rtrn-close-null.js | wrong
 assignment/dstr/array-elem-target-simple-no-strict.js | wrong
-assignment/dstr/array-elem-trlg-iter-list-rtrn-close-err.js | wrong
-assignment/dstr/array-elem-trlg-iter-list-rtrn-close-null.js | wrong
-assignment/dstr/array-elem-trlg-iter-rest-rtrn-close-err.js | wrong
-assignment/dstr/array-elem-trlg-iter-rest-rtrn-close-null.js | wrong
-assignment/dstr/array-rest-iter-rtrn-close-err.js | wrong
-assignment/dstr/array-rest-iter-rtrn-close-null.js | wrong
-assignment/fn-name-lhs-cover.js | wrong
-assignment/target-super-computed-reference.js | wrong
+assignment/fn-name-lhs-cover.js strict | wrong
 async-arrow-function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 async-arrow-function/prototype.js | wrong
 async-arrow-function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
@@ -120,7 +108,6 @@ class/elements/derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
 class/elements/derived-cls-indirect-eval-err-contains-supercall.js | wrong
 class/elements/direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
 class/elements/direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
-class/elements/fields-computed-name-static-propname-prototype.js strict | wrong
 class/elements/indirect-eval-contains-arguments.js | wrong
 class/elements/indirect-eval-err-contains-newtarget.js | wrong
 class/elements/nested-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
@@ -169,8 +156,6 @@ class/elements/private-indirect-eval-contains-arguments.js | wrong
 class/elements/private-indirect-eval-err-contains-newtarget.js | wrong
 class/elements/static-field-init-with-this.js | unsupported: eval can't be compiled ahead of time
 class/elements/static-private-method-subclass-receiver.js strict | wrong
-class/heritage-arrow-function.js strict | wrong
-class/heritage-async-arrow-function.js strict | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-eval.js | unsupported: eval can't be compiled ahead of time
 class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
@@ -203,8 +188,6 @@ class/private-static-setter-multiple-evaluations-of-class-eval-indirect.js | wro
 class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-setter-multiple-evaluations-of-class-realm.js | wrong
 class/restricted-properties.js | wrong
-class/scope-name-lex-open-heritage.js | wrong
-class/scope-name-lex-open-no-heritage.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
 coalesce/chainable.js sloppy | wrong
 coalesce/tco-pos-null.js | wrong
@@ -264,28 +247,6 @@ compound-assignment/S11.13.2_A6.6_T1.js | unsupported: eval can't be compiled ah
 compound-assignment/S11.13.2_A6.7_T1.js | unsupported: eval can't be compiled ahead of time
 compound-assignment/S11.13.2_A6.8_T1.js | unsupported: eval can't be compiled ahead of time
 compound-assignment/S11.13.2_A6.9_T1.js | unsupported: eval can't be compiled ahead of time
-compound-assignment/S11.13.2_A7.10_T1.js | wrong
-compound-assignment/S11.13.2_A7.10_T2.js | wrong
-compound-assignment/S11.13.2_A7.11_T1.js | wrong
-compound-assignment/S11.13.2_A7.11_T2.js | wrong
-compound-assignment/S11.13.2_A7.1_T1.js | wrong
-compound-assignment/S11.13.2_A7.1_T2.js | wrong
-compound-assignment/S11.13.2_A7.2_T1.js | wrong
-compound-assignment/S11.13.2_A7.2_T2.js | wrong
-compound-assignment/S11.13.2_A7.3_T1.js | wrong
-compound-assignment/S11.13.2_A7.3_T2.js | wrong
-compound-assignment/S11.13.2_A7.4_T1.js | wrong
-compound-assignment/S11.13.2_A7.4_T2.js | wrong
-compound-assignment/S11.13.2_A7.5_T1.js | wrong
-compound-assignment/S11.13.2_A7.5_T2.js | wrong
-compound-assignment/S11.13.2_A7.6_T1.js | wrong
-compound-assignment/S11.13.2_A7.6_T2.js | wrong
-compound-assignment/S11.13.2_A7.7_T1.js | wrong
-compound-assignment/S11.13.2_A7.7_T2.js | wrong
-compound-assignment/S11.13.2_A7.8_T1.js | wrong
-compound-assignment/S11.13.2_A7.8_T2.js | wrong
-compound-assignment/S11.13.2_A7.9_T1.js | wrong
-compound-assignment/S11.13.2_A7.9_T2.js | wrong
 compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--10.js | unsupported: with can't be compiled to Rust
 compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--12.js | unsupported: with can't be compiled to Rust
 compound-assignment/compound-assignment-operator-calls-putvalue-lref--v--14.js | unsupported: with can't be compiled to Rust
@@ -301,7 +262,6 @@ concatenation/S9.8_A1_T2.js | unsupported: eval can't be compiled ahead of time
 conditional/S11.12_A1.js | unsupported: eval can't be compiled ahead of time
 conditional/tco-cond.js | wrong
 conditional/tco-pos.js | wrong
-delete/11.4.1-4.a-16.js | wrong
 delete/11.4.1-4.a-5.js | unsupported: with can't be compiled to Rust
 delete/11.4.1-4.a-6.js | unsupported: with can't be compiled to Rust
 delete/11.4.1-4.a-7.js | unsupported: eval can't be compiled ahead of time
@@ -479,20 +439,15 @@ dynamic-import/syntax/valid/nested-block-import-source-script-code-valid.js | un
 dynamic-import/syntax/valid/nested-block-labeled-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-block-labeled-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-block-labeled-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-block-labeled-nested-imports.js | wrong
-dynamic-import/syntax/valid/nested-block-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-do-while-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-do-while-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-do-while-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-do-while-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-else-braceless-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-else-braceless-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-else-braceless-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-braceless-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-else-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-else-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-else-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-else-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-function-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-function-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-function-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
@@ -502,15 +457,12 @@ dynamic-import/syntax/valid/nested-function-return-import-source-script-code-val
 dynamic-import/syntax/valid/nested-if-braceless-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-if-braceless-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-if-braceless-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-braceless-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-if-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-if-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-if-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-if-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-while-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-while-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-while-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/nested-while-nested-imports.js | wrong
 dynamic-import/syntax/valid/nested-with-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-with-expression-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/nested-with-expression-import-attributes-trailing-comma-first.js | unsupported: with can't be compiled to Rust
@@ -533,7 +485,6 @@ dynamic-import/syntax/valid/new-covered-expression-is-valid.js | unsupported: ""
 dynamic-import/syntax/valid/top-level-empty-str-is-valid-assign-expr.js | unsupported: "" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/top-level-import-source-empty-str-is-valid-assign-expr.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
 dynamic-import/syntax/valid/top-level-import-source-script-code-valid.js | unsupported: "<module source>" can't be compiled to Rust: only modules with source in the program can be imported
-dynamic-import/syntax/valid/top-level-nested-imports.js | wrong
 dynamic-import/usage-from-eval.js | unsupported: eval can't be compiled ahead of time
 dynamic-import/usage/nested-arrow-assignment-expression-specifier-tostring.js | wrong
 dynamic-import/usage/nested-arrow-import-then-specifier-tostring.js | wrong
@@ -565,12 +516,10 @@ function/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahe
 function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-function/scope-paramsbody-var-open.js | wrong
 function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
 function/unscopables-with.js | unsupported: with can't be compiled to Rust
 generators/eval-body-proto-realm.js | wrong
 generators/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
-generators/invoke-as-constructor.js strict | wrong
 generators/named-no-strict-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
 generators/named-strict-error-reassign-fn-name-in-body-in-eval.js | unsupported: eval can't be compiled ahead of time
 generators/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
@@ -605,24 +554,15 @@ less-than-or-equal/S11.8.3_A1.js | unsupported: eval can't be compiled ahead of 
 less-than/S11.8.1_A1.js | unsupported: eval can't be compiled ahead of time
 logical-and/S11.11.1_A1.js | unsupported: eval can't be compiled ahead of time
 logical-and/tco-right.js | wrong
-logical-assignment/lgcl-and-assignment-operator-lhs-before-rhs.js | wrong
-logical-assignment/lgcl-nullish-assignment-operator-lhs-before-rhs.js | wrong
-logical-assignment/lgcl-or-assignment-operator-lhs-before-rhs.js | wrong
 logical-not/S11.4.9_A1.js | unsupported: eval can't be compiled ahead of time
 logical-not/S9.2_A1_T2.js | unsupported: eval can't be compiled ahead of time
 logical-not/S9.2_A6_T2.js | wrong
 logical-or/S11.11.2_A1.js | unsupported: eval can't be compiled ahead of time
 logical-or/tco-right.js | wrong
-member-expression/computed-reference-null-or-undefined.js | wrong
 modulus/S11.5.3_A1.js | unsupported: eval can't be compiled ahead of time
 multiplication/S11.5.1_A1.js | unsupported: eval can't be compiled ahead of time
 new/S11.2.2_A1.1.js | unsupported: eval can't be compiled ahead of time
 new/S11.2.2_A1.2.js | unsupported: eval can't be compiled ahead of time
-new/S11.2.2_A3_T1.js strict | wrong
-new/S11.2.2_A3_T2.js strict | wrong
-new/S11.2.2_A3_T3.js strict | wrong
-new/S11.2.2_A3_T4.js strict | wrong
-new/S11.2.2_A3_T5.js strict | wrong
 new/non-ctor-err-realm.js | wrong
 object/11.1.5-0-1.js | unsupported: eval can't be compiled ahead of time
 object/11.1.5-0-2.js | unsupported: eval can't be compiled ahead of time
@@ -635,7 +575,6 @@ object/11.1.5_7-3-2.js | unsupported: eval can't be compiled ahead of time
 object/method-definition/async-gen-meth-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 object/method-definition/async-meth-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 object/method-definition/gen-meth-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
-object/method-definition/generator-invoke-ctor.js strict | wrong
 object/method-definition/meth-eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 object/prop-def-id-eval-error-2.js | unsupported: with can't be compiled to Rust
 object/prop-def-id-eval-error.js | unsupported: with can't be compiled to Rust
@@ -650,38 +589,26 @@ object/scope-meth-param-elem-var-close.js | unsupported: eval can't be compiled 
 object/scope-meth-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
 object/scope-meth-param-rest-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 object/scope-meth-param-rest-elem-var-open.js | unsupported: eval can't be compiled ahead of time
-object/scope-meth-paramsbody-var-open.js | wrong
 object/scope-setter-body-lex-distinc.js | unsupported: eval can't be compiled ahead of time
-object/scope-setter-paramsbody-var-open.js | wrong
 optional-chaining/eval-optional-call.js | unsupported: eval can't be compiled ahead of time
-optional-chaining/member-expression-async-identifier.js | wrong
-optional-chaining/short-circuiting.js strict | wrong
 postfix-decrement/S11.3.2_A5_T1.js | unsupported: with can't be compiled to Rust
 postfix-decrement/S11.3.2_A5_T2.js | unsupported: with can't be compiled to Rust
 postfix-decrement/S11.3.2_A5_T3.js | unsupported: with can't be compiled to Rust
-postfix-decrement/S11.3.2_A6_T1.js | wrong
-postfix-decrement/S11.3.2_A6_T2.js | wrong
 postfix-decrement/eval-nostrict.js | wrong
 postfix-decrement/operator-x-postfix-decrement-calls-putvalue-lhs-newvalue-.js | unsupported: with can't be compiled to Rust
 postfix-increment/S11.3.1_A5_T1.js | unsupported: with can't be compiled to Rust
 postfix-increment/S11.3.1_A5_T2.js | unsupported: with can't be compiled to Rust
 postfix-increment/S11.3.1_A5_T3.js | unsupported: with can't be compiled to Rust
-postfix-increment/S11.3.1_A6_T1.js | wrong
-postfix-increment/S11.3.1_A6_T2.js | wrong
 postfix-increment/eval-nostrict.js | wrong
 postfix-increment/operator-x-postfix-increment-calls-putvalue-lhs-newvalue-.js | unsupported: with can't be compiled to Rust
 prefix-decrement/S11.4.5_A5_T1.js | unsupported: with can't be compiled to Rust
 prefix-decrement/S11.4.5_A5_T2.js | unsupported: with can't be compiled to Rust
 prefix-decrement/S11.4.5_A5_T3.js | unsupported: with can't be compiled to Rust
-prefix-decrement/S11.4.5_A6_T1.js | wrong
-prefix-decrement/S11.4.5_A6_T2.js | wrong
 prefix-decrement/eval-nostrict.js | wrong
 prefix-decrement/operator-prefix-decrement-x-calls-putvalue-lhs-newvalue-.js | unsupported: with can't be compiled to Rust
 prefix-increment/S11.4.4_A5_T1.js | unsupported: with can't be compiled to Rust
 prefix-increment/S11.4.4_A5_T2.js | unsupported: with can't be compiled to Rust
 prefix-increment/S11.4.4_A5_T3.js | unsupported: with can't be compiled to Rust
-prefix-increment/S11.4.4_A6_T1.js | wrong
-prefix-increment/S11.4.4_A6_T2.js | wrong
 prefix-increment/eval-nostrict.js | wrong
 prefix-increment/operator-prefix-increment-x-calls-putvalue-lhs-newvalue-.js | unsupported: with can't be compiled to Rust
 property-accessors/S11.2.1_A1.1.js | unsupported: eval can't be compiled ahead of time
@@ -692,18 +619,10 @@ strict-does-not-equals/S11.9.5_A6.1.js | unsupported: eval can't be compiled ahe
 strict-equals/S11.9.4_A1.js | unsupported: eval can't be compiled ahead of time
 strict-equals/S11.9.4_A6.1.js | unsupported: eval can't be compiled ahead of time
 subtraction/S11.6.2_A1.js | unsupported: eval can't be compiled ahead of time
-super/call-expr-value.js strict | wrong
 super/prop-dot-cls-val-from-eval.js | unsupported: eval can't be compiled ahead of time
 super/prop-dot-obj-val-from-eval.js | unsupported: eval can't be compiled ahead of time
 super/prop-expr-cls-val-from-eval.js | unsupported: eval can't be compiled ahead of time
-super/prop-expr-getsuperbase-before-topropertykey-putvalue-compound-assign.js | wrong
-super/prop-expr-getsuperbase-before-topropertykey-putvalue-increment.js | wrong
-super/prop-expr-getsuperbase-before-topropertykey-putvalue.js | wrong
 super/prop-expr-obj-val-from-eval.js | unsupported: eval can't be compiled ahead of time
-super/prop-expr-uninitialized-this-getvalue.js | wrong
-super/prop-expr-uninitialized-this-putvalue-compound-assign.js | wrong
-super/prop-expr-uninitialized-this-putvalue-increment.js | wrong
-super/prop-expr-uninitialized-this-putvalue.js | wrong
 super/realm.js | wrong
 tagged-template/cache-differing-expressions-eval.js | unsupported: eval can't be compiled ahead of time
 tagged-template/cache-differing-expressions-new-function.js | wrong
@@ -711,10 +630,8 @@ tagged-template/cache-eval-inner-function.js | unsupported: eval can't be compil
 tagged-template/cache-identical-source-eval.js | unsupported: eval can't be compiled ahead of time
 tagged-template/cache-identical-source-new-function.js | wrong
 tagged-template/cache-realm.js | wrong
-tagged-template/cache-same-site.js strict | wrong
 tagged-template/tco-call.js | wrong
 tagged-template/tco-member.js | wrong
-tagged-template/template-object-template-map.js strict | wrong
 tco-pos.js | wrong
 template-literal/mongolian-vowel-separator-eval.js | unsupported: eval can't be compiled ahead of time
 this/S11.1.1_A3.1.js | unsupported: eval can't be compiled ahead of time
@@ -727,6 +644,5 @@ unary-minus/S11.4.7_A1.js | unsupported: eval can't be compiled ahead of time
 unary-plus/S11.4.6_A1.js | unsupported: eval can't be compiled ahead of time
 unary-plus/S9.3_A1_T2.js | unsupported: eval can't be compiled ahead of time
 unsigned-right-shift/S11.7.3_A1.js | unsupported: eval can't be compiled ahead of time
-unsigned-right-shift/bigint-toprimitive.js | wrong
 void/S11.4.2_A1.js | unsupported: eval can't be compiled ahead of time
 yield/from-with.js | unsupported: with can't be compiled to Rust

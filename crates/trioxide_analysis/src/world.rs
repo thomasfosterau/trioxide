@@ -184,6 +184,9 @@ pub struct SymbolInfo {
     /// Declared in a `switch` case, whose scope spans every case: textual order says nothing
     /// about initialisation there.
     pub in_switch: bool,
+    /// What the `for` loop that declares it goes through, where the name is always in its
+    /// temporal dead zone.
+    pub looped: Option<Span>,
 }
 
 /// One parsed module.
@@ -498,6 +501,24 @@ pub struct World<'a> {
 }
 
 impl<'a> World<'a> {
+    /// Whether `new` can make an object with a function: not an arrow function, a method, or one
+    /// that is `async` or a generator.
+    pub fn is_constructor(&self, function: NodeRef) -> bool {
+        let Some(unit) = self.units.get(&function) else {
+            return false;
+        };
+        let Body::Function(it) = unit.body else {
+            return false;
+        };
+        let nodes = self.module(function.module).semantic.nodes();
+        let is_method = match nodes.parent_kind(it.node_id.get()) {
+            AstKind::ObjectMethodProperty(_) => true,
+            AstKind::MethodDefinition(method) => !method.kind.is_constructor(),
+            _ => false,
+        };
+        !(it.r#async || it.generator || is_method)
+    }
+
     /// Parses and indexes every module, a thread per allocator. The modules' ASTs go in
     /// `allocators`, a run of modules in each (see [`allocators_for`]).
     pub fn build(allocators: &'a mut [Allocator], inputs: &'a [ModuleInput<'a>]) -> Self {
@@ -908,6 +929,11 @@ impl<'a> World<'a> {
                     && !flags.contains(SymbolFlags::Function);
                 let declaration = scoping.symbol_declaration(symbol);
                 let declared_at = module.semantic.nodes().kind(declaration).span().end;
+                let looped = if lexical {
+                    looped(module, declaration)
+                } else {
+                    None
+                };
                 let in_switch = lexical
                     && module
                         .semantic
@@ -939,10 +965,23 @@ impl<'a> World<'a> {
                     lexical,
                     declared_at,
                     in_switch,
+                    looped,
                 }
             })
             .collect()
     }
+}
+
+/// What the `for`-`in` or `for`-`of` loop goes through that has `declarator` as its head.
+fn looped(module: &Module<'_>, declarator: NodeId) -> Option<Span> {
+    let nodes = module.semantic.nodes();
+    let declaration = nodes.parent_id(declarator);
+    let (left, right) = match nodes.parent_kind(declaration) {
+        AstKind::ForInStatement(it) => (it.left.span(), it.right.span()),
+        AstKind::ForOfStatement(it) => (it.left.span(), it.right.span()),
+        _ => return None,
+    };
+    (left == nodes.kind(declaration).span()).then_some(right)
 }
 
 /// The role and static-ness of a function that is a class member, and the member's name.
