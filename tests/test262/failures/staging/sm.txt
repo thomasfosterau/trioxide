@@ -284,7 +284,6 @@ lexical-environment/block-scoped-functions-annex-b-eval.js | unsupported: eval c
 lexical-environment/block-scoped-functions-annex-b-generators.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-if.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-label.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/block-scoped-functions-annex-b-with.js | wrong
 lexical-environment/block-scoped-functions-deprecated-redecl.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/const-declaration-in-for-loop.js | wrong
 lexical-environment/eval-has-lexical-environment.js | unsupported: eval can't be compiled ahead of time

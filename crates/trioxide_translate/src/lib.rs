@@ -43,6 +43,7 @@ mod patterns;
 mod reads;
 mod regexps;
 mod rests;
+mod scripts;
 mod stack;
 mod statics;
 mod strings;
