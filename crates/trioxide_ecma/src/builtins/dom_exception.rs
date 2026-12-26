@@ -47,12 +47,13 @@ thread_local! {
 }
 
 fn initialize(prototype: Object, message: JsString, name: JsString) -> Object {
-    let exception = Object::with_slots(Some(prototype), Slots::Error(std::cell::Cell::new(true)));
+    let exception =
+        Object::with_slots(Some(prototype), Slots::Error(std::cell::RefCell::default()));
     let header = match (name.to_string(), message.to_string()) {
         (name, message) if message.is_empty() => name,
         (name, message) => format!("{name}: {message}"),
     };
-    error::install_stack(&exception, &header);
+    error::set_stack(&exception, error::stack(&header).into());
     NAME.with(|key| exception.set_private_element(key, PrivateElement::Field(name.into())));
     MESSAGE.with(|key| exception.set_private_element(key, PrivateElement::Field(message.into())));
     exception
@@ -170,7 +171,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
 /// Gives an error the `code` Node gives it, which its stack shows too.
 fn with_code(throw: Throw, name: &str, code: &str, message: &str) -> Throw {
     if let Value::Object(error) = throw.value() {
-        error::install_stack(error, &format!("{name} [{code}]: {message}"));
+        let stack = error::stack(&format!("{name} [{code}]: {message}"));
+        error::set_stack(error, stack.into());
         error.define(key!("code"), code.into(), Attributes::ALL);
     }
     throw

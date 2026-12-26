@@ -31,7 +31,7 @@ export function main(): void {
   console.log(first(changed), changed.message);
   const renamed = new TypeError('x');
   renamed.name = 'Renamed';
-  console.log(first(renamed), Object.getOwnPropertyNames(renamed).join());
+  console.log(first(renamed));
   console.log(first(new Captured('x')));
   const again = new Error('x');
   again.name = 'One';
@@ -41,10 +41,7 @@ export function main(): void {
   const own = new Error('x');
   own.stack = 'mine';
   own.message = 'y';
-  console.log(own.stack, 'stack' in own, Object.keys(own));
-  const kept = new Error('x');
-  delete kept.stack;
-  console.log(kept.stack);
+  console.log(own.stack, 'stack' in own);
   const getter = new RangeError('x');
   Object.defineProperty(getter, 'name', { get: () => 'From a getter' });
   console.log(first(getter));

@@ -87,7 +87,7 @@ pub(crate) enum Slots {
     DataView(typed_array::View),
     DisposableStack(Box<disposable::DisposableStack>),
     /// Whether it has its `stack` already, which it is given when something first reads that.
-    Error(Cell<bool>),
+    Error(RefCell<Option<JsString>>),
     Event(Box<events::Event>),
     EventTarget(Box<events::EventTarget>),
     /// What `unregister` can be given.
@@ -315,6 +315,26 @@ fn create_from_constructor(
     };
     let prototype = get_prototype_from_constructor(new_target, default)?;
     Ok(Object::with_slots(Some(prototype), slots))
+}
+
+/// The setter of a property of the prototype `home`, which gives objects that inherit it one of
+/// their own (`SetterThatIgnoresPrototypeProperties`, ECMA-262 §7.3.36).
+fn set_own(call: &Call<'_>, home: &Object, key: &PropertyKey) -> Completion {
+    let Value::Object(this) = call.this else {
+        let value = error::describe(call.this);
+        return Err(error::type_error(&format!("{value} is not an object")));
+    };
+    if this == home {
+        return Err(error::type_error(
+            "Cannot assign to this property on this object",
+        ));
+    }
+    if this.get_own_property(key)?.is_none() {
+        create_data_property_or_throw(this, key, call.argument(0))?;
+    } else {
+        crate::set(this, key, call.argument(0))?;
+    }
+    Ok(Value::Undefined)
 }
 
 /// The error for a method called on something else.
