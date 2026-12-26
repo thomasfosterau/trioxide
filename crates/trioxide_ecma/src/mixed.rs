@@ -101,6 +101,15 @@ impl<T> Mixed<T> {
         }
     }
 
+    /// The instance, if it is one.
+    #[inline]
+    pub fn object(&self) -> Option<&Instance<T>> {
+        match self {
+            Self::Object(instance) => Some(instance),
+            _ => None,
+        }
+    }
+
     /// The instance, where the program found out that it is one.
     #[inline]
     pub fn known_ref(&self) -> &Instance<T> {
