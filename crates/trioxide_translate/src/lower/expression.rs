@@ -93,9 +93,9 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::value(js_string(it.value)).pure(),
             },
             Expression::RegExpLiteral(it) => {
-                let source = quote(&it.regex.pattern.text);
-                let flags = quote(&it.regex.flags.to_string());
-                Ex::value(format!("js::regexp!({source}, {flags})?"))
+                let flags = it.regex.flags.to_string();
+                let pattern = self.regexp(&it.regex.pattern.text, &flags);
+                Ex::value(format!("js::regexp!({pattern})?"))
             }
             Expression::TemplateLiteral(it) => {
                 let value = self.template(it);

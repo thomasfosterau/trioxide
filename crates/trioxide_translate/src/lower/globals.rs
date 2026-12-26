@@ -140,8 +140,8 @@ impl<'a> Lowerer<'_, 'a> {
             Type::String => text.looked_ref(),
             _ => format!("&js::to_string({})?", text.by_ref()),
         };
-        let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
-        let code = format!("js::regexp_test!({source}, {flags}, {text}, {is_remembered})?");
+        let pattern = self.regexp(&pattern.source, &pattern.flags);
+        let code = format!("js::regexp_test!({pattern}, {text}, {is_remembered})?");
         Some(Ex::boolean(code).simple())
     }
 
@@ -191,13 +191,13 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         }
         let is_remembered = analysis.changes.last_match;
-        let (source, flags) = (quote(&call.pattern.source), quote(&call.pattern.flags));
+        let pattern = self.regexp(&call.pattern.source, &call.pattern.flags);
         let operands = self.operands(&[call.object, call.replacement]);
         let replacement = operands[1].by_ref();
         if call.ty == Type::String {
             let text = operands[0].string_ref();
             return Some(Ex::string(format!(
-                "js::regexp_replace!({source}, {flags}, {text}, {replacement}, {is_remembered})?"
+                "js::regexp_replace!({pattern}, {text}, {replacement}, {is_remembered})?"
             )));
         }
         let Expression::StaticMemberExpression(member) = &it.callee else {
@@ -208,7 +208,7 @@ impl<'a> Lowerer<'_, 'a> {
             quote(&self.describe(&it.callee)),
         );
         let code = format!(
-            "js::regexp_replace_in!({source}, {flags}, {method}, {}, {replacement}, {is_remembered}, {code})?",
+            "js::regexp_replace_in!({pattern}, {method}, {}, {replacement}, {is_remembered}, {code})?",
             operands[0].by_ref()
         );
         Some(if call.ty == Type::OptionalString {
