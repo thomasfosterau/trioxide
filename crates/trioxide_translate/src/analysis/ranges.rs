@@ -825,6 +825,9 @@ impl Analysis {
         how: &Assigned,
         given: &mut Vec<How<'_, 'a>>,
     ) {
+        if matches!(how, Assigned::Undefined) && self.variables[&symbol].starts_blank() {
+            return;
+        }
         given.push(match how {
             Assigned::Declarator(node) => match nodes.kind(*node) {
                 AstKind::VariableDeclarator(it) => {

@@ -2,8 +2,8 @@
 //! between: a copy of an object counts another reference to it, and then one less.
 
 use crate::{
-    Completion, Operand, Site, Value, get_element, get_element_at, get_length, get_v_at,
-    is_strictly_equal, is_text, is_type, known_number, to_boolean,
+    Completion, Operand, PrivateName, Site, Value, get_element, get_element_at, get_length,
+    get_v_at, is_strictly_equal, is_text, is_type, known_number, private_get, to_boolean,
 };
 
 /// Where a chain of property reads has got to.
@@ -63,6 +63,31 @@ impl<'v> Path<'v> {
             return Ok(number.get());
         }
         Ok(known_number(&self.get(site)?))
+    }
+
+    /// The private element `name`, as the next step.
+    #[inline]
+    pub fn private(self, name: &PrivateName) -> Completion<Self> {
+        if let Self::At(Value::Object(object)) = self
+            && let Some(found) = object.peek_private_field(name)
+        {
+            return Ok(Self::At(found));
+        }
+        private_get(&self.value(), name).map(Self::Own)
+    }
+
+    /// The private element `name`, as the end of the chain.
+    #[inline]
+    pub fn get_private(self, name: &PrivateName) -> Completion {
+        match self {
+            // This looks for a field first, and holds on to nothing that running code can change.
+            Self::At(Value::Object(object)) => match object.private_field(name) {
+                Some(value) => Ok(value),
+                None => private_get(&object.into(), name),
+            },
+            Self::At(value) => private_get(value, name),
+            Self::Own(value) => private_get(&value, name),
+        }
     }
 
     /// `[property]`, as the next step.

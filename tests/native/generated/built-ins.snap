@@ -130,7 +130,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
             let name = js::OptionalString::declared(value_2.clone())?;
             if js::regexp_test!(
                 "^\\w+$", "", Some(js::Matcher::new(matches_1, 0, & [])), &
-                js::to_string(& name.clone().value()) ?, false
+                js::to_string(&* name.lent()) ?, false
             )? {
                 js::Push::of(&names, js::site!("push"))?
                     .call(
@@ -138,8 +138,8 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                             js::known_string(
                                     &js::regexp_replace_in!(
                                         "_(\\w)", "g", Some(js::Matcher::new(matches_2, 1, & [])),
-                                        "replace", & name.clone().value(), & js::string!("$1"),
-                                        false, "name.replace"
+                                        "replace", &* name.lent(), & js::string!("$1"), false,
+                                        "name.replace"
                                     )?,
                                 )
                                 .clone(),

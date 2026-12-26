@@ -140,6 +140,32 @@ impl<const N: usize> Deref for Lent<'_, N> {
     }
 }
 
+/// A String as a value, without counting another reference to it.
+#[derive(Debug)]
+pub struct LentText<'v>(ManuallyDrop<Value>, PhantomData<&'v JsString>);
+
+/// Lends a String for as long as it stays where it is.
+#[inline]
+pub fn lent(text: &JsString) -> LentText<'_> {
+    // SAFETY: as in `Lent::new`.
+    let text = unsafe { std::ptr::read(text) };
+    LentText(ManuallyDrop::new(Value::String(text)), PhantomData)
+}
+
+impl LentText<'_> {
+    /// `undefined`, which is what else an optional String can be.
+    pub(crate) const UNDEFINED: Self = Self(ManuallyDrop::new(Value::Undefined), PhantomData);
+}
+
+impl Deref for LentText<'_> {
+    type Target = Value;
+
+    #[inline]
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
 /// A [`Call`] of a function whose body can suspend.
 #[derive(Debug, Clone)]
 pub struct OwnedCall {

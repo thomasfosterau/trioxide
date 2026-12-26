@@ -9,13 +9,13 @@ use crate::{
     structs::StructId,
 };
 use oxc_ast::ast::{
-    AssignmentExpression, BinaryExpression, CallExpression, ComputedMemberExpression, Expression,
-    SimpleAssignmentTarget, UpdateExpression,
+    Argument, AssignmentExpression, BinaryExpression, CallExpression, ComputedMemberExpression,
+    Expression, SimpleAssignmentTarget, UpdateExpression,
 };
 use oxc_semantic::Scoping;
 use oxc_syntax::{
     node::NodeId,
-    operator::{BinaryOperator, UnaryOperator, UpdateOperator},
+    operator::{AssignmentOperator, BinaryOperator, UnaryOperator, UpdateOperator},
     symbol::SymbolId,
 };
 
@@ -398,9 +398,40 @@ impl Analysis {
                 source(Source::Call(it.node_id.get()))?
             }
             Expression::CallExpression(it) => {
-                let division = self.whole_division(scoping, it)?;
-                of(&division.left)?;
-                quotient(or_proven(&division.left)?, or_proven(&division.right)?)?
+                if let Some((division, is_floor)) = self.whole_division(scoping, it) {
+                    of(&division.left)?;
+                    let (left, right) = (or_proven(&division.left)?, or_proven(&division.right)?);
+                    quotient(left, right, is_floor)?
+                } else {
+                    let function = self.math_call(scoping, it)?;
+                    let arguments = it.arguments.iter().map(Argument::as_expression);
+                    let arguments: Vec<_> = arguments.collect::<Option<_>>()?;
+                    join_natural(&arguments, &of, &known, |ranges| function.range(ranges))?
+                }
+            }
+            Expression::ConditionalExpression(it) => {
+                let values = [&it.consequent, &it.alternate];
+                join_natural(&values, &of, &known, |ranges| Some(joined(ranges)))?
+            }
+            Expression::LogicalExpression(it) => {
+                let values = [&it.left, &it.right];
+                join_natural(&values, &of, &known, |ranges| Some(joined(ranges)))?
+            }
+            Expression::SequenceExpression(it) => return of(it.expressions.last()?),
+            Expression::AssignmentExpression(it) if it.operator == AssignmentOperator::Assign => {
+                return of(&it.right);
+            }
+            Expression::UpdateExpression(it) => {
+                let argument = match &it.argument {
+                    SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                        let symbol = scoping.get_reference(id.reference_id.get()?).symbol_id()?;
+                        self.variables.get(&symbol)?;
+                        source(Source::Variable(symbol))?
+                    }
+                    _ => return None,
+                };
+                let (before, after) = self.update_range(it, argument);
+                if it.prefix { after.rounded()? } else { before }
             }
             _ => return None,
         };
@@ -445,19 +476,20 @@ impl Analysis {
         self.type_of(scoping, expression) == Type::Number
     }
 
-    /// The division in `Math.floor(a / b)` or `Math.trunc(a / b)`.
+    /// The division in `Math.floor(a / b)` or `Math.trunc(a / b)`, and whether it is the former.
     pub fn whole_division<'e, 'a>(
         &self,
         scoping: &Scoping,
         it: &'e CallExpression<'a>,
-    ) -> Option<&'e BinaryExpression<'a>> {
-        let MathFunction::Function("floor" | "trunc") = self.math_call(scoping, it)? else {
+    ) -> Option<(&'e BinaryExpression<'a>, bool)> {
+        let MathFunction::Function(name @ ("floor" | "trunc")) = self.math_call(scoping, it)?
+        else {
             return None;
         };
         let Expression::BinaryExpression(division) = it.arguments.first()?.as_expression()? else {
             return None;
         };
-        (division.operator == BinaryOperator::Division).then_some(division)
+        (division.operator == BinaryOperator::Division).then_some((&**division, name == "floor"))
     }
 
     /// The range that a variable has before `++` or `--`, given everything it can be, and what
@@ -493,13 +525,72 @@ impl Analysis {
 }
 
 /// The range of the quotient of two integers without its fraction, if calculating it with
-/// integers gives the same as with Numbers: then the quotient isn't rounded up to an integer.
-pub fn quotient(left: Range, right: Range) -> Option<Range> {
+/// integers gives the same as with Numbers: then the quotient isn't rounded to an integer.
+/// Unless it is rounded down, one that isn't negative is needed, as `Math.trunc(-1 / 2)` is `-0`.
+pub fn quotient(left: Range, right: Range, is_floor: bool) -> Option<Range> {
     if left.is_empty() || right.is_empty() {
         return Some(Range::EMPTY);
     }
-    (left.min >= 0 && left.max < EXACT && right.min > 0).then(|| Range {
-        min: left.min / right.max,
-        max: left.max / right.min,
+    let has_no_sign = left.min >= 0;
+    (left.is_exact() && right.min > 0 && (is_floor || has_no_sign)).then(|| {
+        let ends = [left.min, left.max].into_iter().flat_map(|left| {
+            [right.min, right.max].map(|right| Range::only(left.div_euclid(right)))
+        });
+        ends.fold(Range::EMPTY, Range::join)
     })
+}
+
+/// The smallest range around all of these.
+fn joined(ranges: &[Range]) -> Range {
+    ranges.iter().copied().fold(Range::EMPTY, Range::join)
+}
+
+/// What `calculate` makes of the ranges of `values`, if one of them is an integer that isn't a
+/// literal: calculating with Numbers is as good otherwise.
+fn join_natural(
+    values: &[&Expression<'_>],
+    of: &dyn Fn(&Expression<'_>) -> Option<Range>,
+    known: &dyn Fn(&Expression<'_>) -> Option<Range>,
+    calculate: impl FnOnce(&[Range]) -> Option<Range>,
+) -> Option<Range> {
+    let found: Vec<_> = values.iter().map(|it| of(it)).collect();
+    let mut natural = values.iter().zip(&found);
+    if !natural.any(|(value, range)| range.is_some() && !is_literal(value)) {
+        return None;
+    }
+    let ranges = values.iter().zip(found);
+    let ranges: Option<Vec<_>> = ranges
+        .map(|(value, range)| range.or_else(|| known(value)))
+        .collect();
+    calculate(&ranges?)
+}
+
+impl MathFunction {
+    /// The range of what it gives for integers, if those are integers too and never `-0`.
+    pub fn range(self, arguments: &[Range]) -> Option<Range> {
+        if arguments.iter().any(|it| it.is_empty()) {
+            return Some(Range::EMPTY);
+        }
+        let first = *arguments.first()?;
+        match self {
+            Self::Function("floor" | "ceil" | "round" | "trunc") => Some(first),
+            Self::Function("abs") => Some(Range {
+                min: first.min.max(-first.max).max(0),
+                max: first.max.max(-first.min),
+            }),
+            Self::Function("sign") => Some(Range {
+                min: first.min.signum(),
+                max: first.max.signum(),
+            }),
+            Self::List("max_of") => Some(arguments.iter().fold(first, |all, it| Range {
+                min: all.min.max(it.min),
+                max: all.max.max(it.max),
+            })),
+            Self::List("min_of") => Some(arguments.iter().fold(first, |all, it| Range {
+                min: all.min.min(it.min),
+                max: all.max.min(it.max),
+            })),
+            _ => None,
+        }
+    }
 }

@@ -176,6 +176,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let consequent = self.expression(&it.consequent);
                 let alternate = self.expression(&it.alternate);
+                if ty == Type::Number
+                    && let Some(choice) = self.whole_choice(it, &test, &consequent, &alternate)
+                {
+                    return choice;
+                }
                 let parts = match (&consequent.text, &alternate.text) {
                     (Some(one), Some(other)) => Some(vec![format!(
                         "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
@@ -308,14 +313,14 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
             Expression::PrivateInExpression(it) => {
                 let name = self.private_name(it.left.node_id.get());
                 let object = self.expression(&it.right).by_ref();
-                Ex::boolean(format!("js::private_in(&{name}, {object})?")).simple()
+                Ex::boolean(format!("js::private_in({name}, {object})?")).simple()
             }
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
@@ -457,6 +462,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Ends a block that evaluates to an expression. `code` starts with `{`.
     fn block_value(&mut self, mut code: String, last: &Expression<'a>) -> Ex {
         let value = self.expression(last);
+        if value.is_whole() {
+            return Ex::wide(format!("({code}{} }})", value.to_whole()));
+        }
         let ty = value.ty;
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
@@ -717,9 +725,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
         }
     }
@@ -814,7 +822,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");
                 format!(
-                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, &{name})?, this: {base} }} }}"
+                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, {name})?, this: {base} }} }}"
                 )
             }
             // `(a?.b)()` keeps `a` as `this`.
@@ -1405,6 +1413,11 @@ impl<'a> Lowerer<'_, 'a> {
                 })
                 .collect()
         };
+        if code.is_empty()
+            && let Some(result) = self.whole_math(function, it, &numbers)
+        {
+            return result;
+        }
         let arguments: Vec<&str> = numbers.iter().map(|it| it.code.as_str()).collect();
         let result = match function {
             MathFunction::Function("clz32") => {
@@ -1508,16 +1521,12 @@ impl<'a> Lowerer<'_, 'a> {
             return new;
         }
         let source = quote(&self.describe(&it.callee));
-        let constructor = self.expression(&it.callee);
-        // The value could be reassigned by an argument.
-        let constructor = if it.arguments.is_empty() {
-            constructor.by_ref()
-        } else {
-            format!("&{}", constructor.owned())
-        };
-        let arguments = self.list(&it.arguments);
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &argument_expressions(&it.arguments));
+        let constructor = constructor.by_ref();
+        let arguments = self.arguments(&it.arguments);
         Ex::value(format!(
-            "js::evaluate_new({constructor}, &{arguments}, {source})?"
+            "js::evaluate_new({constructor}, {arguments}, {source})?"
         ))
     }
 
@@ -2301,7 +2310,13 @@ impl<'a> Lowerer<'_, 'a> {
                         return Some(Ex::boolean(format!("{left} {symbol} {right}")));
                     }
                 }
-                let (left, right) = (left.string_place(), right.string_place());
+                let (left, right) = (
+                    left.string_place(),
+                    match right.ty {
+                        Type::BigInt(_) => format!("js::OptionalBigInt::of({})", right.code),
+                        _ => right.string_place(),
+                    },
+                );
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
             Op::StrictEquality
