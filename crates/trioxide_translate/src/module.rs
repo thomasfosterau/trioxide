@@ -22,7 +22,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
     Diagnostic, ModuleId,
-    sloppy::{is_own_error, is_sloppy},
+    sloppy::{is_own_error, is_script, is_sloppy},
 };
 
 use crate::{
@@ -32,7 +32,7 @@ use crate::{
     bound_methods::{self, Methods},
     class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
-    parameter_scopes, patterns,
+    parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
     with_statements,
 };
@@ -249,6 +249,9 @@ pub fn parse<'a>(
     }
     // Strict code has none.
     if is_sloppy(module.source) {
+        if is_script(module.source) {
+            scripts::lower(allocator, program);
+        }
         with_statements::lower(allocator, program);
     }
     keys::unquote(allocator, program);
@@ -308,7 +311,7 @@ pub fn analyse<'a>(
     }
     let (mut scoping, nodes) = built.semantic.into_scoping_and_nodes();
     let block_assignments = if is_sloppy(module.source) {
-        block_functions::find(&mut scoping, &nodes)
+        block_functions::find(&mut scoping, &nodes, &scripts::scopes(&nodes))
     } else {
         FxHashMap::default()
     };

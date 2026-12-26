@@ -105,8 +105,16 @@ struct Writer {
     tables: Vec<Units>,
 }
 
+/// A function that matches a pattern.
+pub struct Matcher {
+    /// The function.
+    pub item: String,
+    /// The `js::Matcher` with it.
+    pub value: String,
+}
+
 /// A function `name` that matches the pattern, if it can be written.
-pub fn matcher(name: &str, source: &str, flags: &str) -> Option<String> {
+pub fn matcher(name: &str, source: &str, flags: &str) -> Option<Matcher> {
     let units: Vec<u16> = source.encode_utf16().collect();
     let pattern = Pattern::read(&units, flags)?;
     if pattern.groups > MOST_GROUPS {
@@ -124,7 +132,12 @@ pub fn matcher(name: &str, source: &str, flags: &str) -> Option<String> {
         result: String::new(),
         tables: Vec::new(),
     };
-    writer.function(name, &pattern.node)
+    let names = pattern.names.iter();
+    let names: Vec<(&str, usize)> = names.map(|(name, group)| (&**name, *group)).collect();
+    Some(Matcher {
+        item: writer.function(name, &pattern.node)?,
+        value: format!("js::Matcher::new({name}, {}, &{names:?})", pattern.groups),
+    })
 }
 
 /// The slots of the groups in a part of a pattern, in order.

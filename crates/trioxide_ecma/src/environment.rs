@@ -522,13 +522,16 @@ impl<'s> Slot<'s> {
     /// See [`Binding::lasting`].
     #[inline]
     pub fn lasting(self) -> &'s Value {
-        peek(self.value).unwrap_or(&Value::Undefined)
+        lasting(peek(self.value))
     }
 
     /// See [`Binding::lasting_of`].
     #[inline]
     pub fn lasting_of(self, name: &str) -> Completion<&'s Value> {
-        peek(self.value).ok_or_else(|| uninitialized(name))
+        match peek(self.value) {
+            None => Err(uninitialized(name)),
+            value => Ok(lasting(value)),
+        }
     }
 
     /// See [`Binding::initialize`].

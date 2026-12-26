@@ -6,7 +6,7 @@
 //! `(ns{…})` for a Number, String or this object, `(f{…})` for `false` or this object, `(t{…})` for
 //! `true` or this object, `*` for anything, then `~` if it can be `null` and `?` if a property can be
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
-//! [`TYPED_ARRAYS`].
+//! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
 
 use oxc_ast::ast::{Argument, CallExpression, Expression};
 
@@ -23,6 +23,21 @@ const TYPE: &str = "$trioxide_";
 /// The name of a variable that is declared to be of the type that `letter` stands for.
 pub fn typed_name(name: &str, letter: char) -> String {
     format!("{name}{TYPE}{letter}")
+}
+
+/// The same for one that is declared to hold instances of a class, `null` or `undefined`.
+pub fn instance_name(name: &str, class: &str) -> String {
+    format!("{name}{TYPE}k_{class}")
+}
+
+/// The name of the class whose instances a variable or private field is declared to hold, and that
+/// name without the number that a copy could have.
+pub fn declared_class(name: &str) -> Option<(&str, Option<&str>)> {
+    let (_, class) = name.split_once(TYPE)?.1.split_once("k_")?;
+    let of_copy = class
+        .rsplit_once('_')
+        .filter(|(_, number)| !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit()));
+    Some((class, of_copy.map(|(name, _)| name)))
 }
 
 /// A variable's name without its type.

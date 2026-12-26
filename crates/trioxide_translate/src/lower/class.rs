@@ -10,7 +10,10 @@ use oxc_span::GetSpan as _;
 use oxc_syntax::node::NodeId;
 
 use super::{Ex, Lowerer, expression::accessor_name, function::length, quote};
-use crate::analysis::{Capture, Storage, Type};
+use crate::{
+    analysis::{Capture, Storage, Type},
+    declared::untyped_name,
+};
 
 /// Names of the variables a class definition's code uses.
 struct Parts {
@@ -42,7 +45,7 @@ impl<'a> Lowerer<'_, 'a> {
         let text = if info.name.starts_with("accessor ") {
             "#accessor storage".to_owned()
         } else {
-            format!("#{}", info.name)
+            format!("#{}", untyped_name(&info.name))
         };
         let method = it.body.body.iter().find_map(|element| match element {
             ClassElement::MethodDefinition(method)
@@ -542,7 +545,10 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> (String, String) {
         if let AstPropertyKey::PrivateIdentifier(id) = key {
-            let name = format!("js::key!({})", quote(&format!("#{}", id.name)));
+            let name = format!(
+                "js::key!({})",
+                quote(&format!("#{}", untyped_name(&id.name)))
+            );
             return (self.private_name(id.node_id.get()), name);
         }
         if let Some(key) = Self::static_key(key) {
@@ -609,7 +615,10 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "{code};");
         }
         let private_name = self.private_name(id.node_id.get());
-        let key = format!("js::key!({})", quote(&format!("#{}", id.name)));
+        let key = format!(
+            "js::key!({})",
+            quote(&format!("#{}", untyped_name(&id.name)))
+        );
         let mut create = |method: &MethodDefinition<'a>, kind: ObjectMethodKind| {
             let function = self.function(&method.value, &accessor_name(kind, &key), true);
             let name = self.temporary("method");

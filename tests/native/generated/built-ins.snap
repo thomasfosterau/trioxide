@@ -129,15 +129,17 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         while let Some(value_2) = iterator.step_value()? {
             let name = js::OptionalString::declared(value_2.clone())?;
             if js::regexp_test!(
-                "^\\w+$", "", Some(matches_1), & js::to_string(&* name.lent()) ?, false
+                "^\\w+$", "", Some(js::Matcher::new(matches_1, 0, & [])), &
+                js::to_string(&* name.lent()) ?, false
             )? {
                 js::Push::of(&names, js::site!("push"))?
                     .call(
                         js::Value::String(
                             js::known_string(
                                     &js::regexp_replace_in!(
-                                        "_(\\w)", "g", Some(matches_2), "replace", &* name.lent(), &
-                                        js::string!("$1"), false, "name.replace"
+                                        "_(\\w)", "g", Some(js::Matcher::new(matches_2, 1, & [])),
+                                        "replace", &* name.lent(), & js::string!("$1"), false,
+                                        "name.replace"
                                     )?,
                                 )
                                 .clone(),

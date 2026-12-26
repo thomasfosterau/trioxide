@@ -1321,6 +1321,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
   browsers say are Numbers, and everything without `strictNullChecks`.
+- The same goes for variables and `#private` fields that are declared to hold instances of a class
+  (`#cache$trioxide_k_Cache`). If a value there comes from code that isn't typed, as in
+  `options.cache || new Cache()`, it is the instance behind the object, `null` or `undefined`, and
+  anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
+  any object with the same members stand in for others, a name that no other class of the program
+  has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
@@ -1470,7 +1476,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
-  something outside. `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1536,6 +1543,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
+  write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
+  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
+  far.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.
