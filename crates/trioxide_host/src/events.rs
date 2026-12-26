@@ -4,6 +4,7 @@
 //! what the one in `events.js` with its name does, and leaves what is rare to that one: errors,
 //! rejections, listeners for listeners, and warnings.
 
+pub use js::events::observe_listeners;
 use trioxide_ecma::{self as js, Binding, Call, Completion, FunctionKind, Object, Value};
 
 /// `methods(slow, captures, most)`: `emit`, `addListener`, `prependListener` and `removeListener`.

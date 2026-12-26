@@ -77,6 +77,12 @@ const cycles: Record<string, () => object> = {
     const controller = new AbortController();
     return new Request('http://localhost/', { signal: controller.signal });
   },
+  'request that is listened to'() {
+    const controller = new AbortController();
+    const request = new Request('http://localhost/', { signal: controller.signal });
+    request.signal.addEventListener('abort', () => request);
+    return request;
+  },
 };
 
 const weak = new WeakMap<object, object>();
@@ -91,5 +97,12 @@ export async function main() {
     for (let i = 0; i < 30_000; i++) cycles.objects();
     console.log(name, refs.filter((ref) => ref.deref()).length);
   }
+  // Only the controller is left to refer to the request's signal, which is listened to.
+  const controller = new AbortController();
+  new Request('http://localhost/', { signal: controller.signal }).signal
+    .addEventListener('abort', () => console.log('aborted'));
+  await null;
+  for (let i = 0; i < 30_000; i++) cycles.objects();
+  controller.abort();
   console.log(kept.children[0].children[0].parent?.parent === kept);
 }

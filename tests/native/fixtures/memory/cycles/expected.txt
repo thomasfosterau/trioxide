@@ -11,4 +11,6 @@ followed signal 0
 abort reason 0
 event target 0
 request 0
+request that is listened to 0
+aborted
 true
