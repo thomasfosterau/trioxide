@@ -11,7 +11,7 @@ use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
 
-use super::{Body, Destructured, Ex, Jump, Lowerer, expression::returned, quote};
+use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, quote};
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
@@ -221,7 +221,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if !is_left {
                         run.push_str("Ok(js::Nullable::UNDEFINED)");
                     }
-                } else if self.body.returns.is_optional() {
+                } else if self.body.returns.is_optional() || self.body.returns == Type::OptionalTag
+                {
                     if !is_left {
                         let _ = write!(run, "Ok({})", super::undefined(self.body.returns));
                     }
@@ -500,6 +501,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Shared, _) => {
                     writeln!(out, "let {name} = js::Binding::new(js::Value::Undefined);")
                 }
+                (Storage::Local, _) if variable.is_tag => {
+                    writeln!(out, "let mut {name} = js::Tag::UNDEFINED;")
+                }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
@@ -656,8 +660,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if self.variable(*symbol).is_some_and(Variable::is_held) =>
                 {
                     let value = self.read(*symbol);
-                    if value.ty.is_copied() {
-                        let ty = self.variable(*symbol).map_or(value.ty, Variable::stored);
+                    let ty = self.variable(*symbol).map_or(value.ty, Variable::stored);
+                    if ty.is_copied() {
                         value.represented_as(ty)
                     } else if matches!(value.ty, Type::String | Type::OptionalString) {
                         value.string_ref()
@@ -690,6 +694,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+                (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
+                    let convert = if to.is_nullable {
+                        "as_nullable"
+                    } else {
+                        "known_ref"
+                    };
+                    format!("{}.{convert}()", argument.operand())
+                }
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }
@@ -772,7 +784,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 };
                 let ty = match variable {
                     Some(it) if it.is_held() => {
-                        this.parameter_type(it.stored(), !it.ty.is_copied())
+                        this.parameter_type(it.stored(), !it.stored().is_copied())
                     }
                     Some(it) if it.storage == Storage::Cell => {
                         format!("&::std::cell::Cell<{}>", this.representation(it.stored()))
@@ -806,7 +818,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     Ex::value(name.clone())
                 };
                 let value = match ty {
-                    Type::Integer => Ex::wide(name.clone()),
+                    Type::Integer | Type::Tag | Type::OptionalTag => returned(ty, name.clone()),
                     _ => Ex { ty, ..value },
                 };
                 this.declare_early(symbol, &mut out);

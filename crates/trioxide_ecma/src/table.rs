@@ -9,10 +9,11 @@ use std::{
 };
 
 use crate::{
-    Completion, JsString, Value, heap,
+    Completion, Value, heap,
     instance::{Instance, Links, Nullable},
     list::{ListElement, OptionalBoolean, OptionalNumber, OptionalString},
     operations::iterate,
+    record::Name,
     same_value_zero,
     trace::{Trace, Tracer},
     value::length_to_number,
@@ -52,7 +53,7 @@ impl<T: ListElement> TableValue for T {
 
 /// Mixes the bits of a hash, as the lowest ones choose the place.
 #[inline]
-fn mix(bits: u64) -> u32 {
+pub(crate) fn mix(bits: u64) -> u32 {
     (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
 }
 
@@ -293,17 +294,17 @@ impl<K: TableKey, V> Entries<K, V> {
     }
 }
 
-impl<V> Entries<OptionalString, V> {
+impl<K: Name, V> Entries<K, V> {
     /// The value for a name.
     #[inline]
-    pub(crate) fn named(&self, name: &JsString) -> Option<&V> {
-        let place = self.find_by(name.content_hash(), |it| it == name)?;
+    pub(crate) fn named(&self, name: &K::Given) -> Option<&V> {
+        let place = self.find_by(K::hash_of(name), |it| it.is_for(name))?;
         self.list[place].as_ref().map(|it| &it.value)
     }
 
     #[inline]
-    pub(crate) fn named_mut(&mut self, name: &JsString) -> Option<&mut V> {
-        let place = self.find_by(name.content_hash(), |it| it == name)?;
+    pub(crate) fn named_mut(&mut self, name: &K::Given) -> Option<&mut V> {
+        let place = self.find_by(K::hash_of(name), |it| it.is_for(name))?;
         self.list[place].as_mut().map(|it| &mut it.value)
     }
 }

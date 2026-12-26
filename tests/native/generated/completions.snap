@@ -8,11 +8,23 @@ use trioxide_ecma as js;
 mod completions;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         completions::instantiate();
         completions::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 9] = [
+    js::StaticText::new(""),
+    js::StaticText::new("a"),
+    js::StaticText::new("b"),
+    js::StaticText::new("c"),
+    js::StaticText::new("none"),
+    js::StaticText::new("one"),
+    js::StaticText::new("stop"),
+    js::StaticText::new("two"),
+    js::StaticText::new("x"),
+];
 
 //- completions.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -36,7 +48,7 @@ impl js::List for List {
 fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
-fn search_direct(rows: &js::Instance<List>, wanted: &js::JsString) -> js::Completion {
+fn search_direct(rows: &js::Instance<List>, wanted: js::Tag) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
         let mut iterator = rows.clone().iterate();
@@ -51,7 +63,7 @@ fn search_direct(rows: &js::Instance<List>, wanted: &js::JsString) -> js::Comple
                             if cell.is("") {
                                 return Err(js::Abrupt::Continue(1));
                             }
-                            if cell == *wanted {
+                            if cell == wanted.text(&crate::TAGS).known_string() {
                                 return Err(js::Abrupt::Return(row.clone()));
                             }
                             if cell.is("stop") {
@@ -161,7 +173,7 @@ pub fn evaluate() -> js::Completion<()> {
                                     ]),
                                 ),
                             ]),
-                            &js::text!("b"),
+                            const { js::Tag::of(&crate::TAGS, "b") },
                         )?;
                         if base.is_nullish() {
                             break 'chain2 js::OptionalNumber::UNDEFINED;

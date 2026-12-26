@@ -128,7 +128,9 @@ pub use self::{
         format, format_with_options, inspect, inspect_with_options, object_kind,
         set_inspect_defaults, set_inspect_function, string_width,
     },
-    instance::{Cyclic, Field, Instance, InstanceVariable, Link, Links, Nullable, ValueLink},
+    instance::{
+        Cyclic, Field, Instance, InstanceVariable, Link, Links, Nested, Nests, Nullable, ValueLink,
+    },
     items::Items,
     json::{
         JsonRead, JsonSource, JsonWriter, ToJson, ToJsonStruct, json_list, json_parse,
@@ -153,7 +155,7 @@ pub use self::{
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
     string::{JsString, StaticText, StringBuilder, Units},
     table::{Collection, Table},
-    tag::Tag,
+    tag::{Tag, name_tags},
     text::{Part, append, concat, into_string, is_string, known_string, string_of, to_text},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,

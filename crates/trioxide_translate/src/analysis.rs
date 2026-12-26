@@ -8,6 +8,7 @@
 mod data_views;
 mod ranges;
 mod tags;
+mod variants;
 
 pub use data_views::ViewRead;
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
@@ -152,6 +153,8 @@ impl Type {
             self,
             Self::Number
                 | Self::Integer
+                | Self::Tag
+                | Self::OptionalTag
                 | Self::Boolean
                 | Self::OptionalNumber
                 | Self::OptionalBoolean
@@ -211,9 +214,10 @@ pub enum Type {
     Instance(InstanceType),
     /// Any ECMAScript language value.
     Any,
-    /// How fields that [`structs::Field::is_tag`] is for keep a String or `undefined`. No value has
-    /// this type.
+    /// How what only holds texts that are literals keeps a String. No value has this type.
     Tag,
+    /// The same for a String or `undefined`.
+    OptionalTag,
     /// How variables, fields and so on that only hold integers keep a Number. No value has this type.
     Integer,
 }
@@ -236,8 +240,19 @@ impl Type {
             Self::Unknown | Self::Undefined => Self::Undefined,
             Self::Number | Self::OptionalNumber => Self::OptionalNumber,
             Self::Boolean | Self::OptionalBoolean => Self::OptionalBoolean,
-            Self::String | Self::OptionalString => Self::OptionalString,
-            Self::Instance(_) | Self::Any | Self::Tag | Self::Integer => Self::Any,
+            Self::String | Self::OptionalString | Self::Tag | Self::OptionalTag => {
+                Self::OptionalString
+            }
+            Self::Instance(_) | Self::Any | Self::Integer => Self::Any,
+        }
+    }
+
+    /// The type of the values that this is a representation of.
+    pub fn plain(self) -> Self {
+        match self {
+            Self::Tag => Self::String,
+            Self::OptionalTag => Self::OptionalString,
+            ty => ty,
         }
     }
 
@@ -275,6 +290,8 @@ pub struct Variable {
     pub is_early: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
+    /// Whether it only ever holds texts that are literals in the program, or `undefined`.
+    pub is_tag: bool,
     declared: u32,
 }
 
@@ -288,8 +305,18 @@ impl Variable {
     pub fn stored(self) -> Type {
         match self.storage {
             Storage::Local | Storage::Cell if self.range.is_some() => Type::Integer,
+            Storage::Local | Storage::Cell if self.is_tag => tag_type(self.ty),
             _ => self.ty,
         }
+    }
+}
+
+/// How what holds a value of type `ty` holds the number of a text.
+pub(crate) fn tag_type(ty: Type) -> Type {
+    if ty == Type::String {
+        Type::Tag
+    } else {
+        Type::OptionalTag
     }
 }
 
@@ -318,6 +345,8 @@ pub struct Direct {
     pub returns: Type,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
+    /// Whether it only ever returns texts that are literals in the program, or `undefined`.
+    pub is_tag: bool,
     return_statements: Vec<NodeId>,
     /// Whether it may complete without a `return`, as far as that is obvious.
     pub can_complete: bool,
@@ -1457,6 +1486,7 @@ impl<'a> Collector<'_, 'a> {
                 Type::Unknown
             },
             range: None,
+            is_tag: false,
             return_statements,
             can_complete,
             is_constructor: false,
@@ -1525,6 +1555,7 @@ impl<'a> Collector<'_, 'a> {
                 Type::Unknown
             },
             range: None,
+            is_tag: false,
             return_statements,
             can_complete,
             is_constructor: false,
@@ -1796,8 +1827,9 @@ pub fn analyse(
         parts.push(rest);
     }
     infer_types(&mut analyses, structs, &parts);
-    tags::find(&mut analyses, &parts);
+    tags::find(&mut analyses);
     ranges::find(&mut analyses, &parts);
+    variants::find(&mut analyses);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
@@ -2104,6 +2136,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     ty: Type::Any,
                     is_checked: false,
                     range: None,
+                    is_tag: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2311,7 +2344,7 @@ impl Analysis {
         let scoping = collector.scoping;
         for variable in self.variables.values_mut() {
             let is_shared = match variable.storage {
-                Storage::Cell => !variable.ty.is_copied(),
+                Storage::Cell => !variable.stored().is_copied(),
                 Storage::Fixed => matches!(variable.ty, Type::Instance(_)),
                 _ => false,
             };
@@ -2322,7 +2355,7 @@ impl Analysis {
         let functions = self.direct.values().filter(|it| it.callback.is_none());
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(
-                self.variables[symbol].ty,
+                self.variables[symbol].stored(),
                 Type::Any | Type::String | Type::OptionalString | Type::Instance(_)
             ) && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
@@ -2790,6 +2823,7 @@ impl Direct {
     pub fn result(&self) -> Type {
         match self.range {
             Some(_) => Type::Integer,
+            None if self.is_tag => tag_type(self.returns),
             None => self.returns,
         }
     }
@@ -3298,7 +3332,7 @@ impl Analysis {
             return None;
         };
         let element = match self.list(&member.object) {
-            Some((_, element)) => element,
+            Some((_, element)) => element.plain(),
             None => self.type_of_entry(&member.object, false),
         };
         Some((method, element, Callback::of(call)?.initial))
@@ -3352,7 +3386,7 @@ impl Analysis {
             return None;
         };
         let (_, key, _) = self.collection(&member.object)?;
-        Some(key)
+        Some(key.plain())
     }
 
     /// The type of what the first call of a closure for `reduce` is given as the last result.
@@ -3781,7 +3815,7 @@ impl Analysis {
         };
         let is_length = it.property.name == "length" && !it.optional && !element.optional;
         let (_, ty) = self.list(&element.object).filter(|_| is_length)?;
-        matches!(ty, Type::String | Type::OptionalString).then_some(element)
+        matches!(ty.plain(), Type::String | Type::OptionalString).then_some(element)
     }
 
     /// The type of `list[index]` for a list of primitive values. Others have one of their own.
@@ -3869,8 +3903,8 @@ impl Analysis {
         let (ty, _, items) = self.iterated(it)?;
         let fields = &self.structs.all[ty.of.0].fields;
         match items {
-            Items::Elements | Items::Keys => Some(fields[0].ty),
-            Items::Values => Some(fields[1].ty),
+            Items::Elements | Items::Keys => Some(fields[0].ty.plain()),
+            Items::Values => Some(fields[1].ty.plain()),
             Items::Entries => None,
         }
     }
@@ -3880,8 +3914,8 @@ impl Analysis {
     fn type_of_entry(&self, it: &Expression<'_>, is_key: bool) -> Type {
         let ty = self.iterated(it).map(|(ty, ..)| ty);
         match ty.and_then(|ty| self.structs.all[ty.of.0].entry()) {
-            Some((key, value)) if !is_key => value.unwrap_or(key),
-            Some((key, _)) => key,
+            Some((key, value)) if !is_key => value.unwrap_or(key).plain(),
+            Some((key, _)) => key.plain(),
             None => Type::Any,
         }
     }
