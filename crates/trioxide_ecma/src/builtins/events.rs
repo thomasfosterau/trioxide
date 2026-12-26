@@ -1013,7 +1013,7 @@ fn set_up_abort(realm: &Intrinsics) {
     });
     prototype.methods(&[("throwIfAborted", 0, |call| {
         match &*this_signal(call)?.1.reason.borrow() {
-            Some(reason) => Err(Throw(reason.clone())),
+            Some(reason) => Err(Throw::new(reason.clone())),
             None => Ok(Value::Undefined),
         }
     })]);

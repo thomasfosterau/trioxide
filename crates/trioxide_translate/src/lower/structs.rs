@@ -2386,16 +2386,18 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// Whether `ToBoolean` of an expression has to be lowered in parts, because operands of
-    /// `&&` and `||` in it are instances.
-    pub(super) fn has_instance_operand(&self, expression: &Expression<'a>) -> bool {
+    /// Whether `ToBoolean` of an expression is lowered in parts, one for each operand of `&&` and
+    /// `||` in it. It has to be if some are instances.
+    pub(super) fn is_split_condition(&self, expression: &Expression<'a>) -> bool {
         match expression {
-            Expression::ParenthesizedExpression(it) => self.has_instance_operand(&it.expression),
+            Expression::ParenthesizedExpression(it) => self.is_split_condition(&it.expression),
             Expression::LogicalExpression(it) if it.operator != LogicalOperator::Coalesce => {
-                [&it.left, &it.right].into_iter().any(|operand| {
-                    self.type_of(operand).structure().is_some()
-                        || self.has_instance_operand(operand)
-                })
+                // Which of them the value is makes no difference for a condition.
+                self.type_of(expression) == Type::Any
+                    || [&it.left, &it.right].into_iter().any(|operand| {
+                        self.type_of(operand).structure().is_some()
+                            || self.is_split_condition(operand)
+                    })
             }
             _ => false,
         }
@@ -2403,7 +2405,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `ToBoolean` of an expression's value.
     pub(super) fn condition(&mut self, expression: &Expression<'a>) -> String {
-        if !self.has_instance_operand(expression) {
+        if !self.is_split_condition(expression) {
             return self.expression(expression).condition();
         }
         match expression {

@@ -22,7 +22,7 @@ use oxc_syntax::{
 use oxc_traverse::{Ancestor, TraverseCtx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_analysis::{Constant, Fact, Facts, Trust};
-use trioxide_common::{ModuleId, NodeId, NodeRef};
+use trioxide_common::{ModuleId, NodeId, NodeRef, SymbolRef};
 use trioxide_types::Type;
 
 /// Strings longer than this (in bytes) are not copied into each use, for readability.
@@ -43,6 +43,17 @@ impl<'f> Query<'f> {
             module: self.module,
             node: id,
         })
+    }
+
+    /// Whether something may assign a variable after its declaration: also the module that an
+    /// import is from.
+    pub fn is_reassigned(&self, symbol: SymbolId, scoping: &Scoping) -> bool {
+        let import = SymbolRef {
+            module: self.module,
+            symbol,
+        };
+        scoping.symbol_is_mutated(symbol)
+            || scoping.symbol_flags(symbol).is_import() && !self.facts.is_import_fixed(import)
     }
 
     pub fn usable(&self, trust: Trust) -> bool {

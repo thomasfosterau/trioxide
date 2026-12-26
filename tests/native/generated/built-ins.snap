@@ -31,9 +31,7 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
                 &[
                     js::Part::text(&type_),
                     js::Part::ascii("["),
-                    js::Part::text(
-                        &js::to_string(&js::get_v_at(value, js::site!("length"))?)?,
-                    ),
+                    js::Part::text(&js::to_string(&js::get_length(value)?)?),
                     js::Part::ascii("]"),
                 ],
             )?,

@@ -24,10 +24,22 @@ pub struct Iterator {
     next: Value,
     /// `[[Done]]`: it finished or threw, so it must not be closed.
     pub done: bool,
-    /// Whether `iterator` is a generator and `next` its original method.
-    is_generator: bool,
-    /// An array being iterated by its own unpatched iterator, and the next index.
-    array: Option<(Object, u32)>,
+    steps: Steps,
+}
+
+/// How an iterator is asked for its next value.
+#[derive(Debug, Clone)]
+enum Steps {
+    /// By calling `next`.
+    Call,
+    /// `iterator` is a generator and `next` its original method.
+    Generator,
+    /// `iterator` is a built-in iterator and `next` its original method.
+    BuiltIn,
+    /// An array is being iterated by its own unpatched iterator, and this is the next index.
+    Array(Object, u32),
+    /// The same for an array of entries that nothing else has, so that it needn't be made.
+    Entries(std::vec::IntoIter<(PropertyKey, Value)>),
 }
 
 /// `CreateIterResultObject`.
@@ -44,13 +56,7 @@ pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
         && object.as_array().is_some()
         && matches!(&method, Value::Object(method) if intrinsics().is_unpatched_array_iteration(method))
     {
-        return Ok(Iterator {
-            iterator: Value::Undefined,
-            next: Value::Undefined,
-            done: false,
-            is_generator: false,
-            array: Some((object.clone(), 0)),
-        });
+        return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
     }
     get_iterator_from_method(value, &method)
 }
@@ -131,14 +137,19 @@ fn with_iterator(symbol: Symbol, iterator: Value) -> Value {
 /// `GetIteratorDirect`.
 pub(crate) fn get_iterator_direct(iterator: Value) -> Completion<Iterator> {
     let next = get_v_at(&iterator, site!("next"))?;
-    let is_generator = matches!((&iterator, &next), (Value::Object(iterator), Value::Object(next))
-        if matches!(iterator.slots(), Slots::Generator(_)) && coroutine::is_original_next(next));
+    let steps = match (&iterator, &next) {
+        (Value::Object(iterator), Value::Object(next)) => match iterator.slots() {
+            Slots::Generator(_) if coroutine::is_original_next(next) => Steps::Generator,
+            Slots::Iterator(iterator) if iterator.is_original_next(next) => Steps::BuiltIn,
+            _ => Steps::Call,
+        },
+        _ => Steps::Call,
+    };
     Ok(Iterator {
         iterator,
         next,
         done: false,
-        is_generator,
-        array: None,
+        steps,
     })
 }
 
@@ -175,6 +186,16 @@ fn not_async_iterable(value: &Value, name: &str) -> Throw {
 }
 
 impl Iterator {
+    /// One whose object the program can't get hold of.
+    fn without_object(steps: Steps) -> Self {
+        Self {
+            iterator: Value::Undefined,
+            next: Value::Undefined,
+            done: false,
+            steps,
+        }
+    }
+
     /// `IteratorNext`, without checking the result.
     pub(crate) fn call_next(&self, arguments: &[Value]) -> Completion {
         call(&self.next, &self.iterator, arguments)
@@ -182,7 +203,7 @@ impl Iterator {
 
     /// `IteratorStepValue`: the next value, or `None` when it is done.
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
-        if let Some((array, index)) = &mut self.array {
+        if let Steps::Array(array, index) = &mut self.steps {
             let elements = array.as_array().expect("checked when it was made");
             if *index >= elements.length() {
                 self.done = true;
@@ -200,18 +221,23 @@ impl Iterator {
             self.done = value.is_err();
             return value.map(Some);
         }
+        if let Steps::Entries(entries) = &mut self.steps {
+            let entry = entries.next();
+            self.done = entry.is_none();
+            return Ok(entry.map(|(key, value)| create_entry(key.to_value(), value)));
+        }
         let step = || -> Completion<Option<Value>> {
-            let result = if self.is_generator
-                && let Value::Object(generator) = &self.iterator
-                && let Slots::Generator(generator) = generator.slots()
-            {
-                match coroutine::generator_next(generator)? {
-                    Next::Value(value) => return Ok(Some(value)),
-                    Next::Done => return Ok(None),
-                    Next::Result(result) => result,
+            let slots = self.iterator.as_object().map(Object::slots);
+            let result = match (&self.steps, slots) {
+                (Steps::Generator, Some(Slots::Generator(generator))) => {
+                    match coroutine::generator_next(generator)? {
+                        Next::Value(value) => return Ok(Some(value)),
+                        Next::Done => return Ok(None),
+                        Next::Result(result) => result,
+                    }
                 }
-            } else {
-                self.call_next(&[])?
+                (Steps::BuiltIn, Some(Slots::Iterator(iterator))) => return iterator.advance(),
+                _ => self.call_next(&[])?,
             };
             if !matches!(result, Value::Object(_)) {
                 return Err(not_an_object(&result));
@@ -224,6 +250,45 @@ impl Iterator {
         let value = step();
         self.done = !matches!(value, Ok(Some(_)));
         value
+    }
+
+    /// [`step_value`](Self::step_value), and the first `N` elements of that value, which is only
+    /// taken apart. They are `undefined` where it has fewer.
+    pub fn step_elements<const N: usize>(&mut self) -> Completion<Option<[Value; N]>> {
+        let mut pair = None;
+        if let Steps::Entries(entries) = &mut self.steps {
+            let Some((key, value)) = entries.next() else {
+                self.done = true;
+                return Ok(None);
+            };
+            pair = Some((key.to_value(), value));
+        } else if matches!(self.steps, Steps::BuiltIn)
+            && let Some(Slots::Iterator(iterator)) = self.iterator.as_object().map(Object::slots)
+            && iterator.has_entries()
+            && intrinsics().iterates_arrays_as_set_up()
+        {
+            let Some(entry) = iterator.advance_entry() else {
+                self.done = true;
+                return Ok(None);
+            };
+            pair = Some(entry);
+        }
+        if let Some((key, value)) = pair {
+            let mut entry = [key, value].into_iter();
+            return Ok(Some(std::array::from_fn(|_| {
+                entry.next().unwrap_or_default()
+            })));
+        }
+        let Some(value) = self.step_value()? else {
+            return Ok(None);
+        };
+        let mut elements = iterate(&value, ".for")?;
+        let mut taken = [const { Value::Undefined }; N];
+        for place in &mut taken {
+            *place = elements.next_or_undefined()?;
+        }
+        elements.close()?;
+        Ok(Some(taken))
     }
 
     /// The next value while destructuring: `undefined` once it is done.
@@ -245,7 +310,7 @@ impl Iterator {
 
     /// `IteratorClose` with a normal completion.
     pub fn close(&self) -> Completion<()> {
-        if self.array.is_some() {
+        if matches!(self.steps, Steps::Array(..) | Steps::Entries(_)) {
             return Ok(());
         }
         let method = get_method_at(&self.iterator, site!("return"))?;
@@ -292,7 +357,7 @@ impl Iterator {
     pub fn close_after(&self, completion: StatementCompletion) -> StatementCompletion {
         match completion {
             Ok(()) => Ok(()),
-            Err(Abrupt::Throw(value)) => Err(self.close_after_throw(Throw(value)).into()),
+            Err(Abrupt::Throw(value)) => Err(self.close_after_throw(Throw::new(value)).into()),
             Err(abrupt) => {
                 self.close()?;
                 Err(abrupt)
@@ -331,6 +396,23 @@ impl Iterator {
 /// this closes the iterator.
 #[derive(Debug)]
 pub struct Iteration(Iterator);
+
+/// `GetIterator` of `Object.entries(value)`, for a loop that closes the iterator itself.
+pub fn iterate_entries(value: &Value) -> Completion<Iteration> {
+    if intrinsics().iterates_arrays_as_set_up()
+        && let Value::Object(object) = value
+        && let Some(entries) = object.plain_entries()
+    {
+        let steps = Steps::Entries(entries.into_iter());
+        return Ok(Iteration(Iterator::without_object(steps)));
+    }
+    iterate(&crate::builtins::direct::object_entries(value)?, "")
+}
+
+/// An array of a key and a value.
+pub(crate) fn create_entry(key: Value, value: Value) -> Value {
+    crate::create_array_from_list([key, value]).into()
+}
 
 /// `GetIterator` for a loop or pattern that closes the iterator itself.
 pub fn iterate(value: &Value, name: &str) -> Completion<Iteration> {
@@ -405,7 +487,7 @@ pub(crate) fn not_an_object(result: &Value) -> Throw {
 /// `IteratorToList`: every value of an iterable, for spread.
 pub fn iterable_to_list(value: &Value, name: &str) -> Completion<Vec<Value>> {
     let mut iterator = get_iterator(value, name)?;
-    if let Some((array, 0)) = &iterator.array
+    if let Steps::Array(array, 0) = &iterator.steps
         && let Some(elements) = array.dense_elements()
     {
         return Ok(elements);

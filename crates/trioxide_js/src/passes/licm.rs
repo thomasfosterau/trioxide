@@ -505,7 +505,7 @@ impl<'a> Visit<'a> for Collect<'_, '_, '_> {
                 .reference_id
                 .get()
                 .and_then(|reference| self.scoping.get_reference(reference).symbol_id())
-            && !self.scoping.symbol_is_mutated(symbol)
+            && !self.query.is_reassigned(symbol, self.scoping)
         {
             self.found.push(Candidate {
                 node,

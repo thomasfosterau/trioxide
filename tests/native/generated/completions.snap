@@ -95,7 +95,7 @@ fn search_direct(
                             Err(js::Abrupt::Throw(error_2)) => {
                                 let error = error_2;
                                 return Err(
-                                    js::Throw(
+                                    js::Throw::new(
                                             js::evaluate_new(
                                                 &js::global_at(js::site!("Error"))?,
                                                 &[
@@ -148,7 +148,7 @@ fn search_direct(
                     match completion {
                         Ok(()) => {}
                         Err(js::Abrupt::Throw(error)) => {
-                            return Err(js::Throw(error).into());
+                            return Err(js::Throw::new(error).into());
                         }
                         Err(js::Abrupt::Return(result)) => {
                             return Ok(returned.take().unwrap());
