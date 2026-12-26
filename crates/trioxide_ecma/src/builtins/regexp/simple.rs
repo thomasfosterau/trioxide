@@ -196,6 +196,51 @@ impl Simple {
     }
 }
 
+/// The characters that a text can start with to match a pattern such as `/^(-)?0\./`, which only
+/// matches at the start.
+pub(super) struct First(Vec<Set>);
+
+impl First {
+    pub(super) fn new(source: &JsString, flags: &str) -> Option<Self> {
+        let units = source.to_units();
+        if flags.contains(['i', 'm', 'u', 'v']) || units.contains(&u16::from(b'|')) {
+            return None;
+        }
+        let mut parser = Parser {
+            units: &units,
+            is_dot_all: flags.contains('s'),
+        };
+        let mut sets = Vec::new();
+        if !parser.take(b'^') {
+            return None;
+        }
+        loop {
+            let is_group = parser.take(b'(');
+            let item = parser.item()?;
+            sets.push(item.set);
+            let mut is_optional = item.is_optional;
+            if is_group {
+                if !parser.take(b')') {
+                    return None;
+                }
+                is_optional |= parser.take(b'?') || parser.take(b'*');
+            }
+            if parser.peek() == Some(b'{') {
+                return None;
+            }
+            if !is_optional {
+                return Some(Self(sets));
+            }
+        }
+    }
+
+    /// Whether `text` starts with one of them.
+    pub(super) fn is_in(&self, text: &JsString) -> bool {
+        text.unit(0.0)
+            .is_some_and(|unit| self.0.iter().any(|it| it.contains(unit)))
+    }
+}
+
 /// Reads a pattern. What isn't simple is `None`.
 struct Parser<'s> {
     units: &'s [u16],

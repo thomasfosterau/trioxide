@@ -150,7 +150,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let operator = it.operator.to_binary_operator()?;
         let right_range = analysis.operand_range(scoping, &it.right)?;
-        let (before, result) = analysis.compound_range(it, operator, all, right_range)?;
+        let (before, result) = analysis.compound_range(it, operator, all, Some(right_range))?;
         calculated(operator, (left, before), (right, right_range), result)
     }
 

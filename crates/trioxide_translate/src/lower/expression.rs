@@ -743,6 +743,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(call) = self.built_in(it) {
             return call;
         }
+        if let Some(call) = self.pattern_test_in(it) {
+            return call;
+        }
         if let Some(call) = self.print(it) {
             return call;
         }
@@ -806,21 +809,41 @@ impl<'a> Lowerer<'_, 'a> {
     /// A call such as `view.getInt32(…)` that gives a Rust number.
     fn view_read(&mut self, read: ViewRead, it: &CallExpression<'a>) -> Ex {
         let source = quote(&self.describe(&it.callee));
-        let method = self.called_method(it).expect("calls a method");
         let expressions: Vec<&Expression<'a>> =
             it.arguments.iter().map(argument_expression).collect();
         let types: Vec<Type> = expressions.iter().map(|it| self.type_of(it)).collect();
-        let code = if matches!(types[..], [Type::Number] | [Type::Number, Type::Boolean]) {
+        // Finding the method comes before the arguments, and may throw.
+        let is_quiet = expressions
+            .iter()
+            .all(|it| matches!(it, Expression::BooleanLiteral(_)) || self.is_quiet(it));
+        let is_read = matches!(types[..], [Type::Number] | [Type::Number, Type::Boolean]);
+        let code = if is_read && is_quiet {
             let operands = self.operands(&expressions);
-            let index = operands[0].to_number();
+            let index = if operands[0].is_whole() {
+                operands[0].to_whole()
+            } else {
+                operands[0].to_number()
+            };
             let little_endian = operands
                 .get(1)
                 .map_or_else(|| "false".to_owned(), Ex::condition);
+            let Expression::StaticMemberExpression(member) = &it.callee else {
+                unreachable!("reads have a name");
+            };
+            let view = self.expression(&member.object).by_ref();
+            let element = &read.method["read_".len()..];
+            let number = match element.split_at(1) {
+                ("i", bits) => format!("i{}", bits.trim_start_matches(char::is_alphabetic)),
+                ("u", bits) => format!("u{}", bits.trim_start_matches(char::is_alphabetic)),
+                (_, bits) => format!("f{}", bits.trim_start_matches(char::is_alphabetic)),
+            };
             format!(
-                "{method}.{}({index}, {little_endian}, {source})?",
-                read.method
+                "js::view_read!({view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
+                read.method,
+                quote(&member.property.name)
             )
         } else {
+            let method = self.called_method(it).expect("calls a method");
             let arguments = self.arguments(&it.arguments);
             let get = view_method(it).expect("the same names");
             format!(

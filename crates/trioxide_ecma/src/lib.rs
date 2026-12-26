@@ -83,11 +83,11 @@ pub use self::{
         global::{parse_float, parse_int},
         message::{Message, pack},
         number::to_fixed,
-        regexp::{RegExp, regexp_create, regexp_literal},
+        regexp::{RegExp, regexp_create, regexp_literal, regexp_test_in},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_number, with_bytes,
-            with_bytes_mut,
+            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
+            with_bytes, with_bytes_mut,
         },
     },
     class::{

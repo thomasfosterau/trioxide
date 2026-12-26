@@ -16,7 +16,7 @@ use crate::{
     Symbol, Value,
     array::{Array, Elements},
     builtins::Slots,
-    class::{PrivateElement, PrivateName},
+    class::{ClassElements, PrivateElement, PrivateName},
     error,
     heap::{self, Header},
     key,
@@ -117,7 +117,9 @@ pub(crate) struct Contents {
 /// What few objects have.
 #[derive(Default)]
 struct Rare {
-    /// `[[PrivateElements]]`.
+    /// The `[[PrivateElements]]` that the object was made with.
+    class: Option<ClassElements>,
+    /// The other `[[PrivateElements]]`.
     private: Vec<(PrivateName, PrivateElement)>,
     /// The values weak maps (by id) hold for this object as their key. Kept here so that they
     /// go when the object does.
@@ -126,6 +128,9 @@ struct Rare {
 
 impl Trace for Rare {
     fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Some(class) = &self.class {
+            class.trace(tracer);
+        }
         for (_, element) in &self.private {
             element.trace(tracer);
         }
@@ -364,19 +369,29 @@ impl Object {
         }))
     }
 
-    /// `OrdinaryObjectCreate` of an object that starts with the properties of `shape`.
-    pub(crate) fn with_values(prototype: Self, shape: &'static Shape, values: &[Value]) -> Self {
+    /// An instance of a class: `values` are its properties', which `shape` names.
+    pub(crate) fn instance(
+        prototype: Self,
+        shape: &'static Shape,
+        values: impl Iterator<Item = Value>,
+        class: Option<ClassElements>,
+    ) -> Self {
+        let rare = class.map(|class| {
+            Box::new(Rare {
+                class: Some(class),
+                ..Rare::default()
+            })
+        });
+        // The object has to be newer than what it holds.
+        let values = shape.list_of(values);
         Self(Rc::new(Data {
             header: Header::new(),
             prototype: RefCell::new(Some(prototype)),
             extensible: Cell::new(true),
             is_watched: Cell::new(false),
             special: Cell::new(Special::NONE),
-            properties: RefCell::new(Properties::with_values(
-                shape,
-                shape.list_of(values.iter().cloned()),
-            )),
-            rare: RefCell::new(None),
+            properties: RefCell::new(Properties::with_values(shape, values)),
+            rare: RefCell::new(rare),
             slots: Slots::Ordinary,
         }))
     }
@@ -496,6 +511,13 @@ impl Object {
         self.0.properties.borrow().enumerable_names()
     }
 
+    /// The keys of an array's elements, if it has no other properties than those and its length.
+    pub(crate) fn plain_indices(&self) -> Option<Vec<PropertyKey>> {
+        let array = self.as_array()?;
+        let is_plain = self.0.properties.borrow().is_empty();
+        is_plain.then(|| array.indices())
+    }
+
     /// Stores a property without any checks.
     pub(crate) fn store(&self, key: &PropertyKey, property: Property) {
         self.will_hold_property(&property);
@@ -596,6 +618,12 @@ impl Object {
         self.0.properties.borrow().is_empty()
             && self.inherits_from(prototype)
             && prototype.is_as_set_up()
+    }
+
+    /// Whether an object inherits from `prototype` and has only the first property that all of
+    /// its kind start with.
+    pub(crate) fn has_only_first(&self, prototype: &Self) -> bool {
+        self.0.properties.borrow().len() == 1 && self.inherits_from(prototype)
     }
 
     /// The shape of an ordinary object, if it shares its keys and none is an array index.
@@ -712,22 +740,24 @@ impl Object {
 
     /// `PrivateElementFind`.
     pub(crate) fn private_element(&self, name: &PrivateName) -> Option<PrivateElement> {
-        self.0
-            .rare
-            .borrow()
-            .as_ref()?
-            .private
-            .iter()
-            .find(|(own, _)| own == name)
-            .map(|(_, element)| element.clone())
+        let rare = self.0.rare.borrow();
+        let rare = rare.as_ref()?;
+        if let Some(element) = rare.class.as_ref().and_then(|it| it.element(name)) {
+            return Some(element);
+        }
+        let (_, element) = rare.private.iter().find(|(own, _)| own == name)?;
+        Some(element.clone())
     }
 
     /// What a private field holds, if the object has it and it is one.
     #[inline]
     pub(crate) fn private_field(&self, name: &PrivateName) -> Option<Value> {
         let rare = self.0.rare.borrow();
-        let elements = &rare.as_ref()?.private;
-        match elements.iter().find(|(own, _)| own == name)? {
+        let rare = rare.as_ref()?;
+        if let Some(value) = rare.class.as_ref().and_then(|it| it.field(name)) {
+            return Some(value.clone());
+        }
+        match rare.private.iter().find(|(own, _)| own == name)? {
             (_, PrivateElement::Field(value)) => Some(value.clone()),
             _ => None,
         }
@@ -741,16 +771,24 @@ impl Object {
     ) -> Result<(), Value> {
         self.will_hold(&value);
         let mut rare = self.0.rare.borrow_mut();
-        let elements = rare.as_mut().map(|rare| &mut rare.private);
-        match elements.and_then(|it| it.iter_mut().find(|(own, _)| own == name)) {
-            Some((_, PrivateElement::Field(own))) => {
+        let field = rare.as_mut().and_then(|rare| {
+            if let Some(value) = rare.class.as_mut().and_then(|it| it.field_mut(name)) {
+                return Some(value);
+            }
+            match rare.private.iter_mut().find(|(own, _)| own == name)? {
+                (_, PrivateElement::Field(value)) => Some(value),
+                _ => None,
+            }
+        });
+        match field {
+            Some(own) => {
                 let old = std::mem::replace(own, value);
                 // Freeing the old value can run into this object again.
                 drop(rare);
                 drop(old);
                 Ok(())
             }
-            _ => Err(value),
+            None => Err(value),
         }
     }
 

@@ -77,10 +77,27 @@ pub enum PrivateElement {
 pub struct FieldDefinition {
     name: ElementName,
     initializer: Option<Object>,
-    /// Its value without an initialiser: a primitive, `undefined` unless the program says more.
-    constant: Value,
+    /// Its value without an initialiser.
+    start: Start,
     /// What its decorators added.
     decorated: Option<ElementInitializers>,
+}
+
+/// What a field without an initialiser starts with.
+#[derive(Debug, Clone)]
+enum Start {
+    /// A primitive: `undefined` unless the program says more.
+    Constant(Value),
+    EmptyArray,
+}
+
+impl Start {
+    fn value(&self) -> Value {
+        match self {
+            Self::Constant(value) => value.clone(),
+            Self::EmptyArray => crate::create_array_from_list([]).into(),
+        }
+    }
 }
 
 /// A class element's name.
@@ -98,7 +115,7 @@ impl FieldDefinition {
         Self {
             name: ElementName::Property(name),
             initializer,
-            constant: Value::Undefined,
+            start: Start::Constant(Value::Undefined),
             decorated: None,
         }
     }
@@ -108,7 +125,7 @@ impl FieldDefinition {
         Self {
             name: ElementName::Private(name.clone()),
             initializer,
-            constant: Value::Undefined,
+            start: Start::Constant(Value::Undefined),
             decorated: None,
         }
     }
@@ -117,7 +134,14 @@ impl FieldDefinition {
     #[must_use]
     pub fn constant(mut self, value: Value) -> Self {
         debug_assert!(!matches!(value, Value::Object(_)), "nothing traces it");
-        self.constant = value;
+        self.start = Start::Constant(value);
+        self
+    }
+
+    /// A field whose initialiser is `[]`.
+    #[must_use]
+    pub fn empty_array(mut self) -> Self {
+        self.start = Start::EmptyArray;
         self
     }
 
@@ -132,7 +156,7 @@ impl FieldDefinition {
     pub fn define(&self, receiver: &Object) -> Completion<()> {
         let value = match &self.initializer {
             Some(initializer) => initializer.call(&receiver.into(), &[])?,
-            None => self.constant.clone(),
+            None => self.start.value(),
         };
         let value = match &self.decorated {
             Some(decorated) => decorated.initial_value(receiver, value)?,
@@ -162,28 +186,88 @@ pub(crate) struct ClassFields {
     layout: Option<InstanceLayout>,
 }
 
-/// The first fields of a class, if nothing has to run to know their values.
+/// The first fields of a class, as nothing has to run to know their values.
 #[derive(Debug)]
 struct InstanceLayout {
     shape: &'static Shape,
-    values: Vec<Value>,
+    properties: Vec<Start>,
+    private_names: Vec<PrivateName>,
+    private_values: Vec<Start>,
 }
 
 impl InstanceLayout {
     fn new(fields: &[FieldDefinition]) -> Option<Self> {
-        let (mut keys, mut values) = (Vec::new(), Vec::new());
+        let (mut keys, mut properties) = (Vec::new(), Vec::new());
+        let (mut private_names, mut private_values) = (Vec::new(), Vec::new());
+        let fields = fields
+            .iter()
+            .take_while(|it| it.initializer.is_none() && it.decorated.is_none());
         for field in fields {
-            let ElementName::Property(key) = &field.name else {
-                break;
-            };
-            if field.initializer.is_some() || field.decorated.is_some() {
-                break;
+            let start = field.start.clone();
+            match &field.name {
+                ElementName::Property(key) => {
+                    keys.push(key.clone());
+                    properties.push(start);
+                }
+                ElementName::Private(name) => {
+                    private_names.push(name.clone());
+                    private_values.push(start);
+                }
             }
-            keys.push(key.clone());
-            values.push(field.constant.clone());
         }
-        let shape = Shape::of(&keys)?;
-        (!values.is_empty()).then_some(Self { shape, values })
+        Some(Self {
+            shape: Shape::of(&keys)?,
+            properties,
+            private_names,
+            private_values,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.properties.len() + self.private_names.len()
+    }
+}
+
+/// The private elements that an object got from the class that made it, whose names and methods
+/// are the class's.
+pub(crate) struct ClassElements {
+    class: Rc<ClassFields>,
+    /// Keeps what `class` refers to alive, and tells the collector so.
+    constructor: Object,
+    values: Box<[Value]>,
+}
+
+impl ClassElements {
+    fn position(&self, name: &PrivateName) -> Option<usize> {
+        let layout = self.class.layout.as_ref()?;
+        layout.private_names.iter().position(|own| own == name)
+    }
+
+    pub(crate) fn field(&self, name: &PrivateName) -> Option<&Value> {
+        Some(&self.values[self.position(name)?])
+    }
+
+    pub(crate) fn field_mut(&mut self, name: &PrivateName) -> Option<&mut Value> {
+        let position = self.position(name)?;
+        Some(&mut self.values[position])
+    }
+
+    pub(crate) fn element(&self, name: &PrivateName) -> Option<PrivateElement> {
+        if let Some(value) = self.field(name) {
+            return Some(PrivateElement::Field(value.clone()));
+        }
+        let mut methods = self.class.private_methods.iter();
+        let (_, method) = methods.find(|(own, _)| own == name)?;
+        Some(method.clone())
+    }
+}
+
+impl Trace for ClassElements {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.constructor.trace(tracer);
+        for value in &self.values {
+            value.trace(tracer);
+        }
     }
 }
 
@@ -324,11 +408,17 @@ pub(crate) fn create_instance(prototype: Object, constructor: &Object) -> Comple
         initialize_instance_elements(&object, constructor)?;
         return Ok(object);
     };
-    let object = Object::with_values(prototype, layout.shape, &layout.values);
-    for (name, method) in &class.private_methods {
-        private_method_or_accessor_add(&object, name, method.clone())?;
-    }
-    for field in &class.fields[layout.values.len()..] {
+    let properties = layout.properties.iter().map(Start::value);
+    let private =
+        (!class.private_methods.is_empty() || !layout.private_names.is_empty()).then(|| {
+            ClassElements {
+                class: class.clone(),
+                constructor: constructor.clone(),
+                values: layout.private_values.iter().map(Start::value).collect(),
+            }
+        });
+    let object = Object::instance(prototype, layout.shape, properties, private);
+    for field in &class.fields[layout.len()..] {
         field.define(&object)?;
     }
     Ok(object)
