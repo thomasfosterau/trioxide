@@ -72,6 +72,11 @@ pub use trioxide_rt::math;
 pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     builtins::{
+        direct::{
+            has_own_property, object_entries, object_has_own, object_keys, object_names,
+            object_own_names, object_own_symbols, object_prototype, object_prototype_of,
+            object_to_string, object_values,
+        },
         events,
         global::{parse_float, parse_int},
         message::{Message, pack},
@@ -79,7 +84,8 @@ pub use self::{
         regexp::{RegExp, regexp_create, regexp_literal},
         structured_clone::{is_marked, mark, set_clone_steps, structured_clone},
         typed_array::{
-            ViewMethod, from_bytes as create_uint8_array, uint8_array, with_bytes, with_bytes_mut,
+            ViewMethod, from_bytes as create_uint8_array, uint8_array, view_number, with_bytes,
+            with_bytes_mut,
         },
     },
     class::{
@@ -146,7 +152,7 @@ pub use self::{
     string::{JsString, StaticText, StringBuilder, Units},
     table::{Collection, Table},
     tag::Tag,
-    text::{Part, append, concat, into_string, is_string, known_string, to_text},
+    text::{Part, append, concat, into_string, is_string, known_string, string_of, to_text},
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },

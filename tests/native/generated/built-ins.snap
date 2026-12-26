@@ -1,0 +1,126 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod built_ins;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        built_ins::instantiate();
+        built_ins::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- built_ins.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let type_ = js::object_to_string(value)?
+        .slice(::std::option::Option::Some(8.0), ::std::option::Option::Some(-1.0));
+    if js::is_array(value)? {
+        return Ok(
+            js::concat(
+                &[
+                    js::Part::text(&type_),
+                    js::Part::ascii("["),
+                    js::Part::text(
+                        &js::to_string(&js::get_v_at(value, js::site!("length"))?)?,
+                    ),
+                    js::Part::ascii("]"),
+                ],
+            )?,
+        );
+    }
+    let is_plain = js::is_strictly_equal(
+        &js::object_prototype_of(value)?,
+        &js::object_prototype(),
+    );
+    let names = js::Value::Object(js::create_array_from_list([]));
+    {
+        let mut iterator = js::iterate(&js::object_keys(value)?, "Object.keys(...)")?;
+        while let Some(value_2) = iterator.step_value()? {
+            let name = js::OptionalString::declared(value_2.clone())?;
+            if js::regexp_test!(
+                "^\\w+$", "", & js::to_string(& name.clone().value()) ?, false
+            )? {
+                js::Method::member(&names, js::site!("push"))?
+                    .call(
+                        &[
+                            js::Value::String(
+                                js::known_string(
+                                        &js::regexp_replace_in!(
+                                            "_(\\w)", "g", "replace", & name.clone().value(), &
+                                            js::string!("$1"), false, "name.replace"
+                                        )?,
+                                    )
+                                    .clone(),
+                            ),
+                        ],
+                        "names.push",
+                    )?;
+            }
+        }
+    }
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(&type_),
+                js::Part::ascii(" "),
+                js::Part::boolean(is_plain),
+                js::Part::ascii(" "),
+                js::Part::text(
+                    &js::to_string(
+                        &js::Method::member(&names, js::site!("join"))?
+                            .call(&[], "names.join")?,
+                    )?,
+                ),
+            ],
+        )?,
+    );
+}
+fn sum_direct(bytes: &js::Value) -> js::Completion<i64> {
+    let _depth = js::Depth::enter()?;
+    let view = js::evaluate_new(
+        &js::global_at(js::site!("DataView"))?,
+        &[
+            js::get_v_at(bytes, js::site!("buffer"))?,
+            js::get_v_at(bytes, js::site!("byteOffset"))?,
+            js::get_v_at(bytes, js::site!("byteLength"))?,
+        ],
+        "DataView",
+    )?;
+    let mut total = 0_i64;
+    {
+        let mut index = 0_i64;
+        while js::is_less_than_or_equal(
+            &js::Value::number((js::rounded_integer(index + 4_i64) as f64)),
+            &js::get_v_at(bytes, js::site!("byteLength"))?,
+        )? {
+            {
+                total = i64::from(
+                    ((total
+                        + i64::from(
+                            js::ViewMethod::member(&view, js::site!("getInt32"))?
+                                .read_int32((index as f64), true, "view.getInt32")?,
+                        )) as i32) | (0_i32),
+                );
+            }
+            index = js::rounded_integer(index + 4_i64);
+        }
+    }
+    return Ok(total);
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

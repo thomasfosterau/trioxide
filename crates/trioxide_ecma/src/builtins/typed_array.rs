@@ -1536,7 +1536,7 @@ impl<'v> ViewMethod<'v> {
 }
 
 macro_rules! view_methods {
-    ($($get:ident $get_at:ident $set:ident $element:ident $number:ident)*) => {
+    ($($get:ident $get_at:ident $read:ident $set:ident $element:ident $number:ident $result:ident)*) => {
         impl ViewMethod<'_> {
             $(
                 /// Calls the method that reads elements of this type.
@@ -1573,6 +1573,26 @@ macro_rules! view_methods {
                     }
                 }
 
+                /// The same, as a Rust number.
+                #[inline]
+                pub fn $read(
+                    &self,
+                    index: f64,
+                    little_endian: bool,
+                    source: &str,
+                ) -> Completion<$result> {
+                    if let Self::BuiltIn(view) = self
+                        && let Some(bytes) = view.0.bytes_at(index)
+                    {
+                        return Ok($result::from(if little_endian {
+                            $number::from_le_bytes(bytes)
+                        } else {
+                            $number::from_be_bytes(bytes)
+                        }));
+                    }
+                    view_number(&self.$get_at(index, little_endian, source)?)
+                }
+
                 /// Calls the method that writes elements of this type.
                 #[inline]
                 pub fn $set(&self, arguments: &[Value], source: &str) -> Completion {
@@ -1586,14 +1606,57 @@ macro_rules! view_methods {
     };
 }
 view_methods! {
-    get_int8 get_int8_at set_int8 Int8 i8
-    get_uint8 get_uint8_at set_uint8 Uint8 u8
-    get_int16 get_int16_at set_int16 Int16 i16
-    get_uint16 get_uint16_at set_uint16 Uint16 u16
-    get_int32 get_int32_at set_int32 Int32 i32
-    get_uint32 get_uint32_at set_uint32 Uint32 u32
-    get_float32 get_float32_at set_float32 Float32 f32
-    get_float64 get_float64_at set_float64 Float64 f64
+    get_int8 get_int8_at read_int8 set_int8 Int8 i8 i32
+    get_uint8 get_uint8_at read_uint8 set_uint8 Uint8 u8 u32
+    get_int16 get_int16_at read_int16 set_int16 Int16 i16 i32
+    get_uint16 get_uint16_at read_uint16 set_uint16 Uint16 u16 u32
+    get_int32 get_int32_at read_int32 set_int32 Int32 i32 i32
+    get_uint32 get_uint32_at read_uint32 set_uint32 Uint32 u32 u32
+    get_float32 get_float32_at read_float32 set_float32 Float32 f32 f64
+    get_float64 get_float64_at read_float64 set_float64 Float64 f64 f64
+}
+
+/// What a method of a `DataView` returned, as a number of the type that it reads.
+///
+/// # Errors
+///
+/// A method that the program replaced can return something else, which is a `TypeError`.
+pub fn view_number<T: ViewNumber>(value: &Value) -> Completion<T> {
+    let number = match value {
+        Value::Number(number) => T::of(number.get()),
+        _ => None,
+    };
+    number.ok_or_else(|| {
+        error::type_error(
+            "A method of a DataView returned something else than a number of its type",
+        )
+    })
+}
+
+/// A Rust number that a method of a `DataView` gives.
+pub trait ViewNumber: Sized {
+    /// The same number, if this type has it.
+    fn of(number: f64) -> Option<Self>;
+}
+
+impl ViewNumber for f64 {
+    fn of(number: f64) -> Option<Self> {
+        Some(number)
+    }
+}
+
+impl ViewNumber for i32 {
+    fn of(number: f64) -> Option<Self> {
+        let whole = crate::number_to_int32(number);
+        (f64::from(whole).to_bits() == number.to_bits()).then_some(whole)
+    }
+}
+
+impl ViewNumber for u32 {
+    fn of(number: f64) -> Option<Self> {
+        let whole = number_to_uint32(number);
+        (f64::from(whole).to_bits() == number.to_bits()).then_some(whole)
+    }
 }
 
 fn view_index(value: &Value) -> Completion<usize> {

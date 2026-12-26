@@ -300,6 +300,16 @@ impl<'a> Walker<'_, '_, 'a> {
         (is_record && self.is_global_call(it)).then(|| Ty::instance(list))
     }
 
+    /// The list that `Object.keys(object)` makes for something else than a dictionary.
+    pub(super) fn names_list(&self, it: &CallExpression<'a>) -> Option<usize> {
+        let (object, items) = object_items(it)?;
+        let is_known = matches!(items, Items::Keys)
+            && !self.context.changes.globals
+            && self.is_global_call(it)
+            && self.ty(object) != Ty::default();
+        self.made(it.node_id.get()).filter(|_| is_known)
+    }
+
     /// Goes through such a call.
     pub(super) fn walk_object_items(&mut self, it: &CallExpression<'a>) {
         let Some((object, items)) = object_items(it) else {

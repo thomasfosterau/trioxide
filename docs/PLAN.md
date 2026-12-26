@@ -1064,6 +1064,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   like are direct calls, and so is `test` of a regular expression without the `g` and `y` flags
   that is a literal or a constant (`trioxide_translate`'s `globals.rs`), if the program can't
   replace them. It only remembers the match if the program could read `RegExp.$1`.
+- `text.replace(/pattern/, …)` and `replaceAll` with a literal make no object for the pattern. The
+  receiver can have any type: one that turns out not to be a String gets its own method called.
+- `Object.keys`, `values`, `entries`, `getPrototypeOf`, `getOwnPropertyNames`, `getOwnPropertySymbols` and
+  `hasOwn`, `Array.isArray`, `Object.prototype.toString.call` and `Object.prototype.hasOwnProperty.call` are
+  direct calls for values of any type (`trioxide_ecma::builtins::direct`), unless the program can
+  replace them. What `Object.keys` returns is a list of Strings, like that of `split`.
+- `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
   `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
