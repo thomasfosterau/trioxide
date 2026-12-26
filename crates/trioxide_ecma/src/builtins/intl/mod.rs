@@ -28,7 +28,7 @@ use crate::{
     Attributes, Call, Completion, Object, PropertyDescriptor, PropertyKey, Symbol, Value,
     builtins::Slots,
     create_array_from_list, define_property_or_throw, error,
-    function::builtin_constructor,
+    function::{builtin_constructor, get_prototype_from_constructor},
     get_v, key,
     realm::{Intrinsics, intrinsics},
     to_object, to_string,
@@ -498,6 +498,23 @@ fn define_class(intl: &Object, name: &str, prototype: &Object, code: crate::Code
     prototype.to_string_tag(&format!("Intl.{name}"));
     intl.define(name, (&constructor).into(), Attributes::HIDDEN);
     constructor
+}
+
+/// Creates an object for a constructor that needs `new`. The prototype is read before the options.
+fn construct(
+    call: &Call<'_>,
+    name: &str,
+    default: &Object,
+    slots: impl FnOnce() -> Completion<IntlSlots>,
+) -> Completion {
+    let Some(new_target) = call.new_target else {
+        return Err(error::type_error(&format!(
+            "Constructor {name} requires 'new'"
+        )));
+    };
+    let prototype = get_prototype_from_constructor(new_target, default)?;
+    let slots = Slots::Intl(Box::new(slots()?));
+    Ok(Object::with_slots(Some(prototype), slots).into())
 }
 
 fn slots(value: &Value) -> Option<&IntlSlots> {

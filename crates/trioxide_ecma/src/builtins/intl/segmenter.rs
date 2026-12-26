@@ -8,12 +8,12 @@ use icu_segmenter::{
 };
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list, define_class, locale_matcher, lookup,
+    IntlSlots, Service, canonicalize_locale_list, construct, define_class, locale_matcher, lookup,
     options_object, prototypes, record, slots, string_option, supported_locales_of,
 };
 use crate::{
     Call, Completion, JsString, Object, Symbol, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
+    builtins::{Slots, incompatible_receiver},
     create_iter_result_object, to_integer_or_infinity, to_string,
 };
 
@@ -121,12 +121,9 @@ fn with_slots(prototype: &Object, slots: IntlSlots) -> Value {
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().segmenter;
     let constructor = define_class(intl, "Segmenter", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(call, NAME, &prototypes().segmenter, Slots::Ordinary)
-                .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::Segmenter(create(call)?)));
-        Ok(create_from_constructor(call, NAME, &prototypes().segmenter, slots)?.into())
+        construct(call, NAME, &prototypes().segmenter, || {
+            Ok(IntlSlots::Segmenter(create(call)?))
+        })
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Segmentation, NAME)

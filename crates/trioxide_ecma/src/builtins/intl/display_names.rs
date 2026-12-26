@@ -1,17 +1,13 @@
 //! `Intl.DisplayNames` (ECMA-402 §12).
 
 use super::{
-    IntlSlots, Service, canonicalize, canonicalize_locale_list,
+    IntlSlots, Service, canonicalize, canonicalize_locale_list, construct,
     data::{self, Pack},
     define_class, locale_matcher, lookup, prototypes, record, slots, string_option,
     supported_locales_of,
     tag::Tag,
 };
-use crate::{
-    Call, Completion, Object, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
-    error, to_string,
-};
+use crate::{Call, Completion, Object, Value, builtins::incompatible_receiver, error, to_string};
 
 const NAME: &str = "Intl.DisplayNames";
 
@@ -259,17 +255,9 @@ fn this_names<'v>(call: &Call<'v>, method: &str) -> Completion<&'v DisplayNames>
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().display_names;
     let constructor = define_class(intl, "DisplayNames", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(
-                call,
-                NAME,
-                &prototypes().display_names,
-                Slots::Ordinary,
-            )
-            .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::DisplayNames(create(call)?)));
-        Ok(create_from_constructor(call, NAME, &prototypes().display_names, slots)?.into())
+        construct(call, NAME, &prototypes().display_names, || {
+            Ok(IntlSlots::DisplayNames(create(call)?))
+        })
     });
     constructor.define("length", Value::from(2), crate::Attributes::CONFIGURABLE);
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
