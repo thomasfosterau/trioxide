@@ -618,6 +618,9 @@ pub struct Structs {
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
     /// instance's class makes a difference.
     pub tests: FxHashMap<NodeId, InstanceTest>,
+    /// The `it.constructor.name`s of instances, with the numbers of the classes that `it` can be
+    /// of and their names.
+    pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
     /// The calls that can run several methods, with the numbers of the classes for which they
     /// run each.
     pub dispatches: FxHashMap<NodeId, Dispatch>,
@@ -1971,6 +1974,8 @@ struct Walker<'w, 'c, 'a> {
     /// The `instanceof`s in each module, with the class on the left, if any, and that on the
     /// right.
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
+    /// The `it.constructor.name`s, with the module and the class of `it`.
+    class_names: Vec<(usize, NodeId, usize)>,
     /// The calls in each module that can run several methods.
     dispatches: Vec<(usize, NodeId, Dispatch)>,
     /// What those are for instances of other classes, with the root of the family.
@@ -2043,6 +2048,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             made: Vec::new(),
             super_calls: Vec::new(),
             tests: Vec::new(),
+            class_names: Vec::new(),
             dispatches: Vec::new(),
             others: Vec::new(),
             names_in: Vec::new(),
@@ -2734,6 +2740,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 InstanceTest::Never
             };
             found[module].0.tests.insert(node, test);
+        }
+        for &(module, node, class) in &self.class_names {
+            let name = |it: usize| (number(it), self.context.candidates[it].name());
+            let names = families.below(class).map(name).collect();
+            found[module].0.class_names.insert(node, names);
         }
         for (module, node, classes) in &self.names_in {
             let test = if classes.is_empty() {
@@ -3700,6 +3711,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(operator) => self.ty_of_logical_assignment(it, operator),
                 None => self.ty_of_compound(it),
             },
+            Expression::StaticMemberExpression(it) if self.constructor_name(it).is_some() => {
+                Ty::STRING
+            }
             Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_) => {
                 self.ty_of_member(self.property(expression))
             }
@@ -4086,7 +4100,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
             Expression::UpdateExpression(it) => self.walk_update(it),
             Expression::StaticMemberExpression(it) => {
-                if !self.walk_read(it.node_id.get(), Self::public(it)) {
+                if let Some((object, class)) = self.constructor_name(it) {
+                    if self.is_checking {
+                        let node = it.node_id.get();
+                        self.class_names.push((self.module, node, class));
+                    }
+                    self.walk(object);
+                } else if !self.walk_read(it.node_id.get(), Self::public(it)) {
                     walk::walk_static_member_expression(self, it);
                 }
             }
@@ -4245,6 +4265,36 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let right = *self.by_symbol.get(&self.symbol(right)?)?;
         let left = self.ty(&it.left);
         (left.class.is_none() || left.only().is_some()).then_some((left.class, right))
+    }
+
+    /// The object and class of `it` in `it.constructor.name`, if all classes it can be of have a
+    /// name.
+    fn constructor_name<'e>(
+        &self,
+        it: &'e StaticMemberExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, usize)> {
+        let Expression::StaticMemberExpression(constructor) = &it.object else {
+            return None;
+        };
+        let is_name = it.property.name == "name"
+            && constructor.property.name == "constructor"
+            && !it.optional
+            && !constructor.optional;
+        if !is_name {
+            return None;
+        }
+        let candidates = &self.context.candidates;
+        let class = self.ty(&constructor.object).only();
+        let class = class.filter(|class| *class < candidates.len())?;
+        let mut classes = self.context.families.below(class);
+        // The name of a default export is another than that of its variable.
+        let has_name = |it: usize| {
+            let name = candidates[it].name();
+            !name.is_empty() && !name.contains('.')
+        };
+        classes
+            .all(has_name)
+            .then_some((&constructor.object, class))
     }
 
     /// The classes whose instances have the property that an `in` with a constant name is for.

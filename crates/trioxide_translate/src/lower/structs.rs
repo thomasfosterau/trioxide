@@ -2156,6 +2156,31 @@ impl<'a> Lowerer<'_, 'a> {
         }))
     }
 
+    /// `it.constructor.name` of an instance.
+    pub(super) fn class_name(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        let names = &self.module.analysis.structs.class_names;
+        let names = names.get(&it.node_id.get())?;
+        let Expression::StaticMemberExpression(constructor) = &it.object else {
+            return None;
+        };
+        let object = self.expression(&constructor.object);
+        let mut instance = object.operand();
+        if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
+            instance = format!("{instance}.reading(\"constructor\")?");
+        }
+        let text = |name: &str| format!("js::text!({})", quote(name));
+        Some(Ex::string(match &names[..] {
+            [(_, name)] => format!("{{ let _ = {instance}; {} }}", text(name)),
+            names => {
+                let mut arms = String::new();
+                for (class, name) in names {
+                    let _ = write!(arms, "{class} => {},", text(name));
+                }
+                format!("match {instance}.class {{ {arms} _ => unreachable!() }}")
+            }
+        }))
+    }
+
     /// `"name" in instance`.
     fn name_test(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
         let Expression::StringLiteral(name) = &it.left else {

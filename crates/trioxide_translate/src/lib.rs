@@ -35,12 +35,13 @@ mod named_callbacks;
 mod names;
 mod patterns;
 mod reads;
+mod rests;
 mod stack;
 mod statics;
 mod strings;
 mod structs;
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_span::SourceType;
@@ -57,6 +58,7 @@ use crate::{
     intrinsics::Changes,
     library::Library,
     module::{ExportEntry, Graph, Module, Parsed},
+    rests::Rests,
     statics::Statics,
 };
 pub use crate::{
@@ -237,9 +239,12 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     graph.resolve_required();
     let mut links = graph.links(&cyclic);
     let statics = Statics::find(&graph, &links);
+    let rests = Rests::find(&graph, &links);
     let mut changed = Vec::new();
-    for place in statics.modules() {
+    let moved: BTreeSet<usize> = statics.modules().chain(rests.modules()).collect();
+    for place in moved {
         let (program, imports) = statics.moved(&allocator, &graph, &links, place);
+        rests.lower(&allocator, program, &graph.0[place], &links[place], place);
         let (source, syntax) = &sources[place];
         let syntax = module::Syntax {
             program,

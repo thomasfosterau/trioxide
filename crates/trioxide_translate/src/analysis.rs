@@ -3541,6 +3541,9 @@ impl Analysis {
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
         }
+        if self.structs.class_names.contains_key(&expression.node_id()) {
+            return Type::String;
+        }
         match self.type_of_syntax(scoping, expression) {
             Type::Any => self.known.node(expression.node_id()),
             // The program may have found out that it isn't `undefined`.

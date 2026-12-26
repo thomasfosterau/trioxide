@@ -17,6 +17,7 @@ use super::{
 use crate::{
     analysis::{Capture, Storage, Type},
     bound_methods::own_method,
+    patterns,
     statics::function_name,
 };
 
@@ -346,7 +347,9 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Ex::value(resource)
                 };
             }
-            if let Some(init) = &declarator.init {
+            if let Some(init) = &declarator.init
+                && !patterns::is_nested(init)
+            {
                 self.destructured = Destructured::Named(self.describe(init));
             }
             self.bind(&declarator.id, &value, out);

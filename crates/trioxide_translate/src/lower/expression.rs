@@ -144,6 +144,9 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::AssignmentExpression(it) => self.assignment(it),
             Expression::UpdateExpression(it) => self.update(it, true),
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = self.class_name(it) {
+                    return name;
+                }
                 if self
                     .module
                     .analysis

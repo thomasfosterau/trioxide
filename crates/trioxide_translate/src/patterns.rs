@@ -4,6 +4,8 @@
 //! `({ a }) => …` becomes `(it) => { const { a } = it; … }`, so that only declarations take
 //! objects apart. This is only done where nothing can tell the difference.
 //!
+//! `const { a: { b }, c } = it;` becomes `const x = it, { a: y } = x, { b } = y, { c } = x;`.
+//!
 //! `(a, b = 1) => …` likewise becomes `(a, it) => { let b = it === void 0 ? 1 : it; … }`.
 //!
 //! `[a, b] = [b, a];` also becomes `{ const x = b; const y = a; a = x; b = y; }`,
@@ -14,10 +16,11 @@ use oxc_ast::{
     ast::{
         Argument, ArrayAssignmentTarget, ArrayAssignmentTargetElement, ArrayExpression,
         ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentTarget,
-        BindingIdentifier, BindingPattern, Expression, ForOfStatement, ForStatementLeft,
-        FormalParameter, FormalParameters, Function, FunctionBody, IdentifierName,
-        IdentifierReference, ObjectPropertyKind, Program, PropertyKey, Statement,
-        VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+        BindingIdentifier, BindingPattern, BindingProperty, Declaration, ExportDeclaration,
+        Expression, ForOfStatement, ForStatementLeft, FormalParameter, FormalParameters, Function,
+        FunctionBody, IdentifierName, IdentifierReference, ObjectPattern, ObjectPropertyKind,
+        Program, PropertyKey, Statement, VariableDeclaration, VariableDeclarationKind,
+        VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -44,6 +47,22 @@ const DEFAULT: &str = ".default";
 
 /// The start of the names of variables for the elements of an array that is taken apart at once.
 const SWAPPED: &str = ".element";
+
+/// The start of the names of variables for the properties that patterns take apart in turn.
+const NESTED: &str = ".nested";
+
+/// The start of the names of variables for objects with such properties.
+const SOURCE: &str = ".source";
+
+/// Whether an expression is a variable for a property that a pattern takes apart in turn.
+pub fn is_nested(it: &Expression<'_>) -> bool {
+    matches!(it, Expression::Identifier(id) if id.name.starts_with(NESTED))
+}
+
+/// Whether a variable with this name is for an object that patterns take apart in steps.
+pub fn is_source(variable: &str) -> bool {
+    variable.starts_with(SOURCE)
+}
 
 /// How errors refer to a variable, if this made it.
 pub fn name_in_errors(variable: &str) -> &str {
@@ -75,6 +94,7 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>, can_swap: 
         can_swap,
         can_fill: can_swap && !own.0,
         has_swapped: false,
+        steps: 0,
     };
     lowering.visit_program(program);
     lowering.has_swapped
@@ -86,6 +106,21 @@ struct Lowering<'a> {
     /// Whether `Array` is the global one too.
     can_fill: bool,
     has_swapped: bool,
+    /// How many variables it has made for patterns inside others.
+    steps: usize,
+}
+
+/// Whether one property after another can be taken from an object instead: a `...rest` leaves out
+/// those before it, and a pattern without properties has errors of its own.
+fn can_split(it: &ObjectPattern<'_>) -> bool {
+    it.rest.is_none() && it.properties.iter().any(is_nested_property)
+}
+
+fn is_nested_property(it: &BindingProperty<'_>) -> bool {
+    matches!(&it.value, BindingPattern::ObjectPattern(it)
+        if it.rest.is_none()
+            && matches!(it.properties.first(), Some(first)
+                if matches!(first.key, PropertyKey::StaticIdentifier(_))))
 }
 
 /// The array that a statement makes only to assign its elements to as many targets.
@@ -128,7 +163,7 @@ fn swap<'e, 'a>(
 impl<'a> Lowering<'a> {
     /// The statements that evaluate all `values` and then assign them to the `targets`.
     fn swapped(
-        &self,
+        &mut self,
         targets: &mut ArrayAssignmentTarget<'a>,
         values: &mut ArrayExpression<'a>,
     ) -> Statement<'a> {
@@ -198,14 +233,85 @@ impl<'a> Lowering<'a> {
 
     /// `kind pattern = value;`
     fn declaration(
-        &self,
+        &mut self,
         kind: VariableDeclarationKind,
         pattern: BindingPattern<'a>,
         value: Expression<'a>,
     ) -> Statement<'a> {
         let declarator =
             VariableDeclarator::new(SPAN, pattern, None, Some(value), false, &self.ast);
-        Statement::new_variable_declaration(SPAN, kind, [declarator], false, &self.ast)
+        let mut declarators = Vec::new();
+        self.split(declarator, &mut declarators);
+        let declarators = ArenaVec::from_iter_in(declarators, &self.ast);
+        Statement::new_variable_declaration(SPAN, kind, declarators, false, &self.ast)
+    }
+
+    /// A new variable for a step of taking an object apart, and its name.
+    fn step(&mut self, start: &str) -> (BindingPattern<'a>, Ident<'a>) {
+        let name = self.name(&format!("{start}{}", self.steps));
+        self.steps += 1;
+        let variable = BindingPattern::new_binding_identifier(SPAN, name, &self.ast);
+        (variable, name)
+    }
+
+    /// Appends declarators that do the same as `it` in the same order, none of which has an
+    /// object pattern inside another.
+    fn split(&mut self, mut it: VariableDeclarator<'a>, into: &mut Vec<VariableDeclarator<'a>>) {
+        let (BindingPattern::ObjectPattern(pattern), Some(value)) = (&mut it.id, &mut it.init)
+        else {
+            into.push(it);
+            return;
+        };
+        if !can_split(pattern) {
+            into.push(it);
+            return;
+        }
+        let nested = pattern.properties.iter().position(is_nested_property);
+        let mut value = value.take_in(&self.ast);
+        let span = it.span;
+        // Later properties are taken from the same object.
+        let source = if nested.is_some_and(|at| at + 1 < pattern.properties.len()) {
+            let (variable, name) = self.step(SOURCE);
+            into.push(VariableDeclarator::new(
+                span,
+                variable,
+                None,
+                Some(value),
+                false,
+                &self.ast,
+            ));
+            value = Expression::new_identifier(SPAN, name, &self.ast);
+            Some(name)
+        } else {
+            None
+        };
+        let mut value = Some(value);
+        let mut taken = Vec::new();
+        let mut properties = pattern.properties.take_in(&self.ast).into_iter().peekable();
+        while let Some(mut property) = properties.next() {
+            let inner = is_nested_property(&property).then(|| {
+                let (variable, name) = self.step(NESTED);
+                (std::mem::replace(&mut property.value, variable), name)
+            });
+            taken.push(property);
+            if inner.is_none() && properties.peek().is_some() {
+                continue;
+            }
+            let object = value
+                .take()
+                .or_else(|| Some(Expression::new_identifier(SPAN, source?, &self.ast)));
+            let taken = ArenaVec::from_iter_in(taken.drain(..), &self.ast);
+            let taken = BindingPattern::new_object_pattern(SPAN, taken, None, &self.ast);
+            into.push(VariableDeclarator::new(
+                span, taken, None, object, false, &self.ast,
+            ));
+            if let Some((pattern, name)) = inner {
+                let object = Expression::new_identifier(SPAN, name, &self.ast);
+                let inner =
+                    VariableDeclarator::new(SPAN, pattern, None, Some(object), false, &self.ast);
+                self.split(inner, into);
+            }
+        }
     }
 
     fn name(&self, name: &str) -> Ident<'a> {
@@ -225,7 +331,7 @@ impl<'a> Lowering<'a> {
 
     /// Replaces the patterns and default values of parameters by variables, and returns the declarations that take
     /// their values apart.
-    fn parameters(&self, it: &mut FormalParameters<'a>) -> Vec<Statement<'a>> {
+    fn parameters(&mut self, it: &mut FormalParameters<'a>) -> Vec<Statement<'a>> {
         let mut declarations = Vec::new();
         for (index, item) in it.items.iter_mut().enumerate() {
             let default = item.initializer.take();
@@ -437,6 +543,31 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
         {
             *it = self.swapped(targets, values);
             self.has_swapped = true;
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, it: &mut VariableDeclaration<'a>) {
+        walk_mut::walk_variable_declaration(self, it);
+        let has_nested = it.declarations.iter().any(|it| {
+            matches!(&it.id, BindingPattern::ObjectPattern(pattern) if can_split(pattern))
+                && it.init.is_some()
+        });
+        if !has_nested {
+            return;
+        }
+        let mut declarators = Vec::new();
+        for declarator in it.declarations.take_in(&self.ast) {
+            self.split(declarator, &mut declarators);
+        }
+        it.declarations = ArenaVec::from_iter_in(declarators, &self.ast);
+    }
+
+    /// Every variable of the declaration is an export.
+    fn visit_export_declaration(&mut self, it: &mut ExportDeclaration<'a>) {
+        if let Declaration::VariableDeclaration(it) = &mut it.declaration {
+            walk_mut::walk_variable_declaration(self, it);
+        } else {
+            walk_mut::walk_export_declaration(self, it);
         }
     }
 

@@ -130,7 +130,8 @@ fn class_of(
     }
 }
 
-fn resolve(
+/// The variable of the module at `place`, or one that it imports from, that a name stands for.
+pub fn resolve(
     module: &Module<'_>,
     links: &Links,
     place: usize,
@@ -267,9 +268,7 @@ impl Statics {
 
     /// The modules that [`Statics::moved`] changes.
     pub fn modules(&self) -> impl Iterator<Item = usize> {
-        let mut modules: Vec<usize> = self.modules.iter().copied().collect();
-        modules.sort_unstable();
-        modules.into_iter()
+        self.modules.iter().copied()
     }
 
     /// The program of the module at `place` with static members outside their classes, and the

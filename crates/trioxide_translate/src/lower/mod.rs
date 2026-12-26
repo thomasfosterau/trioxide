@@ -1489,6 +1489,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
         match expression {
+            Expression::Identifier(id) if patterns::is_source(&id.name) => self
+                .symbol(id)
+                .map(|symbol| self.module.scoping.symbol_declaration(symbol))
+                .and_then(|node| self.module.nodes.kind(node).as_variable_declarator())
+                .and_then(|it| it.init.as_ref())
+                .map(|init| self.describe(init))
+                .unwrap_or_default(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),

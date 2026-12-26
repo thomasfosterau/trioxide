@@ -1048,6 +1048,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
+- `it.constructor.name` of an instance is the name of its class, as a text of the program.
+- A function with a rest parameter that the program does nothing with but call takes a list, which
+  its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
+  in other modules too. Its elements are then followed like those of any other list.
+- A pattern in an object pattern is taken apart by a declaration of its own, in the same order
+  (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
   all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
   keep the objects of what they give access to. In an import cycle, imported functions and
