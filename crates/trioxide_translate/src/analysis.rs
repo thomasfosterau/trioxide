@@ -506,6 +506,15 @@ pub struct PrivateNameInfo {
     pub is_static: bool,
 }
 
+/// A rest parameter.
+#[derive(Debug, Clone, Copy)]
+pub struct Rest {
+    /// Stands for the list that each call makes.
+    pub list: NodeId,
+    /// Whether it needs no array, see [`slices`].
+    pub is_slice: bool,
+}
+
 /// A top-level function, or a method or the constructor of a top-level class, that Rust code can
 /// call directly, instead of through its object. Or one that is passed to a list's method, which
 /// is a closure.
@@ -516,8 +525,8 @@ pub struct Direct {
     /// The variable of a function. Methods and constructors have none.
     symbol: Option<SymbolId>,
     parameters: Vec<SymbolId>,
-    /// Whether the last of these is a rest parameter, which is an array of the other arguments.
-    has_rest: bool,
+    /// The last of these, if it is a rest parameter, which is an array of the other arguments.
+    rest: Option<Rest>,
     /// Whether anything needs its object: it is exported, or used other than by a direct call.
     pub needs_object: bool,
     /// The type of what it returns.
@@ -666,6 +675,9 @@ pub(crate) enum Assigned {
     Anything,
 }
 
+/// How many parameters a function has, and the index of its rest parameter.
+type Counts = (usize, Option<usize>);
+
 /// A call of a variable's or a property's value.
 struct Call {
     node: NodeId,
@@ -674,14 +686,20 @@ struct Call {
     arguments: Option<usize>,
     /// How many are left without those at the end that evaluating does nothing for.
     needed: usize,
+    /// The index of the first that is spread.
+    spread: Option<usize>,
 }
 
 impl Call {
     /// Whether a function with this many parameters can be called directly. If it has fewer than
-    /// there are arguments, those are left out.
-    fn fits(&self, count: usize) -> bool {
-        self.arguments
-            .is_some_and(|arguments| arguments <= count || self.needed <= count)
+    /// there are arguments, those are left out. A rest parameter takes any number of them.
+    fn fits(&self, (count, rest): Counts) -> bool {
+        match rest {
+            Some(rest) => self.spread.is_none_or(|index| index >= rest),
+            None => self
+                .arguments
+                .is_some_and(|arguments| arguments <= count || self.needed <= count),
+        }
     }
 }
 
@@ -1808,6 +1826,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 callee,
                 arguments: argument_count(&it.arguments),
                 needed: self.needed_arguments(&it.arguments),
+                spread: it.arguments.iter().position(Argument::is_spread),
             });
         }
         if let Some((method, [this, list])) = applied(it)
@@ -1841,6 +1860,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             callee: Callee::New,
             arguments: argument_count(&it.arguments),
             needed: it.arguments.len(),
+            spread: it.arguments.iter().position(Argument::is_spread),
         });
         walk::walk_new_expression(self, it);
     }
@@ -1923,6 +1943,10 @@ impl<'a> Collector<'_, 'a> {
         let rest = rest.filter(|it| {
             it.decorators.is_empty() && (symbol.is_none() || is_slice(&it.rest.argument))
         });
+        let made = rest.map(|it| Rest {
+            list: it.node_id.get(),
+            is_slice: is_slice(&it.rest.argument),
+        });
         let rest = match rest.map(|it| &it.rest.argument) {
             Some(BindingPattern::BindingIdentifier(id)) => id.symbol_id.get(),
             Some(_) => return,
@@ -1941,7 +1965,7 @@ impl<'a> Collector<'_, 'a> {
             name,
             symbol,
             parameters,
-            has_rest: rest.is_some(),
+            rest: made.filter(|_| rest.is_some()),
             needs_object: symbol.is_none(),
             returns: if it.generator {
                 return_statements.clear();
@@ -2036,7 +2060,7 @@ impl<'a> Collector<'_, 'a> {
             name: "callback".to_owned(),
             symbol: None,
             parameters,
-            has_rest: false,
+            rest: None,
             needs_object: false,
             returns: if can_complete {
                 Type::Undefined
@@ -3495,12 +3519,14 @@ fn direct_functions(
 
 /// Finds the calls that call functions directly. Notes what those pass.
 fn call_directly(drafts: &mut [Draft<'_, '_>]) {
-    let by_symbol: Vec<FxHashMap<SymbolId, (NodeId, usize)>> = drafts
+    let by_symbol: Vec<FxHashMap<SymbolId, (NodeId, Counts)>> = drafts
         .iter()
         .map(|draft| {
             let functions = draft.direct.iter();
             functions
-                .filter_map(|(function, it)| Some((it.symbol?, (*function, it.count()))))
+                .filter_map(|(function, it)| {
+                    Some((it.symbol?, (*function, (it.count(), it.rest()))))
+                })
                 .collect()
         })
         .collect();
@@ -3543,7 +3569,7 @@ fn call_directly(drafts: &mut [Draft<'_, '_>]) {
                     .filter(|function| direct.contains_key(function)),
             };
             let fits = |function: &Direct| match call.callee {
-                Callee::Variable(_) if !function.has_rest => call.fits(function.count()),
+                Callee::Variable(_) => call.fits((function.count(), function.rest())),
                 _ => call.arguments.is_some_and(|count| function.takes(count)),
             };
             if let Some(callee) = callee
@@ -3825,12 +3851,17 @@ impl Direct {
 
     /// Whether a call can pass it that many arguments directly.
     pub fn takes(&self, count: usize) -> bool {
-        self.has_rest || count <= self.count()
+        self.rest.is_some() || count <= self.count()
     }
 
     /// The index of its rest parameter, if it has one.
     pub fn rest(&self) -> Option<usize> {
-        self.has_rest.then(|| self.parameters.len() - 1)
+        self.rest.map(|_| self.parameters.len() - 1)
+    }
+
+    /// The list that each call makes for its rest parameter.
+    pub fn made_rest(&self) -> Option<Rest> {
+        self.rest
     }
 
     /// Notes that its parameters only start with what direct calls pass, of which `calls` are

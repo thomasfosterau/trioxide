@@ -368,6 +368,10 @@ impl<'a> Walker<'_, '_, 'a> {
             self.has_changed = true;
         }
         let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        let rest = self.direct(place).and_then(Direct::made_rest);
+        if let Some(list) = rest.and_then(|it| self.made_in(place.0, it.list)) {
+            self.join(Slot::Element(list), Ty::OTHER);
+        }
         for parameter in parameters {
             self.join(Slot::Variable((place.0, *parameter)), Ty::OTHER);
         }

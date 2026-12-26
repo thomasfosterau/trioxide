@@ -52,11 +52,11 @@ use oxc_ast::ast::{
     CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
     ConditionalExpression, Declaration, Decorator, DoWhileStatement, ExportDefaultDeclarationKind,
     ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
-    ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression,
-    MethodDefinition, NewExpression, NewTarget, ObjectExpression, ObjectPropertyKind,
-    PrivateFieldExpression, PrivateInExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression, Super,
-    TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
+    ForStatementLeft, FormalParameters, Function, IdentifierReference, IfStatement,
+    LogicalExpression, MethodDefinition, NewExpression, NewTarget, ObjectExpression,
+    ObjectPropertyKind, PrivateFieldExpression, PrivateInExpression, Program, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression,
+    Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression, ThrowStatement, TryStatement,
     UnaryExpression, UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement,
     YieldExpression,
 };
@@ -94,7 +94,7 @@ pub use self::{
     narrowing::Narrowing,
 };
 use crate::{
-    analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
+    analysis::{Direct, Elements, FunctionPlace, Rest, Type, is_decorated},
     bigints::Width,
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
@@ -2353,6 +2353,13 @@ fn new_collection(it: &NewExpression<'_>) -> Option<Form> {
 }
 
 impl<'a> Visit<'a> for Literals<'a> {
+    fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
+        if let Some(rest) = &it.rest {
+            self.add(rest.node_id.get(), Form::List);
+        }
+        walk::walk_formal_parameters(self, it);
+    }
+
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
         if it.elements.iter().all(|it| !it.is_elision()) {
             self.add(it.node_id.get(), Form::List);
@@ -4567,7 +4574,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The kind of list or object that a literal makes.
     fn made(&self, literal: NodeId) -> Option<usize> {
-        let number = self.literals.by_node.get(&(self.module, literal))?;
+        self.made_in(self.module, literal)
+    }
+
+    /// The same for a literal of another module.
+    fn made_in(&self, module: usize, literal: NodeId) -> Option<usize> {
+        let number = self.literals.by_node.get(&(module, literal))?;
         let literal = self.context.candidates.len() + number;
         (!self.dropped[literal]).then(|| self.kind(literal))
     }
@@ -7328,7 +7340,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let parameters = direct.map_or(&[][..], Direct::parameters);
         for (index, parameter) in parameters.iter().enumerate() {
             let slot = Slot::Variable((function.0, *parameter));
-            if direct.is_some_and(|it| it.rest() == Some(index)) {
+            if let Some(rest) = direct.and_then(Direct::made_rest)
+                && index + 1 == parameters.len()
+            {
+                let others = arguments.get(index..).unwrap_or_default();
+                if let Some(list) = self.made_in(function.0, rest.list) {
+                    self.pass_rest(list, rest, others);
+                    self.join(slot, Ty::instance(list));
+                    continue;
+                }
                 // These go into an ordinary array.
                 for argument in arguments.iter().skip(index) {
                     self.visit_argument(argument);
@@ -7339,6 +7359,30 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             match arguments.get(index).and_then(|it| it.as_expression()) {
                 Some(argument) => self.flow(argument, slot),
                 None => self.join(slot, Ty::UNDEFINED),
+            }
+        }
+    }
+
+    /// Goes through the arguments that a call gives a rest parameter, which are the elements of
+    /// `list`.
+    fn pass_rest(&mut self, list: usize, rest: Rest, arguments: &[Argument<'a>]) {
+        for argument in arguments {
+            match argument {
+                Argument::SpreadElement(it) if self.list(&it.argument).is_some() => {
+                    self.walk_spread(&it.argument, list);
+                }
+                Argument::SpreadElement(it) => self.walk_unknown(&it.argument, list),
+                it => self.flow(it.to_expression(), Slot::Element(list)),
+            }
+        }
+        if self.is_checking {
+            let element = self.slot(Slot::Element(self.kind(list)));
+            let is_kept = self.kept(element).is_some();
+            // Without instances an array does as well, and none is better still.
+            if is_kept || element.primitive().is_some() && !rest.is_slice {
+                self.check_items(self.kind(list));
+            } else {
+                self.drop_class(Some(list));
             }
         }
     }

@@ -44,9 +44,10 @@ impl<'a> Walker<'_, '_, 'a> {
                 return None;
             };
             let place = self.place(target.owner, target.function);
-            let count = self.direct(place).map_or(0, Direct::count);
+            let count = call.arguments.len();
+            let takes = self.direct(place).is_some_and(|it| it.takes(count));
             let is_known = self.lacking(property, false).is_none();
-            return (is_known && call.arguments.len() <= count).then_some((node, place));
+            return (is_known && takes).then_some((node, place));
         }
         self.function(call).map(|(function, _)| (node, function))
     }

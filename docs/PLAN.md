@@ -1178,6 +1178,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   of the other arguments. An argument like `...values` can only be among those: `super(...args)`
   passes a constructor's own rest parameter on, but `new Point(...pair)` for two plain parameters
   makes the class an object, as it isn't known how many of them it gives.
+  If all that calls pass for it are instances of one class, or values of one primitive type, each
+  call makes a typed list of them (`Walker::pass_rest`), so the class can be a struct. `...items`
+  among the arguments has to be a typed list for that. A parameter that `slices` keeps without an
+  array only becomes a list for instances.
 - A pattern in an object pattern is taken apart by a declaration of its own, in the same order
   (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through

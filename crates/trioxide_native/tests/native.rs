@@ -245,6 +245,17 @@ fn yielded_instances() {
     }
 }
 
+/// Methods get their rest parameters as typed lists, which no output shows.
+#[test]
+fn rest_parameters_of_methods() {
+    let dir = repo().join("tests/native/fixtures/structs-rest-parameters");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for name in ["all", "children", "from", "held", "others", "shapes"] {
+        let parameter = format!("{name}: &js::Instance<List");
+        assert!(text.contains(&parameter), "{parameter} is missing: {text}");
+    }
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");

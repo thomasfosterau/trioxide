@@ -1015,7 +1015,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if self.takes_slice(place, function, index) {
                         return rest_list(rest, &list);
                     }
-                    rest_array(rest, &list)
+                    match self.graph.0[place].analysis.parameter(function, index).1 {
+                        Type::Instance(ty) => self.rest_instance(ty, rest, &list),
+                        _ => rest_array(rest, &list),
+                    }
                 } else {
                     operands.get(index).cloned().unwrap_or_else(Ex::undefined)
                 };
@@ -1271,7 +1274,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return format!("call.rest_slice({index})");
         }
         let argument = if function.rest() == Some(index) {
-            Ex::value(format!("call.rest({index})"))
+            match self.graph.0[place].analysis.parameter(function, index).1 {
+                Type::Instance(ty) => self.rest_from_call(ty, index),
+                _ => Ex::value(format!("call.rest({index})")),
+            }
         } else {
             Ex::reference(format!("call.borrowed({index})"))
         };
