@@ -48,6 +48,7 @@ pub use report::{ExplainQuery, ModuleReport, Report};
 pub use trioxide_common::{Diagnostic, Label, Severity, Span, log};
 pub use trioxide_native::NativeProgram;
 pub use trioxide_svelte::SvelteProgram;
+pub use trioxide_translate::Target;
 /// The WASM island contract, builder, glue generator and toolchain detection
 /// (`trioxide check-toolchain` uses [`wasm::toolchain::Toolchain`]).
 pub use trioxide_wasm as wasm;

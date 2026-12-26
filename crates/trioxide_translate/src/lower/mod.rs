@@ -23,6 +23,7 @@ mod strings;
 mod structs;
 mod views;
 mod with_names;
+mod workers;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -43,7 +44,7 @@ use trioxide_common::{Diagnostic, ModuleId};
 use array_views::Items;
 
 use crate::{
-    CODE, Program,
+    CODE, Program, Target,
     analysis::{
         Capture, Elements, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type, Variable,
     },
@@ -969,6 +970,7 @@ pub fn program(
     copies: &Copies<'_>,
     cyclic: &FxHashSet<ModuleId>,
     missing: &[&str],
+    target: Target,
 ) -> Result<Program, Vec<Diagnostic>> {
     let Copies {
         processes,
@@ -989,10 +991,13 @@ pub fn program(
     } else {
         &format!("{run}|coroutine|")
     };
-    let _ = write!(
-        main,
-        "\nfn main() -> ::std::process::ExitCode {{\n {start} async move {{\n"
-    );
+    let _ = match target {
+        Target::Native => write!(
+            main,
+            "\nfn main() -> ::std::process::ExitCode {{\n {start} async move {{\n"
+        ),
+        Target::Workers => write!(main, "{}", workers::start()),
+    };
     if !texts.is_empty() {
         main.push_str("js::name_tags(&TAGS);\n");
     }
@@ -1042,6 +1047,9 @@ pub fn program(
         );
     }
     main.push_str(")\n}\n");
+    if target == Target::Workers {
+        main.push_str(&workers::handlers(graph));
+    }
     main.push_str(&tag_texts(graph));
     let calls = graph.0.iter();
     let calls = calls.flat_map(|module| {

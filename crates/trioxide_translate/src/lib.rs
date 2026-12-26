@@ -48,6 +48,7 @@ mod stack;
 mod statics;
 mod strings;
 mod structs;
+mod target;
 mod with_statements;
 
 use std::{collections::BTreeSet, path::Path};
@@ -75,6 +76,7 @@ use crate::{
 pub use crate::{
     declared::{instance_name, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
+    target::Target,
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -112,6 +114,8 @@ pub struct Input<'s> {
     /// How many threads run copies of a server, with 0 for one on each core. `None` for the usual
     /// one thread.
     pub server_threads: Option<usize>,
+    /// What runs it.
+    pub target: Target,
 }
 
 /// A generated Rust program.
@@ -190,6 +194,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         has_workers,
         &mut parsed,
         &missing,
+        input.target,
         &mut diagnostics,
     );
     if diagnostics.iter().any(Diagnostic::is_error) {
@@ -330,12 +335,17 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         let others = input.workers.iter().filter(|id| **id != input.entry);
         processes.extend(others);
     }
-    let server_threads = input.server_threads.filter(|_| cluster.is_none());
-    if server_threads.is_none() && input.server_threads.is_some() {
-        warnings.push(Diagnostic::warning(
-            "`serverThreads` is ignored, because the program starts copies of itself with \
-             `node:cluster`",
-        ));
+    let own_copies = match input.target {
+        Target::Workers => Some("Cloudflare starts copies of a Worker itself"),
+        Target::Native => {
+            cluster.map(|_| "the program starts copies of itself with `node:cluster`")
+        }
+    };
+    let server_threads = input.server_threads.filter(|_| own_copies.is_none());
+    if let (Some(reason), Some(_)) = (own_copies, input.server_threads) {
+        warnings.push(Diagnostic::warning(format!(
+            "`serverThreads` is ignored, because {reason}"
+        )));
     }
     let program = lower::program(
         &mut graph,
@@ -348,6 +358,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         },
         &cyclic,
         &missing.globals,
+        input.target,
     )?;
     Ok(Program {
         features: features.list(),

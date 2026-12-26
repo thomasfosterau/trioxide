@@ -1,0 +1,220 @@
+// Compiles the Worker in `worker/` to a workers-rs project (`trioxide native --target workers`),
+// builds it as `wrangler` does, and has workerd, the runtime of Cloudflare Workers, run it and the
+// original with its types stripped. Both have to answer every request alike.
+//
+// Set TRIOXIDE_BIN to use a prebuilt binary; otherwise `cargo build -p trioxide_cli` runs first.
+// Set WORKER_BUILD to use a `worker-build` that is installed; otherwise cargo installs it in `.out`.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { FormData, Miniflare, Response } from 'miniflare';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, '../..');
+const source = path.join(here, 'worker/src');
+const project = path.join(here, '.out/worker');
+
+/** What both answer. */
+const REQUESTS = [
+  '/text',
+  '/none',
+  '/request?a=1&b=%20',
+  ['/request', { method: 'PUT', headers: { 'x-test': 'ä', 'content-type': 'text/own' }, body: 'a body' }],
+  ['/request', { method: 'DELETE', redirect: 'manual' }],
+  '/response',
+  '/empty',
+  '/redirect',
+  '/visits',
+  '/visits',
+  ['/clone', { method: 'POST', body: 'twice' }],
+  '/fetch',
+  ['/fetch/pass', { method: 'POST', body: 'passed on', headers: { 'x-test': 'kept' } }],
+  '/service',
+  ['/json', { method: 'POST', body: '{"name":"ada","tags":["a","b"]}' }],
+  ['/json', { method: 'POST', body: 'not JSON' }],
+  ['/form', { method: 'POST', body: new URLSearchParams({ a: '1', b: 'ü' }) }],
+  ['/form', { method: 'POST', body: multipart() }],
+  '/form/made',
+  ['/bytes', { method: 'POST', body: Uint8Array.from({ length: 100_000 }, (_, at) => at % 251) }],
+  ['/blob', { method: 'POST', body: 'blob' }],
+  ['/blob/stored', { method: 'POST', body: 'blob' }],
+  '/stream',
+  ['/stream/pass', { method: 'POST', body: 'through' }],
+  ['/stream/upper', { method: 'POST', body: 'shout'.repeat(10_000) }],
+  '/stream/later',
+  ['/stream/tee', { method: 'POST', body: 'tee' }],
+  '/rewriter',
+  ['/crypto/digest', { method: 'POST', body: 'digest' }],
+  '/crypto/hmac',
+  '/crypto/random',
+  '/timers',
+  '/environment',
+  '/date',
+  '/deep',
+  '/text',
+  '/error',
+  '/abort',
+  '/cache',
+  '/kv',
+  '/kv/stream',
+  '/r2',
+  '/r2/list',
+  '/d1',
+];
+
+function multipart() {
+  const form = new FormData();
+  form.set('field', 'value');
+  form.set('file', new File(['contents'], 'a.txt', { type: 'text/plain' }));
+  return form;
+}
+
+let trioxide = process.env.TRIOXIDE_BIN;
+if (!trioxide) {
+  execFileSync('cargo', ['build', '--quiet', '-p', 'trioxide_cli'], { cwd: repo, stdio: 'inherit' });
+  trioxide = path.join(repo, 'target/debug/trioxide');
+}
+
+/** The `worker-build` that the project's own configuration asks for. */
+function workerBuild() {
+  if (process.env.WORKER_BUILD) return process.env.WORKER_BUILD;
+  const [, version] = /worker-build@(\S+)/.exec(readFileSync(path.join(project, 'wrangler.toml'), 'utf8'));
+  const root = path.join(here, '.out/tools', version);
+  const program = path.join(root, 'bin/worker-build');
+  if (!existsSync(program)) {
+    execFileSync('cargo', ['install', '--quiet', '--locked', `worker-build@${version}`, '--root', root], { stdio: 'inherit' });
+  }
+  return program;
+}
+
+/** The modules in a directory, as Miniflare takes them. `read` gives their text. */
+function modulesIn(root, read) {
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((file) => file.isFile());
+  const modules = {};
+  for (const { parentPath, name } of files) {
+    const file = path.join(parentPath, name);
+    const own = path.relative(root, file);
+    if (own.startsWith('.tmp')) continue;
+    if (name.endsWith('.wasm')) modules[own] = { type: 'wasm', contents: new Uint8Array(readFileSync(file)) };
+    else if (/\.(ts|m?js)$/.test(name)) modules[own.replace(/\.ts$/, '.js')] = { type: 'esm', contents: read(file) };
+  }
+  return { mainModule: 'index.js', modulesRoot: root, modules };
+}
+
+/** What `fetch` reaches. */
+async function upstream(request) {
+  const { pathname, search } = new URL(request.url);
+  if (pathname === '/slow') await new Promise((resolve) => setTimeout(resolve, 200));
+  if (pathname === '/pass') {
+    return new Response(`${request.method} ${await request.text()} ${request.headers.get('x-test')}`, {
+      status: 202,
+      statusText: 'Passed',
+      headers: { 'x-upstream': 'yes' },
+    });
+  }
+  const seen = { method: request.method, search, test: request.headers.get('x-test'), body: await request.text() };
+  return Response.json(seen, { status: 203 });
+}
+
+const OTHER = `export default {
+  fetch: (request) => new Response(request.url + ' ' + request.headers.get('x-test'), { headers: { 'x-other': '1' } }),
+};`;
+
+function run(manifest) {
+  const compatibilityDate = '2026-12-01';
+  return new Miniflare({
+    // Otherwise it looks for the details of this machine's connection.
+    cf: false,
+    workers: [
+      {
+        config: {
+          name: 'worker',
+          compatibilityDate,
+          manifest,
+          env: {
+            NAME: { type: 'text', value: 'World' },
+            SETTINGS: { type: 'json', value: { retries: 3, hosts: ['a', 'b'] } },
+            KV: { type: 'kv', id: 'kv' },
+            BUCKET: { type: 'r2', name: 'bucket' },
+            DB: { type: 'd1', id: 'db' },
+            QUEUE: { type: 'queue', name: 'messages' },
+            OTHER: { type: 'worker', worker: 'other' },
+          },
+          triggers: [{ type: 'queue', name: 'messages', maxBatchTimeout: 0.05 }],
+        },
+        dev: { outboundService: { type: 'fetcher', handler: upstream } },
+      },
+      {
+        config: {
+          name: 'other',
+          compatibilityDate,
+          manifest: { mainModule: 'index.js', modulesRoot: '/', modules: { 'index.js': { type: 'esm', contents: OTHER } } },
+        },
+      },
+    ],
+  });
+}
+
+let original;
+let compiled;
+
+before(async () => {
+  rmSync(project, { recursive: true, force: true });
+  execFileSync(trioxide, ['native', '--target', 'workers', path.join(source, 'index.ts'), '-o', project], { stdio: 'inherit' });
+  // Outside of the project, so that cargo's directory survives the next run.
+  const env = { ...process.env, CARGO_TARGET_DIR: path.join(here, '.out/target') };
+  execFileSync(workerBuild(), ['--release'], { cwd: project, env, stdio: ['ignore', 'ignore', 'inherit'] });
+  original = run(modulesIn(source, (file) => execFileSync(trioxide, ['strip', file], { encoding: 'utf8' })));
+  compiled = run(modulesIn(path.join(project, 'build'), (file) => readFileSync(file, 'utf8')));
+  await Promise.all([original.ready, compiled.ready]);
+});
+
+after(() => Promise.all([original?.dispose(), compiled?.dispose()]));
+
+/** What a client sees of an answer. */
+async function answer(worker, url, init) {
+  const response = await worker.dispatchFetch(`https://worker.example${url}`, { redirect: 'manual', ...init });
+  const body = Buffer.from(await response.arrayBuffer()).toString('latin1');
+  const headers = [...response.headers].filter(([name]) => name !== 'date');
+  return { status: response.status, statusText: response.statusText, headers, body };
+}
+
+for (const request of REQUESTS) {
+  const [url, init] = typeof request === 'string' ? [request] : request;
+  test(`${init?.method ?? 'GET'} ${url}`, async () => {
+    const [expected, actual] = await Promise.all([answer(original, url, init), answer(compiled, url, init)]);
+    assert.deepEqual(actual, expected);
+  });
+}
+
+test('an error that nothing catches', async () => {
+  // Miniflare answers with the error and its stack.
+  const answers = await Promise.all([original, compiled].map((worker) => answer(worker, '/uncaught')));
+  for (const { status, body } of answers) {
+    assert.equal(status, 500);
+    assert.match(body, /TypeError: not caught/);
+  }
+});
+
+test('queues, scheduled events and what goes on after the answer', async () => {
+  const seen = async (worker) => {
+    await answer(worker, '/queue');
+    await answer(worker, '/wait-until');
+    const { scheduled } = await worker.getWorker();
+    await scheduled({ cron: '* * * * *', scheduledTime: new Date(1000) });
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { body } = await answer(worker, '/history');
+      const lines = body.trim().split('\n').sort();
+      if (lines.length === 4 || Date.now() > deadline) return lines;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  const [expected, actual] = await Promise.all([seen(original), seen(compiled)]);
+  assert.equal(expected.length, 4, expected.join('\n'));
+  assert.deepEqual(actual, expected);
+});

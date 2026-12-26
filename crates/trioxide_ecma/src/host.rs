@@ -9,21 +9,27 @@ use std::{
     rc::Rc,
     sync::{Mutex, PoisonError, mpsc},
     thread::JoinHandle,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Boolean, Call, Completion, Coroutine, Object, PrivateElement, PrivateName,
-    StatementCompletion, Symbol, Throw, Value, bind_async_context, call, context,
-    create_array_from_list, error, get_v_at, hooks,
+    StatementCompletion, Symbol, Throw, Value, bind_async_context, call,
+    clock::Instant,
+    context, create_array_from_list, error, get_v_at, hooks,
     inspect::inspect,
     lasting,
     promise::{run_jobs, take_unhandled_rejection},
     realm::{Intrinsics, intrinsics},
     replicas, site, thread, to_number, to_string,
 };
+
+mod embedded;
+
+pub(crate) use embedded::embedded;
+pub use embedded::{Embedder, embed, enter, run_timer};
 
 /// Stack space for the program: far more than calls can use (`heap::FULL`), as not everything that
 /// recurses checks that. Only what is used is ever backed by memory.
@@ -321,6 +327,9 @@ pub(crate) fn report_uncaught(throw: &Throw) {
         hooks::tell_thrown();
         return;
     }
+    if embedded(|embedder| embedder.report(value)).is_some() {
+        return;
+    }
     if thread::with_owner(|owner| {
         flush();
         owner.fail(value);
@@ -351,7 +360,9 @@ fn write_error_bytes(bytes: &[u8]) {
         return;
     }
     flush();
-    if thread::with_owner(|owner| owner.write(true, bytes.to_vec())).is_none() {
+    if embedded(|embedder| embedder.write(true, bytes)).is_none()
+        && thread::with_owner(|owner| owner.write(true, bytes.to_vec())).is_none()
+    {
         let _ = stderr().write_all(bytes);
     }
 }
@@ -386,6 +397,10 @@ pub fn flush_output() {
 pub(crate) fn flush() {
     OUTPUT.with_borrow_mut(|output| {
         if output.is_empty() {
+            return;
+        }
+        if embedded(|embedder| embedder.write(false, output)).is_some() {
+            output.clear();
             return;
         }
         if thread::with_owner(|owner| owner.write(false, std::mem::take(output))).is_some() {
@@ -489,32 +504,39 @@ fn take_turns() {
         if thread::is_stopping() || !wait_for_events() || thread::is_stopping() {
             return;
         }
-        // Events that these cause wait for the next turn, so that they can't keep timers from
-        // running.
-        for _ in 0..LOOP.with(|own| own.events.borrow().len()) {
-            let Some(event) = LOOP.with(|own| own.events.borrow_mut().pop_front()) else {
-                break;
-            };
-            run_task(event);
-            run_microtasks();
-            if thread::is_stopping() {
-                return;
-            }
+        run_waiting_tasks();
+        if thread::is_stopping() {
+            return;
         }
-        let immediates = LOOP.with(|own| own.immediates.take());
-        for (_, immediate) in immediates {
-            run_task(immediate);
-            run_microtasks();
-            if thread::is_stopping() {
-                return;
-            }
+    }
+}
+
+/// Runs what waits for this turn, until the thread is to stop. Events that these cause wait for the
+/// next turn, so that they can't keep timers from running.
+fn run_waiting_tasks() {
+    for _ in 0..LOOP.with(|own| own.events.borrow().len()) {
+        let Some(event) = LOOP.with(|own| own.events.borrow_mut().pop_front()) else {
+            break;
+        };
+        run_task(event);
+        run_microtasks();
+        if thread::is_stopping() {
+            return;
         }
-        let closing = LOOP.with(|own| own.closing.take());
-        hooks::tell_ended();
-        for task in closing.into_iter().rev() {
-            run_task(task);
-            run_microtasks();
+    }
+    let immediates = LOOP.with(|own| own.immediates.take());
+    for (_, immediate) in immediates {
+        run_task(immediate);
+        run_microtasks();
+        if thread::is_stopping() {
+            return;
         }
+    }
+    let closing = LOOP.with(|own| own.closing.take());
+    hooks::tell_ended();
+    for task in closing.into_iter().rev() {
+        run_task(task);
+        run_microtasks();
     }
 }
 
@@ -654,6 +676,11 @@ fn next_due_timer() -> Option<Task> {
         }
         timers.take(id)
     })?;
+    Some(call_of(timer))
+}
+
+/// What a timer does that was set, which it is again if it repeats.
+fn call_of(timer: Timer) -> Task {
     let object = timer.object;
     let call = FIELDS.with(|fields| {
         if is_set(&object, &fields.repeats) {
@@ -661,7 +688,7 @@ fn next_due_timer() -> Option<Task> {
         }
         timer_field(&object, &fields.call)
     });
-    Some(Box::new(move || {
+    Box::new(move || {
         let mut arguments = match &call {
             Value::Object(call) => call.dense_elements().unwrap_or_default(),
             _ => Vec::new(),
@@ -671,7 +698,7 @@ fn next_due_timer() -> Option<Task> {
         }
         let callback = arguments.remove(0);
         self::call(&callback, &object.into(), &arguments)
-    }))
+    })
 }
 
 /// Sets a timer that isn't set to run its delay after `now`.
@@ -690,10 +717,15 @@ fn start_timer(object: &Object, now: u64) {
         };
         own.timers.borrow_mut().insert(id, timer);
     });
+    let _ = embedded(|embedder| embedder.set_timer(id, delay));
 }
 
 fn stop_timer(id: u64) -> Option<Timer> {
-    LOOP.with(|own| own.timers.borrow_mut().take(id))
+    let timer = LOOP.with(|own| own.timers.borrow_mut().take(id));
+    if timer.is_some() {
+        let _ = embedded(|embedder| embedder.clear_timer(id));
+    }
+    timer
 }
 
 fn timer_field(object: &Object, name: &PrivateName) -> Value {
@@ -878,6 +910,10 @@ fn set_timer(call: &Call<'_>, repeats: bool) -> Completion {
         set_timer_field(&object, &fields.repeats, repeats.into());
     });
     start_timer(&object, LOOP.with(|own| own.now.get()).max(elapsed()));
+    if embedded(|_| ()).is_some() {
+        // Only Node's timers are objects.
+        return Ok(number(timer_id(&object.into())));
+    }
     Ok(object.into())
 }
 
@@ -949,7 +985,7 @@ pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
         Ok(Value::Undefined)
     });
     let call = create_array_from_list([Value::from(callback)]);
-    LOOP.with(|own| {
+    let id = LOOP.with(|own| {
         let id = next_id(own);
         let object = Object::create(None);
         FIELDS.with(|fields| set_timer_field(&object, &fields.call, call.into()));
@@ -960,13 +996,24 @@ pub(crate) fn set_background_timer(delay: f64, task: impl Fn() + 'static) {
             object,
         };
         own.timers.borrow_mut().insert(id, timer);
+        id
     });
+    let _ = embedded(|embedder| embedder.set_timer(id, delay));
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "a built-in function")]
 fn clear_timer(call: &Call<'_>) -> Completion {
     clear(call.borrowed(0));
     Ok(Value::Undefined)
+}
+
+/// The number of this process, or where there are none, what Cloudflare Workers has.
+pub(crate) fn process_id() -> u32 {
+    if cfg!(target_family = "wasm") {
+        1
+    } else {
+        std::process::id()
+    }
 }
 
 fn set_up_process(realm: &Intrinsics) {
@@ -979,13 +1026,16 @@ fn set_up_process(realm: &Intrinsics) {
         all,
     );
     let environment = Object::create(Some(realm.object_prototype.clone()));
-    let variables = std::env::vars().filter(|(name, _)| name != crate::module::PROCESS_VARIABLE);
+    // WebAssembly has none, and panics instead.
+    let variables = (!cfg!(target_family = "wasm")).then(std::env::vars);
+    let variables = variables.into_iter().flatten();
+    let variables = variables.filter(|(name, _)| name != crate::module::PROCESS_VARIABLE);
     for (name, value) in variables {
         environment.define(name.as_str(), value.into(), all);
     }
     process.define("env", environment.into(), all);
     process.define("exitCode", Value::Undefined, all);
-    process.define("pid", std::process::id().into(), all);
+    process.define("pid", process_id().into(), all);
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
