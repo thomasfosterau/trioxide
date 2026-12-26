@@ -79,7 +79,9 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::{any_receiver, instance_name, instance_result, letter_of, typed_name},
+    declared::{
+        any_receiver, instance_name, instance_result, letter_of, typed_name, typed_property,
+    },
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
 };

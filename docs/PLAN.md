@@ -1018,6 +1018,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
+  `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
+  class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
+  nearest class that they share.
 - A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
   (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
   (`trioxide_translate`'s `forwards.rs`).
@@ -1361,6 +1365,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
   A function that is declared to return such instances says so in a directive
   (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
+  The declared type of a constructor parameter that is a field too (`private size: number`) is in a
+  directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
+  `trioxide_translate` renames it once the field has its own declaration.
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

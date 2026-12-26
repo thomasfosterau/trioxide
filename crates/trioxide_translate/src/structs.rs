@@ -1159,6 +1159,9 @@ struct Ty {
     is_mixed: bool,
     /// Anything else.
     others: Kinds,
+    /// The class that this is, or that the classes extend which this can be, if it is one of
+    /// those or nullish.
+    makes: Option<usize>,
 }
 
 impl Ty {
@@ -1167,6 +1170,7 @@ impl Ty {
         null: false,
         class: None,
         is_mixed: false,
+        makes: None,
         others: Kinds::ANY,
     };
     /// An object or function of the program that isn't an instance.
@@ -1181,6 +1185,7 @@ impl Ty {
         null: false,
         class: None,
         is_mixed: false,
+        makes: None,
         others: Kinds::NONE,
     };
     const NULL: Self = Self {
@@ -1188,6 +1193,7 @@ impl Ty {
         null: true,
         class: None,
         is_mixed: false,
+        makes: None,
         others: Kinds::NONE,
     };
 
@@ -1258,7 +1264,12 @@ impl Ty {
     fn join(self, other: Self) -> Self {
         let differs = self.class.is_some() && other.class.is_some() && self.class != other.class;
         let is_mixed = self.is_mixed || other.is_mixed || differs;
+        let makes = match (self.has_others(), other.has_others()) {
+            (true, true) => self.makes.filter(|_| self.makes == other.makes),
+            _ => self.makes.or(other.makes),
+        };
         Self {
+            makes: makes.filter(|_| !is_mixed),
             undefined: self.undefined || other.undefined,
             null: self.null || other.null,
             class: if is_mixed {
@@ -2812,6 +2823,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             class: ty.class.filter(is_possible),
             is_mixed: false,
             others,
+            makes: ty.makes,
         }
     }
 
@@ -3493,6 +3505,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn canonical(&self, ty: Ty) -> Ty {
         Ty {
             class: ty.class.map(|class| self.kind(class)),
+            makes: ty.makes.map(|class| self.kind(class)),
             ..ty
         }
     }
@@ -3507,6 +3520,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Of two classes in a family it is the closest that they both extend.
     fn either(&self, a: Ty, b: Ty) -> Ty {
         let (a, b) = (self.canonical(a), self.canonical(b));
+        if let (Some(one), Some(other)) = (a.makes, b.makes)
+            && one != other
+        {
+            let makes = self.context.families.shared(one, other);
+            return self.either(Ty { makes, ..a }, Ty { makes, ..b });
+        }
         let count = self.context.candidates.len();
         if let (Some(one), Some(other)) = (a.class, b.class)
             && one != other
@@ -4974,6 +4993,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::TemplateLiteral(_) => Ty::STRING,
             Expression::Identifier(id) => match self.symbol(id) {
+                Some(symbol)
+                    if let Some(class) = self.by_symbol.get(&symbol)
+                        && !self.dropped[*class] =>
+                {
+                    Ty {
+                        makes: Some(*class),
+                        ..Ty::OTHER
+                    }
+                }
                 Some(symbol) if self.is_tracked(symbol) => {
                     let ty = self.slot(Slot::Variable(symbol));
                     let ty = if self.narrowed.variables.contains(&symbol) {
