@@ -79,10 +79,7 @@ impl<'a> Lowerer<'_, 'a> {
         let binding = self.find_binding(it);
         let found = self.temporary("found");
         let _ = write!(out, "let {found} = {binding};");
-        let variable = match self.symbol(it.variable) {
-            Some(symbol) => Place::Variable(symbol),
-            None => Place::Global(it.name.to_owned()),
-        };
+        let variable = self.named_place(it.variable);
         Place::Scoped(found, key(it.name), Box::new(variable))
     }
 

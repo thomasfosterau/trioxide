@@ -101,7 +101,13 @@ fn get_other_element(value: &Value, property: impl Operand) -> Completion {
 #[cold]
 fn get_element_of_nothing(value: &Value, property: &Value) -> Completion {
     let name = match property {
-        Value::Object(_) => return get_v(value, &to_property_key(property)?),
+        // The value comes first (`GetValue`), so nothing turns the object into a key.
+        Value::Object(_) => {
+            return Err(error::type_error(&format!(
+                "Cannot read properties of {}",
+                error::describe(value)
+            )));
+        }
         Value::Symbol(symbol) => symbol.descriptive_string(),
         _ => crate::to_string(property)?.to_string(),
     };
@@ -272,6 +278,10 @@ pub(super) fn put_other_element(
     if value.is_nullish() {
         let name = property.with(|property| match property {
             Value::Symbol(symbol) => Ok(symbol.clone().into()),
+            Value::Object(_) => Err(error::type_error(&format!(
+                "Cannot set properties of {}",
+                error::describe(value)
+            ))),
             _ => Ok((&crate::to_string(property)?).into()),
         })?;
         return put_value(value, &name, new);

@@ -81,7 +81,7 @@ impl<'a> Lowerer<'_, 'a> {
                 "_".to_owned()
             };
             let _ = write!(classes, "{case} => &{},", self.objects(id, number));
-            for (place, &index) in class.properties.iter().flatten().enumerate() {
+            for (place, index) in class.fields_shown().enumerate() {
                 let access = self.field_access(id, index);
                 let value = access.get("this").handed().owned();
                 let _ = write!(reads, "({case}, {place}) => {value},");
@@ -123,7 +123,13 @@ impl<'a> Lowerer<'_, 'a> {
                 fn is_assigned(&self, field: usize) -> bool {{
                     match ({own}, field) {{ {assigned} _ => false }}
                 }}
+                {late}
             }}\n",
+            late = if structure.has_late_fields() {
+                "fn late(&self) -> ::std::option::Option<&js::Late> { Some(&self.late) }"
+            } else {
+                ""
+            },
             rest = if is_family {
                 "_ => unreachable!(\"nothing makes instances of other classes\"),"
             } else {
@@ -150,7 +156,7 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         });
         let mut keys = String::new();
-        for &index in class.properties.iter().flatten() {
+        for index in class.fields_shown() {
             let _ = write!(keys, "js::key!({}), ", self.field_access(id, index).key);
         }
         let parent = class.parent.map_or_else(
@@ -161,6 +167,21 @@ impl<'a> Lowerer<'_, 'a> {
         let variable = path.rsplit("::").next().unwrap_or(&path).to_owned();
         let methods = self.faced_methods(it, &name, &class_name);
         let construct = self.constructing(id, number);
+        let structure = &self.module.analysis.structs.all[id.0];
+        let mut late = String::new();
+        if structure.has_late_fields() {
+            for it in &structure.classes[number].shown {
+                let (field, class, is_bound) = (it.field, it.class, it.is_bound);
+                let own = structure.fields[field].name.as_str();
+                let name = own.strip_prefix("bound ").unwrap_or(own);
+                let _ = write!(
+                    late,
+                    "js::Given {{ key: js::key!({}), field: {field}, class: {class:?}, is_bound: {is_bound} }}, ",
+                    quote(name)
+                );
+            }
+            late = format!(".with_late(::std::vec![{late}])");
+        }
         let _ = write!(
             self.items,
             "\n::std::thread_local! {{
@@ -168,7 +189,7 @@ impl<'a> Lowerer<'_, 'a> {
                     {class_name}, {}, {parent},
                     ::std::vec![{keys}], {construct},
                     |prototype| {{ {methods} Ok(()) }},
-                );
+                ){late};
             }}\n",
             length.unwrap_or(0)
         );
