@@ -1,6 +1,7 @@
 //! What needs neither the heap nor a check of the stack.
 
 use oxc_ast::{AstKind, ast::Expression};
+use oxc_semantic::AstNodes;
 use oxc_span::GetSpan as _;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::FxHashSet;
@@ -23,56 +24,60 @@ pub(crate) fn arrays(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
             && matches!(&it.init, Some(Expression::ArrayExpression(it))
                 if it.elements.iter().all(|it| it.as_expression().is_some()))
     };
-    let is_read = |node: NodeId| {
-        let id = nodes.kind(node).span();
-        let member = nodes.parent_node(node);
-        let is_object = match member.kind() {
-            AstKind::ComputedMemberExpression(it) => !it.optional && it.object.span() == id,
-            AstKind::StaticMemberExpression(it) => !it.optional && it.property.name == "length",
-            _ => false,
-        };
-        is_object
-            && match nodes.parent_kind(member.id()) {
-                // These could change it, or pass it as `this`.
-                AstKind::AssignmentExpression(it) => it.left.span() != member.kind().span(),
-                AstKind::CallExpression(it) => it.callee.span() != member.kind().span(),
-                AstKind::UpdateExpression(_)
-                | AstKind::UnaryExpression(_)
-                | AstKind::TaggedTemplateExpression(_)
-                | AstKind::ParenthesizedExpression(_)
-                | AstKind::ChainExpression(_)
-                | AstKind::ArrayAssignmentTarget(_)
-                | AstKind::AssignmentTargetWithDefault(_)
-                | AstKind::AssignmentTargetPropertyProperty(_)
-                | AstKind::AssignmentTargetRest(_)
-                | AstKind::ForInStatement(_)
-                | AstKind::ForOfStatement(_) => false,
-                _ => true,
-            }
-    };
-    // Functions that use it could be called with a list instead.
-    let code_of = |node: NodeId| {
-        let is_code = |node: &NodeId| {
-            matches!(
-                nodes.kind(*node),
-                AstKind::Function(_)
-                    | AstKind::ArrowFunctionExpression(_)
-                    | AstKind::PropertyDefinition(_)
-                    | AstKind::AccessorProperty(_)
-                    | AstKind::StaticBlock(_)
-            )
-        };
-        nodes.ancestor_ids(node).find(is_code)
-    };
     let symbols = collector.scoping.symbol_ids();
     symbols
         .filter(|symbol| is_literal(*symbol))
         .filter(|symbol| {
             let mut references = collector.scoping.get_resolved_references(*symbol);
-            let own = code_of(collector.scoping.symbol_declaration(*symbol));
-            references.all(|it| is_read(it.node_id()) && code_of(it.node_id()) == own)
+            let own = code_of(nodes, collector.scoping.symbol_declaration(*symbol));
+            references.all(|it| is_read(nodes, it.node_id()) && code_of(nodes, it.node_id()) == own)
         })
         .collect()
+}
+
+/// Whether a use of a variable only reads the length or an element of what it holds.
+pub(crate) fn is_read(nodes: &AstNodes<'_>, node: NodeId) -> bool {
+    let id = nodes.kind(node).span();
+    let member = nodes.parent_node(node);
+    let is_object = match member.kind() {
+        AstKind::ComputedMemberExpression(it) => !it.optional && it.object.span() == id,
+        AstKind::StaticMemberExpression(it) => !it.optional && it.property.name == "length",
+        _ => false,
+    };
+    is_object
+        && match nodes.parent_kind(member.id()) {
+            // These could change it, or pass it as `this`.
+            AstKind::AssignmentExpression(it) => it.left.span() != member.kind().span(),
+            AstKind::CallExpression(it) => it.callee.span() != member.kind().span(),
+            AstKind::UpdateExpression(_)
+            | AstKind::UnaryExpression(_)
+            | AstKind::TaggedTemplateExpression(_)
+            | AstKind::ParenthesizedExpression(_)
+            | AstKind::ChainExpression(_)
+            | AstKind::ArrayAssignmentTarget(_)
+            | AstKind::AssignmentTargetWithDefault(_)
+            | AstKind::AssignmentTargetPropertyProperty(_)
+            | AstKind::AssignmentTargetRest(_)
+            | AstKind::ForInStatement(_)
+            | AstKind::ForOfStatement(_) => false,
+            _ => true,
+        }
+}
+
+/// The function or part of a class whose code a node is in. Another that uses a variable of it
+/// could run at any time.
+pub(crate) fn code_of(nodes: &AstNodes<'_>, node: NodeId) -> Option<NodeId> {
+    let is_code = |node: &NodeId| {
+        matches!(
+            nodes.kind(*node),
+            AstKind::Function(_)
+                | AstKind::ArrowFunctionExpression(_)
+                | AstKind::PropertyDefinition(_)
+                | AstKind::AccessorProperty(_)
+                | AstKind::StaticBlock(_)
+        )
+    };
+    nodes.ancestor_ids(node).find(is_code)
 }
 
 /// What generated code can use without running any other function of the program.

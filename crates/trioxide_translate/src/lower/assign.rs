@@ -332,7 +332,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Evaluates the parts of a target once. `later` is evaluated before the assignment.
-    fn place(
+    pub(super) fn place(
         &mut self,
         assignment: NodeId,
         target: &SimpleAssignmentTarget<'a>,

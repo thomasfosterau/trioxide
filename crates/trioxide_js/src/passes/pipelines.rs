@@ -568,7 +568,7 @@ impl<'a> Visitor<'_> {
                 _ => unreachable!("callback_parts checked"),
             };
             if let Some(body) = block {
-                if !body.directives.is_empty() {
+                if super::has_directives(body) {
                     return Err("the callback has directives".to_string());
                 }
                 let returns = body_shape(&body.statements)?;

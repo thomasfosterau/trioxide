@@ -274,8 +274,9 @@ const fn hash_of(bytes: &[u8]) -> u32 {
         let word = bytes[0] as u64 | (bytes[length / 2] as u64) << 8;
         hash = mix(hash, word | (bytes[length - 1] as u64) << 16);
     }
-    // The best bits are the high ones.
-    let hash = (hash >> 32) as u32;
+    // Multiplying only carries bits upwards, and the last word's highest ones are those of the last
+    // characters. So they are brought down before the low bits of the result choose a place.
+    let hash = (mix(0, hash ^ hash >> 32) >> 32) as u32;
     // 0 stands for a hash that nothing asked for yet.
     if hash == 0 { 1 } else { hash }
 }

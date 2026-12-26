@@ -46,14 +46,14 @@ use trioxide_types::TypedArrayKind;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_elements, declared_primitive},
+    declared::{declared_elements, declared_primitive, declared_result},
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
     names::Names,
-    stack,
+    slices, stack,
     statics::is_member,
     strings::StringMethod,
     structs::{
@@ -511,6 +511,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
+    /// The name of the class whose instances it is declared to return, `null` or `undefined`.
+    pub declared: Option<String>,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
     /// Whether it only ever returns texts that are literals in the program, or `undefined`.
@@ -591,6 +593,8 @@ pub struct Analysis {
     pub arrays: FxHashSet<SymbolId>,
     /// The variables that only ever hold a new `DataView`.
     views: FxHashSet<SymbolId>,
+    /// The rest parameters that need no array, which are references to the arguments.
+    pub slices: FxHashSet<SymbolId>,
     /// The `arguments.length` that need no object.
     pub argument_counts: FxHashSet<NodeId>,
     /// The `arguments[…]` and `….apply(…, arguments)` that need no object for `arguments`.
@@ -602,6 +606,9 @@ pub struct Analysis {
     /// The member expressions whose value nothing changes where it is stored while the program uses
     /// it, and the `for`-`of` loops that don't change the list they go through.
     pub unchanged: FxHashSet<NodeId>,
+    /// The calls of functions of the program that run nothing but the program's own code, which
+    /// can be seen as a whole, and don't wait for anything.
+    pub quiet: FxHashSet<NodeId>,
     /// What the whole-program analysis proved.
     pub known: Known,
     /// The classes that are Rust structs.
@@ -684,6 +691,8 @@ pub(crate) struct Collector<'s, 'a> {
     math_is_intrinsic: bool,
     /// The variables that the declarations of functions in blocks assign.
     block_assignments: &'s FxHashMap<NodeId, SymbolId>,
+    /// See [`Analysis::slices`].
+    slices: FxHashSet<SymbolId>,
     argument_counts: FxHashMap<NodeId, FrameId>,
     /// The same for [`Analysis::argument_reads`].
     argument_reads: FxHashMap<NodeId, FrameId>,
@@ -1739,9 +1748,17 @@ fn accessor_storage(node: NodeId) -> String {
 impl<'a> Collector<'_, 'a> {
     /// Notes a function that could be called directly, if nothing in it needs its object.
     fn may_be_direct(&mut self, it: &Function<'a>, name: String, symbol: Option<SymbolId>) {
-        // A method can have a rest parameter. Functions with one take a list, see `rests`.
+        // A method can have a rest parameter. Functions with one take a list, see `rests`, or the
+        // arguments as they are.
         let rest = it.params.rest.as_ref();
-        let rest = rest.filter(|it| symbol.is_none() && it.decorators.is_empty());
+        let is_slice = |it: &BindingPattern<'_>| {
+            let id = it.get_binding_identifier();
+            let symbol = id.and_then(|it| it.symbol_id.get());
+            symbol.is_some_and(|it| self.slices.contains(&it))
+        };
+        let rest = rest.filter(|it| {
+            it.decorators.is_empty() && (symbol.is_none() || is_slice(&it.rest.argument))
+        });
         let rest = match rest.map(|it| &it.rest.argument) {
             Some(BindingPattern::BindingIdentifier(id)) => id.symbol_id.get(),
             Some(_) => return,
@@ -1770,6 +1787,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(it.node_id.get()),
             range: None,
             is_tag: false,
             return_statements,
@@ -1820,6 +1838,19 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
+    /// The class whose instances a function is declared to return.
+    fn declared_result(&self, function: NodeId) -> Option<String> {
+        let body = match self.nodes.kind(function) {
+            AstKind::Function(it) => it.body.as_ref()?,
+            AstKind::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => body,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        declared_result(&body.directives)
+    }
+
     /// What is known of a function with these parameters and statements.
     fn describe(
         &self,
@@ -1847,6 +1878,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(function),
             range: None,
             is_tag: false,
             return_statements,
@@ -1999,7 +2031,7 @@ impl<'a> Collector<'_, 'a> {
 }
 
 /// Goes through a module whose TypeScript is stripped.
-fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
+fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Collector<'s, 'a> {
     let (scoping, nodes) = (&module.scoping, &module.nodes);
     let mut collector = Collector {
         scoping,
@@ -2047,6 +2079,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
         private_uses: Vec::new(),
         math_is_intrinsic: true,
         block_assignments: &module.block_assignments,
+        slices,
         argument_counts: FxHashMap::default(),
         argument_reads: FxHashMap::default(),
         suspending: FxHashSet::default(),
@@ -2084,7 +2117,14 @@ pub fn analyse(
         .iter()
         .zip(links)
         .zip(known)
-        .map(|((module, links), known)| Draft::new(collect(module), links, known))
+        .map(|((module, links), known)| {
+            let slices = if changes.arrays {
+                FxHashSet::default()
+            } else {
+                slices::find(module, links)
+            };
+            Draft::new(collect(module, slices), links, known)
+        })
         .collect();
     call_directly(&mut drafts);
     let called: FxHashSet<FunctionPlace> = drafts
@@ -2668,6 +2708,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             patterns: FxHashMap::default(),
             arrays: stack::arrays(&collector),
             views: data_views::find(&collector),
+            slices: std::mem::take(&mut collector.slices),
             argument_counts: collector.lasting_argument_counts(),
             argument_reads: collector.lasting_argument_reads(),
             suspending: std::mem::take(&mut collector.suspending),
@@ -2678,6 +2719,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 collector.nodes,
             ),
             unchanged: FxHashSet::default(),
+            quiet: FxHashSet::default(),
             known: self.known,
         };
         analysis.patterns = globals::patterns(&collector, |symbol| {
@@ -2736,6 +2778,12 @@ impl Analysis {
                 self.by_reference.insert(*symbol);
             }
         }
+        // Those that hold a typed list need none of this.
+        let variables = &self.variables;
+        self.slices.retain(|symbol| {
+            let variable = variables.get(symbol);
+            variable.is_some_and(|it| it.is_held() && it.stored() == Type::Any)
+        });
         self.slots = self.shared_slots(&collector);
         let mut frames = collector.frames;
         for name in &mut self.private_names {
@@ -2977,6 +3025,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
+        named_writes: FxHashSet::default(),
         claims: structs::Uses::default(),
     })
 }
@@ -3463,7 +3512,8 @@ impl Direct {
 
     /// The symbol that names a method, as errors show it.
     pub fn symbol_name(&self) -> &'static str {
-        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
+        let name = self.name.split_once(' ').map_or("", |(_, name)| name);
+        structs::symbol_in_errors(name)
     }
 
     /// The variables of its parameters.
@@ -3648,6 +3698,17 @@ impl Analysis {
     pub fn parameter(&self, function: &Direct, index: usize) -> (SymbolId, Type) {
         let symbol = function.parameters[index];
         (symbol, self.variables[&symbol].stored())
+    }
+
+    /// The variable that an expression reads, if that is one of [`slices`](Self::slices).
+    pub fn slice(&self, scoping: &Scoping, expression: &Expression<'_>) -> Option<SymbolId> {
+        let Expression::Identifier(id) = expression else {
+            return None;
+        };
+        let reference = scoping.get_reference(id.reference_id.get()?);
+        reference
+            .symbol_id()
+            .filter(|symbol| self.slices.contains(symbol))
     }
 
     /// Turns `const`s with numeric values into Rust constants.
@@ -4241,6 +4302,11 @@ impl Analysis {
         match expression {
             Expression::StaticMemberExpression(it)
                 if self.argument_counts.contains(&it.node_id.get()) =>
+            {
+                Type::Number
+            }
+            Expression::StaticMemberExpression(it)
+                if it.property.name == "length" && self.slice(scoping, &it.object).is_some() =>
             {
                 Type::Number
             }

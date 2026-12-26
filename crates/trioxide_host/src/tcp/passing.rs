@@ -7,6 +7,8 @@ use std::{
     path::PathBuf,
 };
 
+use std::sync::Arc;
+
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
     SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
@@ -113,6 +115,7 @@ pub fn hold(call: &Call<'_>) -> Completion {
         Kind::Listener { listener, .. } => match &**listener {
             Listener::Tcp(own) => own.as_fd().try_clone_to_owned().ok(),
             Listener::Unix(own) => own.as_fd().try_clone_to_owned().ok(),
+            Listener::Shared(_) => None,
         },
         Kind::Stream(stream) => match &stream.socket {
             Connection::Tcp(own) => own.as_fd().try_clone_to_owned().ok(),
@@ -151,7 +154,7 @@ pub fn open_held(call: &Call<'_>) -> Completion {
         .ok_or_else(bad_descriptor)
         .and_then(Connection::of_owned);
     Ok(match opened {
-        Ok(connection) => sockets().insert_stream(connection).into(),
+        Ok(connection) => sockets().insert_stream(connection, None).into(),
         Err(error) => failure(&error),
     })
 }
@@ -174,7 +177,7 @@ pub fn listen_held(call: &Call<'_>) -> Completion {
         Ok((listener, place.unwrap_or(Place::Elsewhere)))
     });
     Ok(match listening {
-        Ok((listener, place)) => super::serve(listener, place, call.argument(2)),
+        Ok((listener, place)) => super::serve(listener, Arc::new(place), call.argument(2)),
         Err(error) => failure(&error),
     })
 }

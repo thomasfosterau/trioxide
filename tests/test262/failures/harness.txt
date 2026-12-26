@@ -1,4 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-assert-throws-same-realm.js | wrong
-asyncHelpers-throwsAsync-same-realm.js | wrong
 wellKnownIntrinsicObjects.js | wrong

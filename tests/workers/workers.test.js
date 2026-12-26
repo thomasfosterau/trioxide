@@ -54,6 +54,7 @@ const REQUESTS = [
   '/timers',
   '/environment',
   '/date',
+  '/now',
   '/deep',
   '/text',
   '/error',
@@ -64,6 +65,18 @@ const REQUESTS = [
   '/r2',
   '/r2/list',
   '/d1',
+  ['/node/buffer', { method: 'POST', body: 'ä buffer' }],
+  '/node/buffer/sent',
+  '/node/process',
+  '/node/storage',
+  '/node/crypto',
+  '/node/events',
+  ['/node/stream', { method: 'POST', body: 'a stream' }],
+  ['/node/stream/web', { method: 'POST', body: 'a web stream' }],
+  '/node/zlib',
+  '/node/text',
+  '/node/assert',
+  '/node/others',
 ];
 
 function multipart() {

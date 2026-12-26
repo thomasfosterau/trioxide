@@ -32,6 +32,16 @@ is a build with `trioxide native --train`.
 | `/products/small-lamp` | 927 | 1,173 | 3,870 | 1,140 |
 | `/api/products` | 2,067 | 3,097 | 8,841 | 2,236 |
 
+With `--server-threads cores` the server runs a copy of the program on each core. Nothing is shared
+between them, so that costs a request no more CPU time. `/products` with 32 connections, on a 4-core
+machine that also ran the client, medians of three:
+
+| Threads or processes | Native, requests a second | Memory | Node with `node:cluster` | Memory |
+|---|---|---|---|---|
+| 1 | 861 | 16 MB | 2,325 (without it) | 133 MB |
+| 2 | 1,690 | 25 MB | 4,575 | 269 MB |
+| 4 | 3,434 | 42 MB | 7,082 | 483 MB |
+
 Without its optimising compilers (`node --no-maglev --no-opt`), Node is about as fast as the trained
 binary on most paths. What those compilers add is mostly not
 inlining: with `--no-turbo-inlining --no-maglev-inlining`, Node still served about 80% as many

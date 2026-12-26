@@ -430,6 +430,14 @@ impl<T: TypedElement> TypedView<T> {
         self.is_known
     }
 
+    /// Whether this and another one are both known, and have no memory in common.
+    #[must_use]
+    pub fn is_apart<U: TypedElement>(&self, other: &TypedView<U>) -> bool {
+        let bytes = self.first.addr()..self.first.wrapping_add(self.count).addr();
+        let others = other.first.addr()..other.first.wrapping_add(other.count).addr();
+        self.is_known && other.is_known && (bytes.end <= others.start || others.end <= bytes.start)
+    }
+
     /// Makes all of this look at the array again each time, because using another one that isn't
     /// known can run code.
     #[inline]

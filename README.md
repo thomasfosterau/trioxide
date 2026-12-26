@@ -84,15 +84,22 @@ builds the program with counters first, runs `./load.sh`, which finds that binar
 `$TRIOXIDE_PROGRAM` and may end it however it likes, and builds it again for what ran. This needs
 `rustup component add llvm-tools`.
 
+A native server answers requests on one thread, as in Node. With `"serverThreads": "cores"`, or a
+number, or `--server-threads`, it uses several. Each thread runs a copy of the program and gets some
+of the connections, as with `node:cluster` but in one process. So variables that requests share, such
+as a cache or a counter, are shared only by requests on the same thread. `TRIOXIDE_THREADS` changes
+the number when the server starts.
+
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry
 exports its handlers by default, as Workers do. `wrangler dev` and `wrangler deploy` build the
 project in that directory; its `wrangler.toml` is yours to add bindings to, and trioxide leaves it as
-it is from then on. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
+it is from then on. Node's modules are there as far as Workers have them and they need no files,
+sockets or processes. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
 
 For native programs, `environment` says which globals and Node modules there are, so a program
-meant for somewhere else can't come to depend on Node: `"node"` (the default, except for Workers), `"web"` (theirs),
-`"ecmascript"`, or one of these with changes:
+meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`, `"workers"`
+(the default for `--target workers`), `"ecmascript"`, or one of these with changes:
 
 ```json
 {
@@ -142,7 +149,7 @@ system Chrome; they never download a browser.
 Releases: pushing a `v*` tag runs `.github/workflows/release.yml`, which cross-builds the
 binary and the binding for every platform, attaches the binaries and `SHA256SUMS` to a GitHub
 release and publishes the npm packages (when the `NPM_TOKEN` secret is set). On pull requests
-that touch the release path it runs as a dry run.
+that touch the release path it runs as a dry run for one platform, and after merges for all.
 
 ## Layout
 

@@ -23,7 +23,8 @@ use crate::{
     key,
     properties::{Properties, Shape, Slot},
     proxy,
-    site::{Chain, InstanceSite, Place, Site},
+    realm::{intrinsics, is_intrinsic},
+    site::{Chain, InstanceSite, Place, Run, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -434,12 +435,18 @@ impl Object {
 
     /// `OrdinaryObjectCreate`.
     pub fn create(prototype: Option<Self>) -> Self {
-        Self::with_slots(prototype, Slots::Ordinary)
+        Self(Rc::new(Data {
+            header: Header::new(),
+            prototype: Prototype::new(prototype),
+            properties: RefCell::new(Properties::new()),
+            rare: OnceCell::new(),
+            slots: Slots::Ordinary,
+        }))
     }
 
     /// An object literal's object: ordinary, inheriting from `%Object.prototype%`.
     pub fn new() -> Self {
-        Self::create(Some(crate::realm::intrinsics().object_prototype.clone()))
+        Self::create(Some(intrinsics().object_prototype.clone()))
     }
 
     /// An object literal's object with the properties of `shape`, which are plain values.
@@ -447,7 +454,7 @@ impl Object {
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
         Self(Rc::new(Data {
             header: Header::new(),
-            prototype: Prototype::new(Some(crate::realm::intrinsics().object_prototype.clone())),
+            prototype: Prototype::new(Some(intrinsics().object_prototype.clone())),
             properties: RefCell::new(Properties::with_shape(shape, values)),
             rare: OnceCell::new(),
             slots: Slots::Ordinary,
@@ -1197,8 +1204,9 @@ impl Object {
             (Some((holder, _)), Some(position)) => (holder, position),
             _ => self.find_instance_parts(properties, site)?,
         };
-        // `Function.prototype` can't lose or change its method.
-        if holder != Rc::as_ptr(&crate::realm::intrinsics().function_prototype.0) {
+        // `Function.prototype` can't lose or change its method. Functions of other realms take the long
+        // way.
+        if holder != Rc::as_ptr(&intrinsics().function_prototype.0) {
             return None;
         }
         let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
@@ -1228,7 +1236,7 @@ impl Object {
 
     /// Whether only `Function.prototype` has the property `test`, which it can't lose or change.
     fn inherits_test(&self, test: &PropertyKey, depth: usize) -> bool {
-        if *self == crate::realm::intrinsics().function_prototype {
+        if is_intrinsic(self, |realm| &realm.function_prototype) {
             return true;
         }
         if depth == 0
@@ -1250,7 +1258,7 @@ impl Object {
         if self.0.prototype.get() == prototype {
             return Ok(true);
         }
-        let immutable = *self == crate::realm::intrinsics().object_prototype
+        let immutable = is_intrinsic(self, |realm| &realm.object_prototype)
             || matches!(self.slots(), Slots::Namespace(_));
         if immutable || !self.0.is_extensible() {
             return Ok(false);
@@ -1948,7 +1956,7 @@ impl Object {
                 _ => return None,
             },
         };
-        let base = &crate::realm::intrinsics().typed_array_prototype;
+        let base = &intrinsics().typed_array_prototype;
         if Rc::as_ptr(&base.0) != holder || !base.is_as_set_up() {
             return None;
         }
@@ -2170,7 +2178,7 @@ impl Object {
     /// returns false. Neither is something the collector has to know of.
     #[inline]
     pub(crate) fn set_number_at(&self, site: &Site, new: f64) -> bool {
-        if !matches!(self.slots(), Slots::Ordinary | Slots::RegExp(_)) {
+        if !matches!(self.slots(), Slots::Ordinary | Slots::RegExp(..)) {
             return false;
         }
         let mut properties = self.0.properties.borrow_mut();
@@ -2277,6 +2285,34 @@ impl Object {
             }
             _ => Err(value),
         }
+    }
+
+    /// Adds the properties that the assignments of `run` do, or gives the values back if they do
+    /// anything else, or the object has to know of each.
+    #[inline(never)]
+    pub(crate) fn add_all<const N: usize>(
+        &self,
+        run: &Run<N>,
+        values: [Value; N],
+    ) -> Result<(), [Value; N]> {
+        let is_plain = self.0.header.special.get() == Special::NONE
+            && !matches!(
+                self.slots(),
+                Slots::Boxed(_) | Slots::Error(_) | Slots::Instance(_)
+            );
+        if !is_plain {
+            return Err(values);
+        }
+        let layout = self.0.properties.borrow().layout();
+        let Some(shape) = run.find(layout, || self.chain()) else {
+            return Err(values);
+        };
+        for value in &values {
+            self.will_hold(value);
+        }
+        self.changed();
+        self.0.properties.borrow_mut().add_all(shape, values);
+        Ok(())
     }
 
     /// Looks for where an assignment goes, and notes it.
@@ -2649,7 +2685,7 @@ pub fn module_namespace_create(
 /// `CreateUnmappedArgumentsObject`: `arguments` in strict code.
 pub fn create_unmapped_arguments_object(arguments: &[Value]) -> Object {
     let object = create_arguments_object(arguments, Vec::new());
-    let thrower = Value::from(&crate::realm::intrinsics().throw_type_error);
+    let thrower = Value::from(&intrinsics().throw_type_error);
     object.store(
         &key!("callee"),
         Property {
@@ -2663,7 +2699,7 @@ pub fn create_unmapped_arguments_object(arguments: &[Value]) -> Object {
 /// An arguments object without `callee`. `mapped` are the parameters its elements stand for.
 pub(crate) fn create_arguments_object(arguments: &[Value], mapped: Vec<Option<Binding>>) -> Object {
     let object = Object::with_slots(
-        Some(crate::realm::intrinsics().object_prototype.clone()),
+        Some(intrinsics().object_prototype.clone()),
         Slots::Arguments(RefCell::new(mapped)),
     );
     object.define("length", arguments.len().into(), Attributes::HIDDEN);
@@ -2676,7 +2712,7 @@ pub(crate) fn create_arguments_object(arguments: &[Value], mapped: Vec<Option<Bi
     }
     object.define(
         Symbol::iterator(),
-        crate::realm::intrinsics().array_values().into(),
+        intrinsics().array_values().into(),
         Attributes::HIDDEN,
     );
     object

@@ -44,6 +44,9 @@ pub struct Input<'s> {
     /// The analysis facts of `modules`, with declared types trusted: lowering checks the
     /// arguments of every call.
     pub facts: &'s Facts,
+    /// How many threads run copies of the server, with 0 for one on each core. `None` for the
+    /// usual one thread.
+    pub server_threads: Option<usize>,
 }
 
 /// The runtime crate a generated program calls.

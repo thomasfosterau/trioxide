@@ -94,7 +94,7 @@ mod util;
 
 use std::{cell::RefCell, rc::Rc};
 
-use oxc_ast::ast::{ArrowFunctionExpression, Function, Statement};
+use oxc_ast::ast::{ArrowFunctionExpression, Function, FunctionBody, Statement};
 use oxc_span::Span;
 use trioxide_common::{NodeId, log::ModuleLog};
 
@@ -126,6 +126,13 @@ fn forced_island(
             .iter()
             .any(|directive| directive.directive == "use wasm")
     }) || starts.iter().any(|start| tagged.contains(start))
+}
+
+/// Whether a function's body has directives that could change what it does. Those that say what it
+/// is declared to return are for `trioxide_translate`.
+fn has_directives(body: &FunctionBody<'_>) -> bool {
+    let mut directives = body.directives.iter();
+    directives.any(|it| !it.directive.starts_with("trioxide:"))
 }
 
 /// The positions comments with a `@trioxide wasm` tag are attached to.
@@ -171,7 +178,7 @@ pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
                 Box::new(Scalar),
                 Box::new(ClosureHoist { is_native }),
                 Box::new(Params),
-                Box::new(InlineFn),
+                Box::new(InlineFn { is_native }),
             ],
             fixpoint: false,
         },

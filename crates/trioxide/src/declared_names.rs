@@ -6,12 +6,13 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
-    BinaryExpression, BindingIdentifier, BindingProperty, CallExpression, Class, ClassBody,
-    ClassElement, Expression, ForOfStatement, ForStatementLeft, FormalParameter,
-    IdentifierReference, LogicalExpression, NewExpression, ObjectProperty, PrivateIdentifier,
-    Program, PropertyKey, TSAccessibility, TSNamespaceDeclaration, TSTypePredicateName,
-    UnaryExpression, VariableDeclarator,
+    Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
+    AssignmentTargetPropertyIdentifier, BinaryExpression, BindingIdentifier, BindingPattern,
+    BindingProperty, CallExpression, ChainElement, Class, ClassBody, ClassElement, Expression,
+    ForOfStatement, ForStatementLeft, FormalParameter, Function, FunctionBody, IdentifierReference,
+    LogicalExpression, MethodDefinition, NewExpression, ObjectProperty, PrivateIdentifier, Program,
+    PropertyDefinition, PropertyKey, ReturnStatement, TSAccessibility, TSNamespaceDeclaration,
+    TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -19,12 +20,13 @@ use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{GetSpan as _, SourceType, Span};
 use oxc_syntax::{
     operator::{LogicalOperator, UnaryOperator},
+    scope::ScopeFlags,
     symbol::{SymbolFlags, SymbolId},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
-use trioxide_translate::{instance_name, letter_of, typed_name};
+use trioxide_translate::{instance_name, instance_result, letter_of, typed_name};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
 use crate::originals::Originals;
@@ -158,8 +160,9 @@ pub(crate) fn describe_variables(
     if !source_type.is_typescript() {
         return None;
     }
-    describe(source, source_type, Some(classes), &mut |span| {
-        oracle.symbol_type_at(module, span)
+    describe(source, source_type, Some(classes), &mut |at| match at {
+        At::Name(span) => oracle.symbol_type_at(module, span),
+        At::Value(span) => oracle.type_at(module, span),
     })
 }
 
@@ -173,16 +176,26 @@ pub(crate) fn describe_bundled(
     if !originals.has(module) {
         return None;
     }
-    describe(source, source_type, None, &mut |span| {
-        originals.symbol_type_at(module, span)
+    describe(source, source_type, None, &mut |at| match at {
+        At::Name(span) => originals.symbol_type_at(module, span),
+        At::Value(_) => None,
     })
+}
+
+/// What has a type.
+#[derive(Debug, Clone, Copy)]
+enum At {
+    /// What is named here.
+    Name(Span),
+    /// The expression here.
+    Value(Span),
 }
 
 fn describe(
     source: &str,
     source_type: SourceType,
     classes: Option<&Classes>,
-    type_at: &mut dyn FnMut(Span) -> Option<Type>,
+    type_at: &mut dyn FnMut(At) -> Option<Type>,
 ) -> Option<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -203,10 +216,16 @@ fn describe(
             && scoping.symbol_redeclarations(symbol).is_empty()
             && !finder.doubted.contains(&symbol)
             && !finder.named.contains(name);
-        if is_known && let Some(ty) = type_at(scoping.symbol_span(symbol)) {
-            if let Some(class) = classes.and_then(|it| it.only(&ty)) {
-                names.insert(symbol, instance_name(name, class));
-            } else if let Some(letter) = letter(&ty)
+        if is_known && let Some(ty) = type_at(At::Name(scoping.symbol_span(symbol))) {
+            let guesses = finder.guesses.get(&symbol);
+            if let Some(classes) = classes
+                && let Some(class) = classes.only(&ty)
+            {
+                if guesses.is_none_or(|it| it.are_only(class, classes, type_at)) {
+                    names.insert(symbol, instance_name(name, class));
+                }
+            } else if guesses.is_none()
+                && let Some(letter) = letter(&ty)
                 && !finder.compared.contains(&symbol)
                 && (letter == 'b' || !finder.tested.contains(&symbol))
             {
@@ -221,13 +240,28 @@ fn describe(
         }
     }
     if let Some(classes) = classes {
-        for field in finder.fields.iter().filter(|it| !it.is_doubted) {
-            if let Some(ty) = field.declared.and_then(&mut *type_at)
+        for field in &finder.fields {
+            if let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it)))
                 && let Some(class) = classes.only(&ty)
+                && field.guesses.are_only(class, classes, type_at)
             {
                 let (name, typed) = (&field.name, instance_name(&field.name, class));
                 let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
                 places.extend(field.places.iter().map(typed));
+            }
+        }
+    }
+    if let Some(classes) = classes {
+        for result in &finder.results {
+            let ty = match type_at(At::Name(result.name)) {
+                Some(Type::Function(signature, _)) => signature.ret.clone(),
+                Some(ty) if result.is_getter => ty,
+                _ => continue,
+            };
+            if let Some(class) = classes.only(&ty)
+                && result.guesses.are_only(class, classes, type_at)
+            {
+                places.push((result.start, String::new(), instance_result(class)));
             }
         }
     }
@@ -262,6 +296,7 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
             flags.intersects(SymbolFlags::Variable)
                 && !finder.doubted.contains(&it)
                 && !finder.compared.contains(&it)
+                && !finder.guesses.contains_key(&it)
         })
         .map(|it| scoping.symbol_span(it))
         .collect()
@@ -293,8 +328,61 @@ struct PrivateField {
     /// Where a field that isn't static is declared.
     declared: Option<Span>,
     places: Vec<u32>,
-    /// Whether the program only guesses the type of what is assigned.
-    is_doubted: bool,
+    guesses: Guesses,
+}
+
+/// The values of something whose types the program only guesses.
+#[derive(Default)]
+struct Guesses {
+    /// What it gives another type with `as`. That is no guess if it is an instance of the class
+    /// already, with other type arguments.
+    casts: Vec<Span>,
+    has_others: bool,
+}
+
+impl Guesses {
+    /// Notes a value, if it is one.
+    fn note(&mut self, finder: &Finder<'_>, value: &Expression<'_>) {
+        if !finder.is_guessed(value) {
+            return;
+        }
+        let mut inner = value.get_inner_expression();
+        while let Expression::ChainExpression(it) = inner
+            && let ChainElement::TSNonNullExpression(it) = &it.expression
+        {
+            inner = it.expression.get_inner_expression();
+        }
+        if finder.is_guessed(inner) || finder.has_casts(value) {
+            self.has_others = true;
+        } else {
+            self.casts.push(inner.span());
+        }
+    }
+
+    /// Whether all are instances of a class, `null` or `undefined` anyway.
+    fn are_only(
+        &self,
+        class: &str,
+        classes: &Classes,
+        type_at: &mut dyn FnMut(At) -> Option<Type>,
+    ) -> bool {
+        let mut casts = self.casts.iter();
+        !self.has_others
+            && casts.all(|it| {
+                let ty = type_at(At::Value(*it));
+                ty.is_some_and(|ty| classes.only(&ty) == Some(class))
+            })
+    }
+}
+
+/// What a function returns.
+struct ResultOf {
+    /// The name of the function.
+    name: Span,
+    is_getter: bool,
+    /// Where its statements start.
+    start: u32,
+    guesses: Guesses,
 }
 
 /// Finds where variables are named.
@@ -306,6 +394,8 @@ struct Finder<'s> {
     shorthands: FxHashSet<u32>,
     /// The variables that the program checks the type of itself, or whose type it only guesses.
     doubted: FxHashSet<SymbolId>,
+    /// The guesses that others get.
+    guesses: FxHashMap<SymbolId, Guesses>,
     /// Those that it compares with `null`.
     compared: FxHashSet<SymbolId>,
     /// Those that the program tests for a falsy value, which is how many look for `null` too.
@@ -314,6 +404,12 @@ struct Finder<'s> {
     fields: Vec<PrivateField>,
     /// Those of the classes around, by name.
     around: Vec<FxHashMap<String, usize>>,
+    /// Those of functions with statements and a name.
+    results: Vec<ResultOf>,
+    /// The names of functions by where these start, and whether they are getters.
+    functions: FxHashMap<u32, (Span, bool)>,
+    /// Those of `results` that the functions around have.
+    returning: Vec<Option<usize>>,
     /// Names that mean something else as well.
     named: FxHashSet<String>,
     /// The parentheses that a comment before them gives another type, as `as` does.
@@ -337,10 +433,14 @@ impl<'s> Finder<'s> {
             places: Vec::new(),
             shorthands: FxHashSet::default(),
             doubted: FxHashSet::default(),
+            guesses: FxHashMap::default(),
             compared: FxHashSet::default(),
             tested: FxHashSet::default(),
             fields: Vec::new(),
             around: Vec::new(),
+            results: Vec::new(),
+            functions: FxHashMap::default(),
+            returning: Vec::new(),
             named: FxHashSet::default(),
             casts,
             has_namespaces: false,
@@ -425,9 +525,104 @@ impl Finder<'_> {
         let mut around = self.around.iter().rev();
         around.find_map(|it| it.get(name).copied())
     }
+
+    /// Notes a value that a private field gets.
+    fn guess_field(&mut self, field: usize, value: &Expression<'_>) {
+        let mut guesses = std::mem::take(&mut self.fields[field].guesses);
+        guesses.note(self, value);
+        self.fields[field].guesses = guesses;
+    }
+
+    /// Notes a value that a variable gets.
+    fn guess_variable(&mut self, symbol: SymbolId, value: &Expression<'_>) {
+        if self.is_guessed(value) {
+            let mut guesses = self.guesses.remove(&symbol).unwrap_or_default();
+            guesses.note(self, value);
+            self.guesses.insert(symbol, guesses);
+        }
+    }
+
+    /// Whether a comment gives a part of this another type.
+    fn has_casts(&self, it: &Expression<'_>) -> bool {
+        let span = it.span();
+        self.casts
+            .iter()
+            .any(|at| (span.start..span.end).contains(at))
+    }
+
+    /// Notes the name of a function, if that is what a variable or field gets.
+    fn note_function(&mut self, name: Span, value: Option<&Expression<'_>>) {
+        let start = match value {
+            Some(Expression::ArrowFunctionExpression(it)) => it.span.start,
+            Some(Expression::FunctionExpression(it)) => it.span.start,
+            _ => return,
+        };
+        self.functions.insert(start, (name, false));
+    }
+
+    /// Notes that a function starts, whose body follows. Generators and async functions return
+    /// something else than their code does.
+    fn enter(&mut self, function: Span, body: Option<&FunctionBody<'_>>, is_plain: bool) {
+        let name = self.functions.get(&function.start).filter(|_| is_plain);
+        let result = name.zip(body).map(|(&(name, is_getter), body)| {
+            self.results.push(ResultOf {
+                name,
+                is_getter,
+                start: body.span.start + 1,
+                guesses: Guesses::default(),
+            });
+            self.results.len() - 1
+        });
+        self.returning.push(result);
+    }
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &it.id {
+            self.functions.insert(it.span.start, (id.span, false));
+        }
+        self.enter(it.span, it.body.as_deref(), !it.generator && !it.r#async);
+        walk::walk_function(self, it, flags);
+        self.returning.pop();
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        let body = match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => Some(&**body),
+            _ => None,
+        };
+        self.enter(it.span, body, !it.r#async);
+        walk::walk_arrow_function_expression(self, it);
+        self.returning.pop();
+    }
+
+    fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
+        if let Some(Some(result)) = self.returning.last()
+            && let Some(value) = &it.argument
+        {
+            let mut guesses = std::mem::take(&mut self.results[*result].guesses);
+            guesses.note(self, value);
+            self.results[*result].guesses = guesses;
+        }
+        walk::walk_return_statement(self, it);
+    }
+
+    fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        if it.key.is_identifier() && !it.kind.is_constructor() && !it.kind.is_set() {
+            let name = (it.key.span(), it.kind.is_get());
+            self.functions.insert(it.value.span.start, name);
+        }
+        walk::walk_method_definition(self, it);
+    }
+
+    fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
+        if it.key.is_identifier() {
+            self.note_function(it.key.span(), it.value.as_ref());
+        }
+        walk::walk_property_definition(self, it);
+    }
+
     fn visit_class_body(&mut self, it: &ClassBody<'a>) {
         let mut own = FxHashMap::default();
         for element in &it.body {
@@ -444,8 +639,9 @@ impl<'a> Visit<'a> for Finder<'_> {
                     && !it.r#static
                 {
                     self.fields[index].declared = Some(key.span);
-                    let is_guessed = it.value.as_ref().is_some_and(|it| self.is_guessed(it));
-                    self.fields[index].is_doubted |= is_guessed;
+                    if let Some(value) = &it.value {
+                        self.guess_field(index, value);
+                    }
                 }
             }
         }
@@ -546,13 +742,23 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if it
-            .init
-            .as_ref()
-            .is_some_and(|it| self.is_timer(it) || self.is_guessed(it))
-        {
-            for id in it.id.get_binding_identifiers() {
-                self.doubted.extend(id.symbol_id.get());
+        if let BindingPattern::BindingIdentifier(id) = &it.id {
+            self.note_function(id.span, it.init.as_ref());
+        }
+        if let Some(init) = &it.init {
+            let is_timer = self.is_timer(init);
+            match &it.id {
+                BindingPattern::BindingIdentifier(id) if !is_timer => {
+                    if let Some(symbol) = id.symbol_id.get() {
+                        self.guess_variable(symbol, init);
+                    }
+                }
+                id if is_timer || self.is_guessed(init) => {
+                    for id in id.get_binding_identifiers() {
+                        self.doubted.extend(id.symbol_id.get());
+                    }
+                }
+                _ => {}
             }
         }
         walk::walk_variable_declarator(self, it);
@@ -573,15 +779,17 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
         if let AssignmentTarget::AssignmentTargetIdentifier(id) = &it.left
-            && (self.is_timer(&it.right) || self.is_guessed(&it.right))
+            && let Some(symbol) = self.symbol(id)
         {
-            self.doubted.extend(self.symbol(id));
+            if self.is_timer(&it.right) {
+                self.doubted.insert(symbol);
+            }
+            self.guess_variable(symbol, &it.right);
         }
         if let AssignmentTarget::PrivateFieldExpression(target) = &it.left
-            && self.is_guessed(&it.right)
             && let Some(field) = self.field(&target.field.name)
         {
-            self.fields[field].is_doubted = true;
+            self.guess_field(field, &it.right);
         }
         walk::walk_assignment_expression(self, it);
     }
