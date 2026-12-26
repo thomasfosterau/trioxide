@@ -195,7 +195,16 @@ impl Statics {
             for class in module.program.body.iter().filter_map(declared) {
                 let id = class.id.as_ref().and_then(|id| id.symbol_id.get());
                 let Some(symbol) = id else { continue };
-                let class_info = info(class, |id| resolve(module, &links[place], place, id));
+                let resolved =
+                    |id: &IdentifierReference<'_>| resolve(module, &links[place], place, id);
+                let class_info = info(class, resolved);
+                if class_info.is_none()
+                    && let Some(heritage) = &class.heritage
+                    && let Expression::Identifier(parent) = &heritage.expression
+                {
+                    // It keeps its members, so it has to inherit those of its parent.
+                    escaped.extend(resolved(parent));
+                }
                 let is_opaque = links[place].opaque.contains(&symbol)
                     || module.scoping.symbol_is_mutated(symbol)
                     || !class.decorators.is_empty();

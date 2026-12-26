@@ -858,6 +858,8 @@ struct Lowerer<'g, 'a> {
     uses_import_meta: bool,
     /// Where the value of the next pattern comes from.
     destructured: Destructured,
+    /// The iterators of the array patterns around what is lowered, in this function.
+    patterns: Vec<String>,
     /// The strings whose code units the loops around here have at hand.
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
@@ -1067,6 +1069,7 @@ pub fn program(
             errors: Vec::new(),
             uses_import_meta: false,
             destructured: Destructured::Nested,
+            patterns: Vec::new(),
             views: Vec::new(),
             array_views: Vec::new(),
             units: FxHashMap::default(),

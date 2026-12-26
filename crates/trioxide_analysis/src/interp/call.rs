@@ -71,7 +71,8 @@ impl<'a> Cx<'_, '_, 'a> {
         if let Expression::Super(_) = callee {
             let args = args(self);
             self.super_call(site, &args);
-            return Val::proven(Type::Undefined);
+            // The new `this`, which the parent constructor may have replaced.
+            return Val::unknown();
         }
         if let Some(member) = callee.as_member_expression() {
             // Modelled global functions: `Math.floor(x)`.
@@ -115,6 +116,9 @@ impl<'a> Cx<'_, '_, 'a> {
             } else {
                 self.expr(member.object())
             };
+            if member.optional() {
+                self.may_stop();
+            }
             let key = self.member_key(member);
             // Modelled methods of primitive and builtin receivers.
             if let Some(name) = key_name(&key)
@@ -164,6 +168,9 @@ impl<'a> Cx<'_, '_, 'a> {
                 .collect();
             let function = functions.iter().fold(Val::never(), |acc, f| acc.join(f));
             self.record_node(member.node_id(), &function);
+            if optional {
+                self.may_stop();
+            }
             let args = args(self);
             let mut value = Val::never();
             for (receiver, function) in per_site.iter().zip(&functions) {
@@ -181,6 +188,9 @@ impl<'a> Cx<'_, '_, 'a> {
             return value;
         }
         let function = self.expr(whole);
+        if optional {
+            self.may_stop();
+        }
         let args = args(self);
         self.require_callable(&function);
         let mut value = self.call_value(site, &function, None, &args.values, args.spread);
@@ -494,7 +504,20 @@ impl<'a> Cx<'_, '_, 'a> {
     /// `super(...)` in a derived constructor: runs the parent constructor on `this`, then this
     /// class's field initialisers.
     fn super_call(&mut self, site: NodeId, args: &Args) {
-        let Some(class) = self.unit.class else {
+        // An arrow function calls the parent of the class whose constructor it is in.
+        let mut unit = self.unit;
+        while matches!(unit.body, Body::Arrow(_))
+            && let Some(parent) = unit.parent.and_then(|it| self.an.world.units.get(&it))
+        {
+            unit = parent;
+        }
+        if unit.id != self.unit.id {
+            // Calls of it bind the `this` of that constructor.
+            self.always(EffectKind::Throws);
+            self.always(EffectKind::Writes);
+            self.always(EffectKind::CallsUnknown);
+        }
+        let Some(class) = unit.class else {
             return;
         };
         let this = self.this.clone();
@@ -651,6 +674,10 @@ impl<'a> Cx<'_, '_, 'a> {
             };
             kind(target) != kind(targets[0])
         });
+        if constructor.pts.sites().is_some_and(<[_]>::is_empty) {
+            // Only primitives.
+            self.always(EffectKind::Throws);
+        }
         let mut unknown = constructor.pts.sites().is_none() || polymorphic;
         for &target in if polymorphic { &[] } else { targets } {
             match self.an.heap(target).map(|obj| obj.kind) {
@@ -667,6 +694,9 @@ impl<'a> Cx<'_, '_, 'a> {
                     let this = Val::object(Type::Instance(class), instance);
                     let replaced = self.construct_class(site, class, &this, &args);
                     result = result.join(&this).join(&replaced);
+                }
+                Some(ObjKind::Function(unit)) if !self.an.world.is_constructor(unit) => {
+                    self.always(EffectKind::Throws);
                 }
                 Some(ObjKind::Function(unit)) => {
                     // `new f()` of a plain function: a fresh object as `this`.

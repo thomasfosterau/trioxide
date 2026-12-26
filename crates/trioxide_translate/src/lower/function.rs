@@ -57,6 +57,7 @@ struct Saved {
     frame: FrameId,
     body: Body,
     jumps: Vec<Jump>,
+    patterns: Vec<String>,
     generated: Names,
     next_id: u32,
 }
@@ -73,6 +74,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             frame: std::mem::replace(&mut self.frame, frame),
             body: std::mem::replace(&mut self.body, body),
             jumps: std::mem::take(&mut self.jumps),
+            patterns: std::mem::take(&mut self.patterns),
             generated: std::mem::take(&mut self.generated),
             next_id: std::mem::replace(&mut self.next_id, 0),
         };
@@ -80,6 +82,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         self.frame = saved.frame;
         self.body = saved.body;
         self.jumps = saved.jumps;
+        self.patterns = saved.patterns;
         self.generated = saved.generated;
         self.next_id = saved.next_id;
         result
