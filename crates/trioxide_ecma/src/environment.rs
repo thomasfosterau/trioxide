@@ -225,11 +225,13 @@ impl Binding {
         *self.0.value.borrow_mut() = Some(Held::Value(Value::number(number)));
     }
 
-    /// Assigns a binding that only ever holds Strings, or `undefined` for now.
+    /// Has `update` change the String that the compiler knows it holds.
     #[inline]
-    pub(crate) fn set_text(&self, text: Option<JsString>) {
-        let value = text.map_or(Value::Undefined, Value::String);
-        let _old = self.0.value.replace(Some(Held::Value(value)));
+    pub(crate) fn update_text<R>(&self, update: impl FnOnce(&mut JsString) -> R) -> R {
+        match &mut *self.0.value.borrow_mut() {
+            Some(Held::Value(Value::String(text))) => update(text),
+            _ => disproved(),
+        }
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.

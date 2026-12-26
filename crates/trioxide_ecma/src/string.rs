@@ -177,7 +177,7 @@ impl JsString {
     /// The string-concatenation of this and text of only ASCII characters.
     pub(crate) fn concat_ascii(&self, text: &[u8]) -> Self {
         let pieces = [Piece::Text(self), Piece::Units(Units::Latin1(text))];
-        Self::of_pieces(self.len() + text.len(), pieces.into_iter())
+        Self::of_pieces(&pieces)
     }
 
     /// The string of one code unit.
@@ -263,7 +263,7 @@ impl JsString {
             return self.clone();
         }
         let pieces = [Piece::Text(self), Piece::Text(other)];
-        Self::of_pieces(self.len() + other.len(), pieces.into_iter())
+        Self::of_pieces(&pieces)
     }
 
     /// `StringIndexOf`: where `search` first occurs at or after `from`.
@@ -541,7 +541,7 @@ mod tests {
             let same = JsString::from(fill.repeat(300)).concat(&"c".into());
             assert_eq!(inner, same);
             assert_eq!(inner.content_hash(), same.content_hash());
-            text.append(1, [Piece::Units(Units::Latin1(b"!"))].into_iter());
+            text.append(&[Piece::Units(Units::Latin1(b"!"))]);
             drop(text);
             assert_eq!(part.code_unit_at(301), Some(u16::from(b'c')));
             drop(part);
@@ -639,7 +639,7 @@ mod tests {
                         Piece::Text(&other),
                     ];
                     let all = [short, &more, &[0x3C], &units, &more].concat();
-                    (JsString::of_pieces(all.len(), pieces.into_iter()), all)
+                    (JsString::of_pieces(&pieces), all)
                 }
                 4 => {
                     let index = random(all.len());
@@ -657,12 +657,7 @@ mod tests {
                     for _ in 0..random(30) {
                         let pieces = [Piece::Units(Units::Utf16(short)), Piece::Text(&other)];
                         let count = 1 + random(1 + usize::from(other.len() < 100));
-                        let added: usize = if count == 1 {
-                            short.len()
-                        } else {
-                            short.len() + other.len()
-                        };
-                        text.append(added, pieces.into_iter().take(count));
+                        text.append(&pieces[..count]);
                         units.extend(short);
                         if count > 1 {
                             units.extend(&more);

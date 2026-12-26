@@ -99,7 +99,7 @@ pub(crate) enum Piece<'t> {
 
 impl Piece<'_> {
     #[inline]
-    fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self {
             Self::Text(text) => text.len(),
             Self::Units(units) => units.len(),
@@ -405,24 +405,24 @@ impl JsString {
         true
     }
 
-    /// The string of pieces that have this many code units together.
-    pub(crate) fn of_pieces<'p>(
-        length: usize,
-        pieces: impl Iterator<Item = Piece<'p>> + Clone,
-    ) -> Self {
+    /// The string of pieces.
+    pub(crate) fn of_pieces(pieces: &[Piece<'_>]) -> Self {
         // Adding to a string is what loops do.
-        if let Some(Piece::Text(first)) = pieces.clone().next()
+        if let [Piece::Text(first), rest @ ..] = pieces
             && first.len() >= MIN_CHILD
-            && let Some(text) = first.extended(length - first.len(), pieces.clone().skip(1))
+            && let Some(text) = first.extended(rest)
         {
             return text;
         }
-        let is_wide = pieces.clone().any(Piece::is_wide);
-        let kept = pieces.clone().filter(|piece| piece.child().is_some());
+        let (mut length, mut is_wide) = (0, false);
         let (mut children, mut inside) = (0, 0);
-        for piece in kept {
-            children += 1;
-            inside += piece.len();
+        for piece in pieces {
+            length += piece.len();
+            is_wide |= piece.is_wide();
+            if piece.child().is_some() {
+                children += 1;
+                inside += piece.len();
+            }
         }
         if children > 0 {
             return Self::rope(length, length - inside, children, is_wide, pieces);
@@ -435,21 +435,19 @@ impl JsString {
             let header = block.cast();
             header.write(Header::new(units, length, Kind::Whole, is_wide));
             let text = Self::from_header(header);
-            let mut room = Room::new(units, size, is_wide);
-            pieces.for_each(|piece| room.write_piece(piece));
-            assert!(room.left == 0, "the pieces are as long as they say");
+            Room::new(units, size, is_wide).fill(pieces);
             text
         }
     }
 
     /// The rope of pieces, of which so many are its children, and with so many code units of its
     /// own.
-    fn rope<'p>(
+    fn rope(
         length: usize,
         own: usize,
         children: usize,
         is_wide: bool,
-        pieces: impl Iterator<Item = Piece<'p>>,
+        pieces: &[Piece<'_>],
     ) -> Self {
         let own = own << u32::from(is_wide);
         let node = Node {
@@ -467,7 +465,7 @@ impl JsString {
             let mut left = children;
             for piece in pieces {
                 let Some(text) = piece.child() else {
-                    room.write_piece(piece);
+                    room.write_piece(*piece);
                     continue;
                 };
                 assert!(left > 0, "there are as many children as were counted");
@@ -529,18 +527,24 @@ impl JsString {
         }
     }
 
-    /// The string of this and so many code units in pieces, if they can follow the ones of this
-    /// in memory.
-    fn extended<'p>(
-        &self,
-        added: usize,
-        mut pieces: impl Iterator<Item = Piece<'p>> + Clone,
-    ) -> Option<Self> {
-        if !self.is_wide() && pieces.clone().any(Piece::is_wide) {
-            return None;
+    /// How many bytes pieces take after the code units of this string, if those are as wide.
+    #[inline]
+    fn size_after(&self, pieces: &[Piece<'_>]) -> Option<usize> {
+        let is_wide = self.is_wide();
+        let mut added = 0;
+        for piece in pieces {
+            if !is_wide && piece.is_wide() {
+                return None;
+            }
+            added += piece.len();
         }
+        Some(added << u32::from(is_wide))
+    }
+
+    /// The string of this and pieces, if they can follow the code units of this in memory.
+    fn extended(&self, pieces: &[Piece<'_>]) -> Option<Self> {
+        let size = self.size_after(pieces)?;
         let header = self.header();
-        let size = added << u32::from(self.is_wide());
         // SAFETY: the header is there, and so is what its kind says. Only a rope is joined.
         unsafe {
             if (*header).units.is_null() {
@@ -551,11 +555,11 @@ impl JsString {
                 join(header, roomy((*header).size() + size));
             }
             let (owner, growth, mut room) = self.room_after(size)?;
-            pieces.by_ref().for_each(|piece| room.write_piece(piece));
-            assert!(room.left == 0, "the pieces are as long as they say");
+            room.fill(pieces);
             (*growth).used += short(size);
             let owner = ManuallyDrop::new(Self::from_header(NonNull::new_unchecked(owner)));
-            let (units, length) = ((*header).units, self.len() + added);
+            let length = self.len() + (size >> u32::from(self.is_wide()));
+            let units = (*header).units;
             Some(Self::sharing(&owner, units, length, (*header).is_wide))
         }
     }
@@ -635,30 +639,20 @@ impl JsString {
         }
     }
 
-    /// Adds pieces with this many code units together to this string.
-    #[inline]
-    pub(crate) fn append<'p>(
-        &mut self,
-        added: usize,
-        pieces: impl Iterator<Item = Piece<'p>> + Clone,
-    ) {
-        if !self.append_in_place(added, pieces.clone()) {
-            self.append_anew(added, pieces);
+    /// Adds pieces to this string.
+    pub(crate) fn append(&mut self, pieces: &[Piece<'_>]) {
+        if !self.append_in_place(pieces) {
+            self.append_anew(pieces);
         }
     }
 
     /// [`Self::append`], if nothing else has this string and there is room.
-    #[inline]
-    fn append_in_place<'p>(
-        &mut self,
-        added: usize,
-        pieces: impl Iterator<Item = Piece<'p>> + Clone,
-    ) -> bool {
+    fn append_in_place(&mut self, pieces: &[Piece<'_>]) -> bool {
         let header = self.header();
         // SAFETY: the header is there, and nothing else reads it if there is one reference. A
         // string with memory of its own is then the only one in there.
         unsafe {
-            if (*header).count != 1 || !(*header).is_wide && pieces.clone().any(Piece::is_wide) {
+            if (*header).count != 1 {
                 return false;
             }
             if let Some((owner, growth)) = Self::growth(header)
@@ -666,14 +660,15 @@ impl JsString {
             {
                 (*growth).used = short((*header).size());
             }
-            let size = added << u32::from((*header).is_wide);
+            let Some(size) = self.size_after(pieces) else {
+                return false;
+            };
             let Some((_, growth, mut room)) = self.room_after(size) else {
                 return false;
             };
-            pieces.for_each(|piece| room.write_piece(piece));
-            assert!(room.left == 0, "the pieces are as long as they say");
+            room.fill(pieces);
             (*growth).used += short(size);
-            (*header).length += short(added);
+            (*header).length += short(size >> u32::from((*header).is_wide));
             (*header).hash = 0;
             if !(*header).is_wide {
                 (*header).ascii = Ascii::Unknown;
@@ -683,22 +678,21 @@ impl JsString {
     }
 
     /// [`Self::append`] where there isn't room, or something else has this string.
-    #[inline(never)]
-    fn append_anew<'p>(&mut self, added: usize, pieces: impl Iterator<Item = Piece<'p>> + Clone) {
+    fn append_anew(&mut self, pieces: &[Piece<'_>]) {
         let header = self.header();
         // SAFETY: the header is there.
         let (is_own, kind) = unsafe { ((*header).count == 1, (*header).kind) };
         if self.len() >= MIN_CHILD && !(is_own && kind == Kind::Growing) {
-            let first = iter::once(Piece::Text(self));
-            #[expect(
-                clippy::map_identity,
-                reason = "it shortens their lifetime to that of `self`"
-            )]
-            let pieces = pieces.map(|piece| -> Piece<'_> { piece });
-            let text = Self::of_pieces(self.len() + added, first.chain(pieces));
+            let text = {
+                let mut all: SmallVec<[Piece<'_>; 8]> = SmallVec::new();
+                all.push(Piece::Text(self));
+                all.extend_from_slice(pieces);
+                Self::of_pieces(&all)
+            };
             *self = text;
             return;
         }
+        let added: usize = pieces.iter().map(|piece| piece.len()).sum();
         // Something that is added to once will likely be so again.
         let mut builder = if is_own && kind == Kind::Growing {
             StringBuilder::from_growing(mem::replace(self, Self::empty()))
@@ -709,7 +703,9 @@ impl JsString {
             builder
         };
         builder.reserve(added);
-        pieces.for_each(|piece| builder.push_piece(piece));
+        for piece in pieces {
+            builder.push_piece(*piece);
+        }
         *self = builder.into_growing();
     }
 
@@ -909,6 +905,15 @@ impl Room {
             left,
             is_wide,
         }
+    }
+
+    /// Writes pieces that take all of it.
+    #[inline]
+    fn fill(&mut self, pieces: &[Piece<'_>]) {
+        for piece in pieces {
+            self.write_piece(*piece);
+        }
+        assert!(self.left == 0, "the pieces are as long as they say");
     }
 
     #[inline]
