@@ -171,7 +171,7 @@ pub fn default_groups(is_native: bool) -> Vec<PassGroup> {
                 Box::new(Scalar),
                 Box::new(ClosureHoist { is_native }),
                 Box::new(Params),
-                Box::new(InlineFn),
+                Box::new(InlineFn { is_native }),
             ],
             fixpoint: false,
         },

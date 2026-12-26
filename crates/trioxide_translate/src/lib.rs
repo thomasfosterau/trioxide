@@ -44,6 +44,7 @@ mod reads;
 mod regexps;
 mod rests;
 mod scripts;
+mod slices;
 mod stack;
 mod statics;
 mod strings;

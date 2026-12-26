@@ -92,6 +92,8 @@ struct Ex {
     path: Option<String>,
     /// Whether it is the array of what an argument like `...values` passes.
     is_spread: bool,
+    /// Whether it is a reference to such values instead, see `slices`.
+    is_slice: bool,
     /// Whether it points into something that is freed at the end of the Rust statement.
     is_fleeting: bool,
 }
@@ -217,6 +219,7 @@ impl Ex {
             borrows: None,
             path: None,
             is_spread: false,
+            is_slice: false,
             is_fleeting: false,
         }
     }
@@ -1236,6 +1239,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return self.read_import(symbol);
         };
         let name = self.name(Capture::Symbol(symbol));
+        if self.module.analysis.slices.contains(&symbol) {
+            return Ex::value(format!("js::Value::Object({})", slice_array(&name)));
+        }
         let is_reference = self.module.analysis.by_reference.contains(&symbol)
             || self.borrowed.contains(&symbol)
             || variable.frame != self.frame && !variable.stored().is_copied();
@@ -1315,6 +1321,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 borrows: None,
                 path: None,
                 is_spread: false,
+                is_slice: false,
                 is_fleeting: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
@@ -1567,6 +1574,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// The same for the arguments of a direct call.
     fn passed_operands(&mut self, arguments: &[Argument<'a>]) -> Vec<Ex> {
         let operands = arguments.iter().map(|it| match it {
+            Argument::SpreadElement(it) if let Some(slice) = self.slice(&it.argument) => Ex {
+                is_spread: true,
+                is_slice: true,
+                ..Ex::value(slice)
+            },
             Argument::SpreadElement(it) => {
                 let iterable = self.iterable(&it.argument, false).by_ref();
                 let name = quote(&self.describe(&it.argument));
@@ -1648,7 +1660,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         finder.2
     }
 
-    /// A list of arguments or elements: `[a, b]`, or a `Vec` if some are spread.
+    /// The name of a rest parameter that is a reference to the arguments, see `slices`.
+    fn slice(&self, expression: &Expression<'a>) -> Option<String> {
+        let module = self.module;
+        let symbol = module.analysis.slice(&module.scoping, expression)?;
+        Some(self.name(Capture::Symbol(symbol)))
+    }
+
+    /// What `&` before makes a list of arguments: `[a, b]`, a `Vec` if some are spread, or the
+    /// arguments that are passed on.
     fn list(&mut self, arguments: &[Argument<'a>]) -> String {
         if !arguments
             .iter()
@@ -1661,10 +1681,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .collect();
             return format!("[{}]", values.join(", "));
         }
+        if let [Argument::SpreadElement(spread)] = arguments
+            && let Some(slice) = self.slice(&spread.argument)
+        {
+            return format!("*{slice}");
+        }
         let list = self.temporary("list");
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
         for argument in arguments {
             let _ = match argument {
+                Argument::SpreadElement(spread)
+                    if let Some(slice) = self.slice(&spread.argument) =>
+                {
+                    write!(code, "{list}.extend({slice}.iter().cloned());")
+                }
                 Argument::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
@@ -2035,4 +2065,9 @@ fn argument_expressions<'e, 'a>(arguments: &'e [Argument<'a>]) -> Vec<&'e Expres
         it => it.to_expression(),
     });
     expressions.collect()
+}
+
+/// Code for the array of a rest parameter that is a reference to the arguments.
+fn slice_array(slice: &str) -> String {
+    format!("js::create_array_from_list({slice}.iter().cloned())")
 }

@@ -272,15 +272,12 @@ impl<'a> Lowerer<'_, 'a> {
                     return element;
                 }
                 if self.reads_arguments(it.node_id.get()) {
-                    let index = self.expression(&it.expression);
                     let object = self.arguments_object();
-                    return Ex::value(if index.ty == Type::Number {
-                        let index = index.to_number();
-                        format!("js::argument_at(call.arguments, {index}, || {object})?")
-                    } else {
-                        let index = index.by_ref();
-                        format!("js::argument_element(call.arguments, {index}, || {object})?")
-                    });
+                    return self.argument_at("call.arguments", &it.expression, &object);
+                }
+                if let Some(slice) = self.slice(&it.object) {
+                    let array = super::slice_array(&slice);
+                    return self.argument_at(&slice, &it.expression, &array);
                 }
                 let element = self.element(it, self.type_of(expression));
                 let analysis = &self.module.analysis;
@@ -840,20 +837,41 @@ impl<'a> Lowerer<'_, 'a> {
         self.module.analysis.argument_reads.contains(&node)
     }
 
-    /// `f.apply(…, arguments)` in a function that has no object for `arguments`.
+    /// An element of a reference to arguments. `object` is code that makes their object.
+    fn argument_at(&mut self, arguments: &str, index: &Expression<'a>, object: &str) -> Ex {
+        let index = self.expression(index);
+        Ex::value(if index.ty == Type::Number {
+            let index = index.to_number();
+            format!("js::argument_at({arguments}, {index}, || {object})?")
+        } else {
+            let index = index.by_ref();
+            format!("js::argument_element({arguments}, {index}, || {object})?")
+        })
+    }
+
+    /// `f.apply(…, arguments)` in a function that has no object for `arguments`, or the same with
+    /// a rest parameter that has no array.
     fn apply_arguments(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let (method, [this, _]) = applied(it).filter(|_| self.reads_arguments(it.node_id.get()))?;
+        let (method, [this, list]) = applied(it)?;
+        let slice = self.slice(list);
+        let (arguments, object) = if let Some(slice) = slice {
+            let array = super::slice_array(&slice);
+            (slice, array)
+        } else if self.reads_arguments(it.node_id.get()) {
+            ("call.arguments".to_owned(), self.arguments_object())
+        } else {
+            return None;
+        };
         let source = quote(&self.describe(&it.callee));
         let function = self.expression(&method.object).owned();
         let this = self.expression(this).owned();
-        let object = self.arguments_object();
         let [function_name, method_name, this_name] =
             ["function", "method", "this_value"].map(|name| self.temporary(name));
         Some(Ex::value(format!(
             "{{ let {function_name} = {function};
                 let {method_name} = js::Method::member(&{function_name}, js::site!(\"apply\"))?;
                 let {this_name} = {this};
-                {method_name}.apply(&{this_name}, call.arguments, || {object}, {source})? }}"
+                {method_name}.apply(&{this_name}, {arguments}, || {object}, {source})? }}"
         )))
     }
 
@@ -1523,6 +1541,12 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
         for element in &it.elements {
             let _ = match element {
+                ArrayExpressionElement::SpreadElement(spread)
+                    if let Some(slice) = self.slice(&spread.argument) =>
+                {
+                    let map = if has_hole { ".map(Some)" } else { "" };
+                    write!(code, "{list}.extend({slice}.iter().cloned(){map});")
+                }
                 ArrayExpressionElement::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
@@ -2338,6 +2362,7 @@ impl<'a> Lowerer<'_, 'a> {
             tag: None,
             path: None,
             is_spread: false,
+            is_slice: false,
             ..bound
         };
         let tag = left.tag.as_ref().zip(right.as_tag());
