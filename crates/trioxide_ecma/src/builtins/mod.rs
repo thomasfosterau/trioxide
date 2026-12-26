@@ -32,6 +32,8 @@ mod shared_memory;
 pub(crate) mod string;
 pub(crate) mod structured_clone;
 mod symbol;
+#[cfg(feature = "temporal")]
+pub(crate) mod temporal;
 pub(crate) mod typed_array;
 pub(crate) mod typed_element;
 mod web;
@@ -108,6 +110,8 @@ pub(crate) enum Slots {
     Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
+    #[cfg(feature = "temporal")]
+    Temporal(Box<temporal::TemporalSlots>),
     TextDecoder(Box<web::TextDecoder>),
     TypedArray(typed_array::TypedArray),
     WeakMap(collections::WeakTable),
@@ -148,6 +152,8 @@ impl Trace for Slots {
             Self::FinalizationRegistry(table) | Self::WeakMap(table) | Self::WeakSet(table) => {
                 table.trace(tracer);
             }
+            #[cfg(feature = "temporal")]
+            Self::Temporal(_) => {}
             // The variables of a suspended body can't be looked into, no more than instances, and
             // weak references aren't counted.
             Self::Generator(_)
@@ -205,6 +211,8 @@ pub(crate) fn set_up(realm: &Intrinsics) {
     web::set_up(realm);
     #[cfg(feature = "intl")]
     intl::set_up(realm);
+    #[cfg(feature = "temporal")]
+    temporal::set_up(realm);
     crate::host::set_up(realm);
 }
 

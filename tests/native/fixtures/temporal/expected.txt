@@ -1,0 +1,33 @@
+2024-01-31 3 5 true 31
+2024-02-29 RangeError
+P1Y1M1D -1
+00:00:00
+12:30:00
+2024-02-29T08:30:00
+2023-02 01-31
+RangeError RangeError
+PT49H90M1S P2DT2H30M1S 50.500277777777775
+-PT49H90M1S 1 {"duration":"PT49H90M1S"}
+0.07255787037037037
+RangeError TypeError
+2024-03-30T12:00:00+01:00[Europe/Berlin] 2024-03-31T12:00:00+02:00[Europe/Berlin] 23
+PT23H P1D
+2024-03-31T03:00:00+02:00[Europe/Berlin] 2024-03-31T06:00:00-04:00[America/New_York]
+2024-03-31T03:30:00+02:00[Europe/Berlin]
+2024-10-27T02:30:00+02:00[Europe/Berlin]
+2024-10-27T02:30:00+01:00[Europe/Berlin]
+RangeError
+2100-07-01T10:00:00+10:00[Australia/Hobart]
+RangeError
+2023-11-14T22:13:20.123Z 1700000000123000000n 2023-11-15T03:43:20+05:30
+2023-11-14T22:00:00Z PT80000.123S
+true true
+true
+1970-01-01T00:00:00Z
+hebrew am 5784 M05L 1
+chinese undefined 2024 M01 1
+japanese reiwa 2024 M02 10
+islamic-civil ah 1445 M07 30
+buddhist be 2567 M02 10
+2024-02-19[u-ca=hebrew] 13 2025-03-10[u-ca=hebrew]
+[object Temporal] 3 TypeError
