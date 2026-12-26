@@ -1,12 +1,17 @@
-//! `RegExp` (ECMA-262 §22.2). The `regress` crate compiles and runs the patterns.
+//! `RegExp` (ECMA-262 §22.2). Most patterns run in matchers of its own, the others
+//! in the `regress` crate, which also checks their syntax.
 
+mod backtracking;
 mod simple;
 
 use std::{cell::RefCell, fmt, rc::Rc};
 
 use regress::{Match, Range, Regex};
 
-use self::simple::{First, Simple};
+use self::{
+    backtracking::{Names, Program, Slots as Groups},
+    simple::{First, Simple},
+};
 
 use crate::{
     Attributes, Call, Completion, JsString, Method, Object, Property, PropertyKey, StringBuilder,
@@ -36,6 +41,8 @@ pub struct RegExp {
     regex: Regex,
     /// What runs instead of `regex`, if the pattern is that simple.
     simple: Option<Simple>,
+    /// What runs instead of `regex` otherwise, if it can.
+    program: Option<Program>,
     /// What the text has to start with, if a match is only possible there.
     first: Option<First>,
     is_ascii_safe: bool,
@@ -63,37 +70,56 @@ const FLAGS: [(char, &str); 8] = [
 enum Found {
     /// Without groups.
     Simple(Range),
+    /// With where each group starts and ends.
+    Own(Range, Groups, Option<Names>),
     Grouped(Match),
 }
 
 impl Found {
     fn start(&self) -> usize {
         match self {
-            Self::Simple(range) => range.start,
+            Self::Simple(range) | Self::Own(range, ..) => range.start,
             Self::Grouped(found) => found.start(),
         }
     }
 
     fn end(&self) -> usize {
         match self {
-            Self::Simple(range) => range.end,
+            Self::Simple(range) | Self::Own(range, ..) => range.end,
             Self::Grouped(found) => found.end(),
+        }
+    }
+
+    /// How many groups there are, without the whole match.
+    fn count(&self) -> usize {
+        match self {
+            Self::Simple(_) => 0,
+            Self::Own(_, slots, _) => slots.len() / 2,
+            Self::Grouped(found) => found.captures.len(),
+        }
+    }
+
+    /// What a group matched. The whole match is 0.
+    fn group(&self, index: usize) -> Option<Range> {
+        let Some(group) = index.checked_sub(1) else {
+            return Some(self.start()..self.end());
+        };
+        match self {
+            Self::Simple(_) => None,
+            Self::Own(_, slots, _) => backtracking::group(slots.get(2 * group..2 * group + 2)?),
+            Self::Grouped(found) => found.captures.get(group)?.clone(),
         }
     }
 
     /// The whole match, and those of the groups.
     fn groups(&self) -> impl Iterator<Item = Option<Range>> {
-        let captures: &[Option<Range>] = match self {
-            Self::Simple(_) => &[],
-            Self::Grouped(found) => &found.captures,
-        };
-        std::iter::once(Some(self.start()..self.end())).chain(captures.iter().cloned())
+        (0..=self.count()).map(|index| self.group(index))
     }
 
     fn last_group(&self) -> Option<Range> {
-        match self {
-            Self::Simple(_) => None,
-            Self::Grouped(found) => found.captures.last().cloned().flatten(),
+        match self.count() {
+            0 => None,
+            last => self.group(last),
         }
     }
 }
@@ -132,12 +158,17 @@ impl RegExp {
         // As they are shown, whatever order they came in.
         let mut shown: Vec<char> = text.chars().collect();
         shown.sort_unstable();
+        let simple = Simple::new(source, &text);
         Ok(Rc::new(Self {
             source: source.clone(),
             flags: String::from_iter(shown).into(),
             // Under these flags some characters outside ASCII match ones in it.
             is_ascii_safe: !(is_unicode && text.contains('i')),
-            simple: Simple::new(source, &text),
+            program: match simple {
+                Some(_) => None,
+                None => Program::new(source, &text),
+            },
+            simple,
             first: First::new(source, &text),
             regex,
         }))
@@ -203,12 +234,33 @@ impl RegExp {
 
     /// Runs the matcher at `start` and, unless the expression is sticky, after it.
     fn find(&self, text: &JsString, start: usize) -> Option<Found> {
+        if self.has('y')
+            && let Some(program) = &self.program
+            && let Some(found) = Self::run(program, text, start, true)
+        {
+            return found;
+        }
         let mut first = None;
         self.find_each(text, start, |found| {
             first = Some(found);
             false
         });
         first.filter(|found| !self.has('y') || found.start() == start)
+    }
+
+    /// Runs `program` as [`Program::find`] does, if it can match such a text.
+    fn run(
+        program: &Program,
+        text: &JsString,
+        start: usize,
+        is_sticky: bool,
+    ) -> Option<Option<Found>> {
+        let found = match text.units() {
+            Units::Latin1(text) => program.find(text, start, is_sticky),
+            Units::Utf16(text) if program.matches_wide() => program.find(text, start, is_sticky),
+            Units::Utf16(_) => return None,
+        };
+        Some(found.map(|(range, slots)| Found::Own(range, slots, program.names.clone())))
     }
 
     /// Passes the matches at or after `start` to `take`, until it returns false. As when
@@ -240,6 +292,26 @@ impl RegExp {
                 }
             }
             return;
+        }
+        if let Some(program) = &self.program {
+            let mut next = start;
+            while next <= text.len()
+                && let Some(found) = Self::run(program, text, next, false)
+            {
+                let Some(found) = found else {
+                    return;
+                };
+                next = found.end() + usize::from(found.start() == found.end());
+                if !take(found) {
+                    return;
+                }
+            }
+            if next > text.len()
+                || program.matches_wide()
+                || matches!(text.units(), Units::Latin1(_))
+            {
+                return;
+            }
         }
         if self.is_ascii_safe
             && let Some(text) = text.as_ascii()
@@ -663,17 +735,24 @@ fn find(
 
 /// The object of a match's named groups, or `undefined` if there are none.
 fn named_groups(found: &Found, value: &dyn Fn(Option<Range>) -> Value) -> Value {
-    let Found::Grouped(found) = found else {
-        return Value::Undefined;
+    let groups = match found {
+        Found::Own(_, _, Some(names)) => {
+            let groups = Object::create(None);
+            for (name, index) in names.iter() {
+                let name = PropertyKey::from(&**name);
+                groups.define(name, value(found.group(*index)), Attributes::ALL);
+            }
+            groups
+        }
+        Found::Grouped(found) if found.named_groups().next().is_some() => {
+            let groups = Object::create(None);
+            for (name, range) in found.named_groups() {
+                groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
+            }
+            groups
+        }
+        _ => return Value::Undefined,
     };
-    let mut names = found.named_groups().peekable();
-    if names.peek().is_none() {
-        return Value::Undefined;
-    }
-    let groups = Object::create(None);
-    for (name, range) in names {
-        groups.define(PropertyKey::from(name), value(range), Attributes::ALL);
-    }
     groups.into()
 }
 

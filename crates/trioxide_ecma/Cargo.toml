@@ -47,5 +47,6 @@ num-traits = "=0.2.19"
 regress = { version = "=0.12.0", features = ["utf16"] }
 rustc-hash = "=2.1.5"
 ryu-js = "=1.0.4"
+smallvec = "=1.16.3"
 trioxide_rt = { workspace = true, features = ["std"] }
 unicode-normalization = "=0.1.26"
