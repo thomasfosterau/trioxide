@@ -14,7 +14,7 @@ use oxc_ast::{
 use oxc_semantic::{AstNodes, Scoping, SymbolFlags};
 use oxc_syntax::{
     node::NodeId,
-    operator::{AssignmentOperator, BinaryOperator, UpdateOperator},
+    operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UpdateOperator},
     symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,7 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{Analysis, Assigned, Parts, Storage, Type, update_results};
 use crate::{
     bigints::Width,
-    integers::{EXACT, LARGEST, Range, Source, is_literal},
+    integers::{EXACT, LARGEST, Range, Source, bitwise, is_literal},
     structs::{self, Form, ListMethod, StructId},
 };
 
@@ -37,6 +37,12 @@ const MOST_GROWTHS: usize = 40;
 
 /// A program never runs more additions than this in a loop: that would take months.
 const MOST_STEPS: i128 = 1 << 53;
+
+/// What a `js::OptionalInteger` can hold besides `undefined`.
+const OPTIONAL: Range = Range {
+    min: i32::MIN as i128 + 1,
+    max: i32::MAX as i128,
+};
 
 /// Something that keeps a Number or `BigInt`, or gives one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,6 +71,7 @@ enum How<'r, 'a> {
     /// What another place holds.
     Copy(Place),
     Within(Range),
+    Undefined,
     Unknown,
 }
 
@@ -89,11 +96,14 @@ impl<'a> How<'_, 'a> {
             AstKind::NewExpression(new) => &new.arguments,
             _ => &[],
         };
-        let is_known = arguments.iter().take(index).all(|it| !it.is_spread());
-        let argument = arguments.get(index).and_then(Argument::as_expression);
-        argument
-            .filter(|_| is_known)
-            .map_or(Self::Unknown, Self::Value)
+        if arguments.iter().take(index + 1).any(Argument::is_spread) {
+            return Self::Unknown;
+        }
+        match arguments.get(index) {
+            Some(it) => it.as_expression().map_or(Self::Unknown, Self::Value),
+            None if matches!(nodes.kind(call), AstKind::CallExpression(_)) => Self::Undefined,
+            None => Self::Unknown,
+        }
     }
 }
 
@@ -105,6 +115,9 @@ struct Ranges<'r, 's, 'a> {
     found: FxHashMap<Place, Range>,
     /// The places that hold `BigInt`s.
     bigints: FxHashSet<Place>,
+    /// Those that can also be `undefined`, among them the elements of lists of Numbers. Only
+    /// integers of 32 bits are worth another form there.
+    optional: FxHashSet<Place>,
 }
 
 /// Gives the variables, fields and functions the ranges of those that can be an `i64`.
@@ -119,6 +132,7 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
         given: FxHashMap::default(),
         found: FxHashMap::default(),
         bigints: FxHashSet::default(),
+        optional: FxHashSet::default(),
     };
     ranges.collect();
     loop {
@@ -154,8 +168,12 @@ pub(super) fn find(analyses: &mut [Analysis], parts: &[Parts<'_, '_>]) {
                 }
             }
             Place::Field(of, index) => {
+                let is_list = structs[of].form == Form::List;
                 let field = &mut structs[of].fields[index];
                 keep(&mut field.ty, &mut field.range);
+                if is_list {
+                    field.ty = Type::OptionalInteger;
+                }
             }
             Place::Result(module, function) => {
                 if let Some(function) = analyses[module].direct.get_mut(&function) {
@@ -196,7 +214,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
     /// Finds the places that only hold Numbers, and all that gives them one.
     fn collect(&mut self) {
         let (analyses, parts) = (self.analyses, self.parts);
-        let is_followed = |ty| matches!(ty, Type::Number | Type::BigInt(_));
+        let is_followed = |ty| matches!(ty, Type::Number | Type::OptionalNumber | Type::BigInt(_));
         let modules = || analyses.iter().zip(parts).enumerate();
         for (module, (analysis, parts)) in modules() {
             let collector = &parts.collector;
@@ -212,7 +230,8 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     continue;
                 }
                 let mut given = Vec::new();
-                let is_bigint = analysis.variables[symbol].ty != Type::Number;
+                let ty = analysis.variables[symbol].ty;
+                let is_bigint = matches!(ty, Type::BigInt(_));
                 for how in assigned {
                     // Only its declaration and this change it.
                     let step = (is_bigint && assigned.len() == 2)
@@ -223,7 +242,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     }
                 }
                 let given = given.into_iter().map(|how| Given(module, how));
-                self.add(Place::Variable(module, *symbol), is_bigint, given.collect());
+                self.add(Place::Variable(module, *symbol), ty, given.collect());
             }
             for (id, function) in &analysis.direct {
                 if !is_followed(function.returns)
@@ -241,23 +260,20 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     };
                     Given(module, value.map_or(How::Unknown, How::Value))
                 });
-                self.add(
-                    Place::Result(module, *id),
-                    function.returns != Type::Number,
-                    returned.collect(),
-                );
+                let place = Place::Result(module, *id);
+                self.add(place, function.returns, returned.collect());
             }
         }
         let structs = analyses.first().map(|it| &it.structs.all);
         for (of, structure) in structs.into_iter().flat_map(|it| it.iter().enumerate()) {
-            if !matches!(structure.form, Form::Class | Form::Object) {
-                continue;
-            }
             for (index, field) in structure.fields.iter().enumerate() {
-                if is_followed(field.ty) {
-                    let is_bigint = field.ty != Type::Number;
-                    self.add(Place::Field(of, index), is_bigint, Vec::new());
-                }
+                let ty = match (structure.form, field.ty) {
+                    // Reading past the end gives `undefined`.
+                    (Form::List, Type::Number | Type::OptionalNumber) => Type::OptionalNumber,
+                    (Form::Class | Form::Object, ty @ (Type::Number | Type::BigInt(_))) => ty,
+                    _ => continue,
+                };
+                self.add(Place::Field(of, index), ty, Vec::new());
             }
         }
         for (module, (analysis, parts)) in modules() {
@@ -273,10 +289,10 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     }
                 }
             }
-            // A call of one of several can only return a `BigInt` as any other value.
+            // A call of one of several can only return these as any other value.
             for it in analysis.dispatches.values().flatten().map(|(_, it)| it) {
                 let place = Place::Result(it.module, it.function);
-                if self.bigints.contains(&place)
+                if (self.bigints.contains(&place) || self.optional.contains(&place))
                     && let Some(given) = self.given.get_mut(&place)
                 {
                     given.push(Given(module, How::Unknown));
@@ -298,7 +314,8 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     structs::Assigned::Result(function) => {
                         How::Copy(Place::Result(module, function))
                     }
-                    structs::Assigned::Known(_) | structs::Assigned::Undefined => How::Unknown,
+                    structs::Assigned::Undefined => How::Undefined,
+                    structs::Assigned::Known(_) => How::Unknown,
                 };
                 given.push(Given(module, how));
             }
@@ -310,9 +327,15 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             .collect();
     }
 
-    fn add(&mut self, place: Place, is_bigint: bool, given: Vec<Given<'r, 'a>>) {
-        if is_bigint {
-            self.bigints.insert(place);
+    fn add(&mut self, place: Place, ty: Type, given: Vec<Given<'r, 'a>>) {
+        match ty {
+            Type::BigInt(_) => {
+                self.bigints.insert(place);
+            }
+            Type::OptionalNumber => {
+                self.optional.insert(place);
+            }
+            _ => {}
         }
         self.given.insert(place, given);
     }
@@ -347,10 +370,79 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
             .or_else(|| known.range(expression.node_id()))
     }
 
+    /// The range of an expression that may be `undefined`, if it isn't.
+    fn of_optional(&self, module: usize, expression: &Expression<'_>) -> Option<Range> {
+        let proven = self.or_proven(module, expression);
+        match self.of_element(module, expression) {
+            Some(range) => Some(range.within(proven)),
+            None => proven,
+        }
+    }
+
+    /// The same as far as that follows from what lists and other places hold.
+    fn of_element(&self, module: usize, expression: &Expression<'_>) -> Option<Range> {
+        let analysis = &self.analyses[module];
+        let scoping = self.parts[module].collector.scoping;
+        let of = |it: &Expression<'_>| self.of_optional(module, it);
+        let element = |list: &Expression<'_>| {
+            let (list, _) = analysis.list(list)?;
+            self.found.get(&Place::Field(list.of.0, 0)).copied()
+        };
+        match expression {
+            Expression::ParenthesizedExpression(it) => of(&it.expression),
+            Expression::ConditionalExpression(it) => {
+                Some(of(&it.consequent)?.join(of(&it.alternate)?))
+            }
+            Expression::LogicalExpression(it) if it.operator != LogicalOperator::And => {
+                Some(of(&it.left)?.join(of(&it.right)?))
+            }
+            Expression::ComputedMemberExpression(it) => {
+                element(&it.object).or_else(|| analysis.typed_element_range(scoping, it))
+            }
+            Expression::CallExpression(it) if let Some((_, method)) = analysis.list_call(it) => {
+                let Expression::StaticMemberExpression(member) = &it.callee else {
+                    return None;
+                };
+                let is_element = matches!(
+                    method,
+                    ListMethod::At | ListMethod::Pop | ListMethod::Shift | ListMethod::Find
+                );
+                is_element.then(|| element(&member.object)).flatten()
+            }
+            _ if analysis.type_of(scoping, expression) == Type::Undefined => Some(Range::EMPTY),
+            _ => {
+                let source = analysis.source(scoping, expression)?;
+                let is_optional = analysis.type_of_source(source) == Some(Type::OptionalNumber);
+                self.source(module, source).filter(|_| is_optional)
+            }
+        }
+    }
+
+    /// The range of everything that a place is given which can be `undefined`, if an `i32` holds
+    /// that and one more value.
+    fn given_optional(&self, place: Place) -> Option<Range> {
+        let mut range = Range::EMPTY;
+        for &Given(module, how) in &self.given[&place] {
+            range = range.join(match how {
+                How::Value(it) => self.of_optional(module, it)?,
+                // Of `undefined`, operators on bits make 0, and all others NaN.
+                How::Compound(it) => bitwise(it.operator.to_binary_operator()?)?,
+                How::Copy(place) => *self.found.get(&place)?,
+                How::Within(range) => range,
+                How::Undefined => Range::EMPTY,
+                How::Update(_) | How::Loop(..) | How::Unknown => return None,
+            });
+        }
+        (range.is_empty() || range.within(Some(OPTIONAL)) == range).then_some(range)
+    }
+
     /// The range of everything a place is given, or nothing if an `i64` can't hold it.
     fn given(&self, place: Place) -> Option<Range> {
         if self.bigints.contains(&place) {
             return self.given_bigints(place);
+        }
+        if self.optional.contains(&place) {
+            return self.given_optional(place);
         }
         let current = self.found[&place];
         self.given[&place]
@@ -367,7 +459,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                     How::Update(it) => analysis.update_range(it, current).1.rounded()?,
                     How::Copy(place) => *self.found.get(&place)?,
                     How::Within(range) => range,
-                    How::Loop(..) | How::Unknown => return None,
+                    How::Loop(..) | How::Undefined | How::Unknown => return None,
                 };
                 Some(range.join(given))
             })
@@ -419,7 +511,7 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                 }
                 How::Copy(place) => *self.found.get(&place)?,
                 How::Within(range) => range,
-                How::Unknown => return None,
+                How::Undefined | How::Unknown => return None,
             });
         }
         if range.is_empty() {
@@ -506,6 +598,13 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
         if self.bigints.contains(&place) {
             return true;
         }
+        if self.optional.contains(&place) {
+            return self.given[&place].iter().any(|given| match given.1 {
+                How::Value(it) => !is_literal(it),
+                How::Undefined => false,
+                _ => true,
+            });
+        }
         // A function that only returns Numbers it was given as such would have to convert them.
         let is_result = match place {
             Place::Field(..) => return true,
@@ -549,6 +648,10 @@ impl<'r, 'a> Ranges<'r, '_, 'a> {
                         let next = current.join(it);
                         if self.bigints.contains(place) {
                             return (*growths < MOST_GROWTHS).then_some(next);
+                        }
+                        if self.optional.contains(place) {
+                            let is_often = *growths >= STEPS[0] && next != current;
+                            return Some(if is_often { OPTIONAL } else { next });
                         }
                         grown(current, next, *growths)
                     });
@@ -700,6 +803,7 @@ impl Analysis {
                 return;
             }
             Assigned::Callback(index, function) => self.given_by_list(nodes, *function, *index),
+            Assigned::Undefined => How::Undefined,
             _ => How::Unknown,
         });
     }
@@ -713,11 +817,15 @@ impl Analysis {
     ) -> How<'r, 'a> {
         let direct = &self.direct[&function];
         match self.callback(nodes, direct) {
-            Some((ListMethod::Reduce, ..)) if index != 2 => How::Unknown,
-            Some((ListMethod::Sort, ..)) => How::Unknown,
-            Some(_) if index > 0 && self.key_of_callback(nodes, direct).is_none() => {
-                How::Within(Range::U32)
+            Some((ListMethod::Reduce, ..)) if index == 0 => How::Unknown,
+            Some((method, ..))
+                if index == 0
+                    || index == 1 && matches!(method, ListMethod::Reduce | ListMethod::Sort) =>
+            {
+                self.list_of_callback(nodes, direct)
+                    .map_or(How::Unknown, |list| How::Copy(Place::Field(list.of.0, 0)))
             }
+            Some(_) if self.key_of_callback(nodes, direct).is_none() => How::Within(Range::U32),
             _ => How::Unknown,
         }
     }

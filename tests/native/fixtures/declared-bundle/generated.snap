@@ -81,7 +81,7 @@ pub fn repeat_direct(
 ) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
     let mut text = js::text!("");
-    let mut right = js::OptionalNumber::UNDEFINED;
+    let mut right = js::OptionalInteger::UNDEFINED;
     {
         let mut index = 0_i64;
         while index < count {
@@ -91,11 +91,11 @@ pub fn repeat_direct(
                         js::Part::text(&text),
                         js::Part::text(
                             &({
-                                right = js::OptionalNumber::from((index as f64));
+                                right = js::OptionalInteger::of(index);
                                 js::concat(
                                     &[
                                         js::Part::text(&left.text(&crate::TAGS).known_string()),
-                                        js::Part::number(right.number()),
+                                        js::Part::number((right.integer() as f64)),
                                         js::Part::ascii(";"),
                                     ],
                                 )?

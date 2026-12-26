@@ -73,7 +73,7 @@ pub use self::{
     narrowing::Narrowing,
 };
 use crate::{
-    analysis::{Direct, FunctionPlace, Type, is_decorated},
+    analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
     bound_methods::own_method,
     declared::{Declared, DeclaredShape, declared_primitive, json_parse},
     integers::Range,
@@ -585,10 +585,17 @@ pub struct Field {
     pub is_nested: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
+    /// The elements of what it holds, if that is always a typed array of Numbers.
+    pub numbers: Option<Elements>,
     pub place: Place,
 }
 
 impl Field {
+    /// The type of its values.
+    pub fn known(&self) -> Type {
+        self.numbers.map_or(self.ty, Type::Numbers)
+    }
+
     /// The number of the struct whose instances it holds.
     fn held(&self) -> Option<usize> {
         self.ty.structure().map(|of| of.0)
@@ -2051,6 +2058,9 @@ struct Walker<'w, 'c, 'a> {
     functions: Vec<FunctionPlace>,
     /// What each module gives fields.
     values: Vec<(usize, usize, usize, Assigned<'a>)>,
+    /// What the elements of lists are given, other than `undefined`: the module, the list and the
+    /// value.
+    elements: Vec<(usize, usize, Assigned<'a>)>,
     /// In each module, the classes that `new` makes instances of, and the ones `super(…)` is in.
     made: Vec<(usize, NodeId, usize)>,
     super_calls: Vec<(usize, NodeId, usize)>,
@@ -2129,6 +2139,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             callbacks: Vec::new(),
             functions: Vec::new(),
             values: Vec::new(),
+            elements: Vec::new(),
             made: Vec::new(),
             super_calls: Vec::new(),
             tests: Vec::new(),
@@ -2868,7 +2879,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
                 slot => slot,
             };
-            self.join(slot, ty);
+            self.widen(slot, ty);
         }
     }
 
@@ -3164,6 +3175,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let value = (ids[&class], index.unwrap_or(field), value);
             found[module].1.push(value);
         }
+        for &(module, list, value) in &self.elements {
+            if let Some(list) = ids.get(&self.kind(list)) {
+                found[module].1.push((*list, 0, value));
+            }
+        }
     }
 
     /// The struct for a class and all that extend it. `instance` gives the types of instances.
@@ -3183,6 +3199,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_fixed: false,
                 is_nested: false,
                 range: None,
+                numbers: None,
                 place: Place::Struct,
             }
         });
@@ -3245,6 +3262,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             },
             is_nested: false,
             range: None,
+            numbers: None,
             place: Place::Struct,
         };
         let fields: Vec<Field> = if let Some(names) = self.names(kind) {
@@ -3564,7 +3582,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         declared.join(Ty::UNDEFINED)
     }
 
+    /// Something of type `ty` goes to a slot.
     fn join(&mut self, slot: Slot, ty: Ty) {
+        self.widen(slot, ty);
+        if let Slot::Element(kind) = slot
+            && ty != Ty::UNDEFINED
+        {
+            self.element_value(kind, Assigned::Known(ty.item_type()));
+        }
+    }
+
+    fn widen(&mut self, slot: Slot, ty: Ty) {
         let current = self.slot(slot);
         // What it is held to has to come first, so that types only ever get wider.
         let joined = self.either(current, self.held(slot, ty));
@@ -3579,6 +3607,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn value(&mut self, class: usize, field: usize, value: Assigned<'a>) {
         if self.is_checking {
             self.values.push((self.module, class, field, value));
+        }
+    }
+
+    /// Notes what an element of a list is given.
+    fn element_value(&mut self, list: usize, value: Assigned<'a>) {
+        if self.is_checking && self.form(list) == Form::List {
+            self.elements.push((self.module, list, value));
         }
     }
 
@@ -3608,7 +3643,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// `expression`'s value goes to `slot`, as one of type `ty`.
     fn flow_as(&mut self, expression: &Expression<'a>, slot: Slot, ty: Ty) {
-        self.join(slot, ty);
+        self.widen(slot, ty);
         self.walk(expression);
         if self.is_checking {
             let holds = self.slot(slot);
@@ -3626,6 +3661,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if let Slot::Field(class, field) = slot {
                 let expression = self.alloc(expression);
                 self.value(class, field, Assigned::Value(expression));
+            } else if let Slot::Element(list) = slot {
+                let expression = self.alloc(expression);
+                self.element_value(list, Assigned::Value(expression));
             }
         }
     }
@@ -5344,7 +5382,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         let value = self.slot(result);
         if let Some(mapped) = self.made(call) {
-            self.join(Slot::Element(mapped), value);
+            self.widen(Slot::Element(mapped), value);
+            let given = match function {
+                Expression::ArrowFunctionExpression(it) => it.body.as_expression(),
+                _ => None,
+            };
+            let given = match given {
+                Some(it) => Assigned::Value(self.alloc(it)),
+                None => Assigned::Known(value.item_type()),
+            };
+            self.element_value(mapped, given);
             let mapped = self.kind(mapped);
             self.check_fits(value, Slot::Element(mapped), true);
             if self.is_checking {
@@ -5779,7 +5826,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         let ty = self.ty_of_compound(it);
-        self.join(slot, ty);
+        self.widen(slot, ty);
+        let assignment = self.alloc(it);
+        self.element_value(list, Assigned::Compound(assignment));
         self.visit_expression(&it.right);
         if self.is_checking && !self.slot(slot).is_value() {
             self.drop_class(Some(list));
@@ -6409,7 +6458,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
     let values = structs.len();
     let target = |field: &Field| match field.ty {
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
-        Type::Any | Type::Unknown | Type::Undefined => Some(values),
+        Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
         Type::Number
         | Type::OptionalNumber
         | Type::Boolean
@@ -6419,6 +6468,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::Tag
         | Type::OptionalTag
         | Type::Integer
+        | Type::OptionalInteger
         | Type::BigInt(_) => None,
     };
     let captured = structs.iter().enumerate();

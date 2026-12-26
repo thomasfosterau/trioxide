@@ -804,7 +804,7 @@ impl<'a> Lowerer<'_, 'a> {
         let index = self.expression(index);
         match index.ty {
             Type::Number => index.index(),
-            _ => index.represented_as(Type::OptionalNumber),
+            _ => index.optional_index(),
         }
     }
 
@@ -813,7 +813,7 @@ impl<'a> Lowerer<'_, 'a> {
         let arguments = self.operands(arguments);
         let indexes = arguments.iter().map(|index| match index.ty {
             Type::Number => index.code.clone(),
-            _ => index.represented_as(Type::OptionalNumber),
+            _ => index.optional_index(),
         });
         indexes.collect()
     }
@@ -1130,6 +1130,7 @@ impl<'a> Lowerer<'_, 'a> {
         match ty {
             Type::Number => "f64".to_owned(),
             Type::Integer => "i64".to_owned(),
+            Type::OptionalInteger => "js::OptionalInteger".to_owned(),
             Type::Boolean => "bool".to_owned(),
             Type::BigInt(width) => width.representation().to_owned(),
             Type::String => "js::JsString".to_owned(),
@@ -1146,7 +1147,9 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Type::Mixed(of) => format!("js::Mixed<{}>", self.type_name(of)),
             Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
-            Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
+            Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => {
+                "js::Value".to_owned()
+            }
         }
     }
 

@@ -22,18 +22,18 @@ js::module_environment! {
     NAMESPACE
 }
 struct List {
-    elements: js::Elements<js::OptionalNumber>,
+    elements: js::Elements<js::OptionalInteger>,
 }
 impl js::List for List {
-    type Element = js::OptionalNumber;
-    fn holding(elements: js::Elements<js::OptionalNumber>) -> Self {
+    type Element = js::OptionalInteger;
+    fn holding(elements: js::Elements<js::OptionalInteger>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::OptionalNumber> {
+    fn elements(&self) -> &js::Elements<js::OptionalInteger> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::OptionalNumber; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(elements: [js::OptionalInteger; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_2 {
@@ -95,9 +95,7 @@ fn heights_direct(points: &js::Instance<List_4>) -> js::Completion<js::Instance<
         while let Some(value) = iterator.next() {
             let point = value;
             if point.reading("x")?.x.get() > 0_i64 {
-                all.push(
-                    js::OptionalNumber::from((point.reading("y")?.y.get() as f64)),
-                )?;
+                all.push(js::OptionalInteger::of(point.reading("y")?.y.get()))?;
             }
         }
     }
@@ -186,13 +184,13 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::String(found.join(" ")?),
-                js::Value::number(found.index_of(&js::OptionalNumber::from(6.0))),
-                js::Value::boolean(found.includes(&js::OptionalNumber::from(4.0))),
+                js::Value::number(found.index_of(&js::OptionalInteger::of(6_i64))),
+                js::Value::boolean(found.includes(&js::OptionalInteger::of(4_i64))),
                 js::Value::boolean({
                     let key = 1.0;
                     found.has(key)
                 }),
-                found.relative_at(js::ListKey::number(-1.0)).value(),
+                found.relative_at(js::ListKey::number(-1.0)).optional().value(),
             ],
             "console.log",
         )?;

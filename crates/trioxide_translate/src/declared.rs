@@ -3,11 +3,17 @@
 //! The passes before this print no types. So for `JSON.parse`, `trioxide` writes a description of the
 //! type as the second argument of the call: `n`, `s` and `b` for a Number, String and Boolean, `[…]`
 //! for arrays, `{name:…,…}` for objects, `*` for anything, then `~` if it can be `null` and `?` if a
-//! property can be left out. The names of variables end in one of the first three after [`TYPE`].
+//! property can be left out. The names of variables end in one of the first three after [`TYPE`], or
+//! in one of [`TYPED_ARRAYS`].
 
 use oxc_ast::ast::{Argument, CallExpression, Expression};
 
-use crate::structs::{Primitive, is_inherited, is_json_call};
+use trioxide_types::TypedArrayKind;
+
+use crate::{
+    analysis::Elements,
+    structs::{Primitive, is_inherited, is_json_call},
+};
 
 /// What separates a variable's name from its type.
 const TYPE: &str = "$trioxide_";
@@ -25,15 +31,49 @@ pub fn untyped_name(name: &str) -> &str {
 /// What a variable is declared to be, if it isn't `undefined`. Passes number the names of
 /// variables that they copy, and derive names for others from them in different ways.
 pub fn declared_primitive(name: &str) -> Option<Primitive> {
+    match declared_letter(name)? {
+        'n' => Some(Primitive::Number),
+        's' => Some(Primitive::String),
+        'b' => Some(Primitive::Boolean),
+        _ => None,
+    }
+}
+
+/// The letters that stand for typed arrays of Numbers.
+const TYPED_ARRAYS: [(char, TypedArrayKind); 9] = [
+    ('i', TypedArrayKind::Int8),
+    ('u', TypedArrayKind::Uint8),
+    ('c', TypedArrayKind::Uint8Clamped),
+    ('h', TypedArrayKind::Int16),
+    ('w', TypedArrayKind::Uint16),
+    ('l', TypedArrayKind::Int32),
+    ('d', TypedArrayKind::Uint32),
+    ('f', TypedArrayKind::Float32),
+    ('g', TypedArrayKind::Float64),
+];
+
+/// The letter for a typed array, if its elements are Numbers.
+pub fn letter_of(kind: TypedArrayKind) -> Option<char> {
+    let mut letters = TYPED_ARRAYS.iter();
+    letters
+        .find(|(_, it)| *it == kind)
+        .map(|(letter, _)| *letter)
+}
+
+/// The elements of a variable that is declared to be a typed array of Numbers.
+pub fn declared_elements(name: &str) -> Option<Elements> {
+    let letter = declared_letter(name)?;
+    let mut letters = TYPED_ARRAYS.iter();
+    letters
+        .find(|(it, _)| *it == letter)
+        .map(|(_, kind)| Elements::One(*kind))
+}
+
+fn declared_letter(name: &str) -> Option<char> {
     let (_, rest) = name.split_once(TYPE)?;
-    let ty = match rest.chars().next()? {
-        'n' => Primitive::Number,
-        's' => Primitive::String,
-        'b' => Primitive::Boolean,
-        _ => return None,
-    };
+    let letter = rest.chars().next()?;
     let is_copy = |number: &str| !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit());
-    (rest.len() == 1 || rest[1..].strip_prefix('_').is_some_and(is_copy)).then_some(ty)
+    (rest.len() == 1 || rest.get(1..)?.strip_prefix('_').is_some_and(is_copy)).then_some(letter)
 }
 
 /// The type of a value.
