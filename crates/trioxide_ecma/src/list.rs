@@ -355,6 +355,14 @@ impl OptionalString {
             .unwrap_or_else(|| crate::operations::disproved())
     }
 
+    /// A reference to that, to change it.
+    #[inline]
+    pub(crate) fn known_text_mut(&mut self) -> &mut JsString {
+        self.0
+            .as_mut()
+            .unwrap_or_else(|| crate::operations::disproved())
+    }
+
     /// `ToNumber`.
     #[inline]
     pub fn number(&self) -> f64 {
