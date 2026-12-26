@@ -18,7 +18,6 @@ class/scope-name-lex-open-heritage.js | wrong
 class/scope-name-lex-open-no-heritage.js | wrong
 class/strict-mode/arguments-callee.js | wrong
 class/subclass/private-class-field-on-nonextensible-return-override.js | wrong
-class/super/in-constructor-superproperty-evaluation.js | wrong
 do-while/tco-body.js | wrong
 for-await-of/async-func-decl-dstr-array-elem-init-simple-no-strict.js | wrong
 for-await-of/async-func-decl-dstr-obj-id-init-simple-no-strict.js | wrong
@@ -72,8 +71,5 @@ try/tco-finally.js | wrong
 using/throws-if-initializer-not-object.js | wrong
 variable/12.2.1-16-s.js | wrong
 variable/12.2.1-17-s.js | wrong
-variable/S12.2_A11.js | wrong
-variable/S12.2_A2.js | wrong
-variable/S12.2_A9.js | wrong
 while/tco-body.js | wrong
 with/12.10.1-5-s.js | wrong

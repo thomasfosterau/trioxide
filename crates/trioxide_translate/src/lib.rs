@@ -12,6 +12,7 @@
 //! imports them.
 
 mod analysis;
+mod annotations;
 mod bigints;
 mod block_functions;
 mod block_variables;
@@ -78,7 +79,7 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::{instance_name, instance_result, letter_of, typed_name},
+    declared::{any_receiver, instance_name, instance_result, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
 };

@@ -100,6 +100,8 @@ struct Ex {
     is_slice: bool,
     /// Whether it points into something that is freed at the end of the Rust statement.
     is_fleeting: bool,
+    /// Whether it is a Rust closure on the stack, or a reference to one, see `analysis::passed`.
+    is_closure: bool,
 }
 
 /// What holds something that a reference points into.
@@ -225,6 +227,7 @@ impl Ex {
             is_spread: false,
             is_slice: false,
             is_fleeting: false,
+            is_closure: false,
         }
     }
 
@@ -810,6 +813,8 @@ struct Body {
     returns: Type,
     /// Whether it is called directly, with what it captures as parameters.
     is_direct: bool,
+    /// Whether it is on the stack of the code around it, whose variables it refers to.
+    is_passed: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -823,6 +828,7 @@ impl Body {
         is_derived_constructor: false,
         returns: Type::Any,
         is_direct: false,
+        is_passed: false,
         results: crate::structs::Results::Value,
         receiver: None,
     };
@@ -1298,10 +1304,27 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         frame
     }
 
+    /// Whether `arguments` is a function's here, if no variable has the name.
+    fn has_arguments(&self) -> bool {
+        let own = self.own_frame();
+        own != PROGRAM && !self.module.analysis.frames[own.0].is_script
+    }
+
+    /// Whether a name that no variable has is only known while the program runs.
+    fn may_be_missing(&self, name: &str) -> bool {
+        match name {
+            "undefined" | "NaN" | "Infinity" => false,
+            "arguments" => !self.has_arguments(),
+            _ => true,
+        }
+    }
+
     /// Whether `this`, `arguments` and so on are in a shared binding here.
     fn is_shared(&self, what: Capture) -> bool {
         let own = self.own_frame();
-        own != self.frame || self.module.analysis.frames[own.0].shared.contains(&what)
+        // Functions that are only called refer to `this`.
+        own != self.frame && what != Capture::This
+            || self.module.analysis.frames[own.0].shared.contains(&what)
     }
 
     /// Reads a variable.
@@ -1320,6 +1343,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             return Ex {
                 ty: variable.ty,
                 borrows: Some(Lender::Variable(symbol)),
+                is_closure: self.module.analysis.on_stack.parameters.contains(&symbol),
                 ..Ex::reference(name)
             };
         }
@@ -1394,6 +1418,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 is_spread: false,
                 is_slice: false,
                 is_fleeting: false,
+                is_closure: false,
             },
             Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,

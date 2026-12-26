@@ -467,6 +467,26 @@ fn private_name(element: &ClassElement<'_>, out: &mut Writer<'_>) {
     );
 }
 
+/// The arguments that describe the variables of a script, which are a `let`, a `const` or the like
+/// and a name.
+pub fn script_variables<'a>(
+    allocator: &'a Allocator,
+    variables: &[(&str, &str)],
+    prefix: &str,
+) -> Option<ArenaVec<'a, Argument<'a>>> {
+    let mut out = Writer {
+        text: format!("{prefix}share(\"scope\""),
+        prefix,
+        code: None,
+        has_function: false,
+    };
+    for (kind, name) in variables {
+        out.variable(kind, name);
+    }
+    out.text.push(')');
+    arguments(allocator, &out.text, prefix)
+}
+
 /// What none of the names in a source text starts with.
 pub fn free_prefix(source: &str) -> String {
     let candidates = (0..).map(|index| format!("$own{index}_"));

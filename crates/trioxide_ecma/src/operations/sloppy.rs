@@ -1,6 +1,8 @@
 //! What sloppy mode does otherwise than strict code: what fails there doesn't throw.
 
-use super::{Operand, object::put_value as put_strictly};
+use super::{
+    Operand, assign_script_variable, is_script_variable, object::put_value as put_strictly,
+};
 use crate::{
     Completion, Object, PropertyKey, Run, Site, Value, environment::Binding, name,
     object::create_arguments_object, realm::intrinsics, site::put_all, to_object,
@@ -63,9 +65,9 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     match super::object::replace_element(value, property, new) {
         Ok(()) => Ok(()),
         Err(new) => {
-            if let (Value::Object(object), Some(text)) = (value, property.text())
+            if let Value::Object(object) = value
                 && object.has_shape()
-                && let Some(sites) = name::sites_of(text)
+                && let Some(sites) = name::sites_of(property)
             {
                 return put_value_at(value, &sites.set, new);
             }
@@ -93,6 +95,10 @@ pub fn put_super(base: &Value, key: &PropertyKey, value: Value, this: &Value) ->
 
 /// Assigns a global variable the program doesn't declare, which makes one if there is none.
 pub fn put_global(key: &PropertyKey, value: Value) -> Completion<()> {
+    let value = match assign_script_variable(key, value) {
+        Ok(done) => return done,
+        Err(value) => value,
+    };
     let global = &intrinsics().global;
     global.set(key, value, &global.into()).map(drop)
 }
@@ -107,6 +113,9 @@ pub fn delete_property(value: &Value, key: &PropertyKey) -> Completion<bool> {
 
 /// `delete name`, where the program doesn't declare `name`.
 pub fn delete_global(key: &PropertyKey) -> Completion<bool> {
+    if is_script_variable(key) {
+        return Ok(false);
+    }
     intrinsics().global.delete(key)
 }
 

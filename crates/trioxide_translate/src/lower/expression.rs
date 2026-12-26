@@ -22,8 +22,8 @@ use super::{
     structs::{self, FieldAccess, numbers, tag_as},
 };
 use crate::analysis::{
-    Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
-    binary_type, math_constant,
+    Capture, Direct, FrameKind, MathFunction, Storage, Type, ViewRead, applied, binary_type,
+    math_constant,
 };
 use crate::{
     direct_evals,
@@ -477,7 +477,7 @@ impl<'a> Lowerer<'_, 'a> {
             "undefined" => Ex::undefined(),
             "NaN" => Ex::number("f64::NAN").simple().pure(),
             "Infinity" => Ex::number("f64::INFINITY").simple().pure(),
-            "arguments" if self.own_frame() != PROGRAM => {
+            "arguments" if self.has_arguments() => {
                 if self.is_shared(Capture::Arguments) {
                     Ex::value("arguments.value()")
                 } else {
@@ -523,7 +523,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
         }
-        if self.is_shared(Capture::This) {
+        if own != self.frame || self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) if !frame.is_derived_constructor => Ex {
                     ty: Type::Instance(ty),
@@ -1072,6 +1072,13 @@ impl<'a> Lowerer<'_, 'a> {
                 it.arguments.iter().map(argument_expression).collect();
             self.keep(&mut function, &expressions);
             let arguments = self.arguments(&it.arguments);
+            if let Expression::Identifier(id) = &it.callee
+                && let Some(symbol) = self.symbol(id)
+                && self.module.analysis.on_stack.parameters.contains(&symbol)
+            {
+                let name = self.name(Capture::Symbol(symbol));
+                return Ex::value(format!("{name}.call_passed({arguments}, {source})?"));
+            }
             return Ex::value(format!(
                 "js::call_function({}, {arguments}, {source})?",
                 function.by_ref()
@@ -1911,7 +1918,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn delete_variable(&self, id: &IdentifierReference<'a>) -> String {
         match self.symbol(id) {
             Some(_) => "false".to_owned(),
-            None if id.name == "arguments" && self.own_frame() != PROGRAM => "false".to_owned(),
+            None if id.name == "arguments" && self.has_arguments() => "false".to_owned(),
             None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
         }
     }
@@ -2118,7 +2125,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn typeof_operand(&mut self, argument: &Expression<'a>) -> Option<Ex> {
         if let Expression::Identifier(id) = argument
             && self.symbol(id).is_none()
-            && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
+            && self.may_be_missing(&id.name)
         {
             return None;
         }
@@ -2538,10 +2545,16 @@ impl<'a> Lowerer<'_, 'a> {
         match expression {
             Expression::FunctionExpression(function) => {
                 let code = self.function(function, key, crate::methods::is_method(function));
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ArrowFunctionExpression(function) => {
                 let code = self.arrow(function, key);
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ClassExpression(class) => self.class(class, key),

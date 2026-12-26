@@ -21,8 +21,14 @@ use crate::{
 };
 
 macro_rules! sources {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, concat!("node:", $name), include_str!(concat!("../../trioxide_host/lib/", $name, ".js")))),*]
+    ($($name:literal $($typed:ident)?),* $(,)?) => {
+        &[$(($name, concat!("node:", $name), sources!(@file $name $($typed)?))),*]
+    };
+    (@file $name:literal) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".js"))
+    };
+    (@file $name:literal ts) => {
+        include_str!(concat!("../../trioxide_host/lib/", $name, ".ts"))
     };
 }
 
@@ -45,7 +51,7 @@ const MODULES: &[Source] = sources![
     "events",
     "fs",
     "fs/promises",
-    "http",
+    "http" ts,
     "http2",
     "https",
     "inspector",
@@ -108,8 +114,8 @@ const MODULES: &[Source] = sources![
     "internal/glob",
     "internal/handles",
     "internal/http/agent",
-    "internal/http/client",
-    "internal/http/messages",
+    "internal/http/client" ts,
+    "internal/http/messages" ts,
     "internal/http2/client",
     "internal/http2/compat",
     "internal/http2/constants",
@@ -238,7 +244,7 @@ const MODULES: &[Source] = sources![
     "readline/promises",
     "sea",
     "sqlite",
-    "stream",
+    "stream" ts,
     "stream/consumers",
     "stream/promises",
     "stream/web",
@@ -844,6 +850,11 @@ fn is_internal(name: &str) -> bool {
     name.starts_with("internal/")
 }
 
+/// Whether a module of the library is one that programs can't import.
+pub fn is_internal_path(path: &Path) -> bool {
+    path.starts_with("node:internal")
+}
+
 /// The module of `trioxide_host` a specifier in the library stands for.
 pub fn native(specifier: &str) -> Option<&str> {
     specifier.strip_prefix("native:")
@@ -937,7 +948,7 @@ pub fn add<'a, 'm>(
             id,
             path: Path::new(specifier),
             source,
-            source_type: SourceType::mjs(),
+            source_type: SourceType::ts(),
             imports: &[],
         };
         if let Some(mut module) = parse(allocator, module, options, false, None, diagnostics) {

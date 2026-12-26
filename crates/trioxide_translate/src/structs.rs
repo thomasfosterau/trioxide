@@ -96,7 +96,8 @@ use crate::{
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
     declared::{
-        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive, json_parse,
+        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive,
+        has_any_receiver, json_parse,
     },
     globals::Pattern,
     integers::Range,
@@ -141,6 +142,9 @@ pub struct Struct {
     pub is_captured: bool,
     /// Whether `JSON.stringify` writes its instances, which has the fields in their order.
     pub is_written: bool,
+    /// What stands for the calls of `toJSON` that this does, and whether that can return
+    /// `undefined`.
+    pub json_call: Option<(NodeId, bool)>,
     /// Whether `console` prints its instances, which has the fields in their order too.
     pub is_shown: bool,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
@@ -954,6 +958,10 @@ pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
+    /// Whether it is one of those that declares variables to be of a class. Then code that assigns
+    /// properties of objects that nothing is known of, in any module, is taken to give the fields
+    /// of its classes only what fits. The field itself finds what doesn't, and throws.
+    pub vouches: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -1504,6 +1512,12 @@ impl<'a> Candidate<'a> {
         };
         for element in &class.body.body {
             match element {
+                ClassElement::MethodDefinition(it)
+                    if let Some(body) = &it.value.body
+                        && has_any_receiver(&body.directives) =>
+                {
+                    return None;
+                }
                 // Only a type.
                 ClassElement::MethodDefinition(it) if it.value.body.is_none() => {}
                 ClassElement::MethodDefinition(it) if it.kind.is_constructor() => {
@@ -2354,6 +2368,9 @@ struct AssignedSlot {
 /// Stands for the elements of a list among the names of properties.
 const ELEMENTS: usize = usize::MAX;
 
+/// The method that `JSON.stringify` calls.
+const TO_JSON: &str = "toJSON";
+
 /// The properties of what `next` of an iterator returns.
 const FIRST: [&str; 2] = ["value", "done"];
 
@@ -2538,6 +2555,10 @@ struct Walker<'w, 'c, 'a> {
     constructed: Vec<usize>,
     used: Vec<usize>,
     called: Vec<(usize, &'a Function<'a>)>,
+    /// Whether `JSON.stringify` writes instances.
+    writes_json: bool,
+    /// What stands for the calls of `toJSON` for instances of these families.
+    json_calls: FxHashMap<usize, NodeId>,
     has_changed: bool,
     /// Whether the types are final, and what uses them is checked.
     is_checking: bool,
@@ -2680,6 +2701,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             constructed: Vec::new(),
             used: Vec::new(),
             called: Vec::new(),
+            writes_json: false,
+            json_calls: FxHashMap::default(),
             has_changed: false,
             is_checking: false,
             this: None,
@@ -3087,26 +3110,141 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// What JSON and `console` need of a class and all that share its struct: everything their
-    /// public fields hold. There is nothing if some have those in no fixed order, or have
-    /// a `toJSON`.
+    /// public fields hold. There is nothing if some have those in no fixed order.
     fn property_slots(&self, root: usize) -> Option<Vec<Slot>> {
         let (candidates, families) = (&self.context.candidates, &self.context.families);
         let members = families.members(root).iter();
         let mut made = members.filter(|it| self.constructed.contains(it));
         let mut slots = Vec::new();
         made.all(|class| {
-            let has_code = families
-                .line(*class)
-                .any(|it| candidates[it].has_code(Key::Public("toJSON")));
             let name = candidates[*class].name();
             let has_name = !name.is_empty() && !name.contains('.');
-            let Some(own) = self.properties(*class).filter(|_| !has_code && has_name) else {
+            let Some(own) = self.properties(*class).filter(|_| has_name) else {
                 return false;
             };
             slots.extend(own.into_iter().map(|field| Slot::Field(root, field)));
-            families.slot(root, Key::Public("toJSON")).is_none()
+            true
         })
         .then_some(slots)
+    }
+
+    /// The `toJSON` methods of a class and all that share its struct, and whether each made class
+    /// has one. There is nothing if JSON could need more than calling those with an instance.
+    fn json_methods(&self, root: usize) -> Option<(Vec<Target<'a>>, bool)> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let key = Key::Public(TO_JSON);
+        let mut targets: Vec<Target<'a>> = Vec::new();
+        let mut is_all = true;
+        for &class in families.members(root) {
+            let mut line = families.line(class);
+            let is_other = |it: usize| {
+                let it = &candidates[it];
+                it.field(key).is_some() || it.has_code(key) && it.method(key).is_none()
+            };
+            if line.any(is_other) || self.may_replace(class, key) {
+                return None;
+            }
+            if !self.constructed.contains(&class) {
+                continue;
+            }
+            let Some((owner, function)) = families.method(candidates, class, key) else {
+                is_all = false;
+                continue;
+            };
+            let direct = self.direct(self.place(owner, function))?;
+            if direct.count() > 0 || direct.rest().is_some() || direct.is_coroutine() {
+                return None;
+            }
+            match targets.iter_mut().find(|it| it.owner == owner) {
+                Some(target) => target.classes.push(class),
+                None => targets.push(Target {
+                    classes: vec![class],
+                    owner,
+                    function,
+                }),
+            }
+        }
+        Some((targets, is_all))
+    }
+
+    /// What `JSON.stringify` needs of such classes: what their `toJSON` methods return, and what
+    /// is in the public fields if some have none.
+    fn written_slots(&mut self, root: usize) -> Option<Vec<Slot>> {
+        let (targets, is_all) = self.json_methods(root)?;
+        if targets.is_empty() {
+            return self.property_slots(root);
+        }
+        let mut slots = Vec::new();
+        for target in &targets {
+            let slot = Slot::Result(self.place(target.owner, target.function));
+            let result = self.slot(slot);
+            // JSON doesn't call the `toJSON` of what another returns.
+            let is_plain = match self.kept(result) {
+                Some(held) => {
+                    let held = self.context.families.root(held);
+                    self.context.candidates.get(held).is_none()
+                        || (self.json_methods(held)).is_some_and(|(all, _)| all.is_empty())
+                }
+                None => result.primitive().is_some(),
+            };
+            if !is_plain {
+                return None;
+            }
+            slots.push(slot);
+        }
+        if !is_all {
+            slots.extend(self.property_slots(root)?);
+        }
+        let candidates = &self.context.candidates;
+        let module = candidates[root].module;
+        let mut members = self.context.families.members(root).iter();
+        let node = members.find_map(|it| {
+            let candidate = &candidates[*it];
+            candidate.node().filter(|_| candidate.module == module)
+        })?;
+        let call = implied_call_at(node);
+        let before = std::mem::replace(&mut self.module, module);
+        self.note_dispatch(call, &targets);
+        self.module = before;
+        self.json_calls.insert(root, call);
+        Some(slots)
+    }
+
+    /// Whether `JSON.stringify` of an instance can give `undefined`, as its `toJSON` can.
+    fn may_omit(&self, kind: usize) -> bool {
+        let root = self.context.families.root(kind);
+        if self.context.candidates.get(root).is_none() {
+            return false;
+        }
+        let targets = self.json_methods(root).map_or(Vec::new(), |(it, _)| it);
+        targets.iter().any(|it| {
+            let place = self.place(it.owner, it.function);
+            self.slot(Slot::Result(place)).undefined
+        })
+    }
+
+    /// Notes that JSON calls the `toJSON` methods of everything that is made.
+    fn call_json_methods(&mut self) {
+        if !self.writes_json {
+            return;
+        }
+        let candidates = &self.context.candidates;
+        let own = |class: usize| {
+            let mut methods = candidates[class].methods.iter();
+            let method = methods.find(|(key, _)| *key == Key::Public(TO_JSON))?;
+            Some((class, method.1))
+        };
+        let all: Vec<_> = (0..candidates.len())
+            .filter(|class| !self.dropped[*class] && self.is_made(*class))
+            .filter_map(own)
+            .collect();
+        for (owner, function) in all {
+            self.note_called(&Target {
+                classes: Vec::new(),
+                owner,
+                function,
+            });
+        }
     }
 
     /// Whether `%s` or `%d` in what `console` prints could call a method of an instance.
@@ -3160,7 +3298,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let names = self.names(kind);
         let slots = match (self.form(kind), &names) {
             (Form::List, _) => vec![Slot::Element(kind)],
-            (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
+            (Form::Class, _) if let Some(slots) = self.written_slots(kind) => slots,
             // Any value could be a function called `toJSON`.
             (Form::Record, _)
                 if let element = self.slot(Slot::Element(kind))
@@ -3574,6 +3712,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.constructor = None;
             }
         }
+        self.call_json_methods();
         let mut index = 0;
         while let Some(&(class, method)) = self.called.get(index) {
             index += 1;
@@ -3873,6 +4012,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[module].0.mixed.insert(node, ty.unwrap_or(Type::Any));
             }
         }
+        // A call names the types of the arguments that it leaves out too.
+        for (module, here) in self.context.modules.iter().enumerate() {
+            for &place in here.imported_calls.values() {
+                let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+                for symbol in parameters {
+                    let ty = self.slots.get(&Slot::Variable((place.0, *symbol)));
+                    if let Some(of) = ty.and_then(|ty| kept(*ty)?.structure()) {
+                        use_in(module, of, all);
+                    }
+                }
+            }
+        }
         for &(module, call, function) in &self.calls {
             found[module].0.calls.push((call, function));
         }
@@ -4004,6 +4155,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             variants: Vec::new(),
             is_cyclic: false,
             is_written: self.written.contains(&root),
+            json_call: self
+                .json_calls
+                .get(&root)
+                .map(|it| (*it, self.may_omit(root))),
             is_shown: self.shown.contains(&root),
             is_searched: false,
             boxing: self.boxable.contains(&root).then(|| Boxing {
@@ -4085,6 +4240,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_cyclic: false,
             is_captured: false,
             is_written: self.written.contains(&kind),
+            json_call: None,
             is_shown: self.shown.contains(&kind),
             boxing: None,
             is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
@@ -4416,14 +4572,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// The class that a module means by this name, if its instances are structs. Only classes of
-    /// the same module can have the name of another.
+    /// the same module can have the name of another, and those of a program that of one of ours.
     fn class_named(&self, module: usize, name: &str) -> Option<usize> {
         let candidates = self.context.candidates.iter().enumerate();
         let named = candidates.filter(|(_, it)| {
             let id = it.class.and_then(|it| it.id.as_ref());
             id.is_some_and(|it| it.name == name)
         });
-        let (class, _) = named.max_by_key(|(_, it)| it.module == module)?;
+        let is_library = |module: usize| self.context.modules[module].is_library;
+        let (class, _) = named.max_by_key(|(_, it)| {
+            let is_near = is_library(it.module) == is_library(module);
+            (it.module == module, is_near)
+        })?;
         let is_struct = !self.dropped[class] && !self.is_boxable(class);
         is_struct.then_some(class)
     }
@@ -5279,9 +5439,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return self.ty_of_part(*first, declared);
         }
         match self.stringified(it) {
-            Some((Some(_), value)) => {
+            Some((Some(kind), value)) => {
                 return Ty {
-                    undefined: self.ty(value).undefined,
+                    undefined: self.ty(value).undefined || self.may_omit(kind),
                     ..Ty::STRING
                 };
             }
@@ -6429,6 +6589,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
         } else if let Some((Some(kind), value)) = self.stringified(it) {
             self.walk(value);
+            self.has_changed |= !std::mem::replace(&mut self.writes_json, true);
             if self.is_checking {
                 self.written.push(kind);
             }

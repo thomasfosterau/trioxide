@@ -1,14 +1,18 @@
 //! `GlobalDeclarationInstantiation` and `EvalDeclarationInstantiation` (ECMA-262 §16.1.7,
 //! §19.2.1.3).
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use rustc_hash::FxHashMap;
 
 use super::{
     code::{Layout, LayoutKind, VariableKind},
-    machine::Scope,
+    machine::{Reference, Scope},
     names::{Lexical, Variables},
+    outside,
 };
 use crate::{
     Attributes, Binding, Completion, Object, Property, PropertyDescriptor, PropertyKey, Throw,
@@ -18,14 +22,77 @@ use crate::{
 /// What scripts declare with `let`, `const` and `class`: the declarative part of a realm's
 /// global environment.
 #[derive(Debug, Default)]
-pub(crate) struct ScriptScope(RefCell<FxHashMap<PropertyKey, (Binding, VariableKind)>>);
+pub(crate) struct ScriptScope {
+    evaluated: RefCell<FxHashMap<PropertyKey, (Binding, VariableKind)>>,
+    /// Those of compiled scripts.
+    compiled: RefCell<Vec<Scope>>,
+    /// Whether there is anything, which global variables ask each time.
+    is_used: Cell<bool>,
+}
 
-pub(super) fn script_variable(key: &PropertyKey) -> Option<(Binding, VariableKind)> {
-    intrinsics().script_scope.0.borrow().get(key).cloned()
+pub(super) fn script_variable(key: &PropertyKey) -> Option<Reference> {
+    let scope = &intrinsics().script_scope;
+    if !scope.is_used.get() {
+        return None;
+    }
+    if let Some((binding, kind)) = scope.evaluated.borrow().get(key).cloned() {
+        return Some(Reference::Single(binding, kind));
+    }
+    let compiled = scope.compiled.borrow();
+    if compiled.is_empty() || matches!(key, PropertyKey::Symbol(_)) {
+        return None;
+    }
+    let name = key.to_js_string().to_string();
+    compiled.iter().find_map(|it| {
+        let (slot, kind) = it.layout.position(&name)?;
+        Some(Reference::Slot(it.clone(), slot, kind))
+    })
+}
+
+/// Whether a script declares a variable that isn't a property of the global object.
+#[inline]
+pub(crate) fn is_script_variable(key: &PropertyKey) -> bool {
+    intrinsics().script_scope.is_used.get() && script_variable(key).is_some()
+}
+
+/// The value of such a variable, for compiled code.
+#[inline]
+pub(crate) fn read_script_variable(key: &PropertyKey) -> Option<Completion> {
+    if !intrinsics().script_scope.is_used.get() {
+        return None;
+    }
+    script_variable(key)?.variable(key)
+}
+
+/// Assigns such a variable, or gives the value back.
+pub(crate) fn assign_script_variable(
+    key: &PropertyKey,
+    value: Value,
+) -> Result<Completion<()>, Value> {
+    let Some(variable) = script_variable(key) else {
+        return Err(value);
+    };
+    Ok(match variable {
+        Reference::Slot(.., VariableKind::Const) | Reference::Single(_, VariableKind::Const) => {
+            let read = variable.variable(key).unwrap_or(Ok(Value::Undefined));
+            read.and_then(|_| crate::assign_to_constant())
+        }
+        Reference::Slot(scope, slot, _) => scope.set(slot, value),
+        Reference::Single(binding, _) => binding.set(&key.to_js_string().to_string(), value),
+        _ => unreachable!("scripts declare no others"),
+    })
+}
+
+/// Lets code that is evaluated use what a compiled script declares with `let`, `const` and `class`.
+/// The texts and functions are those of [`evaluate_in_scopes`](super::evaluate_in_scopes).
+pub fn share_script_scope(variables: &[Value]) {
+    let scope = &intrinsics().script_scope;
+    scope.compiled.borrow_mut().extend(outside::read(variables));
+    scope.is_used.set(true);
 }
 
 pub(super) fn initialize_script(key: &PropertyKey, value: Value) {
-    if let Some((binding, _)) = script_variable(key) {
+    if let Some(Reference::Single(binding, _)) = script_variable(key) {
         binding.initialize_shared(value);
     }
 }
@@ -139,7 +206,11 @@ pub(super) fn check(
     }
     variables.block_functions = allowed;
     if is_script {
-        let mut scope = intrinsics().script_scope.0.borrow_mut();
+        let script_scope = &intrinsics().script_scope;
+        script_scope
+            .is_used
+            .set(script_scope.is_used.get() || !lexical.is_empty());
+        let mut scope = script_scope.evaluated.borrow_mut();
         for (name, kind) in lexical {
             scope.insert((*name).into(), (Binding::uninitialized(), *kind));
         }

@@ -58,7 +58,7 @@ impl Reading {
     }
 }
 
-fn read(values: &[Value]) -> Vec<Scope> {
+pub(super) fn read(values: &[Value]) -> Vec<Scope> {
     let mut found = Vec::new();
     let mut reading: Option<Reading> = None;
     let mut values = values.iter();

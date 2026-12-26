@@ -371,15 +371,17 @@ impl<'a> Walker<'_, '_, 'a> {
 
     fn expose_fields(&mut self, root: usize, class: usize) {
         let shown = self.shown(class).unwrap_or_default();
+        let is_vouched_for = self.is_vouched_for(class);
         for Shown { field, .. } in shown.into_iter().filter(|it| !it.is_bound) {
             let slot = Slot::Field(root, field);
             let (key, _) = self.context.families.fields(root)[field];
-            if let Key::Public(name) = key
+            if !is_vouched_for
+                && let Key::Public(name) = key
                 && let Some(ty) = self.written_names.get(name).copied()
             {
                 self.join(slot, ty);
             }
-            if self.writes_any {
+            if self.writes_any && !is_vouched_for {
                 self.join(slot, Ty::OTHER);
             }
             if self.is_checking {
@@ -391,11 +393,17 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// See [`ModuleContext::vouches`].
+    fn is_vouched_for(&self, class: usize) -> bool {
+        self.context.modules[self.context.candidates[class].module].vouches
+    }
+
     /// Whether code that doesn't know a class may give an instance a property that takes the place
     /// of a method. Then only the object that stands for the instance knows what a call runs.
     pub(super) fn may_replace(&self, class: usize, key: Key<'_>) -> bool {
         matches!(key, Key::Public(name) if self.written_names.contains_key(name))
             && self.is_opened(class)
+            && !self.is_vouched_for(class)
     }
 
     /// The names of all methods of an instance for which that holds.
@@ -417,7 +425,8 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Whether code that doesn't know a class may delete a field of it.
     fn may_delete(&self, class: usize) -> bool {
         let mut fields = self.context.candidates[class].fields.iter();
-        fields.any(|it| matches!(it.key, Key::Public(name) if self.deleted.contains(name)))
+        !self.is_vouched_for(class)
+            && fields.any(|it| matches!(it.key, Key::Public(name) if self.deleted.contains(name)))
     }
 
     /// Notes that code uses a property of `object` as a struct's, if it isn't its own.

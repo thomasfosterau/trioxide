@@ -6,7 +6,7 @@
 
 use std::{mem::ManuallyDrop, ptr};
 
-use crate::{Completion, JsString, PropertyKey, Value};
+use crate::{Completion, JsString, PropertyKey, Symbol, Value};
 
 /// A reference to a language value or to a String, or a Number or Boolean as it is.
 pub trait Operand: Copy {
@@ -22,6 +22,15 @@ pub trait Operand: Copy {
     /// The String, if it is one.
     #[inline]
     fn text<'s>(self) -> Option<&'s JsString>
+    where
+        Self: 's,
+    {
+        None
+    }
+
+    /// The Symbol, if it is one.
+    #[inline]
+    fn symbol<'s>(self) -> Option<&'s Symbol>
     where
         Self: 's,
     {
@@ -46,6 +55,17 @@ pub trait Operand: Copy {
 
 impl Operand for &Value {
     const IS_KNOWN: bool = false;
+
+    #[inline]
+    fn symbol<'s>(self) -> Option<&'s Symbol>
+    where
+        Self: 's,
+    {
+        match self {
+            Value::Symbol(symbol) => Some(symbol),
+            _ => None,
+        }
+    }
 
     #[inline]
     fn number(self) -> Option<f64> {

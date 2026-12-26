@@ -39,6 +39,12 @@ pub trait ToJson {
 pub trait ToJsonStruct: Sized {
     /// Adds an instance.
     fn write_instance(&self, out: &mut JsonWriter) -> Completion<()>;
+
+    /// Adds what its `toJSON` returns, if it has that method.
+    #[inline]
+    fn write_converted(this: &Instance<Self>, out: &mut JsonWriter) -> Completion<()> {
+        this.write_instance(out)
+    }
 }
 
 impl JsonWriter {
@@ -149,6 +155,15 @@ impl JsonWriter {
         Ok(())
     }
 
+    /// Adds what a `toJSON` returned, or nothing for `undefined`.
+    #[inline]
+    pub fn converted(&mut self, value: &impl ToJson) -> Completion<()> {
+        if value.is_omitted() {
+            return Ok(());
+        }
+        value.write(&JsString::empty, self)
+    }
+
     /// Ends an object.
     #[inline]
     pub fn close(&mut self, start: usize) {
@@ -228,6 +243,9 @@ pub fn json_stringify<T: ToJsonStruct>(
         indent: 0,
     };
     value.write(&JsString::empty, &mut out)?;
+    if out.text.len() == 0 {
+        return Ok(OptionalString::UNDEFINED);
+    }
     Ok(out.text.finish().into())
 }
 
@@ -310,7 +328,7 @@ impl ToJson for JsString {
 impl<T: ToJsonStruct> ToJson for Instance<T> {
     #[inline]
     fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
-        self.write_instance(out)
+        T::write_converted(self, out)
     }
 }
 
@@ -343,7 +361,7 @@ impl<T: ToJsonStruct> ToJson for Nullable<T> {
     #[inline]
     fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
         if let Some(instance) = self.object() {
-            return instance.write_instance(out);
+            return T::write_converted(instance, out);
         }
         out.text.push_str("null");
         Ok(())

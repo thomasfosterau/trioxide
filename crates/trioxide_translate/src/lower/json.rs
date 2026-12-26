@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::CallExpression;
 
-use super::{Ex, Lowerer, quote, structs::stored_element};
+use super::{
+    Ex, Lowerer, quote,
+    structs::{numbers, stored_element},
+};
 use crate::{
     analysis::Type,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, json_parse},
@@ -25,12 +28,48 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             ""
         };
+        let converted = self.convert_to_json(id);
         format!(
             "\nimpl js::ToJsonStruct for {name} {{
                 fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
                     {depth} let start = out.open(); {properties} out.close(start); Ok(())
                 }}
+                {converted}
             }}\n"
+        )
+    }
+
+    /// Has `JSON.stringify` write what the `toJSON` methods of a struct's classes return.
+    fn convert_to_json(&self, id: StructId) -> String {
+        let structure = self.structure(id).0;
+        let is_family = structure.is_family();
+        let Some((call, _)) = structure.json_call else {
+            return String::new();
+        };
+        let targets = self.module.analysis.dispatches.get(&call).into_iter();
+        let mut arms = String::new();
+        for (classes, target) in targets.flatten() {
+            let analysis = &self.graph.0[target.module].analysis;
+            let Some(function) = analysis.direct.get(&target.function) else {
+                continue;
+            };
+            let place = (target.module, target.function);
+            let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
+            let result = self.called_result(call, place, function, &path, &["this".to_owned()]);
+            let write = format!("out.converted(&{})", result.represented_as(result.ty));
+            if !is_family {
+                arms = write;
+                break;
+            }
+            let _ = write!(arms, "{} => {write},", numbers(classes));
+        }
+        if is_family {
+            arms = format!("match this.class {{ {arms} _ => this.write_instance(out) }}");
+        }
+        format!(
+            "fn write_converted(this: &js::Instance<Self>, out: &mut js::JsonWriter) -> js::Completion<()> {{
+                {arms}
+            }}"
         )
     }
 
@@ -142,7 +181,7 @@ impl<'a> Lowerer<'_, 'a> {
         let (value, gap) = json_stringify(it)?;
         let value = self.expression(value).as_instance(nullable);
         let code = format!("js::json_stringify(&{value}, {})?", quote(&gap));
-        Some(if ty.is_nullable {
+        Some(if self.module.analysis.may_omit(ty) {
             Ex::optional(Type::OptionalString, code)
         } else {
             Ex::string(format!("{code}.known_string()"))

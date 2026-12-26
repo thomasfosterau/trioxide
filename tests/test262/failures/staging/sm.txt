@@ -36,7 +36,6 @@ expressions/destructuring-array-default-yield.js | unsupported: eval can't be co
 expressions/exponentiation-unparenthesised-unary.js | wrong
 expressions/object-literal-__proto__.js | wrong
 expressions/short-circuit-compound-assignment-anon-fns.js strict | wrong
-expressions/tagged-template-constant-folding.js | wrong
 extensions/arguments-property-access-in-function.js | wrong
 extensions/builtin-function-arguments-caller.js | wrong
 extensions/censor-strict-caller.js | wrong

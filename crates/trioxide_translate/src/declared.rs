@@ -56,6 +56,20 @@ pub fn declared_result(directives: &[Directive<'_>]) -> Option<String> {
     texts.find_map(|it| it.strip_prefix(RESULT).map(str::to_owned))
 }
 
+/// The directive of a method that is declared to be called on anything.
+const ANY_RECEIVER: &str = "trioxide:any this";
+
+/// Whether a method with these directives is declared to be called on more than instances of its
+/// class. One called on something else could still run, so the class can't be a struct.
+pub fn has_any_receiver(directives: &[Directive<'_>]) -> bool {
+    directives.iter().any(|it| it.directive == ANY_RECEIVER)
+}
+
+/// That directive.
+pub fn any_receiver() -> String {
+    format!("\"{ANY_RECEIVER}\";")
+}
+
 /// A variable's name without its type.
 pub fn untyped_name(name: &str) -> &str {
     name.split_once(TYPE).map_or(name, |(name, _)| name)
