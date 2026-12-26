@@ -713,6 +713,22 @@ impl Object {
         true
     }
 
+    /// The enumerable properties, if listing them can't run any code: if it is an ordinary object
+    /// without accessors or Symbols that shares its keys.
+    pub(crate) fn plain_entries(&self) -> Option<Vec<(PropertyKey, Value)>> {
+        if !matches!(self.slots(), Slots::Ordinary) {
+            return None;
+        }
+        let (shape, values) = self.0.properties.borrow().copied()?;
+        let entries = shape.entries().iter().zip(values);
+        let enumerable = entries.filter(|((_, it), _)| it.enumerable);
+        Some(
+            enumerable
+                .map(|((key, _), value)| (key.clone(), value))
+                .collect(),
+        )
+    }
+
     /// Adds a property an object literal declares.
     pub fn literal_property(&self, key: PropertyKey, value: Value) {
         if self.strong_count() == 1 && self.0.header.is_older_than(&value) {

@@ -2,7 +2,7 @@
 //! (ECMA-262 §24, §26).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     hash::{Hash, Hasher},
     ops::Deref,
     rc::Rc,
@@ -10,7 +10,9 @@ use std::{
 
 use crate::{
     Attributes, Call, Completion, Object, Symbol, Value,
-    builtins::{Slots, callback, create_from_constructor, iterator, object::group_by},
+    builtins::{
+        Slots, callback, create_from_constructor, iterator, iterator::Items, object::group_by,
+    },
     call, create_array_from_list, error, get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
@@ -69,21 +71,22 @@ impl Table {
     }
 }
 
-struct Cursor {
+/// A place in the entries of a `Map` or `Set`.
+pub(crate) struct Cursor {
     table: Table,
     position: Position,
 }
 
 impl Cursor {
     /// Another cursor at the same place.
-    fn fork(&self) -> Self {
+    pub(crate) fn fork(&self) -> Self {
         Self {
             table: self.table.clone(),
             position: self.table.fork(self.position),
         }
     }
 
-    fn next(&mut self) -> Option<(Value, Value)> {
+    pub(crate) fn next(&mut self) -> Option<(Value, Value)> {
         let read = |key: &Value, value: &Value| (key.clone(), value.clone());
         self.table.0.step(&mut self.position, read)
     }
@@ -185,8 +188,7 @@ fn set_up_map(realm: &Intrinsics) {
             Ok(iterate(
                 this_map(call, "entries")?,
                 iterator::Brand::Map,
-                true,
-                |key, value| create_array_from_list([key, value]).into(),
+                Items::Entries,
             ))
         }),
         ("forEach", 1, |call| {
@@ -220,16 +222,14 @@ fn set_up_map(realm: &Intrinsics) {
             Ok(iterate(
                 this_map(call, "keys")?,
                 iterator::Brand::Map,
-                false,
-                |key, _| key,
+                Items::Keys,
             ))
         }),
         ("values", 0, |call| {
             Ok(iterate(
                 this_map(call, "values")?,
                 iterator::Brand::Map,
-                false,
-                |_, value| value,
+                Items::Values,
             ))
         }),
     ]);
@@ -243,27 +243,8 @@ fn set_up_map(realm: &Intrinsics) {
     prototype.define(Symbol::iterator(), entries, Attributes::HIDDEN);
 }
 
-fn iterate(
-    table: &Table,
-    brand: iterator::Brand,
-    is_entries: bool,
-    item: impl Fn(Value, Value) -> Value + 'static,
-) -> Value {
-    let cursor = Rc::new(RefCell::new(table.cursor()));
-    let item = Rc::new(item);
-    let preview = {
-        let (cursor, item) = (Rc::clone(&cursor), Rc::clone(&item));
-        move || {
-            let mut cursor = cursor.borrow().fork();
-            std::iter::from_fn(|| cursor.next().map(|(key, value)| item(key, value))).collect()
-        }
-    };
-    iterator::create_with_preview(brand, is_entries, preview, move || {
-        Ok(cursor
-            .borrow_mut()
-            .next()
-            .map(|(key, value)| item(key, value)))
-    })
+fn iterate(table: &Table, brand: iterator::Brand, items: Items) -> Value {
+    iterator::over_collection(brand, table.cursor(), items)
 }
 
 /// A Set Record: another set-like object, for the set methods.
@@ -366,8 +347,7 @@ fn set_up_set(realm: &Intrinsics) {
             Ok(iterate(
                 this_set(call, "entries")?,
                 iterator::Brand::Set,
-                true,
-                |key, _| create_array_from_list([key.clone(), key]).into(),
+                Items::Pairs,
             ))
         }),
         ("forEach", 1, |call| {
@@ -383,8 +363,7 @@ fn set_up_set(realm: &Intrinsics) {
             Ok(iterate(
                 this_set(call, "values")?,
                 iterator::Brand::Set,
-                false,
-                |key, _| key,
+                Items::Keys,
             ))
         }),
         ("union", 1, |call| {

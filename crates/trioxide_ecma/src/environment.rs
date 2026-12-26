@@ -397,8 +397,9 @@ fn peek_static(binding: &'static LocalKey<Binding>) -> Option<&'static Value> {
 #[macro_export]
 macro_rules! module_environment {
     ($($name:ident),* $(,)?) => {
-        ::std::thread_local! {
-            $(pub static $name: $crate::Binding = $crate::Binding::uninitialized();)*
-        }
+        // Each on its own, as `thread_local!` recurses for every other it declares.
+        $(::std::thread_local! {
+            pub static $name: $crate::Binding = $crate::Binding::uninitialized();
+        })*
     };
 }

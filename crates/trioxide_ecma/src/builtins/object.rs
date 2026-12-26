@@ -351,6 +351,10 @@ pub(super) fn own_enumerable(
     entry: impl Fn(&PropertyKey, Value) -> Value,
 ) -> Completion {
     let object = to_object(value)?;
+    if let Some(entries) = object.plain_entries() {
+        let entries = entries.into_iter().map(|(key, value)| entry(&key, value));
+        return Ok(create_array_from_list(entries).into());
+    }
     let mut entries = Vec::new();
     for key in object.own_property_keys()? {
         if !key.is_symbol()
