@@ -386,6 +386,11 @@ impl<'a> Lowerer<'_, 'a> {
             let code = format!("{text}.code_at({index})");
             return Some(returned(Type::Number, around.wrap(&code)));
         }
+        if method.rust == "char_at" && operands[1].integer.is_some() && !is_optional {
+            let view = self.view(object).map_or(text, |view| view.place);
+            let unit = around.wrap(&format!("{view}.unit({})", operands[1].index()));
+            return Some(unit_as(Type::String, unit, true));
+        }
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
         let is_part =
             matches!(method.rust, "slice" | "between") && !is_optional && self.is_unchanged(object);

@@ -21,6 +21,8 @@ pub enum GlobalFunction {
     IsFinite,
     IsInteger,
     Boolean,
+    /// `String.fromCharCode`.
+    FromCharCode,
 }
 
 impl GlobalFunction {
@@ -28,7 +30,7 @@ impl GlobalFunction {
     pub fn returns(self) -> Type {
         match self {
             Self::Number | Self::ParseFloat | Self::ParseInt => Type::Number,
-            Self::String => Type::String,
+            Self::String | Self::FromCharCode => Type::String,
             Self::IsNan | Self::IsFinite | Self::IsInteger | Self::Boolean => Type::Boolean,
         }
     }
@@ -153,7 +155,16 @@ impl Analysis {
                 let Expression::Identifier(id) = &member.object else {
                     return None;
                 };
-                if id.name != "Number" || !is_unresolved(scoping, id) {
+                if !is_unresolved(scoping, id) {
+                    return None;
+                }
+                if id.name == "String"
+                    && member.property.name == "fromCharCode"
+                    && !self.changes.string_functions
+                {
+                    return (it.arguments.len() == 1).then_some(GlobalFunction::FromCharCode);
+                }
+                if id.name != "Number" {
                     return None;
                 }
                 match member.property.name.as_str() {

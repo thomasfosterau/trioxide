@@ -65,6 +65,14 @@ impl<'a> Lowerer<'_, 'a> {
             GlobalFunction::ParseInt => {
                 number(looking.wrap(&format!("js::parse_int({}, {radix})", text())))
             }
+            GlobalFunction::FromCharCode => {
+                let unit = format!("js::unit_of({})", value.to_number());
+                super::strings::unit_as(
+                    Type::String,
+                    format!("::std::option::Option::Some({unit})"),
+                    true,
+                )
+            }
             GlobalFunction::IsNan => Ex::boolean(format!("{}.is_nan()", value.operand())).simple(),
             GlobalFunction::IsFinite => {
                 Ex::boolean(format!("{}.is_finite()", value.operand())).simple()

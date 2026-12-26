@@ -543,6 +543,47 @@ impl JsString {
     }
 }
 
+/// The code unit that `String.fromCharCode` makes a String of.
+#[expect(clippy::cast_possible_truncation, reason = "`ToUint16`")]
+#[inline]
+pub fn unit_of(number: f64) -> u16 {
+    crate::number_to_uint32(number) as u16
+}
+
+/// The characters of a String, for a `for`-`of` loop.
+#[derive(Debug)]
+pub struct Characters {
+    text: JsString,
+    next: usize,
+}
+
+impl Characters {
+    /// Those of `text`.
+    #[inline]
+    #[must_use]
+    pub fn new(text: JsString) -> Self {
+        Self { text, next: 0 }
+    }
+}
+
+impl Iterator for Characters {
+    type Item = JsString;
+
+    #[inline]
+    fn next(&mut self) -> Option<JsString> {
+        let unit = self.text.code_unit_at(self.next)?;
+        let start = self.next;
+        if (0xD800..0xDC00).contains(&unit)
+            && let Some((_, width @ 2)) = self.text.code_point_at(start)
+        {
+            self.next += width;
+            return Some(self.text.substring(start, self.next));
+        }
+        self.next += 1;
+        Some(JsString::from_unit(unit))
+    }
+}
+
 impl Units<'_> {
     /// The string's `length`.
     #[expect(clippy::cast_possible_truncation, reason = "no string is longer")]

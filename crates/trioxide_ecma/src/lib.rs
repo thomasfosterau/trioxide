@@ -160,7 +160,10 @@ pub use self::{
     string::{JsString, StaticText, StringBuilder, Units},
     table::{Collection, Table},
     tag::{Tag, name_tags},
-    text::{Part, append, concat, into_string, is_string, known_string, string_of, to_text},
+    text::{
+        Characters, Part, append, concat, into_string, is_string, known_string, string_of, to_text,
+        unit_of,
+    },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
     },
