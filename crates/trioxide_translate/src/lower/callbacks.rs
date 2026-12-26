@@ -194,10 +194,14 @@ impl<'a> Lowerer<'_, 'a> {
             Results::Condition if !self.is_in_boundary() => self.condition(value),
             _ => {
                 let value = self.expression(value);
-                if self.is_in_boundary() {
-                    value.owned()
-                } else {
+                if !self.is_in_boundary() {
                     value.represented_as(self.body.returns)
+                } else if self.keeps_result() {
+                    let value = value.represented_as(self.body.returns);
+                    let _ = write!(out, "returned = Some({value});");
+                    "js::Value::Undefined".to_owned()
+                } else {
+                    value.owned()
                 }
             }
         }

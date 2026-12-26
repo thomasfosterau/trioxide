@@ -2,8 +2,8 @@
 //! with Numbers handled first.
 
 use super::{
-    Hint, convert::NumberText, number_to_int32, number_to_uint32, to_numeric, to_primitive,
-    to_string,
+    Hint, convert::NumberText, number_to_int32, number_to_uint32, to_bigint, to_numeric,
+    to_primitive, to_string,
 };
 use crate::{BigInt, Completion, Value, error};
 
@@ -214,6 +214,62 @@ pub fn known_boolean(value: &Value) -> bool {
         Value::Boolean(boolean) => boolean.get(),
         _ => disproved(),
     }
+}
+
+/// The integer in a value that the compiler proved to be a `BigInt` in the range of `T`.
+#[inline]
+pub fn known_bigint<T: From<KnownInteger>>(value: &Value) -> T {
+    let Value::BigInt(value) = value else {
+        disproved()
+    };
+    KnownInteger(match value.small() {
+        Some(small) => small.into(),
+        None => value.to_i128(),
+    })
+    .into()
+}
+
+/// An integer that fits in the type it is converted to.
+pub struct KnownInteger(i128);
+
+macro_rules! from_known {
+    ($($ty:ty)*) => {$(
+        impl From<KnownInteger> for $ty {
+            #[inline]
+            #[expect(
+                clippy::allow_attributes,
+                reason = "not every one of these types is smaller"
+            )]
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                trivial_numeric_casts,
+                clippy::unnecessary_cast,
+                reason = "it is an integer in range"
+            )]
+            fn from(value: KnownInteger) -> Self {
+                value.0 as Self
+            }
+        }
+    )*};
+}
+from_known!(i64 u64 i128);
+
+/// `ToBigInt`, modulo 2^64.
+pub fn to_low_bits(value: &Value) -> Completion<u64> {
+    match value {
+        Value::BigInt(value) => Ok(value.low_bits()),
+        _ => Ok(to_bigint(value)?.low_bits()),
+    }
+}
+
+/// `value`, which a `BigInt` is divided by.
+#[inline]
+pub fn divisor<T: Default + PartialEq>(value: T) -> Completion<T> {
+    if value == T::default() {
+        return Err(error::range_error("Division by zero"));
+    }
+    Ok(value)
 }
 
 #[cold]

@@ -2,6 +2,7 @@
 
 mod assign;
 mod awaits;
+mod bigints;
 mod callbacks;
 mod class;
 mod closures;
@@ -10,6 +11,7 @@ mod expression;
 mod function;
 mod globals;
 mod integers;
+mod iterables;
 mod json;
 mod records;
 mod statement;
@@ -270,6 +272,10 @@ impl Ex {
         if self.ty.is_optional() && self.ty.defined() == ty {
             return self.known_defined();
         }
+        if let (Type::Any, Type::BigInt(width)) = (self.ty, ty) {
+            let known = Self::bigint(width, self.in_width(width));
+            return if self.is_pure { known.pure() } else { known }.boxed(self);
+        }
         if (self.ty, ty) == (Type::Any, Type::String) {
             return Self {
                 ty,
@@ -333,6 +339,9 @@ impl Ex {
         match (self.ty, self.kind) {
             (Type::Number, _) => format!("js::Value::number({})", self.code),
             (Type::Boolean, _) => format!("js::Value::boolean({})", self.code),
+            (Type::BigInt(_), _) => {
+                format!("js::Value::from(js::BigInt::from({}))", self.code)
+            }
             (Type::OptionalNumber | Type::OptionalBoolean, _) => {
                 format!("{}.value()", self.operand())
             }
@@ -377,6 +386,7 @@ impl Ex {
                 format!("({code} != 0)")
             }
             Type::Number => format!("js::number_to_boolean({})", self.code),
+            Type::BigInt(_) => format!("({} != 0)", self.operand()),
             ty if ty.is_optional() || matches!(ty, Type::Mixed(_)) => {
                 format!("{}.is_true()", self.operand())
             }
@@ -426,6 +436,7 @@ impl Ex {
                 format!("js::Tag::of_string(&crate::TAGS, &{text})")
             }),
             (Type::Integer, _) => self.to_whole(),
+            (Type::BigInt(width), _) => self.in_width(width),
             (Type::Number, _) => self.to_number(),
             (Type::Boolean, _) => self.condition(),
             (Type::String, Type::OptionalString) => match self.kind {
@@ -962,7 +973,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         // Its value could change before it is used.
         let is_pure =
             variable.storage == Storage::Constant || !self.module.scoping.symbol_is_mutated(symbol);
-        if let Some(range) = variable.range {
+        if let Some(range) = variable.range.filter(|_| variable.ty == Type::Number) {
             return match variable.storage {
                 Storage::Local => Ex {
                     kind: Kind::Variable(Some(symbol)),
@@ -1091,6 +1102,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Reads another module's export.
     fn read_export(&self, resolved: Resolved, name: &str) -> Ex {
+        if let Resolved::Variable(id, symbol) = resolved
+            && let module = self.graph.module(id)
+            && let Some(variable) = module.analysis.variables.get(&symbol)
+            && let Type::Instance(ty) = variable.ty
+        {
+            let binding = &module.analysis.statics[&Capture::Symbol(symbol)];
+            let path = format!("crate::{}::{binding}", module.name);
+            return self.read_instance(&path, name, variable.storage, ty);
+        }
         let (id, binding) = match resolved {
             Resolved::Namespace(id) => {
                 let module = &self.graph.module(id).name;
@@ -1266,7 +1286,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             let values: Vec<String> = arguments
                 .iter()
                 .filter_map(Argument::as_expression)
-                .map(|argument| self.expression(argument).owned())
+                .map(|argument| self.iterable(argument, false).owned())
                 .collect();
             return format!("[{}]", values.join(", "));
         }
@@ -1275,7 +1295,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         for argument in arguments {
             let _ = match argument {
                 Argument::SpreadElement(spread) => {
-                    let iterable = self.expression(&spread.argument).by_ref();
+                    let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
                     write!(
                         code,
@@ -1283,7 +1303,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     )
                 }
                 argument => {
-                    let value = self.expression(argument.to_expression()).owned();
+                    let value = self.iterable(argument.to_expression(), false).owned();
                     write!(code, "{list}.push({value});")
                 }
             };
@@ -1488,6 +1508,13 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// How V8 names a callee in "… is not a function".
     fn describe(&self, expression: &Expression<'a>) -> String {
         match expression {
+            Expression::Identifier(id) if patterns::is_source(&id.name) => self
+                .symbol(id)
+                .map(|symbol| self.module.scoping.symbol_declaration(symbol))
+                .and_then(|node| self.module.nodes.kind(node).as_variable_declarator())
+                .and_then(|it| it.init.as_ref())
+                .map(|init| self.describe(init))
+                .unwrap_or_default(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),

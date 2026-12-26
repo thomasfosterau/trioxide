@@ -669,6 +669,10 @@ impl<'a> World<'a> {
             };
             for element in &class.body.body {
                 let (key, is_static, role, unit, node) = match element {
+                    // An overload or abstract method, which only is a type.
+                    ClassElement::MethodDefinition(method) if method.value.body.is_none() => {
+                        continue;
+                    }
                     ClassElement::MethodDefinition(method) => {
                         let role = match method.kind {
                             MethodDefinitionKind::Constructor => MethodRole::Constructor,

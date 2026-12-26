@@ -17,6 +17,7 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable,
     },
+    bound_methods::bound_name,
     class_variables::had_no_dead_zone,
     names::Names,
     stack::is_leaf,
@@ -160,10 +161,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             this.code(None, Some(&it.params), code)
         });
         let kind = if it.r#async { "Async" } else { "Method" };
+        let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
             frame,
             kind,
-            key,
+            name.as_deref().unwrap_or(key),
             &it.params,
             &format!("|call| {{ {code} }}"),
         )
@@ -509,6 +511,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     writeln!(out, "let mut {name} = js::Tag::UNDEFINED;")
                 }
                 (Storage::Local, Type::Number) => writeln!(out, "let mut {name} = f64::NAN;"),
+                (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
                     writeln!(out, "let mut {name} = {};", super::undefined(ty))
@@ -768,7 +771,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let frame = analysis.frame_of[&id];
         let body = Body {
             returns: function.result(),
-            is_async: function.is_async(),
+            is_async: function.is_async() || function.is_async_generator(),
+            is_generator: function.is_generator(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             ..Body::PLAIN
@@ -830,7 +834,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 this.declare(symbol, &value, &mut out);
                 signature.push(format!("{name}: {representation}"));
             }
-            out.push_str(&this.code(None, None, code));
+            let code = this.code(None, None, code);
+            if code.contains("returned = Some(") {
+                let ty = this.representation(function.result());
+                let _ = write!(out, "let mut returned: ::std::option::Option<{ty}> = None;");
+            }
+            out.push_str(&code);
             out
         });
         let name = self.names.direct[self.place][&id].clone();
@@ -844,14 +853,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             ""
         };
-        if function.is_async() {
+        if function.is_coroutine() {
             let signature = signature.join(", ");
+            // One that is told to return completes with that.
+            let completion = if function.is_generator() {
+                "js::StatementCompletion<js::Value>".to_owned()
+            } else {
+                format!("js::Completion{returns}")
+            };
             let _ = write!(
                 self.items,
-                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> js::Completion{returns} {{ {code} }}\n",
+                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> {completion} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
-            self.starting_function(&name, public, &types, function.result(), suspends);
+            self.starting_function(&name, public, &types, function, suspends);
             return;
         }
         let depth = if is_leaf(&code) {
@@ -896,7 +911,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(self.passed(function, index, &argument));
         }
         let arguments = arguments.join(", ");
-        if function.is_async() {
+        if function.is_coroutine() {
             return format!("js::Depth::replace(|| self::{name}_start({arguments}))");
         }
         let call = format!("js::Depth::replace(|| self::{name}({arguments}))");
@@ -984,7 +999,7 @@ pub(super) fn direct_names(
     let (mut direct, mut new) = (FxHashMap::default(), FxHashMap::default());
     for (id, function) in functions {
         let name = names.variable(&format!("{}_direct", function.name));
-        if function.is_async() {
+        if function.is_coroutine() {
             names.variable(&format!("{name}_start"));
         }
         direct.insert(*id, name);

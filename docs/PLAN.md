@@ -973,7 +973,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   those of closures and the top level included, in parameters and results of functions that are
   called directly, and in fields of other such classes, and the program may only read and assign
   their declared fields, call their methods, and compare them. Any other use, one that isn't
-  recognised included, keeps the class's objects. So does a class that has computed
+  recognised included, keeps the class's objects. So does a class that has other computed
   members or decorators, or whose private fields could be read before they exist. Private names need no checks at run time then:
   only instances of the class get to `a.#x`. The fields are `f64`s, `bool`s and references to
   other structs where all that is assigned to them is. The collector looks only at classes that
@@ -990,6 +990,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   bundlers write it) becomes the declaration of that class (`trioxide_translate::class_variables`),
   unless the class has another name. What was a `var` still gives `undefined` before it runs, and
   such a class has objects if anything could see that.
+- A generator method of such a class is an `async` function that a call puts into a generator
+  object. A class can have `[Symbol.iterator]()` and `[Symbol.asyncIterator]()` too
+  (`structs/iterables.rs` and `lower/iterables.rs`). `for`-`of`, `...`, `yield*`, destructuring,
+  `new Map`, `new Set`, `Array.from`, `Object.fromEntries` and `Promise.all` call them directly,
+  and go through what they return as JavaScript does, except that no object is made for each
+  result of a generator whose `next` is the original one. That holds for all generators.
+- What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
+  `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
+  the class has that and it returns a String, Number or Boolean.
 - A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
   has the fields of all of them, and a number that says which class an instance is of, so a
   variable for instances of the parent can hold those of its children as they are. A call of a
@@ -1004,11 +1013,32 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
   `undefined` for those without the method, and `"name" in object` compares the class.
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
-  program uses the class for nothing but `new`, `extends`, `instanceof` and those members.
+  program uses the class for nothing but `new`, `extends`, `instanceof` and those members, and
+  mentions `constructor` as a property only to compare it or read its `name`.
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
-  whose type says otherwise throws.
+  whose type says otherwise throws. A static block without `var` is a block after the class.
+- A `return` within `try` or another part of a function that is a Rust closure or `async` block
+  leaves its value in a variable of the function, `returned`, if the function is called directly
+  and its result is not just a `js::Value`. So such a function can return an instance too.
+- A public field that the class doesn't declare, but that its methods assign to `this`, is a field
+  of the struct, `undefined` until then. TypeScript leaves `x: T` and `declare x: T` out of the
+  class for older targets.
+- A property that is read of object literals none of which has it, such as an option that no caller
+  gives, is `undefined`. `config.cache || new Cache()` is then always the new one.
+- Reading what an object inherits from changes nothing (`trioxide_translate::reads`). So helpers
+  that ask whether something is a plain object, by its prototype and `constructor`, don't keep
+  arrays and object literals from being lists and structs. The prototype may be in constants and
+  passed to functions of the module, if all that is done with it there is to compare it, to test
+  it, or to read its properties.
+- `this.m.bind(this)` is an arrow function that calls `this.m` and has the bound function's name and
+  `length` (`trioxide_translate::bound_methods`), if the class has the method and nothing in
+  the program assigns or declares a field of that name. A
+  constructor's `this.m = this.m.bind(this)` does nothing in a class that is a struct, because
+  taking the method from an instance keeps the objects anyway.
+- A property name in quotes that is an identifier (`"x": 1`, `["x"]`) is that identifier
+  (`trioxide_translate::keys`), as minifiers and generated code write either.
 - A parameter's default value moves into the body (`x = 1` becomes `x = .default === undefined ? 1
   : .default`), if no later parameter is mentioned in it, and the function can then
   be called directly. Its `length` still leaves the parameter out.
@@ -1018,9 +1048,23 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
+- A class can be a struct if no code uses it before its declaration has run. A function written above
+  it that calls nothing until then doesn't count: neither do tables of functions, static members
+  that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
+  `analysis.rs`).
+- `it.constructor.name` of an instance is the name of its class, as a text of the program.
+- A function with a rest parameter that the program does nothing with but call takes a list, which
+  its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
+  in other modules too. Its elements are then followed like those of any other list.
+- A pattern in an object pattern is taken apart by a declaration of its own, in the same order
+  (`patterns.rs`): `const { a: { b }, c } = it` is `const x = it, { a: y } = x, { b } = y, { c } = x`.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
-  all modules that import from each other at once. Import cycles and namespace objects
-  (`import * as`, `import()`) keep the objects of what they give access to.
+  all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
+  keep the objects of what they give access to. In an import cycle, imported functions and
+  classes are still called directly, but the class's own dead zone is checked where a module of
+  the cycle could use it before it is declared. A constant that holds an instance can be exported,
+  and `export default x` of a constant exports the constant itself
+  (`trioxide_translate::default_exports`).
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a
   vector of them that can also shrink and grow at the front (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,
@@ -1045,6 +1089,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   follows sums itself, and code whose result can get that large rounds it as a Number would be.
   `-0` is no integer, so what could be `-0` stays an `f64`, and so does what comes from outside,
   such as `JSON.parse`.
+- A `BigInt` below 2^62 needs no memory of its own (`trioxide_ecma`'s `bigint.rs`). One in such a
+  place whose range is known is a plain `i64`, `u64` or `i128`, whichever is the smallest that
+  holds the range (`trioxide_translate`'s `bigints.rs`). As sums have no end, the range of what
+  is only added to is what 2^53 additions can reach, which no program has the time for. What
+  `BigInt.asUintN(64, …)`, `asIntN` or a mask keeps only needs the lowest bits of its operands,
+  so that is calculated with wrapping operators on `u64`s, however large the `BigInt`s would get.
+  Those with no such range, such as a factorial, can be of any size.
 - A function in the source that a call passes to `forEach`, `some`, `every`, `find`,
   `findIndex`, `map`, `filter`, `reduce` or `sort` of a list becomes a Rust closure and has no
   object (`trioxide_translate`'s `lower/callbacks.rs`). Its code uses the variables around it,
@@ -1179,6 +1230,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
   (`trioxide_ecma::json`), if the properties of each object have one known order and
   the only other arguments are `null` and a literal for the indentation.
+- An instance of a class can be printed, written as JSON and spread like an object if it always has
+  its public fields and gets them in one order: those of the class it extends, the declared ones,
+  then those the constructor assigns. Its copy for `console` has a constructor with the class's name.
+  A class with a `toJSON`, or whose instances can contain themselves, stays an object if JSON
+  needs it, and one with a `toString` does if `%s` could call it.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.

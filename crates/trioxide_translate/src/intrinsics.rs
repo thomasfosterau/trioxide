@@ -10,12 +10,14 @@ use oxc_ast::ast::{
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::Scoping;
+use oxc_semantic::{AstNodes, Scoping};
 use oxc_syntax::{
     operator::{BinaryOperator, UnaryOperator},
     symbol::SymbolId,
 };
 use rustc_hash::FxHashSet;
+
+use crate::reads::Reads;
 
 /// Which prototypes a program can change.
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,6 +36,8 @@ pub struct Changes {
     pub console: bool,
     /// Whether a module can change a global function or its properties.
     pub globals: bool,
+    /// Whether a module can change the functions of `BigInt`.
+    pub bigints: bool,
     /// The same of `RegExp.prototype` as of the prototypes above.
     pub patterns: bool,
     /// Whether a module can read `RegExp.$1` and the like.
@@ -42,8 +46,14 @@ pub struct Changes {
 
 impl Changes {
     /// What a module can change.
-    pub fn of(program: &Program<'_>, scoping: &Scoping) -> Self {
+    pub fn of(program: &Program<'_>, scoping: &Scoping, nodes: &AstNodes<'_>) -> Self {
         let mut finder = Finder {
+            reads: Reads {
+                nodes,
+                scoping,
+                can_read_members: true,
+                can_read_name: true,
+            },
             scoping,
             found: false,
             string: false,
@@ -54,6 +64,7 @@ impl Changes {
             json: false,
             console: false,
             globals: false,
+            bigints: false,
             pattern: false,
             pattern_property: false,
             holders: FxHashSet::default(),
@@ -71,6 +82,7 @@ impl Changes {
             json: finder.found || finder.json,
             console: finder.found || finder.console,
             globals: finder.found || finder.globals,
+            bigints: finder.found || finder.globals || finder.bigints,
             patterns: finder.found || finder.pattern,
             last_match: finder.found || finder.pattern || finder.pattern_property,
         }
@@ -85,13 +97,15 @@ impl Changes {
             json: self.json || other.json,
             console: self.console || other.console,
             globals: self.globals || other.globals,
+            bigints: self.bigints || other.bigints,
             patterns: self.patterns || other.patterns,
             last_match: self.last_match || other.last_match,
         }
     }
 }
 
-struct Finder<'s> {
+struct Finder<'s, 'n> {
+    reads: Reads<'s, 'n>,
     scoping: &'s Scoping,
     /// Whether it gets hold of `Array.prototype` or `Object.prototype`.
     found: bool,
@@ -110,6 +124,8 @@ struct Finder<'s> {
     console: bool,
     /// Whether it assigns a global, or does more with `Number` than to call it or its functions.
     globals: bool,
+    /// Whether it does more with `BigInt` than to call it or its functions.
+    bigints: bool,
     /// Whether it does more with `RegExp` than to make one, to test for one, or to read its
     /// properties.
     pattern: bool,
@@ -123,7 +139,7 @@ struct Finder<'s> {
     keys: FxHashSet<SymbolId>,
 }
 
-impl<'a> Finder<'_> {
+impl<'a> Finder<'_, '_> {
     /// Goes through an expression whose value is only compared, or asked for its properties.
     fn visit_read(&mut self, it: &Expression<'a>) {
         match it.without_parentheses() {
@@ -226,7 +242,7 @@ impl<'a> Finder<'_> {
     }
 }
 
-impl Finder<'_> {
+impl Finder<'_, '_> {
     /// `Array`, `Object` or one that leads to them, if this is a global.
     fn global<'e>(&self, expression: &'e Expression<'_>) -> Option<&'e str> {
         let Expression::Identifier(id) = expression else {
@@ -291,7 +307,7 @@ fn is_way(name: &str) -> bool {
     )
 }
 
-impl<'a> Visit<'a> for Finder<'_> {
+impl<'a> Visit<'a> for Finder<'_, '_> {
     fn visit_expression(&mut self, it: &Expression<'a>) {
         // `Array.prototype.slice` and `Object.prototype.hasOwnProperty` are only read.
         if let Expression::StaticMemberExpression(member) = it
@@ -323,6 +339,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         {
             if self.is_symbol(init) && !self.scoping.symbol_is_mutated(symbol) {
                 self.keys.insert(symbol);
+            } else if self.holds(init) && self.reads.only_reads(init.node_id()) {
+                self.visit_parts(init);
+                return;
             } else if self.holds(init) {
                 self.holders.insert(symbol);
                 self.visit_parts(init);
@@ -350,6 +369,14 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
+        if matches!(name, "constructor" | "prototype" | "__proto__")
+            && self.reads.only_reads(it.node_id.get())
+        {
+            if self.global(&it.object).is_none() {
+                self.visit_expression(&it.object);
+            }
+            return;
+        }
         self.found |= is_way(name);
         // `globalThis.console`.
         self.console |= name == "console";
@@ -358,6 +385,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             self.pattern_property = true;
         } else if self.is_named(&it.object, "Number") {
             self.globals |= name == "prototype";
+        } else if self.is_named(&it.object, "BigInt") {
+            // Nothing here depends on what BigInts inherit.
         } else if self.global(&it.object).is_some() {
             self.found |= name == "prototype";
         } else if self.is_string(&it.object) {
@@ -372,13 +401,14 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         if let Some(name) = self.reader(it) {
-            self.found |= name == "getPrototypeOf";
+            self.found |= name == "getPrototypeOf" && !self.reads.only_reads(it.node_id.get());
             self.visit_read_arguments(it);
             return;
         }
         if self.global(&it.callee).is_none()
             && !self.is_string(&it.callee)
             && !self.is_named(&it.callee, "Number")
+            && !self.is_named(&it.callee, "BigInt")
             && !self.is_named(&it.callee, "RegExp")
         {
             self.visit_expression(&it.callee);
@@ -408,6 +438,8 @@ impl<'a> Visit<'a> for Finder<'_> {
             }
             _ => false,
         };
+        self.bigints |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
+            if self.is_named(&it.object, "BigInt"));
         // `Array.from = …`.
         self.found |= matches!(it, SimpleAssignmentTarget::StaticMemberExpression(it)
             if self.global(&it.object).is_some());
@@ -433,12 +465,18 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if self.is_unresolved(it) {
-            self.found |= is_global(&it.name);
+            // The properties of `globalThis` are the other globals.
+            let reads = Reads {
+                can_read_members: !matches!(it.name.as_str(), "globalThis" | "global"),
+                ..self.reads
+            };
+            self.found |= is_global(&it.name) && !reads.only_reads(it.node_id.get());
             self.string |= it.name == "String";
             self.collection |= matches!(it.name.as_str(), "Map" | "Set");
             self.json |= it.name == "JSON";
             self.console |= it.name == "console";
             self.globals |= it.name == "Number";
+            self.bigints |= it.name == "BigInt";
             self.pattern |= it.name == "RegExp";
         }
         self.escaped.extend(self.symbol(it));

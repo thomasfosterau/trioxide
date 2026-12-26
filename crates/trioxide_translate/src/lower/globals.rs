@@ -19,6 +19,13 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Some(_) => return None,
         };
+        if function == GlobalFunction::String && matches!(ty, Type::Instance(_)) {
+            let parts = self.primitive(arguments[0]).string_parts("to_string");
+            return Some(Ex::concatenation(parts));
+        }
+        if function == GlobalFunction::Number && matches!(ty, Type::Instance(_)) {
+            return Some(Ex::number(self.primitive(arguments[0]).to_number()));
+        }
         let is_handled = match function {
             GlobalFunction::Number => matches!(
                 ty,

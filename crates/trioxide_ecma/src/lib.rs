@@ -105,7 +105,8 @@ pub use self::{
     context::{async_context, bind_async_context, set_async_context},
     copy::{Copied, Copies, CopyStruct},
     coroutine::{
-        Coroutine, async_function_run, async_function_start, async_generator_start, generator_start,
+        Coroutine, async_function_run, async_function_start, async_generator,
+        async_generator_start, generator, generator_start,
     },
     decorators::{
         ClassDecoration, ElementInitializers, ElementKind, legacy_decorate,
