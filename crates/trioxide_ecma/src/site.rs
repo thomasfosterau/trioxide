@@ -301,7 +301,7 @@ impl Object {
 }
 
 /// [`get_v`] of a property with a fixed name.
-#[inline(never)]
+#[inline]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
     // Most are own ones. What the others need is apart, so that these save no registers for it.
     if let Value::Object(object) = value
