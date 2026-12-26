@@ -42,7 +42,7 @@ function collation(): void {
   console.log(['b', 'B', 'a', 'A'].sort(new Intl.Collator('en', { caseFirst: 'upper' }).compare));
   console.log(new Intl.Collator('en', { ignorePunctuation: true }).compare('a-b', 'ab'), new Intl.Collator('en').compare('a-b', 'ab'));
   console.log(new Intl.Collator('de-u-co-phonebk-kn-true-kf-upper').resolvedOptions());
-  console.log(new Intl.Collator('de-u-kn', { usage: 'search', sensitivity: 'base', numeric: false, caseFirst: 'lower' }).resolvedOptions());
+  console.log(new Intl.Collator('de-u-kn', { usage: 'search', sensitivity: 'base', numeric: true, caseFirst: 'lower' }).resolvedOptions());
   console.log(new Intl.Collator('zh-u-co-search').resolvedOptions(), new Intl.Collator('th').resolvedOptions().ignorePunctuation);
   const collator = Intl.Collator('en');
   console.log(collator, collator.compare === collator.compare, collator.compare.name, collator.compare.length);

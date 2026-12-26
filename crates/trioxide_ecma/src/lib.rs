@@ -24,6 +24,7 @@ mod bigint;
 mod boxed;
 mod builtins;
 mod class;
+pub mod clock;
 mod closure;
 mod completion;
 mod console;
@@ -114,9 +115,9 @@ pub use self::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
         default_constructor, default_derived_constructor, define_field_accessor, define_getter,
         define_method, define_setter, evaluate_super_call, field_accessor,
-        initialize_instance_elements, private_get, private_in, private_method_or_accessor_add,
-        private_set, set_class_elements, set_decorated_elements, set_literal_prototype, super_base,
-        super_call, template_object,
+        initialize_instance_elements, instance_with, nullable_with, private_get, private_in,
+        private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
+        set_literal_prototype, super_base, super_call, template_object,
     },
     closure::Captures,
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
@@ -145,9 +146,9 @@ pub use self::{
     heap::Header,
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
     host::{
-        EventSource, LoopTimes, begin_with_ticks, flush_output, has_events, keep_running,
-        loop_times, now, queue_background_event, queue_closing, queue_event, run, run_now,
-        set_event_source, set_exit_action, set_process_events, write_standard,
+        Embedder, EventSource, LoopTimes, begin_with_ticks, embed, enter, flush_output, has_events,
+        keep_running, loop_times, now, queue_background_event, queue_closing, queue_event, run,
+        run_now, run_timer, set_event_source, set_exit_action, set_process_events, write_standard,
     },
     inspect::{
         format, format_with_options, inspect, inspect_with_options, object_kind,

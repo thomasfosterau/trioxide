@@ -71,3 +71,8 @@ temporal_rs = { version = "=0.2.6", default-features = false, features = ["float
 timezone_provider = { version = "=0.2.6", default-features = false, optional = true }
 trioxide_rt = { workspace = true, features = ["std"] }
 unicode-normalization = "=0.1.26"
+
+# Where nothing but the program that embeds the module can tell the time.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+jiff = { version = "=1.1.1", default-features = false, features = ["js"] }
+web-time = "=1.1.0"

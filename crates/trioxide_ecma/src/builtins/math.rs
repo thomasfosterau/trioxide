@@ -6,7 +6,8 @@ use trioxide_rt::math;
 
 use super::typed_array::{half_to_number, number_to_half};
 use crate::{
-    Attributes, Call, Completion, Object, Value, error, get_iterator, realm::Intrinsics, to_number,
+    Attributes, Call, Completion, Object, Value, error, get_iterator, host, realm::Intrinsics,
+    to_number,
 };
 
 /// The first argument as a Number.
@@ -147,7 +148,9 @@ thread_local!(static RANDOM: Cell<u64> = Cell::new(seed()));
 
 fn seed() -> u64 {
     use std::hash::{BuildHasher as _, RandomState};
-    RandomState::new().hash_one(0) | 1
+    // Only the embedder has something random, if there is one.
+    let start = host::embedded(|embedder| embedder.random().to_bits()).unwrap_or(0);
+    RandomState::new().hash_one(start) | 1
 }
 
 /// xorshift64*, which is plenty for `Math.random`.

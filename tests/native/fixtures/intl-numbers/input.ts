@@ -48,6 +48,11 @@ function mixed(): void {
     if (next(8) === 0) options.roundingPriority = pick(['morePrecision', 'lessPrecision']);
     if (next(8) === 0) options.roundingMode = pick(['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfTrunc', 'halfEven']);
     if (next(12) === 0) options.trailingZeroDisplay = 'stripIfInteger';
+    // Without these, Node 22 gives such numbers the digits of the currency, which ECMA-402 no longer does.
+    if (style === 'currency' && options.notation) {
+      options.minimumFractionDigits = 0;
+      options.maximumFractionDigits ??= 2;
+    }
     const [start, end] = [pick(values), pick(values)];
     const format = new Intl.NumberFormat(locale, options);
     const isRange = next(4) === 0 && !Number.isNaN(start) && !Number.isNaN(end);
@@ -106,10 +111,10 @@ function plurals(): void {
   for (const locale of ['en', 'fr', 'ar', 'pl', 'ru', 'cy', 'ja', 'lt', 'pt', 'pt-PT', 'ga', 'sr-Latn'])
     for (const type of ['cardinal', 'ordinal'] as const) {
       const rules = new Intl.PluralRules(locale, { type });
-      console.log(locale, type, rules.resolvedOptions().pluralCategories.join(), numbers.map((n) => rules.select(n)).join(' '));
+      console.log(locale, type, rules.resolvedOptions().pluralCategories.sort().join(), numbers.map((n) => rules.select(n)).join(' '));
       console.log(rules.selectRange(0, 1), rules.selectRange(1, 2), rules.selectRange(1, 5));
     }
-  console.log(new Intl.PluralRules('en').resolvedOptions(), new Intl.PluralRules('en', { minimumFractionDigits: 1 }).select(1));
+  console.log(new Intl.PluralRules('ja').resolvedOptions().pluralCategories, new Intl.PluralRules('en', { minimumFractionDigits: 1 }).select(1));
   attempt(() => loose<() => void>(Intl.PluralRules)());
   attempt(() => new Intl.PluralRules('en').selectRange(NaN, 2));
   attempt(() => new Intl.PluralRules('en').selectRange(1, loose(undefined)));

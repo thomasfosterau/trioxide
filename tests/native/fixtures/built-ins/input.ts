@@ -4,7 +4,12 @@ import { URL, URLSearchParams } from "node:url";
 
 /** What Node 22 doesn't have yet. */
 const newer = new Set([
-  "DataView.prototype.getFloat16", "DataView.prototype.setFloat16", "Date.prototype.toTemporalInstant", "Error.isError", "Iterator.concat",
+  "DataView.prototype.getFloat16", "DataView.prototype.setFloat16", "Date.prototype.toTemporalInstant", "Error.isError",
+  "Intl.DurationFormat", "Intl.Locale.prototype.firstDayOfWeek", "Intl.Locale.prototype.getCalendars",
+  "Intl.Locale.prototype.getCollations", "Intl.Locale.prototype.getHourCycles", "Intl.Locale.prototype.getNumberingSystems",
+  "Intl.Locale.prototype.getTextInfo", "Intl.Locale.prototype.getTimeZones", "Intl.Locale.prototype.getWeekInfo",
+  "Intl.Locale.prototype.variants",
+  "Iterator.concat",
   "Iterator.prototype.Symbol(Symbol.dispose)", "Iterator.prototype.chunks", "Iterator.prototype.includes",
   "Iterator.prototype.join", "Iterator.prototype.windows", "Iterator.zip", "Iterator.zipKeyed", "Map.prototype.getOrInsert",
   "Map.prototype.getOrInsertComputed", "Math.f16round", "Math.sumPrecise", "Promise.allKeyed", "Promise.allSettledKeyed", "Promise.try", "RegExp.escape", "Symbol.metadata",

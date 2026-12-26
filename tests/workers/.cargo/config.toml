@@ -1,0 +1,7 @@
+# The Worker is built in `.out`, so cargo applies this to it. It makes that several times faster. CI
+# removes this file on `main`, where it is built as users' Workers are: for size, with one unit per
+# crate and link-time optimisation.
+[profile.release]
+codegen-units = 16
+lto = "off"
+opt-level = 1

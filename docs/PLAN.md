@@ -109,6 +109,7 @@ packages/
 tests/
   fixtures/                   # <case>/input.ts (+ trioxide.json) → snapshots
   native/                     # programs `trioxide native` compiles, run against Node
+  workers/                    # a Cloudflare Worker, compiled and as it was, in workerd
   differential/               # runs original vs optimised-JS vs WASM in Node and compares output
   conformance/                # vendored TS libraries built by trioxide, run against their own tests
 examples/
@@ -992,14 +993,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   time. It is freed with its last use and made again when it is needed, unless it has something
   that would be lost, such as an added property. All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
-  property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
-  field's type, deleting a field or replacing a method through such an object throws. A
+  property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
+  property of the object, so calls of it go through the object. Assigning a value that doesn't fit the
+  field's type, deleting a field or replacing any other method throws. A
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
   something could look for before (`js::Late`), so that its object only has those, in Node's order.
   There is room for 16 such steps; a class with more, one that extends a built-in and an object
   literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- `it.#name` proves the class of any value `it`, since only instances have the name
+  (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
+  struct, after one test that throws what JavaScript does for other values.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
@@ -1409,6 +1414,26 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   will there; any other use is a warning, since it throws a `ReferenceError`. Node's own modules
   still need the rest (`fetch` uses `process.nextTick`), so when something is missing they use a
   global object of their own. `trioxide build` and the Vite plugin don't read the option.
+- What runs the program is another question than what it can use there: `--target`
+  (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
+  A target decides how the program starts, who runs its event loop, which globals come from
+  outside, and the environment, unless the options have one (`web` for Workers).
+- For Workers the output isn't a binary but a cargo project for `workers-rs`
+  (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
+  modules when an isolate starts and exports a function for each handler that the program names. The
+  program's graph starts with a module that isn't on disk and passes the entry's exports to
+  `lib/internal/workers/entry.js`. The engine around the module runs the event loop
+  (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
+  engine's promises are left, and each timer is one of the engine's, so that workerd knows which
+  request it belongs to.
+- The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
+  between them as `structuredClone` would, and makes requests, responses and streams anew, without
+  their data passing through the program if it doesn't look at it. Everything else, such as bindings,
+  is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
+  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
+  Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
+  streams, aborting `request.signal`, and Node's modules, except for those that compile to
+  WebAssembly when `environment` adds them.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
@@ -1548,12 +1573,17 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
-  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for all
-  calendars but the lunar Islamic one. `data/cldr.mjs` packs the data, and asks Node what CLDR's
+  `DateTimePatternGenerator`, `DateIntervalFormat` and time zone names, with ICU4X for the
+  calendars. `data/cldr.mjs` packs the data, and asks Node what CLDR's
   JSON leaves out. It takes megabytes, so the runtime has it behind features: `intl` for
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- Where ECMA-402 and Node 22 differ, `Intl` follows ECMA-402: `resolvedOptions().timeZone` is the
+  name that was asked for, and a locale's extensions stay only if no option overrides them. It
+  lacks the calendars `islamic` and `islamic-rgsa`. Currencies have the digits that they are
+  written with only in standard notation. Lists in about a hundred languages that ICU4X has no data
+  for are written as in the root locale.
 - `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
   write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
   system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so

@@ -2946,6 +2946,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
+        claims: structs::Uses::default(),
     })
 }
 

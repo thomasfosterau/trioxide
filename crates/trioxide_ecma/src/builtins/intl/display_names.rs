@@ -1,12 +1,11 @@
 //! `Intl.DisplayNames` (ECMA-402 §12).
 
-use icu_locale::LanguageIdentifier;
-
 use super::{
     IntlSlots, Service, canonicalize, canonicalize_locale_list,
     data::{self, Pack},
     define_class, locale_matcher, lookup, prototypes, record, slots, string_option,
     supported_locales_of,
+    tag::Tag,
 };
 use crate::{
     Call, Completion, Object, Value,
@@ -64,7 +63,8 @@ impl DisplayNames {
 
     /// The name of a language: with a name for as much of it as there is one for, and the rest
     /// in parentheses.
-    fn language(&self, id: &LanguageIdentifier) -> Option<String> {
+    fn language(&self, tag: &Tag) -> Option<String> {
+        let id = &tag.id;
         let mut script = id.script;
         let mut region = id.region;
         let mut name = None;
@@ -91,9 +91,11 @@ impl DisplayNames {
         }
         let name = match name {
             Some(name) => name.into(),
-            // ICU's name for `und`.
-            None if id.language.is_unknown() => self.part("language", "root")?,
-            None => self.part("language", id.language.as_str())?,
+            None => match &*tag.language() {
+                // ICU's name for it.
+                "und" => self.part("language", "root")?,
+                language => self.part("language", language)?,
+            },
         };
         let mut rest: Vec<String> = Vec::new();
         if let Some(script) = script {
@@ -129,13 +131,14 @@ impl DisplayNames {
         let mut code = code.to_string();
         let name = match self.kind {
             "language" => {
-                if code.contains('_') {
+                let mut tag: Tag = code.parse().map_err(|()| invalid())?;
+                // Extensions aren't allowed.
+                if !tag.extensions.is_empty() {
                     return Err(invalid());
                 }
-                let _: LanguageIdentifier = code.parse().map_err(|_| invalid())?;
-                let locale = canonicalize(&code).map_err(|_| invalid())?;
-                code = locale.id.to_string();
-                self.language(&locale.id)
+                tag.canonicalize();
+                code = tag.to_string();
+                self.language(&tag)
             }
             "region" => {
                 let is_letters = code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic());
