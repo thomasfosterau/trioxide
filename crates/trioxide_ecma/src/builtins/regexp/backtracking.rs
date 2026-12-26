@@ -1,22 +1,21 @@
 //! A matcher for most regular expressions, which goes back as ECMA-262's does (§22.2.2) but looks
 //! at the next character first, so that it seldom has to.
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::OnceLock};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use smallvec::SmallVec;
 
-use super::simple::{LAST, Parser, SPACES, Set, complement};
+use super::pattern::{Node, Pattern, Set, SetId, upper_case};
 use crate::JsString;
 
 /// What a slot holds that nothing was saved in.
-const UNSET: usize = usize::MAX;
+pub(super) const UNSET: usize = usize::MAX;
 /// The most instructions that a pattern may need, as repeated groups are written out.
 const MOST_OPS: usize = 1000;
-/// How deep groups may be inside each other.
-const DEEPEST: usize = 40;
 
 /// Where each group starts and ends.
 pub(super) type Slots = SmallVec<[usize; 8]>;
+
 /// The names of groups, in order, with their numbers from 1.
 pub(super) type Names = Rc<[(Box<str>, usize)]>;
 
@@ -43,9 +42,6 @@ pub(super) struct Program {
     /// What was left to try, kept for its memory.
     stack: RefCell<Vec<Entry>>,
 }
-
-/// The number of a set.
-type SetId = usize;
 
 enum Op {
     Unit(u16),
@@ -115,295 +111,6 @@ enum Entry {
         slot: usize,
         to: usize,
     },
-}
-
-enum Node {
-    Set(SetId),
-    Sequence(Vec<Node>),
-    Either(Vec<Node>),
-    Group(usize, Box<Node>),
-    Repeat {
-        node: Box<Node>,
-        least: usize,
-        most: usize,
-        is_greedy: bool,
-        /// The slots of the groups in it.
-        slots: Range<usize>,
-    },
-    Start,
-    End,
-    Edge(bool),
-    Again(usize),
-    Look(bool, Box<Node>),
-}
-
-impl Node {
-    fn can_be_empty(&self) -> bool {
-        match self {
-            Self::Set(_) => false,
-            Self::Sequence(nodes) => nodes.iter().all(Self::can_be_empty),
-            Self::Either(nodes) => nodes.iter().any(Self::can_be_empty),
-            Self::Group(_, node) => node.can_be_empty(),
-            Self::Repeat { node, least, .. } => *least == 0 || node.can_be_empty(),
-            Self::Start | Self::End | Self::Edge(_) | Self::Again(_) | Self::Look(..) => true,
-        }
-    }
-}
-
-/// `Canonicalize` without the `u` flag, of every code unit.
-fn upper_case() -> &'static [u16] {
-    static UNITS: OnceLock<Vec<u16>> = OnceLock::new();
-    UNITS.get_or_init(|| {
-        let upper = |unit: u16| {
-            let mut upper = char::from_u32(unit.into())?.to_uppercase();
-            let one = u16::try_from(u32::from(upper.next()?)).ok()?;
-            (upper.next().is_none() && (unit < 0x80 || one >= 0x80)).then_some(one)
-        };
-        (0..=LAST).map(|unit| upper(unit).unwrap_or(unit)).collect()
-    })
-}
-
-/// Adds the ASCII letters of the other case. No other character matches one of those.
-fn fold_ascii(ranges: &mut Vec<(u16, u16)>) {
-    for index in 0..ranges.len() {
-        let (from, to) = ranges[index];
-        for (first, last, other) in [(0x41, 0x5a, 0x61), (0x61, 0x7a, 0x41)] {
-            let (from, to) = (from.max(first), to.min(last));
-            if from <= to {
-                ranges.push((from - first + other, to - first + other));
-            }
-        }
-    }
-}
-
-/// Whether the characters outside ASCII are none, all, `\s` or `\S`, which case changes nothing in.
-fn has_no_case(ranges: &[(u16, u16)]) -> bool {
-    let outside = |ranges: Vec<(u16, u16)>| -> Vec<(u16, u16)> {
-        let ranges = Set::new(ranges, false).ranges.into_iter();
-        let ranges = ranges.filter(|(_, to)| *to >= 0x80);
-        ranges.map(|(from, to)| (from.max(0x80), to)).collect()
-    };
-    let it = outside(ranges.to_vec());
-    it.is_empty()
-        || it == [(0x80, LAST)]
-        || it == outside(SPACES.to_vec())
-        || it == outside(complement(&SPACES))
-}
-
-#[expect(clippy::unnecessary_wraps, reason = "a `Fold`")]
-fn fold(mut ranges: Vec<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
-    fold_ascii(&mut ranges);
-    if !has_no_case(&ranges) {
-        let upper = upper_case();
-        let mut has = vec![false; upper.len()];
-        for &(from, to) in &ranges {
-            for upper in &upper[usize::from(from)..=usize::from(to)] {
-                has[usize::from(*upper)] = true;
-            }
-        }
-        ranges.extend((0..=LAST).filter_map(|unit| {
-            let is_in = has[usize::from(upper[usize::from(unit)])];
-            is_in.then_some((unit, unit))
-        }));
-    }
-    Some(ranges)
-}
-
-/// The same with the `u` flag, for texts of one byte for each code unit.
-fn fold_unicode(mut ranges: Vec<(u16, u16)>) -> Option<Vec<(u16, u16)>> {
-    fold_ascii(&mut ranges);
-    has_no_case(&ranges).then_some(ranges)
-}
-
-/// Reads a pattern that is known to be valid. What this matcher doesn't do is `None`.
-struct Reader<'s> {
-    parser: Parser<'s>,
-    sets: Vec<Set>,
-    groups: usize,
-    names: Vec<(Box<str>, usize)>,
-    /// The last group that is matched again.
-    last_again: usize,
-    depth: usize,
-}
-
-impl Reader<'_> {
-    fn either(&mut self) -> Option<Node> {
-        self.depth += 1;
-        if self.depth > DEEPEST {
-            return None;
-        }
-        let mut nodes = vec![self.sequence()?];
-        while self.parser.take(b'|') {
-            nodes.push(self.sequence()?);
-        }
-        self.depth -= 1;
-        if nodes.len() == 1 {
-            nodes.pop()
-        } else {
-            Some(Node::Either(nodes))
-        }
-    }
-
-    fn sequence(&mut self) -> Option<Node> {
-        let mut nodes = Vec::new();
-        while !self.parser.units.is_empty() && !matches!(self.parser.peek(), Some(b'|' | b')')) {
-            nodes.push(self.term()?);
-        }
-        Some(Node::Sequence(nodes))
-    }
-
-    fn term(&mut self) -> Option<Node> {
-        if self.parser.take(b'^') {
-            return Some(Node::Start);
-        }
-        if self.parser.take(b'$') {
-            return Some(Node::End);
-        }
-        if let [backslash, edge, ..] = self.parser.units
-            && *backslash == u16::from(b'\\')
-            && (*edge == u16::from(b'b') || *edge == u16::from(b'B'))
-        {
-            self.parser.units = &self.parser.units[2..];
-            return Some(Node::Edge(*edge == u16::from(b'b')));
-        }
-        let before = self.groups;
-        let node = if self.is_at_again() {
-            Node::Again(self.again()?)
-        } else if self.parser.take(b'(') {
-            let node = self.group()?;
-            if !self.parser.take(b')') {
-                return None;
-            }
-            if matches!(node, Node::Look(..)) {
-                let is_repeated = matches!(self.parser.peek(), Some(b'*' | b'+' | b'?' | b'{'));
-                return (!is_repeated).then_some(node);
-            }
-            node
-        } else {
-            let set = self.parser.set()?;
-            Node::Set(self.set(set))
-        };
-        self.repeat(node, 2 * before..2 * self.groups)
-    }
-
-    /// Whether a `\1` or `\k<name>` follows.
-    fn is_at_again(&self) -> bool {
-        matches!(self.parser.units, [backslash, unit, ..]
-            if *backslash == u16::from(b'\\')
-                && (*unit == u16::from(b'k')
-                    || (u16::from(b'1')..=u16::from(b'9')).contains(unit)))
-    }
-
-    /// The group that it stands for.
-    fn again(&mut self) -> Option<usize> {
-        self.parser.next();
-        if self.parser.take(b'k') {
-            if !self.parser.take(b'<') {
-                return None;
-            }
-            let name = self.name()?;
-            // One that comes later has matched nothing, but its number isn't known yet.
-            let known = self.names.iter().find(|(known, _)| **known == *name);
-            return known.map(|(_, group)| *group);
-        }
-        let group = self.number()?;
-        self.last_again = self.last_again.max(group);
-        Some(group)
-    }
-
-    fn set(&mut self, set: Set) -> SetId {
-        let known = self.sets.iter().position(|it| it.ranges == set.ranges);
-        known.unwrap_or_else(|| {
-            self.sets.push(set);
-            self.sets.len() - 1
-        })
-    }
-
-    /// What follows `(`, up to its `)`.
-    fn group(&mut self) -> Option<Node> {
-        if !self.parser.take(b'?') {
-            self.groups += 1;
-            let group = self.groups;
-            return Some(Node::Group(group, Box::new(self.either()?)));
-        }
-        if self.parser.take(b':') {
-            return self.either();
-        }
-        for (character, is_negated) in [(b'=', false), (b'!', true)] {
-            if self.parser.take(character) {
-                return Some(Node::Look(is_negated, Box::new(self.either()?)));
-            }
-        }
-        if !self.parser.take(b'<') || matches!(self.parser.peek(), Some(b'=' | b'!')) {
-            return None;
-        }
-        let name = self.name()?;
-        if self.names.iter().any(|(known, _)| **known == *name) {
-            return None;
-        }
-        self.groups += 1;
-        let group = self.groups;
-        self.names.push((name.into(), group));
-        Some(Node::Group(group, Box::new(self.either()?)))
-    }
-
-    /// The rest of a group's name.
-    fn name(&mut self) -> Option<String> {
-        let mut name = String::new();
-        while !self.parser.take(b'>') {
-            let unit = u8::try_from(self.parser.next()?).ok()?;
-            if !unit.is_ascii_alphanumeric() && unit != b'_' && unit != b'$' {
-                return None;
-            }
-            name.push(char::from(unit));
-        }
-        Some(name)
-    }
-
-    /// `node` with the quantifier that follows, if one does.
-    fn repeat(&mut self, node: Node, slots: Range<usize>) -> Option<Node> {
-        let (least, most) = match self.parser.peek() {
-            Some(b'*') => (0, usize::MAX),
-            Some(b'+') => (1, usize::MAX),
-            Some(b'?') => (0, 1),
-            Some(b'{') => {
-                self.parser.next();
-                let least = self.number()?;
-                let most = if !self.parser.take(b',') {
-                    least
-                } else if self.parser.peek() == Some(b'}') {
-                    usize::MAX
-                } else {
-                    self.number()?
-                };
-                if self.parser.peek() != Some(b'}') || most < least {
-                    return None;
-                }
-                (least, most)
-            }
-            _ => return Some(node),
-        };
-        self.parser.next();
-        let is_greedy = !self.parser.take(b'?');
-        Some(Node::Repeat {
-            node: Box::new(node),
-            least,
-            most,
-            is_greedy,
-            slots,
-        })
-    }
-
-    fn number(&mut self) -> Option<usize> {
-        let mut number = None;
-        while let Some(digit) = self.parser.peek().filter(u8::is_ascii_digit) {
-            self.parser.next();
-            let digit = usize::from(digit - b'0');
-            number = Some(number.unwrap_or(0) * 10 + digit).filter(|it| *it < 1_000_000);
-            number?;
-        }
-        number
-    }
 }
 
 /// Writes the instructions of a pattern.
@@ -640,65 +347,28 @@ impl Program {
     /// The program of the pattern `source`, unless it needs what this matcher doesn't have. It is
     /// known to be valid.
     pub(super) fn new(source: &JsString, flags: &str) -> Option<Self> {
-        let units = source.to_units();
-        let is_unicode = flags.contains('u');
-        let ignores_case = flags.contains('i');
-        let has_surrogates = || units.iter().any(|unit| (0xd800..0xe000).contains(unit));
-        let has_escape = |names: [u8; 5]| {
-            let mut pairs = units.windows(2);
-            pairs.any(|pair| {
-                pair[0] == u16::from(b'\\') && names.iter().any(|it| pair[1] == u16::from(*it))
-            })
-        };
-        // Code points above U+FFFF aren't units, and these escapes have more meanings then.
-        if flags.contains('v')
-            || is_unicode && (has_surrogates() || has_escape(*b"uuppP"))
-            || is_unicode && ignores_case && has_escape(*b"wWbBb")
-        {
-            return None;
-        }
-        let mut reader = Reader {
-            parser: Parser {
-                units: &units,
-                is_dot_all: flags.contains('s'),
-                fold: match (ignores_case, is_unicode) {
-                    (false, _) => Some,
-                    (true, false) => fold,
-                    (true, true) => fold_unicode,
-                },
-            },
-            sets: Vec::new(),
-            groups: 0,
-            names: Vec::new(),
-            last_again: 0,
-            depth: 0,
-        };
-        let node = reader.either()?;
-        // `\8` without such a group is a digit.
-        if !reader.parser.units.is_empty() || reader.last_again > reader.groups {
-            return None;
-        }
-        let group_slots = 2 * reader.groups;
+        let pattern = Pattern::read(&source.to_units(), flags)?;
+        let group_slots = 2 * pattern.groups;
         let mut writer = Writer {
             ops: Vec::new(),
             slots: group_slots,
             is_multiline: flags.contains('m'),
             nodes: 0,
         };
-        writer.node(&node)?;
+        writer.node(&pattern.node)?;
         writer.push(Op::Accept)?;
         let mut it = Self {
             ops: writer.ops,
-            sets: reader.sets,
+            sets: pattern.sets,
             group_slots,
             slots: writer.slots,
             is_at_start: false,
             first: None,
             second: None,
             run: None,
-            is_narrow: is_unicode,
-            ignores_case,
-            names: (!reader.names.is_empty()).then(|| reader.names.into()),
+            is_narrow: flags.contains('u'),
+            ignores_case: flags.contains('i'),
+            names: (!pattern.names.is_empty()).then(|| pattern.names.into()),
             stack: RefCell::default(),
         };
         it.look_ahead();
@@ -775,6 +445,11 @@ impl Program {
             self.sets.push(set);
             self.sets.len() - 1
         })
+    }
+
+    /// How many slots its groups have.
+    pub(super) fn group_slots(&self) -> usize {
+        self.group_slots
     }
 
     /// Whether it can match texts with characters above U+00FF too.

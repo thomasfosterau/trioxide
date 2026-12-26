@@ -228,6 +228,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/regexp/backtracking.rs"),
     ),
     (
+        "builtins/regexp/pattern.rs",
+        include_str!("../../trioxide_ecma/src/builtins/regexp/pattern.rs"),
+    ),
+    (
         "builtins/regexp/simple.rs",
         include_str!("../../trioxide_ecma/src/builtins/regexp/simple.rs"),
     ),

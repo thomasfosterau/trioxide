@@ -305,13 +305,35 @@ impl<'a> Lowerer<'_, 'a> {
                     Type::String => text.string_ref(),
                     _ => format!("&{}", text.represented_as(Type::String)),
                 };
-                let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
-                format!("js::regexp_split!({source}, {flags}, {text}, {is_remembered})?")
+                let pattern = self.regexp(&pattern.source, &pattern.flags);
+                format!("js::regexp_split!({pattern}, {text}, {is_remembered})?")
             }
         };
         let name = self.type_name(ty.of);
         let code = format!("js::Instance::<{name}>::collected({parts})");
         Some(Ex::instance(code, ty))
+    }
+
+    /// The pattern, the flags and the matcher of a regular expression, as the macros take them.
+    pub(super) fn regexp(&mut self, source: &str, flags: &str) -> String {
+        let key = (source.to_owned(), flags.to_owned());
+        if let Some(known) = self.regexps.get(&key) {
+            return known.clone();
+        }
+        let name = self
+            .item_names
+            .unique(format!("matches_{}", self.regexps.len() + 1));
+        let matcher = crate::regexps::matcher(&name, source, flags);
+        let mut code = format!("{}, {}, ", quote(source), quote(flags));
+        if let Some(matcher) = matcher {
+            let shown = format!("/{source}/{flags}").replace(['\n', '\r'], " ");
+            let _ = write!(self.items, "\n#[doc = {}]\n{matcher}", quote(&shown));
+            let _ = write!(code, "Some({name})");
+        } else {
+            code.push_str("None");
+        }
+        self.regexps.insert(key, code.clone());
+        code
     }
 
     /// `text.match(pattern)` or `pattern.exec(text)`, if that makes a list of Strings or `null`,
@@ -342,8 +364,8 @@ impl<'a> Lowerer<'_, 'a> {
             let text = self.expression(call.text);
             let text = as_text(&text);
             let pattern = Pattern::new(pattern);
-            let (source, flags) = (quote(&pattern.source), quote(&pattern.flags));
-            format!("js::regexp_{function}!({source}, {flags}, {text}{last})?")
+            let pattern = self.regexp(&pattern.source, &pattern.flags);
+            format!("js::regexp_{function}!({pattern}, {text}{last})?")
         } else {
             let (pattern, text) = if is_exec {
                 let operands = self.operands(&[call.pattern, call.text]);

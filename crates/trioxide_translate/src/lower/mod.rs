@@ -841,6 +841,8 @@ struct Lowerer<'g, 'a> {
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
+    /// The code for each regular expression among them, and its flags: what the macros take.
+    regexps: FxHashMap<(String, String), String>,
     /// The variables that are constants among them.
     constants: FxHashSet<SymbolId>,
     /// The names of items.
@@ -1059,6 +1061,7 @@ pub fn program(
             own: None,
             next_id: 0,
             items: String::new(),
+            regexps: FxHashMap::default(),
             constants: FxHashSet::default(),
             item_names,
             names: &names,
