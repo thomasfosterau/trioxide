@@ -1012,6 +1012,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   There is room for 16 such steps; a class with more, one that extends a built-in and an object
   literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- A method that untyped code calls checks that `this` is an instance of its own class, not only of one
+  that shares the struct, so `Child.prototype.own.call(new Parent())` throws.
 - `it.#name` proves the class of any value `it`, since only instances have the name
   (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
   struct, after one test that throws what JavaScript does for other values.
@@ -1020,9 +1022,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
   calls its methods directly: classes that are values are objects if the program has a class that
   extends something it calculates (`Base => class extends Base`), or uses a `prototype` for more
-  than a property of it. So are those with static members. An assignment to a property with a
+  than a property of it, or changes the prototype of a class by name, as `super(…)` constructs what that is.
+  Static fields that nothing assigns again and static methods without `this` are also shown on the
+  class object, as constants, unless the program assigns properties of those names to other values,
+  or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
+  (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
+  (`trioxide_translate`'s `forwards.rs`).
+- A field that only code outside the class assigns, and that TypeScript erased, is a late field too.
+  If two classes that extend one have it, it moves to that one.
+- Functions among the arguments of `super(…)` may use `this`, which they see once it returns.
+- Functions that the program never calls don't keep a class an object.
+  Nor do calls of methods on a class that nothing makes instances of: they throw, as nothing gets there.
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
@@ -1394,7 +1407,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   assign variables of their own. Before such a loop runs, it checks that no round uses an element
   that another one changes, and that arrays don't overlap. The thread waits for the others, so no
   other JavaScript runs meanwhile. Helpers start with the first loop that is large enough
-  (0.1 to 0.25 ms), so smaller loops and other programs stay on one thread.
+  (0.1 to 0.25 ms), so smaller loops and other programs stay on one thread, as do
+  servers once they run one copy per core.
   `TRIOXIDE_SHARE_LOOPS_FROM=1` shares every such loop, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
@@ -1544,7 +1558,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
   something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
-  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1599,8 +1613,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`,
-  Node's other modules, and npm packages without source.
+  to. Not supported yet: Node's
+  other modules, and npm packages without source.
+- Functions made of strings (`new Function`) and `eval` called indirectly run in an interpreter that
+  is part of the runtime (`trioxide_ecma/src/interpret`): oxc parses the text and checks it for early
+  errors, and a compiler turns it into instructions for a stack machine. Its functions, scopes and
+  classes are the ones that compiled code uses, and it calls the same abstract operations, so each side can
+  use what the other makes. It adds about 1.9 MB, so it is a feature, `interpret`, for programs that name
+  `eval`, or use `Function` for more than `instanceof` and its prototype (`features.rs`).
+- A direct call of `eval` also gets what is around it (`direct_evals.rs` in `trioxide_translate`): each
+  scope's names, with functions that read and assign them, so the analyses keep those variables where any
+  code can change them. If the code is a constant, it gets only the names that are in it. What sloppy
+  code declares goes to an object of the function around the call, and names in that function are looked up
+  there first, as in the object of a `with`. Other functions aren't slower.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
@@ -1617,8 +1642,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   for are written as in the root locale.
 - `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
   write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
-  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
-  far.
+  system's rules, through jiff as `Date` does. `Intl.DateTimeFormat`,
+  `Intl.DurationFormat` and `toLocaleString` write its values with the fields that each class has
+  (`intl/dates/temporal.rs`), the same as they write a `Date`, where V8 has other patterns for some
+  locales.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.
@@ -1636,7 +1663,10 @@ lowering is the subset checker. Declared types are trusted for the numeric funct
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
 supported; its test compares the binaries with Node. `serverThreads` works here too
-(`trioxide_node`'s `replicas.rs`).
+(`trioxide_node`'s `replicas.rs`). Requests to such a server provably share nothing if no function
+assigns a module variable, since those only hold primitives, and no request prints
+(`NativeProgram::shared`). Translated programs only get a list of variables that functions change
+(`trioxide_translate`'s `shared.rs`), which isn't a proof.
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native

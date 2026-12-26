@@ -140,6 +140,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/range.rs"),
     ),
     (
+        "builtins/intl/dates/temporal.rs",
+        include_str!("../../trioxide_ecma/src/builtins/intl/dates/temporal.rs"),
+    ),
+    (
         "builtins/intl/dates/zone.rs",
         include_str!("../../trioxide_ecma/src/builtins/intl/dates/zone.rs"),
     ),
@@ -389,6 +393,58 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "instance.rs",
         include_str!("../../trioxide_ecma/src/instance.rs"),
+    ),
+    (
+        "interpret/code.rs",
+        include_str!("../../trioxide_ecma/src/interpret/code.rs"),
+    ),
+    (
+        "interpret/compile/class.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/class.rs"),
+    ),
+    (
+        "interpret/compile/expression.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/expression.rs"),
+    ),
+    (
+        "interpret/compile/function.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/function.rs"),
+    ),
+    (
+        "interpret/compile/mod.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/mod.rs"),
+    ),
+    (
+        "interpret/compile/pattern.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/pattern.rs"),
+    ),
+    (
+        "interpret/compile/statement.rs",
+        include_str!("../../trioxide_ecma/src/interpret/compile/statement.rs"),
+    ),
+    (
+        "interpret/declarations.rs",
+        include_str!("../../trioxide_ecma/src/interpret/declarations.rs"),
+    ),
+    (
+        "interpret/machine.rs",
+        include_str!("../../trioxide_ecma/src/interpret/machine.rs"),
+    ),
+    (
+        "interpret/mod.rs",
+        include_str!("../../trioxide_ecma/src/interpret/mod.rs"),
+    ),
+    (
+        "interpret/names.rs",
+        include_str!("../../trioxide_ecma/src/interpret/names.rs"),
+    ),
+    (
+        "interpret/outside.rs",
+        include_str!("../../trioxide_ecma/src/interpret/outside.rs"),
+    ),
+    (
+        "interpret/text.rs",
+        include_str!("../../trioxide_ecma/src/interpret/text.rs"),
     ),
     ("items.rs", include_str!("../../trioxide_ecma/src/items.rs")),
     ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),

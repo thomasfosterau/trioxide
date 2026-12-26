@@ -30,7 +30,14 @@ fn define(realm: Realm) -> Object {
             method("createRealm", |_| Ok(define(Realm::new()).into())),
         );
         set(&host, "detachArrayBuffer", detach_array_buffer(&global));
-        set(&host, "evalScript", missing("evalScript"));
+        set(
+            &host,
+            "evalScript",
+            method("evalScript", |call| match call.argument(0) {
+                Value::String(source) => js::evaluate_script(&source),
+                other => Ok(other),
+            }),
+        );
         set(
             &host,
             "gc",

@@ -1,0 +1,17 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+typed.ts:9 `requests += 1`
+    `requests` changes after the start
+typed.ts:15 `console.log(`request ${count}`)`
+    requests print, and the order could change
+typed.ts:20 `isReady = true`
+    `isReady` changes after the start
+translated.ts:15 `last`
+    `last` changes after the start
+translated.ts:21 `sessions`
+    `sessions` changes after the start
+translated.ts:22 `totals`
+    `totals` changes after the start
+translated.ts:23 `Counter`
+    `Counter` changes after the start
