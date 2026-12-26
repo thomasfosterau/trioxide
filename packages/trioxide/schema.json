@@ -86,7 +86,7 @@
           "type": "null"
         }
       ],
-      "description": "On how many threads a server compiled with `trioxide native` answers requests: a number, or\n`\"cores\"` for one on each core. Unset: one, as in Node.\n\nEach thread runs a copy of the program with variables of its own, and gets some of the\nconnections, as with `node:cluster`. What requests share through variables, such as a cache\nor a counter, is then only shared by those of the same thread. The environment variable\n`TRIOXIDE_THREADS` changes the number when such a server starts."
+      "description": "On how many threads a server compiled with `trioxide native` answers requests: a number, or\n`\"cores\"` for one on each core. Unset: one, as in Node, or one on each core for a server\nthat is compiled with its types and whose requests provably share nothing.\n\nEach thread runs a copy of the program with variables of its own, and gets some of the\nconnections, as with `node:cluster`. What requests share through variables, such as a cache\nor a counter, is then only shared by those of the same thread. The environment variable\n`TRIOXIDE_THREADS` changes the number when such a server starts."
     },
     "dev": {
       "$ref": "#/$defs/DevOptions",
