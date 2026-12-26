@@ -1,7 +1,7 @@
 // Response (Fetch Standard §5.5).
 
 import {
-  cloneBody, defineBody, extractBody, isUnusable, toBodyInit,
+  cloneBody, defineBody, extractBody, isRead, isUnusable, toBodyInit,
 } from 'internal/fetch/body';
 import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import {
@@ -9,7 +9,6 @@ import {
   toUSVString, toUnsignedShort,
 } from 'internal/fetch/webidl';
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
-import { readableOf } from 'internal/streams/readable';
 
 const NULL_BODY = [101, 204, 205, 304];
 export const REDIRECTS = [301, 302, 303, 307, 308];
@@ -113,29 +112,34 @@ export class Response {
   }
 
   get type() {
-    return stateOf(this).type;
+    const state: ResponseState = stateOf(this);
+    return state.type;
   }
 
   get url() {
-    const url = stateOf(this).urls.at(-1);
+    const state: ResponseState = stateOf(this);
+    const url = state.urls.at(-1);
     return url === undefined ? '' : withoutHash(url);
   }
 
   get redirected() {
-    return stateOf(this).urls.length > 1;
+    const state: ResponseState = stateOf(this);
+    return state.urls.length > 1;
   }
 
   get status() {
-    return stateOf(this).status;
+    const state: ResponseState = stateOf(this);
+    return state.status;
   }
 
   get ok() {
-    const { status } = stateOf(this);
-    return status >= 200 && status <= 299;
+    const state: ResponseState = stateOf(this);
+    return state.status >= 200 && state.status <= 299;
   }
 
   get statusText() {
-    return stateOf(this).statusText;
+    const state: ResponseState = stateOf(this);
+    return state.statusText;
   }
 
   get headers() {
@@ -144,12 +148,13 @@ export class Response {
   }
 
   get body() {
-    return stateOf(this).body?.stream ?? null;
+    const state: ResponseState = stateOf(this);
+    return state.body?.stream ?? null;
   }
 
   get bodyUsed() {
-    const { body } = stateOf(this);
-    return body !== null && readableOf(body.stream).isDisturbed;
+    const state: ResponseState = stateOf(this);
+    return isRead(state.body);
   }
 
   clone() {

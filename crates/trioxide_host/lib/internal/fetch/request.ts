@@ -1,6 +1,6 @@
 // Request (Fetch Standard §5.4).
 
-import { Body, cloneBody, defineBody, extractBody, isUnusable, toBodyInit } from 'internal/fetch/body';
+import { Body, cloneBody, defineBody, extractBody, isRead, isUnusable, toBodyInit } from 'internal/fetch/body';
 import { HeaderList, createHeaders, fill, headersOf, toHeadersInit } from 'internal/fetch/headers';
 import { parseUrl } from 'internal/fetch/response';
 import {
@@ -10,7 +10,6 @@ import {
 import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams/common';
 import { observe_listeners } from 'native:events';
 import { is_token as isToken } from 'native:http';
-import { readableOf } from 'internal/streams/readable';
 import { TransformStream } from 'internal/streams/transform';
 
 const NORMALIZED = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
@@ -179,11 +178,13 @@ export class Request {
   }
 
   get method() {
-    return stateOf(this).method;
+    const state: RequestState = stateOf(this);
+    return state.method;
   }
 
   get url() {
-    return stateOf(this).url.href;
+    const state: RequestState = stateOf(this);
+    return state.url.href;
   }
 
   get headers() {
@@ -197,35 +198,43 @@ export class Request {
   }
 
   get referrer() {
-    return stateOf(this).referrer;
+    const state: RequestState = stateOf(this);
+    return state.referrer;
   }
 
   get referrerPolicy() {
-    return stateOf(this).referrerPolicy;
+    const state: RequestState = stateOf(this);
+    return state.referrerPolicy;
   }
 
   get mode() {
-    return stateOf(this).mode;
+    const state: RequestState = stateOf(this);
+    return state.mode;
   }
 
   get credentials() {
-    return stateOf(this).credentials;
+    const state: RequestState = stateOf(this);
+    return state.credentials;
   }
 
   get cache() {
-    return stateOf(this).cache;
+    const state: RequestState = stateOf(this);
+    return state.cache;
   }
 
   get redirect() {
-    return stateOf(this).redirect;
+    const state: RequestState = stateOf(this);
+    return state.redirect;
   }
 
   get integrity() {
-    return stateOf(this).integrity;
+    const state: RequestState = stateOf(this);
+    return state.integrity;
   }
 
   get keepalive() {
-    return stateOf(this).keepalive;
+    const state: RequestState = stateOf(this);
+    return state.keepalive;
   }
 
   get isReloadNavigation() {
@@ -239,16 +248,18 @@ export class Request {
   }
 
   get signal() {
-    return stateOf(this).ownSignal;
+    const state: RequestState = stateOf(this);
+    return state.ownSignal;
   }
 
   get body() {
-    return stateOf(this).body?.stream ?? null;
+    const state: RequestState = stateOf(this);
+    return state.body?.stream ?? null;
   }
 
   get bodyUsed() {
-    const { body } = stateOf(this);
-    return body !== null && readableOf(body.stream).isDisturbed;
+    const state: RequestState = stateOf(this);
+    return isRead(state.body);
   }
 
   get duplex() {

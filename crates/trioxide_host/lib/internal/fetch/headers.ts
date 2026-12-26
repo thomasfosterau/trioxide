@@ -8,7 +8,7 @@ import { INTERNAL, custom, defineClone, defineInterface } from 'internal/streams
 import {
   append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers, delete_header,
   find_header, get_header, has_header, has_line_end, header_pairs, is_token as isToken, list_cookies,
-  list_headers, normalize_header_value, set_header, set_valid, sort_headers,
+  list_headers, list_texts, next_header, normalize_header_value, set_header, set_valid,
 } from 'native:http';
 
 /** A header list, which is in Rust. Headers whose names only differ in case are combined. */
@@ -57,9 +57,9 @@ export class HeaderList {
     return list_headers(this);
   }
 
-  /** "Sort and combine". Must not be changed. */
-  sorted() {
-    return sort_headers(this);
+  /** The same as one list of names and values. */
+  toTexts() {
+    return list_texts(this);
   }
 }
 
@@ -94,35 +94,37 @@ export class Headers {
   }
 
   append(name, value) {
-    const headers = headersOf(this);
+    const headers: HeadersState = headersOf(this);
     if (headers.guard !== 'immutable' && append_valid(headers.list, name, value)) return;
     requireArguments(arguments.length, 2, 'Headers.append');
     append(headers, toByteString(name, 'Headers.append', 'name'), toByteString(value, 'Headers.append', 'value'));
   }
 
   delete(name) {
-    const headers = headersOf(this);
+    const headers: HeadersState = headersOf(this);
     const own = checkedName(arguments.length, name, 'Headers.delete');
     checkGuard(headers);
     headers.list.delete(own);
   }
 
   get(name) {
-    const { list } = headersOf(this);
+    const headers: HeadersState = headersOf(this);
+    const { list } = headers;
     const found = find_header(list, name);
     if (found !== undefined) return found;
     return list.get(checkedName(arguments.length, name, 'Headers.get'));
   }
 
   has(name) {
-    const { list } = headersOf(this);
+    const headers: HeadersState = headersOf(this);
+    const { list } = headers;
     const found = find_header(list, name);
     if (found !== undefined) return found !== null;
     return list.has(checkedName(arguments.length, name, 'Headers.has'));
   }
 
   set(name, value) {
-    const headers = headersOf(this);
+    const headers: HeadersState = headersOf(this);
     if (headers.guard !== 'immutable' && set_valid(headers.list, name, value)) return;
     requireArguments(arguments.length, 2, 'Headers.set');
     const ownName = toByteString(name, 'Headers.set', 'name');
@@ -140,7 +142,10 @@ export class Headers {
     return `Headers ${inspect(headersOf(this).list.toObject(), { ...options, depth: options.depth ?? depth })}`;
   }
 }
-defineIterable(Headers, (value) => headersOf(value).list.sorted());
+defineIterable(Headers, (value) => headersOf(value), (value, index, part) => {
+  const headers: HeadersState = headersOf(value);
+  return next_header(headers.list, index, part);
+});
 defineInterface(Headers, ['append', 'delete', 'get', 'has', 'set', 'getSetCookie']);
 defineClone(Headers, null);
 
@@ -202,7 +207,7 @@ export function toHeadersInit(value, prefix, argument) {
     ]);
   }
   const iterator = value[Symbol.iterator];
-  if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toList();
+  if (iterator === Headers.prototype.entries && value instanceof Headers) return headersOf(value).list.toTexts();
   const pairs = header_pairs(value, iterator);
   if (pairs !== undefined) return pairs;
   if (typeof iterator === 'function') {

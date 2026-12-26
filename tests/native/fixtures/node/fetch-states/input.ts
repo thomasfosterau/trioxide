@@ -114,7 +114,39 @@ async function copies(): Promise<void> {
   console.log(moved.type, moved.status, moved.headers.get('location'));
 }
 
+/** Iterators see what changes meanwhile, and copies have each cookie on its own. */
+function headers(): void {
+  const own = new Headers({ b: '2', 'Set-Cookie': 'x=1' });
+  own.append('set-cookie', 'y=2');
+  own.append('B', '3');
+  const iterator = own.entries();
+  console.log(iterator.next(), own.keys().next(), own.values().next());
+  own.set('a', '1');
+  own.append('c', '4');
+  console.log(iterator.next(), iterator.next(), iterator.next(), iterator.next(), iterator.next());
+  own.append('d', '5');
+  own.append('e', '6');
+  console.log(iterator.next(), iterator.next(), iterator.next());
+  own.delete('set-cookie');
+  console.log([...own], iterator.next());
+  own.forEach((value, name, of) => console.log(name, value, of === own));
+
+  const cookies = new Headers([['Set-Cookie', 'x=1'], ['set-cookie', 'y=2'], ['z', 'w']]);
+  for (const copy of [new Headers(cookies), new Response(null, { headers: cookies }).headers]) {
+    copy.append('z', 'v');
+    console.log(copy.getSetCookie(), [...copy.values()]);
+  }
+  console.log([...cookies.keys()], [...new Headers(new Headers())]);
+  const next = Object.getPrototypeOf(own.keys()).next as () => unknown;
+  try {
+    next.call({});
+  } catch (error) {
+    console.log((error as Error).name);
+  }
+}
+
 export async function main(): Promise<void> {
+  headers();
   await closing();
   await bodies();
   await signals();
