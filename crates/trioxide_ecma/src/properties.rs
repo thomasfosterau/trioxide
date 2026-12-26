@@ -16,6 +16,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     Attributes, Property, PropertyKey, PropertyValue, Value, heap, lasting,
+    thin::{Either, SharedOrOwn, ThinVec},
     trace::{Trace, Tracer},
 };
 
@@ -241,7 +242,7 @@ impl Trace for Slot {
 pub(crate) struct Properties {
     keys: Keys,
     /// As many as there are keys, in the same order.
-    slots: Vec<Slot>,
+    slots: ThinVec<Slot>,
 }
 
 /// Which keys an object has, where, and with which attributes. While this stays the same, so do
@@ -264,24 +265,9 @@ impl Layout {
     }
 }
 
-#[derive(Debug)]
-enum Keys {
-    Shared(Changed, &'static Shape),
-    Own(Changed, Box<OwnKeys>),
-}
-
-/// Whether any property changed since [`Properties::settle`]. It is with the keys as that takes no
-/// more space.
-type Changed = bool;
-
-impl Keys {
-    #[inline]
-    fn changed(&mut self) -> &mut Changed {
-        match self {
-            Self::Shared(changed, _) | Self::Own(changed, _) => changed,
-        }
-    }
-}
+/// A shape, or keys of the object's own. The flag says whether any property changed since
+/// [`Properties::settle`]. It is with the keys as that takes no more space.
+type Keys = SharedOrOwn<Shape, OwnKeys>;
 
 /// The keys of an object that shares them with no other.
 #[derive(Debug, Default)]
@@ -345,8 +331,8 @@ impl Default for Properties {
     #[inline]
     fn default() -> Self {
         Self {
-            keys: Keys::Shared(false, Shape::empty()),
-            slots: Vec::new(),
+            keys: Keys::shared(Shape::empty(), false),
+            slots: ThinVec::new(),
         }
     }
 }
@@ -365,8 +351,8 @@ impl Properties {
             return Self::default();
         }
         Self {
-            keys: Keys::Own(false, Box::default()),
-            slots: Vec::new(),
+            keys: Keys::own(Box::default(), false),
+            slots: ThinVec::new(),
         }
     }
 
@@ -374,8 +360,12 @@ impl Properties {
     pub(crate) fn with_values(shape: &'static Shape, values: Vec<Value>) -> Self {
         debug_assert_eq!(shape.len(), values.len());
         Self {
-            keys: Keys::Shared(false, shape),
-            slots: values.into_iter().map(Slot::Data).collect(),
+            keys: Keys::shared(shape, false),
+            slots: values
+                .into_iter()
+                .map(Slot::Data)
+                .collect::<Vec<_>>()
+                .into(),
         }
     }
 
@@ -384,8 +374,12 @@ impl Properties {
     pub(crate) fn with_shape<const N: usize>(shape: &'static Shape, values: [Value; N]) -> Self {
         debug_assert_eq!(shape.len(), N);
         Self {
-            keys: Keys::Shared(false, shape),
-            slots: values.into_iter().map(Slot::Data).collect(),
+            keys: Keys::shared(shape, false),
+            slots: values
+                .into_iter()
+                .map(Slot::Data)
+                .collect::<Vec<_>>()
+                .into(),
         }
     }
 
@@ -446,29 +440,27 @@ impl Properties {
 
     /// Makes these the properties that [`is_changed`](Self::is_changed) compares with.
     pub(crate) fn settle(&mut self) {
-        *self.keys.changed() = false;
+        self.keys.clear_flag();
     }
 
     /// Whether a property was added, assigned, redefined or removed.
     #[inline]
     pub(crate) fn is_changed(&self) -> bool {
-        match self.keys {
-            Keys::Shared(changed, _) | Keys::Own(changed, _) => changed,
-        }
+        self.keys.flag()
     }
 
     #[inline]
     pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
-        match &self.keys {
-            Keys::Shared(_, shape) => shape.position(key),
-            Keys::Own(_, own) => own.position(key),
+        match self.keys.get() {
+            Either::Shared(shape) => shape.position(key),
+            Either::Own(own) => own.position(key),
         }
     }
 
     fn entries(&self) -> &[(PropertyKey, Attributes)] {
-        match &self.keys {
-            Keys::Shared(_, shape) => &shape.keys,
-            Keys::Own(_, own) => &own.keys,
+        match self.keys.get() {
+            Either::Shared(shape) => &shape.keys,
+            Either::Own(own) => &own.keys,
         }
     }
 
@@ -480,9 +472,9 @@ impl Properties {
     /// The shape, if the object shares its keys.
     #[inline]
     pub(crate) fn shape(&self) -> Option<&'static Shape> {
-        match self.keys {
-            Keys::Shared(_, shape) => Some(shape),
-            Keys::Own(_, _) => None,
+        match self.keys.get() {
+            Either::Shared(shape) => Some(shape),
+            Either::Own(_) => None,
         }
     }
 
@@ -496,7 +488,7 @@ impl Properties {
     /// data and no key is a Symbol.
     pub(crate) fn copied(&self) -> Option<(&'static Shape, Vec<Value>)> {
         let shape = self.shape()?;
-        let slots = shape.keys.iter().zip(&self.slots);
+        let slots = shape.keys.iter().zip(&*self.slots);
         let is_plain = |(entry, slot): (&(PropertyKey, Attributes), &Slot)| {
             matches!((&entry.0, slot), (PropertyKey::String(_), Slot::Data(_)))
         };
@@ -519,7 +511,7 @@ impl Properties {
     /// that it is writable.
     #[inline]
     pub(crate) fn value_at_mut(&mut self, position: usize) -> Option<&mut Value> {
-        *self.keys.changed() = true;
+        self.keys.set_flag();
         match self.slots.get_mut(position)? {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -536,7 +528,7 @@ impl Properties {
         let position = self.position(key)?;
         match &mut self.slots[position] {
             Slot::Accessor(accessor) => {
-                *self.keys.changed() = true;
+                self.keys.set_flag();
                 Some(accessor)
             }
             Slot::Data(_) => None,
@@ -549,7 +541,7 @@ impl Properties {
         if !self.entries()[position].1.writable {
             return None;
         }
-        *self.keys.changed() = true;
+        self.keys.set_flag();
         match &mut self.slots[position] {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
@@ -559,30 +551,29 @@ impl Properties {
     /// Which keys there are, and where.
     #[inline]
     pub(crate) fn layout(&self) -> Layout {
-        match &self.keys {
-            Keys::Shared(_, shape) => Layout::of(shape),
-            Keys::Own(_, own) => own.layout(),
+        match self.keys.get() {
+            Either::Shared(shape) => Layout::of(shape),
+            Either::Own(own) => own.layout(),
         }
     }
 
     /// The keys to change, which from now on the object has for itself.
     fn own_keys(&mut self) -> &mut OwnKeys {
-        if let Keys::Shared(changed, shape) = self.keys {
-            self.keys = Keys::Own(changed, Box::new(OwnKeys::new(shape.keys.clone())));
+        if let Either::Shared(shape) = self.keys.get() {
+            let own = Box::new(OwnKeys::new(shape.keys.clone()));
+            self.keys = Keys::own(own, self.keys.flag());
         }
-        match &mut self.keys {
-            Keys::Own(_, own) => {
-                own.layout.set(None);
-                own
-            }
-            Keys::Shared(_, _) => unreachable!("replaced above"),
-        }
+        let Some(own) = self.keys.own_mut() else {
+            unreachable!("replaced above");
+        };
+        own.layout.set(None);
+        own
     }
 
     /// Adds or replaces a property. Returns what it held.
     pub(crate) fn insert(&mut self, key: &PropertyKey, property: Property) -> Option<Slot> {
         let Property { value, attributes } = property;
-        *self.keys.changed() = true;
+        self.keys.set_flag();
         if let Some(position) = self.position(key) {
             if self.entries()[position].1 != attributes {
                 self.own_keys().keys[position].1 = attributes;
@@ -595,13 +586,13 @@ impl Properties {
 
     /// Adds a property that isn't there.
     pub(crate) fn append(&mut self, key: &PropertyKey, attributes: Attributes, slot: Slot) {
-        *self.keys.changed() = true;
-        let next = match &self.keys {
-            Keys::Shared(_, shape) => shape.with(key, attributes),
-            Keys::Own(_, _) => None,
+        self.keys.set_flag();
+        let next = match self.keys.get() {
+            Either::Shared(shape) => shape.with(key, attributes),
+            Either::Own(_) => None,
         };
         match next {
-            Some(shape) => self.keys = Keys::Shared(true, shape),
+            Some(shape) => self.keys = Keys::shared(shape, true),
             None => self.own_keys().push(key.clone(), attributes),
         }
         self.push(slot);
@@ -610,19 +601,19 @@ impl Properties {
     /// Adds the property that `shape` has in addition to the present one.
     #[inline]
     pub(crate) fn add(&mut self, shape: &'static Shape, value: Value) {
-        *self.keys.changed() = true;
-        self.keys = Keys::Shared(true, shape);
+        self.keys.set_flag();
+        self.keys = Keys::shared(shape, true);
         self.push(Slot::Data(value));
     }
 
     /// Adds the properties that `shape` has in addition to the present ones.
     #[inline]
     pub(crate) fn add_all<const N: usize>(&mut self, shape: &'static Shape, values: [Value; N]) {
-        self.keys = Keys::Shared(true, shape);
+        self.keys = Keys::shared(shape, true);
         if self.slots.capacity() - self.slots.len() < N {
             self.make_room(N + shape.likely_more());
         }
-        self.slots.extend(values.into_iter().map(Slot::Data));
+        self.slots.push_all(values.map(Slot::Data));
         debug_assert_eq!(self.slots.len(), shape.len());
     }
 
@@ -631,10 +622,11 @@ impl Properties {
     fn make_room(&mut self, more: usize) {
         if self.slots.capacity() == 0 {
             // This takes fewer steps than making a list larger.
-            self.slots = Vec::with_capacity(more);
+            self.slots.set_empty(Vec::with_capacity(more).into());
         } else {
             // At least doubling keeps adding properties linear.
-            self.slots.reserve_exact(more.max(self.slots.len()));
+            self.slots
+                .change(|slots| slots.reserve_exact(more.max(slots.len())));
         }
     }
 
@@ -642,7 +634,7 @@ impl Properties {
     #[inline]
     fn push(&mut self, slot: Slot) {
         if self.slots.len() == self.slots.capacity()
-            && let Keys::Shared(_, shape) = self.keys
+            && let Either::Shared(shape) = self.keys.get()
         {
             self.make_room(1 + shape.likely_more());
         }
@@ -653,9 +645,9 @@ impl Properties {
     /// Removes a property. Returns what it held.
     pub(crate) fn remove(&mut self, key: &PropertyKey) -> Option<Slot> {
         let position = self.position(key)?;
-        *self.keys.changed() = true;
+        self.keys.set_flag();
         self.own_keys().remove(position);
-        Some(self.slots.remove(position))
+        Some(self.slots.change(|slots| slots.remove(position)))
     }
 
     /// `OrdinaryOwnPropertyKeys`: array indices ascending, then strings and then symbols in
@@ -675,7 +667,7 @@ impl Properties {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keys, Properties, Slot};
+    use super::{Either, Properties, Slot};
     use crate::{Attributes, Property, PropertyKey, PropertyValue, Value};
 
     fn with(names: &[&str]) -> Properties {
@@ -711,9 +703,9 @@ mod tests {
     }
 
     fn shape(properties: &Properties) -> Option<*const super::Shape> {
-        match &properties.keys {
-            Keys::Shared(_, shape) => Some(std::ptr::from_ref(*shape)),
-            Keys::Own(_, _) => None,
+        match properties.keys.get() {
+            Either::Shared(shape) => Some(std::ptr::from_ref(shape)),
+            Either::Own(_) => None,
         }
     }
 
