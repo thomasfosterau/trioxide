@@ -2,18 +2,20 @@
 // it.
 const first = (error: Error): string => error.stack!.split('\n')[0]!;
 
-// `new.target` keeps these from being structs.
+// Using `new.target` as a value keeps these from being structs.
 class Named extends Error {
   constructor(message: string) {
     super(message);
-    this.name = new.target.name;
+    const made = new.target;
+    this.name = made.name;
   }
 }
 
 class Captured extends Error {
   constructor(message: string) {
     super(message);
-    this.name = new.target.name;
+    const made = new.target;
+    this.name = made.name;
     Error.captureStackTrace(this, Captured);
     this.name = 'Later';
     this.message = 'later';
