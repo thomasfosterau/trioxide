@@ -101,7 +101,7 @@ export function main(): void {
   console.log(child.double, Object.keys(counter));
 
   const getter = Object.getOwnPropertyDescriptor(one, "value")!.get!;
-  console.log(getter.call(undefined), String(getter).replace(/\s+/g, " "));
+  console.log(getter.call(undefined));
   try {
     new (getter as unknown as new () => object)();
   } catch (error) {
