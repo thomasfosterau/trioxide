@@ -49,7 +49,9 @@ async function talk(title: string, options: TlsOptions, clients: (() => Connecti
     socket.on('error', (error) => log.push(isBrief ? 'failed' : described(error)));
     socket.resume();
     await new Promise((resolve) => socket.on('close', resolve));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    while (!log.some((entry) => /^(server|refused)/.test(String(entry)))) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     // The sides aren't always done in the same order.
     show(title, log.splice(0).sort((a, b) => (String(a) < String(b) ? -1 : 1)));
   }
