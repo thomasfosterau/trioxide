@@ -45,7 +45,7 @@ use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
     AssignmentTargetPropertyProperty, BinaryExpression, BindingPattern, BindingProperty,
     CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
-    ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
+    ConditionalExpression, Declaration, Decorator, DoWhileStatement, ExportDefaultDeclarationKind,
     ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
     ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression,
     MethodDefinition, NewExpression, NewTarget, ObjectExpression, ObjectPropertyKind,
@@ -7036,6 +7036,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_private_in_expression(&mut self, it: &PrivateInExpression<'a>) {
         self.checks_private(&it.left);
         walk::walk_private_in_expression(self, it);
+    }
+
+    fn visit_decorator(&mut self, it: &Decorator<'a>) {
+        self.uses_receiver(&it.expression);
+        walk::walk_decorator(self, it);
     }
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
