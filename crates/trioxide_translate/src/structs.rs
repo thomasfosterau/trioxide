@@ -2654,6 +2654,8 @@ struct Walker<'w, 'c, 'a> {
     names_in: Vec<(usize, NodeId, Vec<usize>)>,
     /// What [`InstanceTypes::claim`] has, with the module.
     claims: Vec<(usize, NodeId, claims::Use)>,
+    /// Those whose values go where any value can be.
+    unneeded: FxHashSet<(usize, NodeId)>,
     /// An expression that isn't taken for what the private name used on it says.
     unclaimed: Option<NodeId>,
     /// The uses of private names on what nothing is known to give a value, and those among them
@@ -2771,6 +2773,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             others: Vec::new(),
             names_in: Vec::new(),
             claims: Vec::new(),
+            unneeded: FxHashSet::default(),
             unclaimed: None,
             valueless: FxHashSet::default(),
             settled: FxHashSet::default(),
@@ -3929,6 +3932,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.tests.insert(node, test);
         }
         for &(module, node, it) in &self.claims {
+            if self.unneeded.contains(&(module, node)) {
+                continue;
+            }
             if let Some(&of) = ids.get(&families.root(it.class)) {
                 let claim = self.claim(it, of, number);
                 let ty = InstanceType {

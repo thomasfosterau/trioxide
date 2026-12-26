@@ -214,17 +214,27 @@ impl<'a> Visit<'a> for Finder<'_> {
     // What can throw, or let other code run.
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        walk::walk_call_expression(self, it);
+        // An instance is no function, which only the call says.
+        if !matches!(it.callee, Expression::Identifier(_)) {
+            self.visit_expression(&it.callee);
+        }
+        self.visit_arguments(&it.arguments);
         self.pending.clear();
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        walk::walk_new_expression(self, it);
+        if !matches!(it.callee, Expression::Identifier(_)) {
+            self.visit_expression(&it.callee);
+        }
+        self.visit_arguments(&it.arguments);
         self.pending.clear();
     }
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
-        walk::walk_tagged_template_expression(self, it);
+        if !matches!(it.tag, Expression::Identifier(_)) {
+            self.visit_expression(&it.tag);
+        }
+        self.visit_template_literal(&it.quasi);
         self.pending.clear();
     }
 

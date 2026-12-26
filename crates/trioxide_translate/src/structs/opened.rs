@@ -53,6 +53,9 @@ impl<'a> Walker<'_, '_, 'a> {
         self.note_loose(class);
         if is_new() || !self.open(class) {
             self.drop_class(Some(class));
+        } else if self.claimed(expression, self.own_ty(expression)).is_some() {
+            // The object that it is already will do.
+            self.unneeded.insert((self.module, expression.node_id()));
         } else if self.kept(ty).is_some() {
             self.faced.insert((self.module, expression.node_id()));
         }
