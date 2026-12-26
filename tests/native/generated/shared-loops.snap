@@ -1,0 +1,222 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod shared_loops;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        shared_loops::instantiate();
+        shared_loops::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+
+//- shared_loops.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+fn brighten_direct(
+    from: &js::Value,
+    to: &js::Value,
+    width: i64,
+    height: i64,
+    by: i64,
+) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    {
+        let mut elements = js::TypedView::<f32>::of(from, js::site!("length"));
+        let mut elements_2 = js::TypedView::<f32>::of(to, js::site!("length"));
+        if !(elements.is_known() && elements_2.is_known()) {
+            elements.forget();
+            elements_2.forget();
+        }
+        {
+            let mut y = 0_i64;
+            if !(elements.is_known() && elements_2.is_known()
+                && {
+                    let (elements, elements_2, width, by, height) = (
+                        elements,
+                        elements_2,
+                        width,
+                        by,
+                        height,
+                    );
+                    js::share_rounds(
+                        js::Rounds::below(y, 0, (height as f64), 1),
+                        || Ok(
+                            (4.0 + js::count_rounds(0.0, (width as f64), 1.0) * (19.0)),
+                        ),
+                        |rounds| {
+                            let span = js::Span::below(
+                                js::Span::of(0.0),
+                                js::Span::of((width as f64)) - js::Span::of(0.0),
+                            );
+                            let span_2 = ((js::Span::VARIABLE
+                                * js::Span::of((width as f64))) + span);
+                            Ok(
+                                rounds.are_apart(&[span_2], &[])
+                                    && elements_2.is_apart(&elements),
+                            )
+                        },
+                        |mut y: i64, end: i64| -> js::Completion<()> {
+                            let (elements, elements_2, width, by, height) = (
+                                elements,
+                                elements_2,
+                                width,
+                                by,
+                                height,
+                            );
+                            while y < end {
+                                {
+                                    {
+                                        let mut x = 0_i64;
+                                        while x < width {
+                                            'next2: {
+                                                let at = js::rounded_integer(
+                                                    js::rounded_integer(y * width) + x,
+                                                );
+                                                if elements.get(from, at)?.number() > 1.0 {
+                                                    break 'next2;
+                                                }
+                                                elements_2
+                                                    .put(
+                                                        to,
+                                                        at,
+                                                        elements.get(from, at)?.number() * (by as f64),
+                                                    )?;
+                                            }
+                                            x = js::rounded_integer(x + 1);
+                                        }
+                                    }
+                                }
+                                y = js::rounded_integer(y + 1);
+                            }
+                            Ok(())
+                        },
+                    )
+                })
+            {
+                while y < height {
+                    {
+                        {
+                            let mut x = 0_i64;
+                            while x < width {
+                                'next2: {
+                                    let at = js::rounded_integer(
+                                        js::rounded_integer(y * width) + x,
+                                    );
+                                    if elements.get(from, at)?.number() > 1.0 {
+                                        break 'next2;
+                                    }
+                                    elements_2
+                                        .put(
+                                            to,
+                                            at,
+                                            elements.get(from, at)?.number() * (by as f64),
+                                        )?;
+                                }
+                                x = js::rounded_integer(x + 1);
+                            }
+                        }
+                    }
+                    y = js::rounded_integer(y + 1);
+                }
+            }
+        }
+    }
+    Ok(js::Value::Undefined)
+}
+fn add_direct(counts: &js::Value, indexes: &js::Value) -> js::Completion<f64> {
+    let _depth = js::Depth::enter()?;
+    let mut sum = 0.0;
+    {
+        let mut elements = js::TypedView::<u8>::of(indexes, js::site!("length"));
+        let mut elements_2 = js::TypedView::<u32>::of(counts, js::site!("length"));
+        if !(elements.is_known() && elements_2.is_known()) {
+            elements.forget();
+            elements_2.forget();
+        }
+        {
+            let mut i = 0_i64;
+            while elements.is_longer(indexes, i)? {
+                {
+                    {
+                        let property = js::Value::number(
+                            (elements.get(indexes, i)?.present()? as f64),
+                        );
+                        js::put_element(
+                            counts,
+                            &property,
+                            js::Value::number((i as f64)),
+                        )?;
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    {
+        let mut elements_3 = js::TypedView::<u32>::of(counts, js::site!("length"));
+        {
+            let mut i_2 = 0_i64;
+            while elements_3.is_longer(counts, i_2)? {
+                {
+                    sum = sum + elements_3.get(counts, i_2)?.number();
+                }
+                i_2 += 1;
+            }
+        }
+    }
+    return Ok(sum);
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let pixels = js::Method::member(
+            &js::evaluate_new(
+                &js::global_at(js::site!("Float32Array"))?,
+                &[js::Value::number(12.0)],
+                "Float32Array",
+            )?,
+            js::site!("fill"),
+        )?
+        .call(&[js::Value::number(0.5)], "(intermediate value).fill")?;
+    self::brighten_direct(&pixels, &pixels, 4_i64, 3_i64, 2_i64)?;
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                js::Value::number(
+                    self::add_direct(
+                        &js::evaluate_new(
+                            &js::global_at(js::site!("Uint32Array"))?,
+                            &[js::Value::number(4.0)],
+                            "Uint32Array",
+                        )?,
+                        &js::evaluate_new(
+                            &js::global_at(js::site!("Uint8Array"))?,
+                            &[
+                                js::Value::Object(
+                                    js::create_array_from_list([
+                                        js::Value::number(1.0),
+                                        js::Value::number(2.0),
+                                        js::Value::number(1.0),
+                                    ]),
+                                ),
+                            ],
+                            "Uint8Array",
+                        )?,
+                    )?,
+                ),
+                js::Method::member(&pixels, js::site!("join"))?.call(&[], "pixels.join")?,
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}

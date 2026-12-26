@@ -1,5 +1,7 @@
 //! Calls that the source only implies: what goes through an instance of a class with a
 //! `[Symbol.iterator]()` calls that method, and what makes text of one calls its `toString()`.
+//! The methods and getters of other well-known symbols are only for objects of instances, and for
+//! calls in the source.
 
 use oxc_ast::ast::{Argument, CallExpression, Expression, NewExpression, PropertyKey};
 use oxc_ast_visit::Visit as _;
@@ -12,6 +14,10 @@ use crate::analysis::Direct;
 /// The method that `for`-`of` and the like call.
 const ITERATOR: &str = "Symbol(Symbol.iterator)";
 const ASYNC_ITERATOR: &str = "Symbol(Symbol.asyncIterator)";
+/// The method that converting an object calls before any other.
+const TO_PRIMITIVE: &str = "Symbol(Symbol.toPrimitive)";
+/// What `Object.prototype.toString` reads.
+const TO_STRING_TAG: &str = "Symbol(Symbol.toStringTag)";
 
 /// The well-known symbol that `Symbol.name` is, as the source and as errors show it.
 pub fn symbol(it: &Expression<'_>, scoping: &Scoping) -> Option<(&'static str, &'static str)> {
@@ -28,7 +34,34 @@ pub fn symbol(it: &Expression<'_>, scoping: &Scoping) -> Option<(&'static str, &
     match member.property.name.as_str() {
         "iterator" => Some(("[Symbol.iterator]", ITERATOR)),
         "asyncIterator" => Some(("[Symbol.asyncIterator]", ASYNC_ITERATOR)),
+        "toPrimitive" => Some(("[Symbol.toPrimitive]", TO_PRIMITIVE)),
+        "toStringTag" => Some(("[Symbol.toStringTag]", TO_STRING_TAG)),
+        "dispose" => Some(("[Symbol.dispose]", "Symbol(Symbol.dispose)")),
+        "asyncDispose" => Some(("[Symbol.asyncDispose]", "Symbol(Symbol.asyncDispose)")),
         _ => None,
+    }
+}
+
+/// The function of the runtime that gives the symbol of a method, by its name in the source.
+pub fn symbol_function(name: &str) -> &'static str {
+    match name {
+        "[Symbol.asyncIterator]" => "async_iterator",
+        "[Symbol.toPrimitive]" => "to_primitive",
+        "[Symbol.toStringTag]" => "to_string_tag",
+        "[Symbol.dispose]" => "dispose",
+        "[Symbol.asyncDispose]" => "async_dispose",
+        _ => "iterator",
+    }
+}
+
+/// The symbol of a method by its name in the source, as errors show it.
+pub fn symbol_in_errors(name: &str) -> &'static str {
+    match name {
+        "[Symbol.asyncIterator]" => ASYNC_ITERATOR,
+        "[Symbol.toPrimitive]" => TO_PRIMITIVE,
+        "[Symbol.dispose]" => "Symbol(Symbol.dispose)",
+        "[Symbol.asyncDispose]" => "Symbol(Symbol.asyncDispose)",
+        _ => ITERATOR,
     }
 }
 
@@ -124,6 +157,10 @@ impl<'a> Walker<'_, '_, 'a> {
                 })
             })
         };
+        // An object calls that itself.
+        if has(TO_PRIMITIVE) {
+            return None;
+        }
         let name = if !is_text && has("valueOf") {
             "valueOf"
         } else {

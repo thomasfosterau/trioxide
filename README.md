@@ -151,7 +151,7 @@ system Chrome; they never download a browser.
 Releases: pushing a `v*` tag runs `.github/workflows/release.yml`, which cross-builds the
 binary and the binding for every platform, attaches the binaries and `SHA256SUMS` to a GitHub
 release and publishes the npm packages (when the `NPM_TOKEN` secret is set). On pull requests
-that touch the release path it runs as a dry run.
+that touch the release path it runs as a dry run for one platform, and after merges for all.
 
 ## Layout
 

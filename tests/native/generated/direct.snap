@@ -14,7 +14,11 @@ fn main() -> ::std::process::ExitCode {
         Ok(js::Value::Undefined)
     })
 }
-static TAGS: [js::StaticText; 1] = [js::StaticText::new("four")];
+static TAGS: [js::StaticText; 3] = [
+    js::StaticText::new("a"),
+    js::StaticText::new("four"),
+    js::StaticText::new("null"),
+];
 
 //- direct.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -71,10 +75,35 @@ fn is_short_direct(text: js::Tag) -> js::Completion<bool> {
 fn half_direct(n: f64) -> js::Completion<f64> {
     return Ok(n / 2.0);
 }
+fn forward_direct(callee: &js::Value, values: &[js::Value]) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    return Ok(js::call_function(callee, &*values, "callee")?);
+}
 /// Creates the module's functions.
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                self::forward_direct(
+                    &{
+                        let left = js::Method::member(
+                                &js::global_at(js::site!("JSON"))?,
+                                js::site!("parse"),
+                            )?
+                            .call(&[js::string!("null")], "JSON.parse")?;
+                        if left.is_nullish() {
+                            js::global_at(js::site!("String"))?
+                        } else {
+                            left
+                        }
+                    },
+                    &js::Lent::new([&js::string!("a"), &js::Value::number(1.0)]),
+                )?,
+            ],
+            "console.log",
+        )?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &{

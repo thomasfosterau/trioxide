@@ -45,6 +45,7 @@ mod regexps;
 mod rests;
 mod scripts;
 mod shared;
+mod slices;
 mod stack;
 mod statics;
 mod strings;
@@ -75,7 +76,7 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::{instance_name, letter_of, typed_name},
+    declared::{instance_name, instance_result, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
 };
