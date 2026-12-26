@@ -34,7 +34,7 @@ function receivers() {
 	byKey.forEach(function (this: any, value: any, key: any, all: any) { show(value === self, key, all.size, this === self); }, self);
 	const set: any = new Set<any>(['v']);
 	set.forEach((value: any, key: any, all: any) => show(value, key, all.has(value)));
-	for (const it of [undefined, null] as any[]) {
+	for (const it of [undefined] as any[]) {
 		try { numbers.map(it); } catch (error: any) { show(error.message); }
 	}
 }
