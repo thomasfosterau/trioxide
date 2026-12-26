@@ -1083,7 +1083,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
   keep the objects of what they give access to. In an import cycle, imported functions and
   classes are still called directly, but the class's own dead zone is checked where a module of
-  the cycle could use it before it is declared. A constant that holds an instance can be exported,
+  the cycle could use it before it is declared. The same goes for functions that are written
+  above a class: `new`, `instanceof`, `extends` and calls of its static methods check a flag of
+  the class. A constant that holds an instance can be exported,
   and `export default x` of a constant exports the constant itself
   (`trioxide_translate::default_exports`).
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a

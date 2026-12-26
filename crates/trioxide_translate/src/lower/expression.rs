@@ -380,6 +380,10 @@ impl<'a> Lowerer<'_, 'a> {
         match expression {
             // Inlined calls of static methods start with their class.
             Expression::Identifier(id) if self.is_ready(id) => return,
+            Expression::Identifier(id) if let Some(check) = self.check_early(id.node_id.get()) => {
+                let _ = writeln!(out, "{check}");
+                return;
+            }
             Expression::AssignmentExpression(it) => {
                 self.assignment_statement(it, out);
                 return;
@@ -1431,12 +1435,8 @@ impl<'a> Lowerer<'_, 'a> {
             .receiver_of(self.frame)
             .is_some_and(|it| it.of == ty.of)
             && self.structure(ty.of).0.classes.len() == 1;
-        match self.declared(ty.of, class).filter(|_| !has_instance) {
-            Some(declared) => {
-                let name = quote(&self.structure(ty.of).0.classes[class].name);
-                let check = format!("js::check_declared({declared}.get(), {name})?;");
-                Ex::instance(format!("{{ {check} {new} }}"), ty)
-            }
+        match self.check_declared(ty.of, class).filter(|_| !has_instance) {
+            Some(check) => Ex::instance(format!("{{ {check} {new} }}"), ty),
             None => Ex::instance(new, ty),
         }
     }
