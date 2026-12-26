@@ -27,8 +27,7 @@ fn point_constructor_direct(
     y: &js::Value,
 ) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    js::put_value_at(this, js::site!("x"), x.clone())?;
-    js::put_value_at(this, js::site!("y"), y.clone())?;
+    js::put_values_at(this, js::run!("x", "y"), [x.clone(), y.clone()])?;
     Ok(js::Value::Undefined)
 }
 fn point_new(

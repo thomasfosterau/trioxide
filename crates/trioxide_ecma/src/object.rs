@@ -23,7 +23,7 @@ use crate::{
     key,
     properties::{Properties, Shape, Slot},
     proxy,
-    site::{Chain, InstanceSite, Place, Site},
+    site::{Chain, InstanceSite, Place, Run, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -434,7 +434,13 @@ impl Object {
 
     /// `OrdinaryObjectCreate`.
     pub fn create(prototype: Option<Self>) -> Self {
-        Self::with_slots(prototype, Slots::Ordinary)
+        Self(Rc::new(Data {
+            header: Header::new(),
+            prototype: Prototype::new(prototype),
+            properties: RefCell::new(Properties::new()),
+            rare: OnceCell::new(),
+            slots: Slots::Ordinary,
+        }))
     }
 
     /// An object literal's object: ordinary, inheriting from `%Object.prototype%`.
@@ -2198,6 +2204,34 @@ impl Object {
             }
             _ => Err(value),
         }
+    }
+
+    /// Adds the properties that the assignments of `run` do, or gives the values back if they do
+    /// anything else, or the object has to know of each.
+    #[inline(never)]
+    pub(crate) fn add_all<const N: usize>(
+        &self,
+        run: &Run<N>,
+        values: [Value; N],
+    ) -> Result<(), [Value; N]> {
+        let is_plain = self.0.header.special.get() == Special::NONE
+            && !matches!(
+                self.slots(),
+                Slots::Boxed(_) | Slots::Error(_) | Slots::Instance(_)
+            );
+        if !is_plain {
+            return Err(values);
+        }
+        let layout = self.0.properties.borrow().layout();
+        let Some(shape) = run.find(layout, || self.chain()) else {
+            return Err(values);
+        };
+        for value in &values {
+            self.will_hold(value);
+        }
+        self.changed();
+        self.0.properties.borrow_mut().add_all(shape, values);
+        Ok(())
     }
 
     /// Looks for where an assignment goes, and notes it.

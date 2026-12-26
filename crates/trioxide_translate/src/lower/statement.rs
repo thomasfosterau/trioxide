@@ -49,8 +49,15 @@ struct Subject {
 
 impl<'a> Lowerer<'_, 'a> {
     pub(super) fn statements(&mut self, statements: &[Statement<'a>], out: &mut String) {
-        for statement in statements {
-            self.statement(statement, out);
+        let mut rest = statements;
+        while let [statement, others @ ..] = rest {
+            let count = self.assign_together(rest, out);
+            if count > 0 {
+                rest = &rest[count..];
+            } else {
+                self.statement(statement, out);
+                rest = others;
+            }
         }
     }
 
