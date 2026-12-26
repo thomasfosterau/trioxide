@@ -22,18 +22,18 @@ js::module_environment! {
     NAMESPACE
 }
 struct List {
-    elements: js::Elements<js::Value>,
+    elements: js::Elements<js::OptionalString>,
 }
 impl js::List for List {
-    type Element = js::Value;
-    fn holding(elements: js::Elements<js::Value>) -> Self {
+    type Element = js::OptionalString;
+    fn holding(elements: js::Elements<js::OptionalString>) -> Self {
         List { elements }
     }
-    fn elements(&self) -> &js::Elements<js::Value> {
+    fn elements(&self) -> &js::Elements<js::OptionalString> {
         &self.elements
     }
 }
-fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
+fn list_new<const N: usize>(elements: [js::OptionalString; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 struct List_2 {
@@ -72,20 +72,25 @@ fn list_new_3<const N: usize>(
 }
 fn words_direct(count: &js::Value) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let list = self::list_new([js::string!("b"), js::string!("a")]);
-    list.push(js::Value::String(js::string_of(count)?))?;
+    let list = self::list_new([
+        js::OptionalString::from(js::text!("b")),
+        js::OptionalString::from(js::text!("a")),
+    ]);
+    list.push(js::OptionalString::from(js::string_of(count)?))?;
     {
         let index = 4.0;
-        let current = (&list).at(index);
+        let current = (&list).at(index).value();
         if current.is_nullish() {
-            (&list).set_at(index, js::string!("last"));
+            (&list).set_at(index, js::OptionalString::from(js::text!("last")));
         }
     }
     return Ok(
         js::concat(
             &[
                 js::Part::text(&list.sort_as_text()?.join("-")?),
-                js::Part::boolean(list.includes(&js::string!("a"))),
+                js::Part::boolean(
+                    list.includes(&js::OptionalString::from(js::text!("a"))),
+                ),
             ],
         )?,
     );

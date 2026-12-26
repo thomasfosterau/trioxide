@@ -49,10 +49,10 @@ impl<'a> Lowerer<'_, 'a> {
         arguments: &[String],
     ) -> Ex {
         let arguments = arguments.join(", ");
-        if !function.is_async() {
+        if !function.is_coroutine() {
             return returned(function.result(), format!("{path}({arguments})?"));
         }
-        if !self.awaited.contains(&call) {
+        if function.is_generator() || !self.awaited.contains(&call) {
             return Ex::value(format!("{path}_start({arguments})?"));
         }
         let mut body = format!("{path}(&coroutine, {arguments})");
@@ -69,16 +69,17 @@ impl<'a> Lowerer<'_, 'a> {
         )
     }
 
-    /// The function that starts an async one with a promise, given the types of its parameters
-    /// and whether it has an `await`.
+    /// The function that starts an async one with a promise, or makes a generator for the code of
+    /// one, given the types of its parameters and whether it has an `await`.
     pub(super) fn starting_function(
         &mut self,
         name: &str,
         public: &str,
         types: &[String],
-        returns: Type,
+        function: &Direct,
         suspends: bool,
     ) {
+        let returns = function.result();
         // The promise can't be for an instance.
         if returns.structure().is_some() {
             return;
@@ -93,7 +94,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(passed, ", argument_{index}");
             }
         }
-        if !suspends {
+        if !suspends && !function.is_generator() {
             let passed = passed.replace("&argument_", "argument_");
             let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
             let _ = write!(
@@ -108,11 +109,16 @@ impl<'a> Lowerer<'_, 'a> {
             return;
         }
         let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
+        let start = match (function.is_generator(), function.is_async_generator()) {
+            (false, _) => "async_function_start",
+            (true, false) => "generator",
+            (true, true) => "async_generator",
+        };
         let _ = write!(
             self.items,
             "\n{public}fn {name}_start({signature}) -> js::Completion {{
                 let _depth = js::Depth::enter()?; {kept}
-                js::async_function_start(move |coroutine| async move {{ Ok({}) }})
+                js::{start}(move |coroutine| async move {{ Ok({}) }})
             }}\n",
             result.owned()
         );

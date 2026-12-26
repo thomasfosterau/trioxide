@@ -536,7 +536,7 @@ macro_rules! mixed_environment {
 macro_rules! instance_environment {
     ($($name:ident: $of:ty),* $(,)?) => {
         ::std::thread_local! {
-            $(static $name: $crate::InstanceVariable<$of> =
+            $(pub static $name: $crate::InstanceVariable<$of> =
                 const { $crate::InstanceVariable::new() };)*
         }
     };

@@ -170,6 +170,11 @@ pub(super) struct Accessor {
 }
 
 impl FieldAccess {
+    /// Whether it is a Number that is stored as an integer.
+    fn is_integer(&self) -> bool {
+        self.ty == Type::Number && self.range.is_some()
+    }
+
     /// The instance that code which can be the receiver of a method evaluates to.
     fn receiver(&self, object: &str) -> String {
         if self.object.is_nullable {
@@ -212,7 +217,7 @@ impl FieldAccess {
         if self.is_tag {
             return tag_as(self.ty, code);
         }
-        if self.range.is_some() {
+        if self.is_integer() {
             return Ex::wide(code);
         }
         match self.ty {
@@ -221,6 +226,7 @@ impl FieldAccess {
             Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
                 Ex::optional(self.ty, code)
             }
+            Type::BigInt(width) => Ex::bigint(width, code),
             Type::String => Ex::string(format!("{code}.known_string()")),
             Type::Instance(ty) if !ty.is_nullable => Ex::instance(format!("{code}.known()"), ty),
             Type::Instance(ty) => Ex::instance(code, ty),
@@ -239,8 +245,10 @@ impl FieldAccess {
         };
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
-        } else if self.range.is_some() {
+        } else if self.is_integer() {
             format!("({code} as f64)")
+        } else if matches!(self.ty, Type::BigInt(_)) {
+            format!("js::Value::from(js::BigInt::from({code}))")
         } else {
             code
         }
@@ -325,7 +333,7 @@ impl FieldAccess {
     pub(super) fn stored(&self) -> Type {
         if self.is_tag {
             Type::Tag
-        } else if self.range.is_some() {
+        } else if self.is_integer() {
             Type::Integer
         } else if self.is_fixed {
             self.ty
@@ -460,6 +468,15 @@ impl<'a> Lowerer<'_, 'a> {
         out.push_str(&self.function_structs());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
+            if list.module == self.place && list.form == Form::Class {
+                let id = StructId(index);
+                if list.is_written {
+                    out.push_str(&self.write_json(id));
+                }
+                if list.is_shown {
+                    out.push_str(&self.copy_object(id));
+                }
+            }
             if list.module == self.place && list.entry().is_some() {
                 out.push_str(&self.collection_struct(list, public(list), &names.name));
                 if list.form == Form::Record {
@@ -1114,6 +1131,7 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Number => "f64".to_owned(),
             Type::Integer => "i64".to_owned(),
             Type::Boolean => "bool".to_owned(),
+            Type::BigInt(width) => width.representation().to_owned(),
             Type::String => "js::JsString".to_owned(),
             Type::OptionalNumber => "js::OptionalNumber".to_owned(),
             Type::OptionalBoolean => "js::OptionalBoolean".to_owned(),
@@ -1180,7 +1198,7 @@ impl<'a> Lowerer<'_, 'a> {
             let ty = match field.ty {
                 _ if field.is_fixed => self.fixed_type(&self.field_access(id, index)),
                 _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
-                _ if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
+                Type::Number if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
                 ty if ty.is_copied() => {
                     format!("::std::cell::Cell<{}>", self.representation(field.ty))
                 }
@@ -1311,6 +1329,20 @@ impl<'a> Lowerer<'_, 'a> {
             });
             fields.collect::<String>()
         };
+        if structure.form == Form::Class {
+            let made = structure.classes.iter().enumerate();
+            let made = made.filter(|(_, it)| it.is_constructed);
+            let mut arms = made.map(|(class, it)| {
+                let own = it.properties.iter().flatten();
+                (class, each(&mut own.copied()))
+            });
+            if !structure.is_family() {
+                return arms.next().map(|(_, code)| code).unwrap_or_default();
+            }
+            let arms = arms.map(|(class, code)| format!("{class} => {{ {code} }}"));
+            let arms: String = arms.collect();
+            return format!("match self.class {{ {arms} _ => {{}} }}");
+        }
         if structure.variants.is_empty() {
             return each(&mut (0..structure.fields.len()));
         }
@@ -1430,6 +1462,10 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(taken) = taken_apart(pattern) else {
             return false;
         };
+        let is_array = matches!(pattern, BindingPattern::ArrayPattern(_));
+        if is_array && !matches!(self.structure(ty.of).0.form, Form::List | Form::Tuple) {
+            return false;
+        }
         let value = self.expression(object);
         let source = self.unique("source");
         let _ = writeln!(
@@ -1437,7 +1473,7 @@ impl<'a> Lowerer<'_, 'a> {
             "let {source} = {};",
             value.represented_as(Type::Instance(ty))
         );
-        if matches!(pattern, BindingPattern::ArrayPattern(_)) {
+        if is_array {
             if ty.is_nullable {
                 // V8 names what isn't iterable only if that is simple.
                 let name = self.describe(object);
@@ -1926,6 +1962,19 @@ impl<'a> Lowerer<'_, 'a> {
                     &error,
                 )
             }
+            Expression::ComputedMemberExpression(member) => {
+                let targets = self.module.analysis.dispatches.get(&call)?;
+                let (_, target) = targets.first()?;
+                let function = &self.graph.0[target.module].analysis.direct[&target.function];
+                self.dispatched(
+                    call,
+                    &member.object,
+                    member.optional,
+                    function.symbol_name(),
+                    &expressions,
+                    &error,
+                )
+            }
             _ => None,
         }
     }
@@ -2056,7 +2105,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Calls the method of the class of `instance`, which is a reference to that, with the values
     /// of the arguments. The rest is as for [`dispatched`](Self::dispatched).
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         call: NodeId,
         of: StructId,
@@ -2178,6 +2227,31 @@ impl<'a> Lowerer<'_, 'a> {
         }))
     }
 
+    /// `it.constructor.name` of an instance.
+    pub(super) fn class_name(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
+        let names = &self.module.analysis.structs.class_names;
+        let names = names.get(&it.node_id.get())?;
+        let Expression::StaticMemberExpression(constructor) = &it.object else {
+            return None;
+        };
+        let object = self.expression(&constructor.object);
+        let mut instance = object.operand();
+        if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
+            instance = format!("{instance}.reading(\"constructor\")?");
+        }
+        let text = |name: &str| format!("js::text!({})", quote(name));
+        Some(Ex::string(match &names[..] {
+            [(_, name)] => format!("{{ let _ = {instance}; {} }}", text(name)),
+            names => {
+                let mut arms = String::new();
+                for (class, name) in names {
+                    let _ = write!(arms, "{class} => {},", text(name));
+                }
+                format!("match {instance}.class {{ {arms} _ => unreachable!() }}")
+            }
+        }))
+    }
+
     /// `"name" in instance`.
     fn name_test(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
         let Expression::StringLiteral(name) = &it.left else {
@@ -2270,8 +2344,20 @@ impl<'a> Lowerer<'_, 'a> {
         if let Type::Mixed(of) = whole {
             return Some(self.logical_mixed(it, of, whole));
         }
-        let Type::Instance(left_ty) = self.type_of(&it.left) else {
-            return None;
+        let left_ty = match (self.type_of(&it.left), self.type_of(&it.right)) {
+            (Type::Instance(left), _) => left,
+            // The other one is always `undefined` or `null`, or this would have an object.
+            (_, Type::Instance(_))
+                if matches!(whole, Type::Instance(_)) && it.operator != LogicalOperator::And =>
+            {
+                let left = self.expression(&it.left);
+                let right = self.expression(&it.right).represented_as(whole);
+                return Some(Ex {
+                    ty: whole,
+                    ..Ex::value(format!("{{ let _ = {}; {right} }}", left.code))
+                });
+            }
+            _ => return None,
         };
         let nullable = InstanceType {
             is_nullable: true,

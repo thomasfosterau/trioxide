@@ -137,6 +137,21 @@ function moved(text: string): string {
   return out;
 }
 
+function advanced(text: string): string {
+  let i = 0;
+  let out = "";
+  const step = (): number => {
+    if (i >= text.length) return -1;
+    skip();
+    return text.charCodeAt(i);
+  };
+  const skip = (): void => {
+    i += 2;
+  };
+  for (let code = step(); code === code && code !== -1; code = step()) out += `${code},`;
+  return out + i;
+}
+
 function shrinking(text: string): string {
   let rest = text;
   let out = "";
@@ -178,7 +193,7 @@ export function main(): void {
     console.log(hash(text), words(text), past(text), pairs(text));
     console.log(JSON.stringify([backwards(text), below(text), skipping(text), shrinking(text)]));
     console.log(guarded(text, 0), guarded(text, 1), guarded(text, 50), kinds(text.slice(0, 9)));
-    console.log(repeats(text), kept(text.slice(0, 6)), moved(text), nested(text, "a two"), either(text, " "));
+    console.log(repeats(text), kept(text.slice(0, 6)), moved(text), advanced(text), nested(text, "a two"), either(text, " "));
   }
   console.log(built(100));
 }

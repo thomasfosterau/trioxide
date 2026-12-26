@@ -27,6 +27,7 @@ mod awaiting;
 mod dictionaries;
 mod families;
 mod functions;
+mod iterables;
 mod narrowing;
 
 use std::{
@@ -42,9 +43,9 @@ use oxc_ast::ast::{
     ExpressionStatement, ForInStatement, ForOfStatement, ForStatement, ForStatementLeft, Function,
     IdentifierReference, IfStatement, LogicalExpression, NewExpression, ObjectExpression,
     ObjectPropertyKind, PrivateFieldExpression, Program, PropertyKey, ReturnStatement,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
-    ThisExpression, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement,
+    SimpleAssignmentTarget, SpreadElement, Statement, StaticMemberExpression, Super,
+    TaggedTemplateExpression, TemplateLiteral, ThisExpression, TryStatement, UnaryExpression,
+    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -68,10 +69,12 @@ pub use self::{
     },
     families::Families,
     functions::parameter_field,
+    iterables::{implied_call, symbol_key, symbol_name},
     narrowing::Narrowing,
 };
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
+    bound_methods::own_method,
     declared::{Declared, DeclaredShape, declared_primitive, json_parse},
     integers::Range,
     intrinsics::Changes,
@@ -177,6 +180,9 @@ pub struct StructClass {
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
     pub is_constructed: bool,
+    /// The fields that are public in the order that its instances get them, by their numbers, if
+    /// that is always the same.
+    pub properties: Option<Vec<usize>>,
     /// The function of its constructor, if it has one.
     pub constructor: Option<NodeId>,
     /// That of the closest class it extends otherwise.
@@ -630,6 +636,9 @@ pub struct Structs {
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
     /// instance's class makes a difference.
     pub tests: FxHashMap<NodeId, InstanceTest>,
+    /// The `it.constructor.name`s of instances, with the numbers of the classes that `it` can be
+    /// of and their names.
+    pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
     /// The calls that can run several methods, with the numbers of the classes for which they
     /// run each.
     pub dispatches: FxHashMap<NodeId, Dispatch>,
@@ -1128,7 +1137,7 @@ impl<'a> Candidate<'a> {
                         Some(imported.unwrap_or((place, symbol)))
                     }
                 };
-                Self::new(place, class, extends, private_id)
+                Self::new(place, class, extends, private_id, scoping)
             })
             .filter(|it| {
                 !opaque.contains(&it.symbol)
@@ -1161,6 +1170,7 @@ impl<'a> Candidate<'a> {
         class: &'a Class<'a>,
         extends: Option<Variable>,
         private_id: PrivateIds<'_>,
+        scoping: &Scoping,
     ) -> Option<Self> {
         let symbol = class.id.as_ref()?.symbol_id.get()?;
         let mut candidate = Self {
@@ -1181,7 +1191,10 @@ impl<'a> Candidate<'a> {
                     candidate.constructor = Some(&it.value);
                 }
                 ClassElement::MethodDefinition(it) if it.kind.is_method() && !it.r#static => {
-                    let (key, _) = static_key(&it.key, private_id)?;
+                    let key = static_key(&it.key, private_id).map(|(key, _)| key);
+                    let key = key.or_else(|| {
+                        symbol_key(&it.key, scoping).map(|(_, name)| Key::Public(name))
+                    })?;
                     candidate.methods.push((key, &it.value));
                 }
                 ClassElement::MethodDefinition(it) if !it.r#static => {
@@ -1284,6 +1297,9 @@ impl<'a> Candidate<'a> {
                 break;
             }
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
+                if own_method(&it.expression).is_some_and(|it| is_code(Key::Public(it))) {
+                    continue;
+                }
                 initialize(&it.expression, private_id, &is_code, &mut definite)
             } else {
                 let mut exposes = Exposes::new(&definite, private_id);
@@ -1307,6 +1323,34 @@ impl<'a> Candidate<'a> {
             }
         }
         true
+    }
+
+    /// Adds the fields that its methods assign without the class declaring them, as TypeScript
+    /// leaves such declarations out for older targets. `is_inherited` says whether a class that it
+    /// extends has a property.
+    fn add_assigned(&mut self, is_inherited: impl Fn(Key<'_>) -> bool) {
+        let mut assigned = AssignedFields(Vec::new());
+        for (_, method) in &self.methods {
+            assigned.walk(method);
+        }
+        if let Some(constructor) = self.constructor {
+            assigned.walk(constructor);
+        }
+        for (_, initializer) in self.fields.iter().filter_map(|it| it.initializer) {
+            assigned.visit_expression(initializer);
+        }
+        for name in assigned.0 {
+            let key = Key::Public(name);
+            if self.field(key).is_none() && !self.has_code(key) && !is_inherited(key) {
+                self.fields.push(FieldSource {
+                    key,
+                    name,
+                    is_declared: false,
+                    initializer: None,
+                    is_definite: false,
+                });
+            }
+        }
     }
 
     fn node(&self) -> Option<NodeId> {
@@ -1333,6 +1377,31 @@ impl<'a> Candidate<'a> {
             .iter()
             .find_map(|(method, function)| (*method == key).then_some(*function))
     }
+}
+
+/// The names of the properties of `this` that code of a class assigns.
+struct AssignedFields<'a>(Vec<&'a str>);
+
+impl<'a> AssignedFields<'a> {
+    fn walk(&mut self, function: &Function<'a>) {
+        walk::walk_function(self, function, ScopeFlags::Function);
+    }
+}
+
+impl<'a> Visit<'a> for AssignedFields<'a> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(it) = it
+            && matches!(it.object, Expression::ThisExpression(_))
+        {
+            self.0.push(it.property.name.as_str());
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    // These have a `this` of their own.
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+
+    fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
 /// Finds out whether code of a constructor lets something else see `this`, other than fields that
@@ -1540,6 +1609,10 @@ fn find_in<'a>(
         for &module in modules {
             literals.module = module;
             literals.visit_program(context.modules[module].program);
+            let own = context.candidates.iter().filter(|it| it.module == module);
+            for field in own.flat_map(|it| &it.fields) {
+                literals.number(field.name);
+            }
             literals.add_functions(context.modules[module].direct.iter());
         }
     }
@@ -1744,6 +1817,11 @@ impl<'a> Visit<'a> for Literals<'a> {
             }
         }
         walk::walk_array_expression(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        self.number(it.property.name.as_str());
+        walk::walk_static_member_expression(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
@@ -1966,6 +2044,7 @@ struct Walker<'w, 'c, 'a> {
     results: Results,
     /// Around code whose `return`s don't leave the Rust function they are in.
     is_guarded: bool,
+    is_async_generator: bool,
     /// The types of expressions, by their module and node.
     types: FxHashMap<(usize, NodeId), Ty>,
     /// The calls in each module.
@@ -1982,6 +2061,8 @@ struct Walker<'w, 'c, 'a> {
     /// The `instanceof`s in each module, with the class on the left, if any, and that on the
     /// right.
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
+    /// The `it.constructor.name`s, with the module and the class of `it`.
+    class_names: Vec<(usize, NodeId, usize)>,
     /// The calls in each module that can run several methods.
     dispatches: Vec<(usize, NodeId, Dispatch)>,
     /// What those are for instances of other classes, with the root of the family.
@@ -2048,6 +2129,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             function: None,
             results: Results::Value,
             is_guarded: false,
+            is_async_generator: false,
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
@@ -2056,6 +2138,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             made: Vec::new(),
             super_calls: Vec::new(),
             tests: Vec::new(),
+            class_names: Vec::new(),
             dispatches: Vec::new(),
             others: Vec::new(),
             names_in: Vec::new(),
@@ -2385,6 +2468,67 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Finds everything that `JSON.stringify` writes, and in what order. Drops what it can't.
+    /// The fields that are public of the instances of exactly `class`, in the order that they get
+    /// them, if they always have them all.
+    fn properties(&self, class: usize) -> Option<Vec<usize>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let root = families.root(class);
+        let mut line: Vec<usize> = families.line(class).collect();
+        line.reverse();
+        let mut all = Vec::new();
+        for candidate in line.into_iter().map(|it| &candidates[it]) {
+            for field in &candidate.fields {
+                let Key::Public(name) = field.key else {
+                    continue;
+                };
+                let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
+                if !is_there || !name.is_ascii() {
+                    return None;
+                }
+                let field = families.slot(root, field.key)?;
+                if !all.contains(&field) {
+                    all.push(field);
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// What JSON and `console` need of a class and all that share its struct: everything their
+    /// public fields hold. There is nothing if some have those in no fixed order, or have
+    /// a `toJSON`.
+    fn property_slots(&self, root: usize) -> Option<Vec<Slot>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let members = families.members(root).iter();
+        let mut made = members.filter(|it| self.constructed.contains(it));
+        let mut slots = Vec::new();
+        made.all(|class| {
+            let has_code = families
+                .line(*class)
+                .any(|it| candidates[it].has_code(Key::Public("toJSON")));
+            let name = candidates[*class].name();
+            let has_name = !name.is_empty() && !name.contains('.');
+            let Some(own) = self.properties(*class).filter(|_| !has_code && has_name) else {
+                return false;
+            };
+            slots.extend(own.into_iter().map(|field| Slot::Field(root, field)));
+            families.slot(root, Key::Public("toJSON")).is_none()
+        })
+        .then_some(slots)
+    }
+
+    /// Whether `%s` or `%d` in what `console` prints could call a method of an instance.
+    fn has_text_method(&self, class: usize) -> bool {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let mut classes = families.below(class).flat_map(|it| families.line(it));
+        classes.any(|it| {
+            candidates[it].methods.iter().any(|(key, _)| {
+                matches!(key, Key::Public(name)
+                    if matches!(*name, "toString" | "valueOf"))
+            })
+        })
+    }
+
     fn check_written(&mut self) {
         let mut done = Vec::new();
         for kind in std::mem::take(&mut self.written) {
@@ -2416,12 +2560,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same for what a value of one kind leads to. `path` leads to that.
     fn write(&mut self, kind: usize, path: &mut Vec<usize>, done: &mut Vec<usize>) {
+        let kind = self.context.families.root(kind);
         if done.contains(&kind) {
             return;
         }
         let names = self.names(kind);
         let slots = match (self.form(kind), &names) {
             (Form::List, _) => vec![Slot::Element(kind)],
+            (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             // Any value could be a function called `toJSON`.
             (Form::Record, _)
                 if let element = self.slot(Slot::Element(kind))
@@ -2469,7 +2615,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// made with is older than it, so that takes a change.
     fn can_have_cycles(&self, kinds: &[usize]) -> bool {
         let mut changed = self.changed.iter();
-        kinds.iter().any(|kind| self.form(*kind) == Form::Record)
+        kinds
+            .iter()
+            .any(|kind| matches!(self.form(*kind), Form::Record | Form::Class))
             || changed.any(|(of, name)| {
                 let kind = self.kind(*of);
                 let slot = if *name == ELEMENTS {
@@ -2483,11 +2631,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Finds everything that `console` prints of a kind, and in what order. Drops what it can't.
     fn show(&mut self, kind: usize, done: &mut Vec<usize>) {
+        let kind = self.context.families.root(kind);
         if done.contains(&kind) {
             return;
         }
         done.push(kind);
         let slots = match (self.form(kind), self.names(kind)) {
+            (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             (Form::List | Form::Record, _) => vec![Slot::Element(kind)],
             (Form::Object, Some(names)) => {
                 let mut all = names.iter();
@@ -2556,6 +2706,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The order that the properties of all objects of a kind are in, if there is one.
     fn order(&self, kind: usize, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        if self.form(kind) == Form::Class {
+            let slots = self.spread_slots(kind)?.into_iter();
+            return Some(slots.map(|(name, _)| name).collect());
+        }
         let mut open = self.names(kind)?;
         if path.contains(&kind) || self.unordered.iter().any(|(of, _)| self.kind(*of) == kind) {
             return None;
@@ -2599,7 +2753,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(value);
         let is_known = matches!(
             ty.only().map(|kind| self.form(kind)),
-            Some(Form::List | Form::Object | Form::Record)
+            Some(Form::Class | Form::List | Form::Object | Form::Record)
         );
         (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
@@ -2804,8 +2958,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let outer = std::mem::replace(&mut self.function, known.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
+        let was_async = std::mem::replace(&mut self.is_async_generator, function.r#async);
         if known.is_some_and(|it| it.can_complete) {
             self.join(Slot::Result(place), Ty::UNDEFINED);
+        }
+        if known.is_some_and(Direct::is_generator) {
+            self.join(Slot::Result(place), Ty::OTHER);
+            // What it returns is for whatever goes through the generator.
+            self.is_guarded = true;
         }
         self.visit_formal_parameters(&function.params);
         if let Some(body) = &function.body {
@@ -2813,6 +2973,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.function = outer;
         self.results = results;
+        self.is_async_generator = was_async;
         self.is_guarded = was_guarded;
     }
 
@@ -2892,9 +3053,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[module].0.tests.insert(node, test);
         }
+        for &(module, node, class) in &self.class_names {
+            let name = |it: usize| (number(it), self.context.candidates[it].name());
+            let names = families.below(class).map(name).collect();
+            found[module].0.class_names.insert(node, names);
+        }
         for (module, node, classes) in &self.names_in {
+            // An instance doesn't say which class it is of if there is only one.
+            let is_only = |class: &usize| families.members(families.root(*class)).len() == 1;
             let test = if classes.is_empty() {
                 InstanceTest::Never
+            } else if classes.iter().all(is_only) {
+                InstanceTest::Always
             } else {
                 InstanceTest::Classes(classes.iter().copied().map(number).collect())
             };
@@ -3055,6 +3225,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
+                properties: self.properties(class),
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
@@ -3077,8 +3248,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             shapes: Vec::new(),
             variants: Vec::new(),
             is_cyclic: false,
-            is_written: false,
-            is_shown: false,
+            is_written: self.written.contains(&root),
+            is_shown: self.shown.contains(&root),
             is_searched: false,
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
@@ -3528,7 +3699,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it {
             Expression::StaticMemberExpression(it) => Some(Self::public(it)),
             Expression::PrivateFieldExpression(it) => self.private(it),
-            Expression::ComputedMemberExpression(it) => self.tuple_element(it),
+            Expression::ComputedMemberExpression(it) => {
+                let symbol = || {
+                    let name = iterables::symbol(&it.expression, self.here().scoping)?.1;
+                    Some(Property {
+                        object: &it.object,
+                        key: Key::Public(name),
+                    })
+                };
+                self.tuple_element(it).or_else(symbol)
+            }
             _ => None,
         }
     }
@@ -3882,6 +4062,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(operator) => self.ty_of_logical_assignment(it, operator),
                 None => self.ty_of_compound(it),
             },
+            Expression::StaticMemberExpression(it) if self.constructor_name(it).is_some() => {
+                Ty::STRING
+            }
             Expression::StaticMemberExpression(_) | Expression::PrivateFieldExpression(_) => {
                 self.ty_of_member(self.property(expression))
             }
@@ -4092,6 +4275,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.ty_of_results(property, it.optional, &targets)
             });
         }
+        if let Some(ty) = self.ty_of_global_call(it) {
+            return ty;
+        }
         match self.list_call(it) {
             Some((
                 _,
@@ -4210,7 +4396,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::LogicalExpression(it) => {
                 let ty = self.ty(expression);
-                if self.kept(self.ty(&it.left)).is_none() && self.union(ty).is_none() {
+                let left = self.ty(&it.left);
+                if left.is_nullish() && it.operator != LogicalOperator::And && ty.only().is_some() {
+                    // It is always the other one.
+                    self.walk(&it.left);
+                    self.part(&it.right, ty);
+                    return;
+                } else if self.kept(left).is_none() && self.union(ty).is_none() {
                     self.visit_expression(&it.left);
                     self.visit_expression(&it.right);
                     return;
@@ -4266,7 +4458,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::AssignmentExpression(it) => self.walk_assignment(it),
             Expression::UpdateExpression(it) => self.walk_update(it),
             Expression::StaticMemberExpression(it) => {
-                if !self.walk_read(it.node_id.get(), Self::public(it)) {
+                if let Some((object, class)) = self.constructor_name(it) {
+                    if self.is_checking {
+                        let node = it.node_id.get();
+                        self.class_names.push((self.module, node, class));
+                    }
+                    self.walk(object);
+                } else if !self.walk_read(it.node_id.get(), Self::public(it)) {
                     walk::walk_static_member_expression(self, it);
                 }
             }
@@ -4419,7 +4617,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.uses_receiver(&it.argument);
                 self.visit_expression(&it.argument);
             }
-            _ => walk::walk_unary_expression(self, it),
+            // The others calculate.
+            _ => self.visit_primitive(&it.argument, false),
         }
     }
 
@@ -4469,6 +4668,36 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         // All objects inherit some.
         let is_own = it.operator == BinaryOperator::In && !is_inherited(name);
         (is_own && self.form(kind) == Form::Object).then_some((kind, name))
+    }
+
+    /// The object and class of `it` in `it.constructor.name`, if all classes it can be of have a
+    /// name.
+    fn constructor_name<'e>(
+        &self,
+        it: &'e StaticMemberExpression<'a>,
+    ) -> Option<(&'e Expression<'a>, usize)> {
+        let Expression::StaticMemberExpression(constructor) = &it.object else {
+            return None;
+        };
+        let is_name = it.property.name == "name"
+            && constructor.property.name == "constructor"
+            && !it.optional
+            && !constructor.optional;
+        if !is_name {
+            return None;
+        }
+        let candidates = &self.context.candidates;
+        let class = self.ty(&constructor.object).only();
+        let class = class.filter(|class| *class < candidates.len())?;
+        let mut classes = self.context.families.below(class);
+        // The name of a default export is another than that of its variable.
+        let has_name = |it: usize| {
+            let name = candidates[it].name();
+            !name.is_empty() && !name.contains('.')
+        };
+        classes
+            .all(has_name)
+            .then_some((&constructor.object, class))
     }
 
     /// The classes whose instances have the property that an `in` with a constant name is for.
@@ -4530,6 +4759,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         self.walk(it.object);
         self.may_lack(it);
+        self.note_property(it);
         let is_known = self.is_count(it) || self.is_entry(it) || self.field(it).is_some();
         if self.is_checking && !is_known {
             self.drop_class(class);
@@ -4611,11 +4841,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Something this knows nothing of, or that isn't what `to` can get items of.
     fn walk_unknown(&mut self, from: &Expression<'a>, to: usize) {
+        self.visit_iterable(from, false);
         if self.is_checking {
-            self.visit_expression(from);
             self.drop_class(Some(to));
-        } else {
-            self.walk(from);
         }
     }
 
@@ -4850,6 +5078,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// The names that spreading an object or instance gives, by their numbers, and what holds them.
+    fn spread_slots(&self, source: usize) -> Option<Vec<(usize, Slot)>> {
+        if let Some(names) = self.names(source) {
+            let slots = names.into_iter().map(|it| (it, Slot::Field(source, it)));
+            return Some(slots.collect());
+        }
+        let families = &self.context.families;
+        if self.form(source) != Form::Class || families.below(source).count() != 1 {
+            return None;
+        }
+        let root = families.root(source);
+        let own = self.properties(source)?.into_iter().map(|field| {
+            let (_, name) = families.fields(root)[field];
+            Some((*self.literals.by_name.get(name)?, Slot::Field(root, field)))
+        });
+        own.collect()
+    }
+
     /// Goes through `...from` in a literal of the kind `to`, which gets its properties.
     fn walk_spread_object(
         &mut self,
@@ -4860,10 +5106,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(from);
         // Spreading those gives no properties.
         let may_be_nothing = ty.undefined || ty.null;
-        let Some((source, names)) = ty.only().and_then(|source| {
-            let names = self.names(source)?;
-            Some((source, names))
-        }) else {
+        let Some(properties) = ty.only().and_then(|source| self.spread_slots(source)) else {
             // Something this knows nothing of, or that isn't such an object.
             if self.is_checking {
                 self.visit_expression(from);
@@ -4874,12 +5117,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         };
         self.walk(from);
-        for name in names {
+        for (name, from_slot) in properties {
             let to = self.kind(to);
             self.has_property(to, name);
-            let value = self.slot(Slot::Field(source, name));
+            let value = self.slot(from_slot);
             self.join(Slot::Field(to, name), value);
-            let may_lack = may_be_nothing || self.slot(Slot::Lacks(source, name)) != Ty::default();
+            // An instance has all of them.
+            let is_lacked = match from_slot {
+                Slot::Field(source, name) if source >= self.context.candidates.len() => {
+                    self.slot(Slot::Lacks(source, name)) != Ty::default()
+                }
+                _ => false,
+            };
+            let may_lack = may_be_nothing || is_lacked;
             if may_be_nothing {
                 self.join(Slot::Field(to, name), Ty::UNDEFINED);
                 self.value(to, name, Assigned::Undefined);
@@ -4901,6 +5151,34 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Some(before) => given[before].1 |= !may_lack,
                 None => given.push((name, !may_lack)),
             }
+        }
+    }
+
+    /// Adds a property that is read or assigned to a kind of object. None of its objects may have
+    /// that so far, as with an option that no caller gives.
+    fn note_property(&mut self, it: Property<'_, 'a>) {
+        let count = self.context.candidates.len();
+        let Key::Public(name) = it.key else {
+            return;
+        };
+        let Some(&number) = self.literals.by_name.get(name) else {
+            return;
+        };
+        let kind = self.ty(it.object).only().filter(|kind| *kind >= count);
+        let Some(kind) = kind.filter(|kind| self.form(*kind) == Form::Object) else {
+            return;
+        };
+        // A parsed one can have properties that aren't declared.
+        let mut parsed = self
+            .literals
+            .declared
+            .values()
+            .flat_map(|(first, declared)| {
+                let parts = declared.parts().into_iter();
+                parts.filter_map(|part| self.part_kind(*first, part))
+            });
+        if !is_inherited(name) && !parsed.any(|it| it == kind) {
+            self.has_property(kind, number);
         }
     }
 
@@ -5031,6 +5309,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.written.push(kind);
             }
         } else if self.is_print(it) {
+            let first = it.arguments.first().and_then(Argument::as_expression);
+            let is_format = match first {
+                Some(Expression::StringLiteral(it)) => {
+                    it.value.as_str().is_none_or(|it| it.contains('%'))
+                }
+                Some(it) => self.ty(it).only().is_none(),
+                None => true,
+            };
             for argument in &it.arguments {
                 let Some(value) = argument.as_expression() else {
                     self.visit_argument(argument);
@@ -5038,7 +5324,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 let kind = self.ty(value).only();
                 match kind.map(|kind| (kind, self.form(kind))) {
-                    Some((kind, Form::List | Form::Object | Form::Record)) => {
+                    Some((kind, form))
+                        if matches!(form, Form::List | Form::Object | Form::Record)
+                            || form == Form::Class
+                                && !(is_format && self.has_text_method(kind)) =>
+                    {
                         self.walk(value);
                         if self.is_checking {
                             self.shown.push(kind);
@@ -5054,6 +5344,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.walk(argument);
         } else if let Some(kind) = self.called_kind(it) {
             self.walk_function_call(it, kind);
+        } else if self.walk_iterating_call(it) || self.walk_text_call(it) {
+            // Those go through their arguments.
         } else {
             if let Some((object, name)) = self.own_test(it) {
                 self.note_name(object, name);
@@ -5187,7 +5479,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             (Results::Value, _) => {}
         }
         let own = self.function.map(|function| (self.module, function));
-        let function = own.filter(|_| !self.is_guarded);
+        // A direct function keeps the result while it leaves statements that are closures.
+        let function = own.filter(|place| {
+            let direct = self.direct(*place);
+            !self.is_guarded || direct.is_some_and(Direct::keeps_result)
+        });
         match (function, argument) {
             (Some(function), Some(argument)) => self.flow(argument, Slot::Result(function)),
             (Some(function), None) => self.join(Slot::Result(function), Ty::UNDEFINED),
@@ -5350,6 +5646,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Some(class) = self.constructed(it) else {
             match self.new_collection(it) {
                 Some((kind, form)) => self.walk_new_collection(it, kind, form),
+                None if self.walk_iterating_new(it) => {}
                 None => self.walk_new_list(it, false),
             }
             return;
@@ -5661,7 +5958,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if kind.is_some() {
             self.walk(object);
         } else {
-            self.visit_expression(object);
+            self.visit_iterable(object, false);
         }
         for it in taken {
             let variable = (self.module, it.symbol);
@@ -5727,12 +6024,54 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         }
     }
 
+    /// One in an array or a list of arguments, which goes through the value.
+    fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
+        self.visit_iterable(&it.argument, false);
+    }
+
+    fn visit_object_property_kind(&mut self, it: &ObjectPropertyKind<'a>) {
+        match it {
+            ObjectPropertyKind::SpreadProperty(it) => self.visit_expression(&it.argument),
+            it => walk::walk_object_property_kind(self, it),
+        }
+    }
+
+    fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
+        match &it.argument {
+            Some(argument) if it.delegate => {
+                // In an async generator that prefers async iterators.
+                self.visit_iterable(argument, self.is_async_generator);
+            }
+            Some(argument) => self.visit_expression(argument),
+            None => {}
+        }
+    }
+
     /// Exporting a variable doesn't use its value.
     fn visit_export_specifier(&mut self, _: &ExportSpecifier<'a>) {}
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.uses_receiver(&it.tag);
-        walk::walk_tagged_template_expression(self, it);
+        self.visit_expression(&it.tag);
+        for value in &it.quasi.expressions {
+            self.visit_expression(value);
+        }
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        for value in &it.expressions {
+            self.visit_primitive(value, true);
+        }
+    }
+
+    fn visit_binary_expression(&mut self, it: &BinaryExpression<'a>) {
+        let operator = it.operator;
+        if operator.is_arithmetic() || operator.is_bitwise() || operator.is_compare() {
+            self.visit_primitive(&it.left, false);
+            self.visit_primitive(&it.right, false);
+        } else {
+            walk::walk_binary_expression(self, it);
+        }
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
@@ -5815,11 +6154,25 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             {
                 self.join(Slot::Variable((self.module, symbol)), Ty::UNDEFINED);
             }
-            walk::walk_variable_declarator(self, it);
+            self.visit_binding_pattern(&it.id);
+            match &it.init {
+                Some(init) if matches!(it.id, BindingPattern::ArrayPattern(_)) => {
+                    self.visit_iterable(init, false);
+                }
+                Some(init) => self.visit_expression(init),
+                None => {}
+            }
         }
     }
 
     fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        if let Some(class) = self.this
+            && let Some(name) = own_method(&it.expression)
+            && self.context.candidates[class].has_code(Key::Public(name))
+        {
+            // Calling the method does the same without this.
+            return;
+        }
         self.walk_discarded(&it.expression);
     }
 
@@ -5926,7 +6279,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                 self.drop_class(self.slot(Slot::Variable(symbol)).class);
             }
         }
-        self.guarded(|this| walk::walk_for_of_statement(this, it));
+        self.guarded(|this| {
+            this.visit_for_statement_left(&it.left);
+            this.visit_iterable(&it.right, it.r#await);
+            this.visit_statement(&it.body);
+        });
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
@@ -6100,7 +6457,8 @@ pub fn find_cycles(structs: &mut [Struct]) {
         | Type::OptionalString
         | Type::Tag
         | Type::OptionalTag
-        | Type::Integer => None,
+        | Type::Integer
+        | Type::BigInt(_) => None,
     };
     let captured = structs.iter().enumerate();
     let captured = captured.filter(|(_, it)| it.is_captured);

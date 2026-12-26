@@ -15,8 +15,9 @@ use oxc_ast::{
         FormalParameterKind, FormalParameters, Function, FunctionBody, FunctionType,
         IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleDeclaration,
         ModuleExportName, NewExpression, ObjectPropertyKind, PrivateIdentifier, Program,
-        PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StringLiteral, Super,
-        ThisExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
+        PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StaticBlock,
+        StringLiteral, Super, ThisExpression, VariableDeclaration, VariableDeclarationKind,
+        VariableDeclarator,
     },
     builder::AstBuilder,
 };
@@ -24,6 +25,7 @@ use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::{GetSpan as _, SPAN, Span};
 use oxc_str::Ident;
 use oxc_syntax::{
+    node::NodeId,
     operator::{BinaryOperator, UnaryOperator},
     scope::ScopeFlags,
 };
@@ -32,6 +34,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     module::{Graph, Links, Module, Variable},
     named_callbacks,
+    reads::Reads,
 };
 
 /// The start of the specifiers that modules import static members of others by.
@@ -94,6 +97,8 @@ struct ClassInfo {
     assigned: FxHashSet<String>,
     /// The fields that other modules read.
     shared: FxHashSet<String>,
+    /// Whether it has a static block.
+    has_block: bool,
 }
 
 impl ClassInfo {
@@ -125,7 +130,8 @@ fn class_of(
     }
 }
 
-fn resolve(
+/// The variable of the module at `place`, or one that it imports from, that a name stands for.
+pub fn resolve(
     module: &Module<'_>,
     links: &Links,
     place: usize,
@@ -254,7 +260,7 @@ impl Statics {
         modules.extend(
             classes
                 .iter()
-                .filter(|(_, info)| !info.members.is_empty())
+                .filter(|(_, info)| !info.members.is_empty() || info.has_block)
                 .map(|((place, _), _)| *place),
         );
         Self { classes, modules }
@@ -262,9 +268,7 @@ impl Statics {
 
     /// The modules that [`Statics::moved`] changes.
     pub fn modules(&self) -> impl Iterator<Item = usize> {
-        let mut modules: Vec<usize> = self.modules.iter().copied().collect();
-        modules.sort_unstable();
-        modules.into_iter()
+        self.modules.iter().copied()
     }
 
     /// The program of the module at `place` with static members outside their classes, and the
@@ -395,7 +399,11 @@ fn info(
                 (member_name(&it.key)?, Member::Field, parameters)
             }
             ClassElement::AccessorProperty(it) if it.r#static => return None,
-            ClassElement::StaticBlock(_) => return None,
+            ClassElement::StaticBlock(it) if has_var(it) => return None,
+            ClassElement::StaticBlock(_) => {
+                info.has_block = true;
+                continue;
+            }
             _ => continue,
         };
         info.functions
@@ -405,6 +413,24 @@ fn info(
         }
     }
     Some(info)
+}
+
+/// Whether a static block declares a variable that would be one of the whole module without it.
+fn has_var(it: &StaticBlock<'_>) -> bool {
+    struct Finder(bool);
+
+    impl<'a> Visit<'a> for Finder {
+        fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+            self.0 |= it.kind.is_var();
+            walk::walk_variable_declaration(self, it);
+        }
+
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    }
+
+    let mut finder = Finder(false);
+    walk::walk_static_block(&mut finder, it);
+    finder.0
 }
 
 /// Finds out whether a function uses its `this`.
@@ -445,6 +471,19 @@ struct Finder<'f, 'a> {
 }
 
 impl Finder<'_, '_> {
+    /// Whether the program does nothing with what a node evaluates to that needs the static
+    /// members of a class.
+    fn only_compares(&self, node: NodeId) -> bool {
+        let mut classes = self.classes.values();
+        let reads = Reads {
+            nodes: &self.module.nodes,
+            scoping: &self.module.scoping,
+            can_read_members: false,
+            can_read_name: !classes.any(|it| it.members.contains_key("name")),
+        };
+        reads.only_reads(node)
+    }
+
     fn class_of(&self, object: &Expression<'_>) -> Option<Variable> {
         let resolve = |id: &IdentifierReference<'_>| self.resolve(id);
         class_of(object, self.this, resolve)
@@ -593,12 +632,14 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     }
 
     fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
-        self.mentions_constructor |= it.property.name == "constructor";
+        self.mentions_constructor |=
+            it.property.name == "constructor" && !self.only_compares(it.node_id.get());
         walk::walk_static_member_expression(self, it);
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
-        self.mentions_constructor |= it.value.as_str() == Some("constructor");
+        self.mentions_constructor |=
+            it.value.as_str() == Some("constructor") && !self.only_compares(it.node_id.get());
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
@@ -643,6 +684,11 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                     if let Some(value) = &it.value {
                         self.visit_expression(value);
                     }
+                }
+                ClassElement::StaticBlock(it) => {
+                    self.this = own;
+                    self.within = own;
+                    self.visit_static_block(it);
                 }
                 element => {
                     self.this = None;
@@ -809,6 +855,11 @@ impl<'a> Mover<'_, 'a> {
                     if info.shared.contains(&name) && info.has_reader(&name) {
                         after.push(self.reader(&variable));
                     }
+                }
+                ClassElement::StaticBlock(mut it) => {
+                    is_first = false;
+                    let body = it.body.take_in(&self.ast);
+                    after.push(Statement::new_block_statement(it.span, body, &self.ast));
                 }
                 element => rest.push(element),
             }
@@ -1032,6 +1083,11 @@ impl<'a> VisitMut<'a> for Mover<'_, 'a> {
                     if let Some(value) = &mut it.value {
                         self.visit_expression(value);
                     }
+                }
+                ClassElement::StaticBlock(it) => {
+                    self.this = own;
+                    self.within = own;
+                    self.visit_static_block(it);
                 }
                 element => {
                     self.this = None;

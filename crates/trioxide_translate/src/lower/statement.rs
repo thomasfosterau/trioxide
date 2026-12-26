@@ -16,6 +16,8 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Storage, Type},
+    bound_methods::own_method,
+    patterns,
     statics::function_name,
 };
 
@@ -150,6 +152,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block(it, out);
                 out.push_str("}\n");
             }
+            Statement::ExpressionStatement(it)
+                if own_method(&it.expression).is_some()
+                    && self.receiver_of(self.frame).is_some() => {}
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
             Statement::IfStatement(it) => {
                 let test = self.condition(&it.test);
@@ -171,6 +176,11 @@ impl<'a> Lowerer<'_, 'a> {
             Statement::ReturnStatement(it) => {
                 let mut value = match &it.argument {
                     Some(argument) => self.result(argument, out),
+                    None if self.is_in_boundary() && self.keeps_result() => {
+                        let value = Ex::undefined().represented_as(self.body.returns);
+                        let _ = write!(out, "returned = Some({value});");
+                        "js::Value::Undefined".to_owned()
+                    }
                     None if self.is_in_boundary() => "js::Value::Undefined".to_owned(),
                     None => Ex::undefined().represented_as(self.body.returns),
                 };
@@ -315,6 +325,7 @@ impl<'a> Lowerer<'_, 'a> {
                     init,
                     &format!("js::key!({})", quote(function_name(&id.name))),
                 ),
+                BindingPattern::ArrayPattern(_) => self.iterable(init, false),
                 _ => self.expression(init),
             };
             if it.kind.is_using()
@@ -336,7 +347,9 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Ex::value(resource)
                 };
             }
-            if let Some(init) = &declarator.init {
+            if let Some(init) = &declarator.init
+                && !patterns::is_nested(init)
+            {
                 self.destructured = Destructured::Named(self.describe(init));
             }
             self.bind(&declarator.id, &value, out);
@@ -593,7 +606,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
-        let iterable = self.expression(&it.right).by_ref();
+        let iterable = self.iterable(&it.right, it.r#await).by_ref();
         let name = quote(&self.describe(&it.right));
         let iterator = self.unique("iterator");
         let suspends = self.module.analysis.suspending.contains(&it.node_id.get());
@@ -1060,8 +1073,11 @@ impl<'a> Lowerer<'_, 'a> {
                 kind: Kind::Variable(None),
                 ..Ex::value("result")
             };
-            // A boundary keeps a `js::Value`.
+            // A boundary keeps a `js::Value`, or the function what it returns.
             let result = match self.body.returns {
+                _ if self.keeps_result() && !self.is_in_boundary() => {
+                    "returned.take().unwrap()".to_owned()
+                }
                 ty if !matches!(ty, Type::Any | Type::Instance(_)) && !self.is_in_boundary() => {
                     result.represented_as(self.body.returns)
                 }
@@ -1081,6 +1097,13 @@ impl<'a> Lowerer<'_, 'a> {
             out.push('}');
         }
         out.push_str("Err(_) => unreachable!(), }\n");
+    }
+
+    /// Whether the variable `returned` holds what the function returns while it leaves boundaries.
+    pub(super) fn keeps_result(&self) -> bool {
+        self.body.is_direct
+            && !self.body.is_generator
+            && !matches!(self.body.returns, Type::Any | Type::Unknown)
     }
 
     pub(super) fn is_in_boundary(&self) -> bool {
