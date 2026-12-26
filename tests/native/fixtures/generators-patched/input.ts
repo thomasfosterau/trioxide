@@ -83,16 +83,16 @@ export function main(): void {
     };
   }
 
-  const prototype = Object.getPrototypeOf(Object.getPrototypeOf(numbers()));
-  const generators = Object.getPrototypeOf(prototype);
-  console.log(Object.hasOwn(generators, "next"), Object.hasOwn(prototype, "next"));
-  const owner = Object.hasOwn(generators, "next") ? generators : prototype;
-  const original = owner.next;
-  owner.next = function (value: unknown) {
+  // Every generator function has a prototype of its own, which has nothing.
+  const generators = Object.getPrototypeOf(Object.getPrototypeOf(numbers()));
+  console.log(Object.hasOwn(generators, "next"), Reflect.ownKeys(Object.getPrototypeOf(numbers())));
+  console.log(numbers(), Object.prototype.toString.call(numbers()));
+  const original = generators.next;
+  generators.next = function (value: unknown) {
     const result = original.call(this, value);
     return result.done ? result : { value: result.value * 10, done: false };
   };
   console.log([...numbers()], Math.max(...numbers()));
-  owner.next = original;
+  generators.next = original;
   console.log([...numbers()]);
 }

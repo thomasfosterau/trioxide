@@ -136,6 +136,8 @@ intrinsics! {
         async_generator_function_prototype: function_prototype,
         generator_prototype: iterator_prototype,
         async_generator_prototype: async_iterator_prototype,
+        direct_generator_prototype: generator_prototype,
+        direct_async_generator_prototype: async_generator_prototype,
         date_prototype: object_prototype,
         regexp_prototype: object_prototype,
         text_encoder_prototype: object_prototype,

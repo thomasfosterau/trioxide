@@ -389,12 +389,13 @@ where
     Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
 }
 
-/// A generator object for a call of a generator function that has no object.
+/// A generator object for a call of a generator function that has no object. All such functions
+/// share what would be the `prototype` of each.
 pub fn generator<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
 where
     F: Future<Output = StatementCompletion<Value>> + 'static,
 {
-    let prototype = intrinsics().generator_prototype.clone();
+    let prototype = intrinsics().direct_generator_prototype.clone();
     Ok(Object::with_slots(Some(prototype), Slots::Generator(Suspended::new(body))).into())
 }
 
@@ -504,7 +505,7 @@ pub fn async_generator<F>(body: impl FnOnce(Coroutine) -> F) -> Completion
 where
     F: Future<Output = StatementCompletion<Value>> + 'static,
 {
-    let prototype = intrinsics().async_generator_prototype.clone();
+    let prototype = intrinsics().direct_async_generator_prototype.clone();
     Ok(new_async_generator(prototype, body))
 }
 
