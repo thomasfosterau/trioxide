@@ -100,6 +100,7 @@ pub use self::{
         },
         events,
         global::{parse_float, parse_int},
+        json::constants,
         message::{Message, pack},
         number::{number_to_radix, to_fixed},
         regexp::{
@@ -135,7 +136,9 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
+    environment::{
+        Binding, DerivedThis, ModuleBinding, OwnThis, assign_to_constant, check_declared,
+    },
     error::{range_error, reference_error, syntax_error, type_error},
     face::{
         Adopting, Face, Faced, FacedClass, FacedFunction, FunctionAbout, Given, Late, Standing,
@@ -143,9 +146,9 @@ pub use self::{
         instance_behind, known_instance, method_receiver, unwritable,
     },
     function::{
-        Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
-        function_create, lent, make_method, native_closure, native_function, shared_closure,
-        with_instances, with_values,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
+        bindings, captured, derived_constructor_result, function_create, lent, make_method,
+        native_closure, native_function, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},

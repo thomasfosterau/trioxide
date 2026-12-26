@@ -43,8 +43,6 @@ extensions/censor-strict-caller.js | wrong
 extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
-generators/iteration.js | wrong
-generators/runtime.js | wrong
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
 regress/regress-1507322-deep-weakmap.js | crash

@@ -24,6 +24,7 @@ use crate::{
     declared::untyped_name,
     integers::Range,
     names::Names,
+    older_fields::function_name,
     patterns,
     structs::{
         ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
@@ -656,6 +657,13 @@ impl<'a> Lowerer<'_, 'a> {
             });
             let elements = self.spread_values(elements, element, false);
             let code = format!("js::Instance::<{name}>::collected({elements})");
+            return Some(Ex::instance(code, ty));
+        }
+        if stored_element(element) == Type::Any
+            && let Some(values) = self.constants(it)
+        {
+            let name = self.type_name(ty.of);
+            let code = format!("js::Instance::<{name}>::collected({values})");
             return Some(Ex::instance(code, ty));
         }
         let new = self.maker(ty.of);
@@ -2239,7 +2247,8 @@ impl<'a> Lowerer<'_, 'a> {
                     receiver: Some(Type::Instance(this)),
                     ..Body::PLAIN
                 };
-                let key = format!("js::key!({})", quote(&key));
+                let key = function_name(property).unwrap_or(&key);
+                let key = format!("js::key!({})", quote(key));
                 let value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 let _ = writeln!(out, "{}", access.set("this", &value));
             }

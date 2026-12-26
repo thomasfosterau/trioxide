@@ -144,6 +144,29 @@ fn fill(collection: &Object, items: &Value, adder: &str, entries: bool) -> Compl
     if items.is_nullish() {
         return Ok(this);
     }
+    let prototype = if entries {
+        &intrinsics().map_prototype
+    } else {
+        &intrinsics().set_prototype
+    };
+    if collection.inherits_from(prototype)
+        && prototype.is_as_set_up()
+        && let Slots::Map(table) | Slots::Set(table) = collection.slots()
+    {
+        // The method that adds to it is the language's own.
+        if entries {
+            super::object::add_entries(items, |key, value| {
+                table.set(key, value);
+                Ok(())
+            })?;
+        } else {
+            let mut iterator = get_iterator(items, "")?;
+            while let Some(value) = iterator.step_value()? {
+                table.set(value, Value::Undefined);
+            }
+        }
+        return Ok(this);
+    }
     let add = get_v(&this, &adder.into())?;
     if add.as_callable().is_none() {
         return Err(error::type_error(&format!(

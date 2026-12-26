@@ -23,12 +23,12 @@ use oxc_ast::{
         AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
-        ForOfStatement, ForStatementLeft, FormalParameters, Function, IdentifierReference,
-        NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier,
-        PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock,
-        StaticMemberExpression, Super, SwitchCase, SwitchStatement, TaggedTemplateExpression,
-        ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarationKind,
-        VariableDeclarator, YieldExpression,
+        ForOfStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function,
+        IdentifierReference, NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression,
+        PrivateIdentifier, PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement,
+        StaticBlock, StaticMemberExpression, Super, SwitchCase, SwitchStatement,
+        TaggedTemplateExpression, ThisExpression, UnaryExpression, UpdateExpression,
+        VariableDeclarationKind, VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -214,7 +214,7 @@ pub enum Storage {
     Local,
     /// On the stack, in a `Cell`: a Number or Boolean that functions which are only called change.
     Cell,
-    /// On the stack, and closures hold its value too, which stays the first one.
+    /// On the stack, and closures hold its value too, which doesn't change after they are made.
     Fixed,
     /// In a counted binding closures share.
     Shared,
@@ -2526,7 +2526,11 @@ impl<'s, 'a> Draft<'s, 'a> {
                 && !flags.is_function()
                 && variable.declared > 0;
             let from = home(frames, reference.frame);
+            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
+                && !flags.is_function()
+                && !collector.parameters.contains(&reference.symbol);
             if from == variable.frame {
+                variable.is_read_early |= is_variable && reference.ordinal < variable.declared;
                 if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered)
                 {
                     variable.is_checked = true;
@@ -2537,9 +2541,6 @@ impl<'s, 'a> Draft<'s, 'a> {
             }
             let is_top_level = scoping.symbol_scope_id(reference.symbol) == scoping.root_scope_id();
             let function = &frames[outermost(frames, from, variable.frame).0];
-            let is_variable = flags.intersects(SymbolFlags::FunctionScopedVariable)
-                && !flags.is_function()
-                && !collector.parameters.contains(&reference.symbol);
             let is_passed =
                 !is_top_level && !is_variable && is_through_calls(frames, from, variable.frame);
             if is_passed
@@ -2620,7 +2621,8 @@ impl<'s, 'a> Draft<'s, 'a> {
                 && !variable.is_checked
                 && !variable.is_early
                 && is_declared_once
-                && !scoping.symbol_is_mutated(*symbol)
+                && (!scoping.symbol_is_mutated(*symbol)
+                    || changes_between_rounds(*symbol, scoping, collector.nodes))
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
                 variable.storage = Storage::Fixed;
@@ -2904,6 +2906,47 @@ pub(crate) fn applied<'e, 'a>(
     (is_plain && !is_super)
         .then(|| Some((&**method, [this.as_expression()?, list.as_expression()?])))
         .flatten()
+}
+
+/// Whether a variable is one of a `for` loop that only the loop's head changes, and that only the
+/// body has functions use. Each round has its own copy, so to those functions it never changes.
+fn changes_between_rounds(symbol: SymbolId, scoping: &Scoping, nodes: &AstNodes<'_>) -> bool {
+    let declaration = scoping.symbol_declaration(symbol);
+    let mut parents = nodes.ancestor_kinds(declaration);
+    let Some(AstKind::VariableDeclaration(declaration)) = parents
+        .find(|kind| !matches!(kind, AstKind::VariableDeclarator(_)) && !is_in_pattern(*kind))
+    else {
+        return false;
+    };
+    let Some(AstKind::ForStatement(it)) = parents.next() else {
+        return false;
+    };
+    let is_of_head = matches!(&it.init, Some(ForStatementInit::VariableDeclaration(init))
+        if init.span == declaration.span);
+    let body = it.body.span();
+    is_of_head
+        && scoping.get_resolved_references(symbol).all(|reference| {
+            let node = reference.node_id();
+            if body.contains_inclusive(nodes.kind(node).span()) {
+                return !reference.is_write();
+            }
+            nodes
+                .ancestor_kinds(node)
+                .take_while(|kind| !matches!(kind, AstKind::ForStatement(of) if of.span == it.span))
+                .all(|kind| !kind.is_function_like() && !matches!(kind, AstKind::Class(_)))
+        })
+}
+
+/// Whether this is a part of a pattern that declares variables.
+fn is_in_pattern(kind: AstKind<'_>) -> bool {
+    matches!(
+        kind,
+        AstKind::ObjectPattern(_)
+            | AstKind::ArrayPattern(_)
+            | AstKind::BindingProperty(_)
+            | AstKind::AssignmentPattern(_)
+            | AstKind::BindingRestElement(_)
+    )
 }
 
 /// Whether these are the flags of a `var`.

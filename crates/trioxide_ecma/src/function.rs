@@ -1,7 +1,7 @@
 //! ECMAScript and built-in function objects (ECMA-262 §10.2-10.4).
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     fmt,
     marker::PhantomData,
     mem::ManuallyDrop,
@@ -15,9 +15,11 @@ use crate::{
     builtins::Slots,
     class::ClassFields,
     closure::Kept,
+    environment::DerivedThis,
     error,
     face::FunctionBehind,
     heap, key,
+    promise::{reject_promise, resolve_promise},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
     trace::{Trace, Tracer},
@@ -69,32 +71,27 @@ impl Call<'_> {
     /// The bindings the function captured, in the order it was created with.
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
-            Slots::Function(function) => (&*function.captures).try_into().ok(),
+            Slots::Function(function) => function.captured.bindings().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
     }
 
-    /// The values the function captured, in the order that [`with_values`] got them.
+    /// The values the function captured, in the order it was created with.
     #[inline]
     pub fn values<const N: usize>(&self) -> &[Value; N] {
         match self.function.slots() {
-            Slots::Function(function) => {
-                function.values.get().and_then(|it| (&**it).try_into().ok())
-            }
+            Slots::Function(function) => function.captured.values().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
     }
 
-    /// The instances the function captured, in the order that [`with_instances`] got them.
+    /// The instances the function captured, in the order that [`captured`] got them.
     #[inline]
     pub fn instances<const N: usize>(&self) -> &[Kept; N] {
         match self.function.slots() {
-            Slots::Function(function) => {
-                let instances = function.instances.get();
-                instances.and_then(|it| (&**it).try_into().ok())
-            }
+            Slots::Function(function) => function.captured.instances().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
@@ -248,6 +245,13 @@ enum Behaviour {
     Shared(SharedCode),
     /// One that code which knows it calls without an object.
     Faced(FunctionBehind),
+    /// One of the two functions that resolve and reject a promise.
+    Settling {
+        promise: Object,
+        /// Whether either was called.
+        is_settled: Rc<Cell<bool>>,
+        rejects: bool,
+    },
     /// A function of a realm that isn't the thread's first.
     Elsewhere(Box<(Place, Behaviour)>),
 }
@@ -294,14 +298,149 @@ impl fmt::Debug for SharedCode {
     }
 }
 
+/// What a function captures: the bindings of variables, and the values of those that keep the one
+/// they have when the function is made, of which instances are apart.
+struct Captured<const N: usize, const M: usize, const K: usize> {
+    bindings: [Binding; N],
+    values: [Value; M],
+    instances: [Kept; K],
+}
+
+/// What [`function_create`] can take as what a function captures.
+pub trait Capturing {
+    /// Puts it into the function with the rest of its slots.
+    #[doc(hidden)]
+    fn put_into(self, rest: Rest) -> FunctionSlots;
+}
+
+/// The internal slots of a function that captures something.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct FunctionSlots(Box<Function>);
+
+/// Those that all functions have.
+#[doc(hidden)]
+pub struct Rest(Function<Captured<0, 0, 0>>);
+
+impl fmt::Debug for Rest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl<const N: usize> Capturing for [&Binding; N] {
+    #[inline]
+    fn put_into(self, rest: Rest) -> FunctionSlots {
+        captured(self, [], []).put_into(rest)
+    }
+}
+
+/// What a function captures, if that is only bindings. References to references to them become
+/// references here.
+#[inline]
+pub fn bindings<const N: usize>(bindings: [&Binding; N]) -> [&Binding; N] {
+    bindings
+}
+
+/// What [`captured`] returns.
+#[derive(Debug)]
+pub struct AllCaptured<'a, const N: usize, const M: usize, const K: usize> {
+    bindings: [&'a Binding; N],
+    values: [&'a Value; M],
+    instances: [Kept; K],
+}
+
+/// What a function captures, if that includes values or instances.
+#[inline]
+pub fn captured<'a, const N: usize, const M: usize, const K: usize>(
+    bindings: [&'a Binding; N],
+    values: [&'a Value; M],
+    instances: [Kept; K],
+) -> AllCaptured<'a, N, M, K> {
+    AllCaptured {
+        bindings,
+        values,
+        instances,
+    }
+}
+
+impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'_, N, M, K> {
+    fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
+        FunctionSlots(Box::new(Function {
+            behaviour: rest.behaviour,
+            home_object: rest.home_object,
+            class: rest.class,
+            initial: rest.initial,
+            #[cfg(feature = "interpret")]
+            source: rest.source,
+            captured: Captured {
+                bindings: self.bindings.map(Binding::clone),
+                values: self.values.map(Value::clone),
+                instances: self.instances,
+            },
+        }))
+    }
+}
+
+/// Those of an interpreted function, which has as many as there are scopes around it.
+#[cfg(feature = "interpret")]
+impl Capturing for Box<[Binding]> {
+    fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
+        FunctionSlots(Box::new(Function {
+            behaviour: rest.behaviour,
+            home_object: rest.home_object,
+            class: rest.class,
+            initial: rest.initial,
+            source: rest.source,
+            captured: self,
+        }))
+    }
+}
+
+#[cfg(feature = "interpret")]
+impl AnyCaptured for Box<[Binding]> {
+    fn bindings(&self) -> &[Binding] {
+        self
+    }
+
+    fn values(&self) -> &[Value] {
+        &[]
+    }
+
+    fn instances(&self) -> &[Kept] {
+        &[]
+    }
+}
+
+/// [`Captured`] of any size.
+pub(crate) trait AnyCaptured {
+    fn bindings(&self) -> &[Binding];
+
+    fn values(&self) -> &[Value];
+
+    fn instances(&self) -> &[Kept];
+}
+
+impl<const N: usize, const M: usize, const K: usize> AnyCaptured for Captured<N, M, K> {
+    #[inline]
+    fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    #[inline]
+    fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    #[inline]
+    fn instances(&self) -> &[Kept] {
+        &self.instances
+    }
+}
+
 /// A function's internal slots.
-pub(crate) struct Function {
+pub(crate) struct Function<C: ?Sized = dyn AnyCaptured> {
     behaviour: Behaviour,
-    captures: Box<[Binding]>,
-    /// The captured variables that keep the value they had when the function was made.
-    values: OnceCell<Box<[Value]>>,
-    /// The same for instances.
-    instances: OnceCell<Box<[Kept]>>,
     pub(crate) home_object: RefCell<Option<Object>>,
     /// `[[Fields]]` and `[[PrivateMethods]]`.
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
@@ -310,9 +449,11 @@ pub(crate) struct Function {
     /// `[[SourceText]]`, if the program keeps it.
     #[cfg(feature = "interpret")]
     source: Cell<Option<&'static str>>,
+    /// In the same allocation, so that a closure takes no more.
+    captured: C,
 }
 
-impl fmt::Debug for Function {
+impl<C: ?Sized> fmt::Debug for Function<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Function").finish_non_exhaustive()
     }
@@ -321,14 +462,14 @@ impl fmt::Debug for Function {
 impl Trace for Function {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         // What a `Behaviour::Closure` captured can't be looked into.
-        if let Behaviour::Faced(behind) = &self.behaviour {
-            behind.trace(tracer);
+        match self.behaviour.own() {
+            Behaviour::Settling { promise, .. } => promise.trace(tracer),
+            Behaviour::Faced(behind) => behind.trace(tracer),
+            _ => {}
         }
-        self.captures.trace(tracer);
-        if let Some(values) = self.values.get() {
-            values.trace(tracer);
-        }
-        for instance in self.instances.get().into_iter().flatten() {
+        self.captured.bindings().trace(tracer);
+        self.captured.values().trace(tracer);
+        for instance in self.captured.instances() {
             instance.trace(tracer);
         }
         tracer.cell(&self.home_object);
@@ -357,21 +498,36 @@ pub(crate) fn too_deep() -> Throw {
     error::range_error("Maximum call stack size exceeded")
 }
 
-impl Function {
-    fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
+/// The `name` of a function that is under `key`.
+fn initial_name(key: &PropertyKey) -> JsString {
+    match key {
+        PropertyKey::Symbol(symbol) => symbol
+            .description()
+            .map_or_else(JsString::empty, |text| JsString::from(format!("[{text}]"))),
+        key => key.to_js_string(),
+    }
+}
+
+impl Function<Captured<0, 0, 0>> {
+    /// One that captures nothing.
+    const fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
         Self {
             behaviour,
-            captures: Box::default(),
-            values: OnceCell::new(),
-            instances: OnceCell::new(),
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
             #[cfg(feature = "interpret")]
             source: Cell::new(None),
+            captured: Captured {
+                bindings: [],
+                values: [],
+                instances: [],
+            },
         }
     }
+}
 
+impl Function {
     pub(crate) fn kind(&self) -> Option<FunctionKind> {
         match self.behaviour.own() {
             Behaviour::Compiled(kind, _) => Some(*kind),
@@ -397,8 +553,19 @@ impl Function {
             ),
             Behaviour::Faced(behind) => behind.kind == FunctionKind::Normal,
             Behaviour::Builtin { constructor, .. } => *constructor,
-            Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Elsewhere(_) => false,
+            Behaviour::Closure(_)
+            | Behaviour::Shared(_)
+            | Behaviour::Settling { .. }
+            | Behaviour::Elsewhere(_) => false,
         }
+    }
+
+    /// The function's `name` and `length`, if nothing looked at its properties yet.
+    pub(crate) fn first_name_and_length(&self) -> Option<(JsString, u32)> {
+        let initial = self.initial.take()?;
+        let found = (initial_name(&initial.0), initial.1);
+        self.initial.set(Some(initial));
+        Some(found)
     }
 
     /// `SetFunctionLength`, `SetFunctionName` and `MakeConstructor`.
@@ -408,12 +575,7 @@ impl Function {
         };
         let is_elsewhere = matches!(self.behaviour, Behaviour::Elsewhere(_));
         let _entered = is_elsewhere.then(|| Entered::new(self.behaviour.realm()));
-        let name = match &name {
-            PropertyKey::Symbol(symbol) => symbol
-                .description()
-                .map_or_else(JsString::empty, |text| JsString::from(format!("[{text}]"))),
-            name => name.to_js_string(),
-        };
+        let name = initial_name(&name);
         let define = |key, value, attributes| {
             object.define_on_map(&key, Property::data(value, attributes));
         };
@@ -470,6 +632,21 @@ impl Function {
             Behaviour::Closure(code) => code(call),
             Behaviour::Shared(code) => (code.0)(call),
             Behaviour::Faced(behind) => behind.call(call),
+            Behaviour::Settling {
+                promise,
+                is_settled,
+                rejects,
+            } => {
+                if !is_settled.replace(true) {
+                    let settle = if *rejects {
+                        reject_promise
+                    } else {
+                        resolve_promise
+                    };
+                    settle(promise, call.argument(0));
+                }
+                Ok(Value::Undefined)
+            }
             Behaviour::Elsewhere(_) => self.call_from_elsewhere(call),
         }
     }
@@ -540,7 +717,7 @@ impl Function {
                     .construct_from_elsewhere(function, arguments, new_target)
                     .map(Ok);
             }
-            Behaviour::Closure(_) | Behaviour::Shared(_) => {
+            Behaviour::Closure(_) | Behaviour::Shared(_) | Behaviour::Settling { .. } => {
                 return Err(error::type_error("not a constructor"));
             }
         };
@@ -568,33 +745,27 @@ fn wrong_result(result: Value) -> Throw {
 }
 
 /// What a derived class's constructor returns: `result` if it is an object, else `this`.
-pub fn derived_constructor_result(result: Value, this: &Binding) -> Completion {
+pub fn derived_constructor_result(result: Value, this: &impl DerivedThis) -> Completion {
     match result {
         Value::Object(_) => Ok(result),
-        Value::Undefined => this.this(),
+        Value::Undefined => this.this_value(),
         _ => Err(error::type_error(
             "Derived constructors may only return object or undefined",
         )),
     }
 }
 
-/// `OrdinaryFunctionCreate`, with `SetFunctionName`: a function whose `code` can use the
-/// bindings in `captures`.
-pub fn function_create<const N: usize>(
+/// `OrdinaryFunctionCreate`, with `SetFunctionName`: a function whose `code` can use what is in
+/// `captures`.
+pub fn function_create(
     kind: FunctionKind,
     name: &PropertyKey,
     length: u32,
-    captures: [&Binding; N],
+    captures: impl Capturing,
     code: Code,
 ) -> Object {
-    let captures = captures.into_iter().cloned().collect();
-    function_create_with(
-        kind,
-        name,
-        length,
-        captures,
-        Behaviour::Compiled(kind, code),
-    )
+    let rest = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
+    compiled_function(kind, captures.put_into(Rest(rest)))
 }
 
 /// [`function_create`] in the realm that runs, for code that others than the program's can run in.
@@ -602,20 +773,15 @@ pub(crate) fn function_create_here(
     kind: FunctionKind,
     name: &PropertyKey,
     length: u32,
-    captures: Box<[Binding]>,
+    captures: impl Capturing,
     code: Code,
 ) -> Object {
     let behaviour = Behaviour::Compiled(kind, code).here();
-    function_create_with(kind, name, length, captures, behaviour)
+    let rest = Function::new(behaviour, name.clone(), length);
+    compiled_function(kind, captures.put_into(Rest(rest)))
 }
 
-fn function_create_with(
-    kind: FunctionKind,
-    name: &PropertyKey,
-    length: u32,
-    captures: Box<[Binding]>,
-    behaviour: Behaviour,
-) -> Object {
+fn compiled_function(kind: FunctionKind, FunctionSlots(function): FunctionSlots) -> Object {
     let intrinsics = intrinsics();
     let prototype = match kind {
         FunctionKind::Async => &intrinsics.async_function_prototype,
@@ -623,9 +789,7 @@ fn function_create_with(
         FunctionKind::AsyncGenerator => &intrinsics.async_generator_function_prototype,
         _ => &intrinsics.function_prototype,
     };
-    let mut function = Function::new(behaviour, name.clone(), length);
-    function.captures = captures;
-    Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
+    Object::with_slots(Some(prototype.clone()), Slots::Function(function))
 }
 
 /// The object of a function that code which knows it calls without one.
@@ -633,24 +797,6 @@ pub(crate) fn function_behind(behind: FunctionBehind, name: PropertyKey, length:
     let function = Function::new(Behaviour::Faced(behind), name, length);
     let prototype = intrinsics().function_prototype.clone();
     Object::with_slots(Some(prototype), Slots::Function(Box::new(function)))
-}
-
-/// Gives a function that was just made the instances that it captures, which are what variables
-/// that never change hold.
-pub fn with_instances<const N: usize>(function: Object, instances: [Kept; N]) -> Object {
-    if let Slots::Function(slots) = function.slots() {
-        let _ = slots.instances.set(Box::new(instances));
-    }
-    function
-}
-
-/// Gives a function that was just made the variables it captures whose values don't change.
-pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Object {
-    if let Slots::Function(slots) = function.slots() {
-        let values = values.into_iter().cloned().collect();
-        let _ = slots.values.set(values);
-    }
-    function
 }
 
 /// Gives a function that was just made its `[[SourceText]]`.
@@ -733,6 +879,25 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
     named_closure(key!(""), length, code)
 }
 
+/// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
+/// first call counts.
+pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
+    let is_settled = Rc::new(Cell::new(false));
+    let settling = |is_settled, rejects| {
+        let behaviour = Behaviour::Settling {
+            promise: promise.clone(),
+            is_settled,
+            rejects,
+        };
+        Object::with_slots(
+            Some(intrinsics().function_prototype.clone()),
+            Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
+        )
+    };
+    let resolve = settling(Rc::clone(&is_settled), false);
+    (resolve, settling(is_settled, true))
+}
+
 /// `CreateBuiltinFunction`, for an abstract closure with a name.
 pub(crate) fn named_closure(
     name: impl Into<PropertyKey>,
@@ -766,7 +931,9 @@ pub(crate) fn function_prototype(object_prototype: Object, place: Option<Place>)
 #[cfg(feature = "interpret")]
 pub(crate) fn captures_of(function: &Object) -> Option<&[Binding]> {
     match function.slots() {
-        Slots::Function(function) if function.kind().is_some() => Some(&function.captures),
+        Slots::Function(function) if function.kind().is_some() => {
+            Some(function.captured.bindings())
+        }
         _ => None,
     }
 }
@@ -780,11 +947,32 @@ pub fn make_method(function: &Object, home_object: &Object) {
 }
 
 /// A bound function's internal slots.
-#[derive(Debug)]
 pub(crate) struct BoundFunction {
     pub(crate) target: Object,
     pub(crate) this: Value,
     pub(crate) arguments: Box<[Value]>,
+    /// The target's name and the own length, until they become properties.
+    pub(crate) initial: Cell<Option<(JsString, f64)>>,
+}
+
+impl fmt::Debug for BoundFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundFunction").finish_non_exhaustive()
+    }
+}
+
+impl BoundFunction {
+    /// `SetFunctionLength` and `SetFunctionName`.
+    pub(crate) fn materialize(&self, object: &Object) {
+        let Some((name, length)) = self.initial.take() else {
+            return;
+        };
+        let define = |key, value| {
+            object.define_on_map(&key, Property::data(value, Attributes::CONFIGURABLE));
+        };
+        define(key!("length"), length.into());
+        define(key!("name"), JsString::from(format!("bound {name}")).into());
+    }
 }
 
 impl Trace for BoundFunction {

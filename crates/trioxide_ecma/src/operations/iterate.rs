@@ -60,13 +60,18 @@ pub fn get_iterator(value: &Value, name: &str) -> Completion<Iterator> {
         return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
     }
     let method = get_method_for(value, name)?;
+    get_iterator_with(value, &method)
+}
+
+/// `GetIteratorFromMethod`, for a caller that doesn't need the iterator as an object.
+pub(crate) fn get_iterator_with(value: &Value, method: &Value) -> Completion<Iterator> {
     if let Value::Object(object) = value
         && object.as_array().is_some()
-        && matches!(&method, Value::Object(method) if intrinsics().is_unpatched_array_iteration(method))
+        && matches!(method, Value::Object(method) if intrinsics().is_unpatched_array_iteration(method))
     {
         return Ok(Iterator::without_object(Steps::Array(object.clone(), 0)));
     }
-    get_iterator_from_method(value, &method)
+    get_iterator_from_method(value, method)
 }
 
 fn get_method_for(value: &Value, name: &str) -> Completion {
@@ -495,6 +500,14 @@ impl Drop for Iteration {
 }
 
 impl Iterator {
+    /// All values, if it has just started with an array that has no holes.
+    pub(crate) fn take_dense(&self) -> Option<Vec<Value>> {
+        match &self.steps {
+            Steps::Array(array, 0) => array.dense_elements(),
+            _ => None,
+        }
+    }
+
     /// [`close_after`](Self::close_after) for `for await`: `AsyncIteratorClose`.
     pub async fn close_after_async(
         &self,
@@ -532,9 +545,7 @@ pub(crate) fn not_an_object(result: &Value) -> Throw {
 /// `IteratorToList`: every value of an iterable, for spread.
 pub fn iterable_to_list(value: &Value, name: &str) -> Completion<Vec<Value>> {
     let mut iterator = get_iterator(value, name)?;
-    if let Steps::Array(array, 0) = &iterator.steps
-        && let Some(elements) = array.dense_elements()
-    {
+    if let Some(elements) = iterator.take_dense() {
         return Ok(elements);
     }
     let mut values = Vec::new();

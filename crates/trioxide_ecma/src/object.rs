@@ -62,6 +62,8 @@ impl Special {
             Slots::Error(_) => Self::STACK,
             // Functions get their first properties when they are needed.
             Slots::Function(_)
+            | Slots::BoundFunction(_)
+            | Slots::Arguments(_)
             | Slots::Boxed(_)
             | Slots::Proxy(_)
             | Slots::Namespace(_)
@@ -827,6 +829,8 @@ impl Object {
     fn materialize(&self) {
         match self.slots() {
             Slots::Function(function) => function.materialize(self),
+            Slots::BoundFunction(function) => function.materialize(self),
+            Slots::Arguments(arguments) => arguments.materialize(self),
             Slots::Boxed(boxed) => {
                 boxed.materialize(self);
             }
@@ -1097,6 +1101,47 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// Adds a getter an object literal declares, which doesn't use `super`: it doesn't know its
+    /// object, with which it would be a cycle.
+    pub fn literal_getter(&self, key: &PropertyKey, getter: Object) {
+        self.literal_accessor(key, getter.into(), |accessor| &mut accessor.0);
+    }
+
+    /// Adds a setter as [`literal_getter`](Self::literal_getter) does a getter.
+    pub fn literal_setter(&self, key: &PropertyKey, setter: Object) {
+        self.literal_accessor(key, setter.into(), |accessor| &mut accessor.1);
+    }
+
+    fn literal_accessor(
+        &self,
+        key: &PropertyKey,
+        function: Value,
+        half: fn(&mut (Value, Value)) -> &mut Value,
+    ) {
+        if self.strong_count() == 1 && self.0.header.is_older_than(&function) {
+            self.0.header.renew();
+        }
+        self.will_hold(&function);
+        let mut properties = self.0.properties.borrow_mut();
+        if let Some(accessor) = properties.accessor_mut(key) {
+            let old = std::mem::replace(half(accessor), function);
+            drop(properties);
+            drop(old);
+            return;
+        }
+        drop(properties);
+        let mut accessor = (Value::Undefined, Value::Undefined);
+        *half(&mut accessor) = function;
+        let property = Property {
+            value: PropertyValue::Accessor(accessor.0, accessor.1),
+            attributes: Attributes {
+                writable: false,
+                ..Attributes::ALL
+            },
+        };
+        self.store(key, property);
+    }
+
     /// Adds a property that the object has a copy of.
     pub fn copied_property(&self, key: PropertyKey, value: Value) {
         if matches!(self.slots(), Slots::Boxed(_)) {
@@ -1217,6 +1262,28 @@ impl Object {
                 None => rare.private.push((name.clone(), element)),
             },
         );
+    }
+
+    /// The array's length, if all of its elements are in one list.
+    pub(crate) fn dense_length(&self) -> Option<usize> {
+        match &*self.as_array()?.elements.borrow() {
+            Elements::Dense(elements) => Some(elements.len()),
+            Elements::Sparse(_) => None,
+        }
+    }
+
+    /// Some of an array's elements, if they are all there and in one list.
+    pub(crate) fn dense_range(&self, range: std::ops::Range<usize>) -> Option<Vec<Option<Value>>> {
+        match &*self.as_array()?.elements.borrow() {
+            Elements::Dense(elements) => {
+                let elements = elements.get(range)?;
+                elements
+                    .iter()
+                    .all(Option::is_some)
+                    .then(|| elements.to_vec())
+            }
+            Elements::Sparse(_) => None,
+        }
     }
 
     /// The array's elements, if it is an array without holes, accessors or changed attributes.
@@ -1506,16 +1573,16 @@ impl Object {
 
     /// The parameter that a property of a sloppy function's `arguments` stands for.
     fn parameter(&self, key: &PropertyKey) -> Option<Binding> {
-        let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key) else {
+        let (Slots::Arguments(arguments), PropertyKey::Index(index)) = (self.slots(), key) else {
             return None;
         };
-        mapped.borrow().get(*index as usize)?.clone()
+        arguments.mapped.borrow().get(*index as usize)?.clone()
     }
 
     /// Unties a property of `arguments` from its parameter.
     fn unmap(&self, key: &PropertyKey) {
-        if let (Slots::Arguments(mapped), PropertyKey::Index(index)) = (self.slots(), key)
-            && let Some(parameter) = mapped.borrow_mut().get_mut(*index as usize)
+        if let (Slots::Arguments(arguments), PropertyKey::Index(index)) = (self.slots(), key)
+            && let Some(parameter) = arguments.mapped.borrow_mut().get_mut(*index as usize)
         {
             *parameter = None;
         }
@@ -1806,6 +1873,11 @@ impl Object {
                 Some(Slot::Accessor(accessor)) => Own::Getter(accessor.0.clone()),
             });
         }
+        if let Slots::Arguments(arguments) = self.slots()
+            && let Some(value) = arguments.first(key)
+        {
+            return Ok(Own::Data(value));
+        }
         Ok(match self.get_own_property(key)?.map(|own| own.value) {
             None => Own::Missing,
             Some(PropertyValue::Data(value)) => Own::Data(value),
@@ -1825,6 +1897,17 @@ impl Object {
         let is_final = match self.slots() {
             Slots::Function(function) => {
                 function.materialize(self);
+                true
+            }
+            Slots::BoundFunction(function) => {
+                function.materialize(self);
+                true
+            }
+            Slots::Arguments(arguments) => {
+                if arguments.first(&site.key).is_some() {
+                    return false;
+                }
+                arguments.materialize(self);
                 true
             }
             Slots::Error(has_stack) => {
@@ -1979,7 +2062,10 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        if let Some((instance, field, _)) = self.field_at(site) {
+        // Faces of instances always have something special.
+        if self.0.header.special.get().0 & site.special.0 != 0
+            && let Some((instance, field, _)) = self.field_at(site)
+        {
             return Some(Ok(instance.read(field)));
         }
         if let Some(value) = self.peek_method(site) {
@@ -2747,6 +2833,9 @@ impl Object {
                 new_target: None,
             }),
             Slots::BoundFunction(bound) => {
+                if bound.arguments.is_empty() {
+                    return bound.target.call(&bound.this, arguments);
+                }
                 let arguments = [&*bound.arguments, arguments].concat();
                 bound.target.call(&bound.this, &arguments)
             }
@@ -2814,36 +2903,21 @@ pub fn module_namespace_create(
 
 /// `CreateUnmappedArgumentsObject`: `arguments` in strict code.
 pub fn create_unmapped_arguments_object(arguments: &[Value]) -> Object {
-    let object = create_arguments_object(arguments, Vec::new());
-    let thrower = Value::from(&intrinsics().throw_type_error);
-    object.store(
-        &key!("callee"),
-        Property {
-            value: PropertyValue::Accessor(thrower.clone(), thrower),
-            attributes: Attributes::NONE,
-        },
-    );
-    object
+    create_arguments_object(arguments, Vec::new(), None)
 }
 
-/// An arguments object without `callee`. `mapped` are the parameters its elements stand for.
-pub(crate) fn create_arguments_object(arguments: &[Value], mapped: Vec<Option<Binding>>) -> Object {
-    let object = Object::with_slots(
+/// An arguments object. `mapped` are the parameters its elements stand for.
+pub(crate) fn create_arguments_object(
+    arguments: &[Value],
+    mapped: Vec<Option<Binding>>,
+    callee: Option<Object>,
+) -> Object {
+    Object::with_slots(
         Some(intrinsics().object_prototype.clone()),
-        Slots::Arguments(RefCell::new(mapped)),
-    );
-    object.define("length", arguments.len().into(), Attributes::HIDDEN);
-    for (index, value) in arguments.iter().enumerate() {
-        object.define(
-            PropertyKey::from_index(index),
-            value.clone(),
-            Attributes::ALL,
-        );
-    }
-    object.define(
-        Symbol::iterator(),
-        intrinsics().array_values().into(),
-        Attributes::HIDDEN,
-    );
-    object
+        Slots::Arguments(Box::new(crate::builtins::Arguments {
+            realm: intrinsics(),
+            mapped: RefCell::new(mapped),
+            initial: RefCell::new(Some((arguments.into(), callee))),
+        })),
+    )
 }
