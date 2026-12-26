@@ -1,6 +1,6 @@
 # Stands in for the version of `unicode-id-start` that tsrs asks for, whose tables are of Unicode 15.
-# JavaScript allows identifiers of the latest version, and cargo doesn't let two such versions of a
-# registry's crate be in one build.
+# JavaScript allows identifiers of the latest version. Cargo doesn't let a newer version of the crate be
+# in the same build, so this answers from the tables of `unicode-ident`, which is in it anyway.
 [package]
 name = "unicode-id-start"
 version = "1.1.2"
@@ -12,7 +12,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-newer = { package = "unicode-id-start", version = "=1.5.0" }
+unicode-ident = "1.0.27"
 
 [lints]
 workspace = true

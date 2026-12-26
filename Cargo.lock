@@ -2659,7 +2659,7 @@ dependencies = [
  "oxc_str",
  "phf",
  "rustc-hash",
- "unicode-id-start 1.1.2",
+ "unicode-id-start",
 ]
 
 [[package]]
@@ -2766,7 +2766,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "phf",
- "unicode-id-start 1.1.2",
+ "unicode-id-start",
  "zmij_ecma",
 ]
 
@@ -4768,7 +4768,7 @@ dependencies = [
  "num-traits",
  "rustc-hash",
  "simdutf8",
- "unicode-id-start 1.1.2",
+ "unicode-id-start",
 ]
 
 [[package]]
@@ -5079,14 +5079,8 @@ dependencies = [
 name = "unicode-id-start"
 version = "1.1.2"
 dependencies = [
- "unicode-id-start 1.5.0",
+ "unicode-ident",
 ]
-
-[[package]]
-name = "unicode-id-start"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0825d2e09dcae814a4273c1e1435979d414ede25b2ee235b1545da6682483765"
 
 [[package]]
 name = "unicode-ident"
