@@ -10,6 +10,7 @@ mod passing;
 #[cfg(not(unix))]
 #[path = "tcp/no_passing.rs"]
 mod passing;
+mod shared;
 
 use std::{
     cell::{Cell, RefCell},
@@ -17,12 +18,14 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use std::collections::{HashMap, VecDeque};
 
 use connection::{Connection, Listener, Place};
+use shared::{Load, Wanted};
 use socket2::{SockRef, TcpKeepalive};
 use tokio::{
     net::{TcpSocket, TcpStream},
@@ -59,7 +62,7 @@ enum Kind {
     Listener {
         #[cfg_attr(not(unix), expect(dead_code, reason = "for other processes"))]
         listener: Rc<Listener>,
-        place: Place,
+        place: Arc<Place>,
         task: AbortHandle,
     },
     Stream(Rc<Stream>),
@@ -75,6 +78,8 @@ struct Stream {
     writes: RefCell<VecDeque<Write>>,
     writer: Cell<Option<AbortHandle>>,
     is_closed: Cell<bool>,
+    /// Tells who shares out the connections that this one is open.
+    _load: Option<Load>,
 }
 
 struct Write {
@@ -131,7 +136,7 @@ impl Sockets {
         }
     }
 
-    fn insert_stream(&self, socket: Connection) -> u32 {
+    fn insert_stream(&self, socket: Connection, load: Option<Load>) -> u32 {
         self.insert(Kind::Stream(Rc::new(Stream {
             socket,
             is_reading: Cell::new(false),
@@ -141,6 +146,7 @@ impl Sockets {
             writes: RefCell::default(),
             writer: Cell::default(),
             is_closed: Cell::new(false),
+            _load: load,
         })))
     }
 }
@@ -213,22 +219,61 @@ pub fn listen(call: &Call<'_>) -> Completion {
     let backlog = u32::try_from(crate::size(call, 2, 511)?).unwrap_or(u32::MAX);
     let reactor = reactor();
     let _guard = reactor.runtime.enter();
-    let bound = (|| {
-        let [is_only_v6, reuses_port] = [4, 5].map(|index| js::to_boolean(&call.argument(index)));
+    let [is_only_v6, reuses_port] = [4, 5].map(|index| js::to_boolean(&call.argument(index)));
+    let bind = || {
         let socket = bind(at, is_only_v6, reuses_port)?;
         let listener = socket.listen(backlog)?;
-        Ok((listener.local_addr()?, listener))
-    })();
-    Ok(match bound {
-        Ok((address, listener)) => {
-            let listener = Listener::Tcp(listener);
-            serve(listener, Place::Address(address), call.argument(3))
-        }
-        Err(error) => failure(&error),
-    })
+        let place = Place::Address(listener.local_addr()?);
+        Ok((Listener::Tcp(listener), place))
+    };
+    // With `reusesPort` each copy has a socket of its own, and the system shares out connections.
+    let wanted = (!reuses_port).then_some(Wanted::Address(at, is_only_v6));
+    Ok(listen_on(wanted, bind, call.argument(3)))
 }
 
-fn serve(listener: Listener, place: Place, connected: Value) -> Value {
+/// Listens on what `bind` makes, which the copies of the program share if they want the same.
+fn listen_on(
+    wanted: Option<Wanted>,
+    bind: impl FnOnce() -> io::Result<(Listener, Place)>,
+    connected: Value,
+) -> Value {
+    let has_replicas = js::has_replicas();
+    let bound = match wanted.filter(|_| has_replicas) {
+        Some(wanted) => shared::listen(&wanted, bind),
+        None => bind().map(|(listener, place)| (listener, Arc::new(place))),
+    };
+    match bound {
+        Ok((listener, place)) => {
+            if has_replicas {
+                js::start_replicas(leave);
+            }
+            serve(listener, place, connected)
+        }
+        Err(error) => failure(&error),
+    }
+}
+
+/// Closes everything, on a thread that runs no more code while others go on.
+fn leave() {
+    let handles = sockets().handles.take();
+    for handle in handles.into_values() {
+        match handle.kind {
+            Kind::Listener { task, .. } => task.abort(),
+            Kind::Stream(stream) => {
+                if let Some(socket) = stream.socket.options() {
+                    let _ = socket.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        }
+    }
+    let reactor = reactor();
+    // Drops the tasks that were stopped, and what they have.
+    reactor
+        .runtime
+        .block_on(reactor.tasks.run_until(yield_now()));
+}
+
+fn serve(listener: Listener, place: Arc<Place>, connected: Value) -> Value {
     let connected = js::bind_async_operation(connected, "TCPSERVERWRAP", false);
     let listener = Rc::new(listener);
     let task = accept(listener.clone(), connected);
@@ -248,22 +293,23 @@ pub fn listen_at(call: &Call<'_>) -> Completion {
     let backlog = u32::try_from(crate::size(call, 1, 511)?).unwrap_or(u32::MAX);
     let mode = js::to_uint32(&call.argument(2))?;
     let _guard = reactor().runtime.enter();
-    Ok(match Listener::bind(&path, backlog, mode) {
-        Ok(listener) => serve(listener, Place::Path(path), call.argument(3)),
+    let wanted = Wanted::Path(path.clone());
+    let bind = || match Listener::bind(&path, backlog, mode) {
+        Ok(listener) => Ok((listener, Place::Path(path))),
         // As libuv.
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            failure(&io::Error::from_raw_os_error(13))
-        }
-        Err(error) => failure(&error),
-    })
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(io::Error::from_raw_os_error(13)),
+        Err(error) => Err(error),
+    };
+    Ok(listen_on(Some(wanted), bind, call.argument(3)))
 }
 
 async fn accept(listener: Rc<Listener>, connected: Value) {
     loop {
         match listener.accept().await {
-            Ok(socket) => {
+            Ok((socket, load)) => {
+                js::hear_replica();
                 let reactor = reactor();
-                let id = sockets().insert_stream(socket);
+                let id = sockets().insert_stream(socket, load);
                 reactor.emit(&connected, move || vec![id.into()]);
                 yield_now().await;
             }
@@ -327,7 +373,7 @@ pub fn open(call: &Call<'_>) -> Completion {
     let descriptor = js::to_int32(&call.argument(0))?;
     let _guard = reactor().runtime.enter();
     Ok(match Connection::of_descriptor(descriptor) {
-        Ok(connection) => sockets().insert_stream(connection).into(),
+        Ok(connection) => sockets().insert_stream(connection, None).into(),
         Err(error) => failure(&error),
     })
 }
@@ -356,7 +402,7 @@ fn begin(
         }
         let reactor = self::reactor();
         reactor.pending.update(|count| count - 1);
-        let result = result.map(|socket| sockets.insert_stream(socket));
+        let result = result.map(|socket| sockets.insert_stream(socket, None));
         reactor.emit(&connected, move || match result {
             Ok(id) => vec![Value::Undefined, id.into()],
             Err(error) => vec![failure(&error)],
@@ -683,10 +729,10 @@ pub fn local_address(call: &Call<'_>) -> Completion {
     let sockets = sockets();
     let handles = sockets.handles.borrow();
     let own = match handles.get(&number(&call.argument(0))).map(|own| &own.kind) {
-        Some(Kind::Listener {
-            place: Place::Address(address),
-            ..
-        }) => Some(*address),
+        Some(Kind::Listener { place, .. }) => match &**place {
+            Place::Address(address) => Some(*address),
+            _ => None,
+        },
         Some(Kind::Stream(stream)) => {
             let socket = stream.socket.tcp();
             socket.and_then(|socket| socket.local_addr().ok())

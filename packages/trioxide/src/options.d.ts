@@ -78,6 +78,16 @@ export interface TrioxideOptions {
    */
   environment?: Environment;
   /**
+   * On how many threads a server compiled with `trioxide native` answers requests: a number, or
+   * `"cores"` for one on each core. Unset: one, as in Node.
+   *
+   * Each thread runs a copy of the program with variables of its own, and gets some of the
+   * connections, as with `node:cluster`. What requests share through variables, such as a cache
+   * or a counter, is then only shared by those of the same thread. The environment variable
+   * `TRIOXIDE_THREADS` changes the number when such a server starts.
+   */
+  serverThreads?: ServerThreads | null;
+  /**
    * Settings that apply only to the Vite dev server.
    *
    * @default {"wasm":false}
@@ -231,6 +241,20 @@ export interface CustomEnvironment {
    */
   modules?: Record<string, boolean>;
 }
+
+/**
+ * On how many threads a server answers requests.
+ */
+export type ServerThreads = number | EveryCore;
+
+/**
+ * Stands for as many threads as there are cores.
+ */
+export type EveryCore =
+  /**
+   * One thread on each core that the process may use.
+   */
+  | "cores";
 
 /**
  * Vite dev-server settings.
