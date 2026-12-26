@@ -2356,7 +2356,9 @@ impl<'a> Lowerer<'_, 'a> {
             LogicalOperator::Coalesce if left.ty.is_optional() => {
                 format!("{name}.is_undefined()")
             }
-            LogicalOperator::Coalesce if left.ty == Type::Any => format!("{name}.is_nullish()"),
+            LogicalOperator::Coalesce if matches!(left.ty, Type::Any | Type::Undefined) => {
+                format!("{name}.is_nullish()")
+            }
             LogicalOperator::Coalesce => return left,
         };
         let unit = left.unit.clone().filter(|_| {

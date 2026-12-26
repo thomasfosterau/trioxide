@@ -49,7 +49,6 @@ class/elements/derived-cls-indirect-eval-err-contains-supercall-2.js | wrong
 class/elements/derived-cls-indirect-eval-err-contains-supercall.js | wrong
 class/elements/direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
 class/elements/direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
-class/elements/grammar-private-field-optional-chaining.js strict | wrong
 class/elements/indirect-eval-contains-arguments.js | wrong
 class/elements/indirect-eval-err-contains-newtarget.js | wrong
 class/elements/nested-derived-cls-direct-eval-contains-superproperty-1.js | unsupported: eval can't be compiled ahead of time
@@ -95,8 +94,6 @@ class/elements/private-direct-eval-err-contains-arguments.js | unsupported: eval
 class/elements/private-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
 class/elements/private-field-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
 class/elements/private-field-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
-class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wrong
-class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
 class/elements/private-getter-visible-to-direct-eval-on-initializer.js | unsupported: eval can't be compiled ahead of time
 class/elements/private-getter-visible-to-direct-eval.js | unsupported: eval can't be compiled ahead of time
 class/elements/private-indirect-eval-contains-arguments.js | wrong
@@ -119,7 +116,6 @@ class/elements/privatename-not-valid-eval-earlyerr-6.js | unsupported: eval can'
 class/elements/privatename-not-valid-eval-earlyerr-7.js | unsupported: eval can't be compiled ahead of time
 class/elements/privatename-not-valid-eval-earlyerr-8.js | unsupported: eval can't be compiled ahead of time
 class/elements/static-field-init-with-this.js | unsupported: eval can't be compiled ahead of time
-class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/method-static/dflt-params-ref-later.js strict | wrong
 class/restricted-properties.js | wrong
 class/scope-name-lex-close.js | wrong

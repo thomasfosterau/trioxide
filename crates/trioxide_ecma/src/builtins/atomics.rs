@@ -19,7 +19,7 @@ use crate::{
     builtins::{
         Slots,
         shared_memory::SharedBlock,
-        typed_array::{Element, TypedArray},
+        typed_array::{self, Element, TypedArray},
     },
     error, host, index_or, promise,
     realm::Intrinsics,
@@ -176,8 +176,14 @@ impl Place<'_> {
     }
 }
 
+/// [`place`] of an element that will be written to.
+fn writable_place<'v>(call: &'v Call<'_>) -> Completion<Place<'v>> {
+    typed_array::check_writable(call.borrowed(0), || "an atomic operation".to_owned())?;
+    place(call, false)
+}
+
 fn read_modify_write(call: &Call<'_>, modify: fn(u64, u64) -> u64) -> Completion {
-    let place = place(call, false)?;
+    let place = writable_place(call)?;
     let operand = place.operand(call.borrowed(2))?;
     place.modify(&operand, modify)
 }
@@ -349,7 +355,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     object.methods(&[
         ("load", 2, |call| place(call, false)?.load()),
         ("store", 3, |call| {
-            let place = place(call, false)?;
+            let place = writable_place(call)?;
             let value = place.operand(call.borrowed(2))?;
             place.modify(&value, |_, new| new)?;
             Ok(value)
@@ -361,7 +367,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("xor", 3, |call| read_modify_write(call, |old, by| old ^ by)),
         ("exchange", 3, |call| read_modify_write(call, |_, new| new)),
         ("compareExchange", 4, |call| {
-            let place = place(call, false)?;
+            let place = writable_place(call)?;
             let expected = place.operand(call.borrowed(2))?;
             let replacement = place.operand(call.borrowed(3))?;
             let (expected, replacement) = (place.bits(&expected)?, place.bits(&replacement)?);

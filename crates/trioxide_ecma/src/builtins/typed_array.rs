@@ -30,13 +30,16 @@ pub(crate) struct Buffer {
     /// `[[ArrayBufferData]]`: `None` when detached, and for a `SharedArrayBuffer`. That way only
     /// what finds no bytes here has to look for shared ones.
     bytes: RefCell<Option<Vec<u8>>>,
-    /// Where those bytes are, and how many. 0 while they change.
+    /// Where those bytes are, and how many. 0 while they change, and always for a buffer that is
+    /// immutable, so that quick ways to write an element find none.
     first: Cell<*mut u8>,
     count: Cell<usize>,
     /// `[[ArrayBufferMaxByteLength]]`, of a resizable buffer.
     max_length: Option<usize>,
     /// The memory of a `SharedArrayBuffer`.
     shared: Option<Arc<SharedBlock>>,
+    /// `[[ArrayBufferIsImmutable]]`.
+    is_immutable: bool,
 }
 
 impl Buffer {
@@ -47,6 +50,18 @@ impl Buffer {
             bytes: RefCell::new(Some(bytes)),
             max_length,
             shared: None,
+            is_immutable: false,
+        }))
+    }
+
+    fn immutable(bytes: Vec<u8>) -> Slots {
+        Slots::ArrayBuffer(Box::new(Self {
+            bytes: RefCell::new(Some(bytes)),
+            first: Cell::new(ptr::null_mut()),
+            count: Cell::new(0),
+            max_length: None,
+            shared: None,
+            is_immutable: true,
         }))
     }
 
@@ -57,11 +72,13 @@ impl Buffer {
             count: Cell::new(0),
             max_length,
             shared: Some(block),
+            is_immutable: false,
         }))
     }
 
-    /// The bytes, for changing them.
+    /// The bytes, for changing them, which an immutable buffer's never do.
     fn change(&self) -> Change<'_> {
+        debug_assert!(!self.is_immutable, "checked by the caller");
         let bytes = self.bytes.borrow_mut();
         self.count.set(0);
         Change {
@@ -78,6 +95,12 @@ impl Buffer {
     /// Whether it is a `SharedArrayBuffer`.
     pub(crate) fn is_shared(&self) -> bool {
         self.shared.is_some()
+    }
+
+    /// `IsImmutableBuffer`.
+    #[inline]
+    pub(crate) fn is_immutable(&self) -> bool {
+        self.is_immutable
     }
 
     #[inline]
@@ -247,7 +270,11 @@ impl View {
     /// Replaces the bytes that `load` reads. Returns whether there are such bytes.
     #[inline]
     fn store<const N: usize>(&self, start: usize, new: [u8; N]) -> bool {
-        let mut bytes = buffer(&self.buffer).change();
+        let buffer = buffer(&self.buffer);
+        if buffer.is_immutable {
+            return false;
+        }
+        let mut bytes = buffer.change();
         let Some(bytes) = bytes
             .as_mut()
             .and_then(|bytes| bytes.get_mut(self.offset..))
@@ -476,7 +503,7 @@ impl TypedArray {
     pub(super) fn elements<T>(&self) -> Option<(*mut T, usize)> {
         // SAFETY: as in `place`.
         let buffer = unsafe { self.buffer.as_ref() };
-        if buffer.is_shared() {
+        if buffer.is_shared() || buffer.is_immutable {
             return None;
         }
         let count = self.length().unwrap_or(0);
@@ -519,6 +546,19 @@ impl TypedArray {
         self.view
             .byte_length()
             .map(|bytes| bytes / self.element.size())
+    }
+
+    /// Whether its elements can't change.
+    pub(crate) fn is_immutable(&self) -> bool {
+        // SAFETY: as in `place`.
+        unsafe { self.buffer.as_ref() }.is_immutable
+    }
+
+    /// `IsTypedArrayFixedLength`.
+    pub(crate) fn has_fixed_length(&self) -> bool {
+        // SAFETY: as in `place`.
+        let buffer = unsafe { self.buffer.as_ref() };
+        self.view.length.is_some() && (buffer.max_length.is_none() || buffer.is_shared())
     }
 
     /// `TypedArrayGetElement`.
@@ -595,7 +635,7 @@ impl TypedArray {
 
     /// Stores an element that is already in its raw form, unless there is no such element.
     pub(super) fn set_bytes(&self, index: usize, value: [u8; 8]) {
-        if self.length().is_some_and(|length| index < length) {
+        if !self.is_immutable() && self.length().is_some_and(|length| index < length) {
             let size = self.element.size();
             let start = self.view.offset + index * size;
             let buffer = buffer(&self.view.buffer);
@@ -800,7 +840,7 @@ pub fn with_bytes<T>(value: &Value, read: impl FnOnce(&[u8]) -> T) -> Option<T> 
     Some(read(bytes.get(range).unwrap_or(&[])))
 }
 
-/// Changes the bytes [`with_bytes`] reads.
+/// Changes the bytes [`with_bytes`] reads. `None` if they can't change, too.
 pub fn with_bytes_mut<T>(value: &Value, write: impl FnOnce(&mut [u8]) -> T) -> Option<T> {
     let (own, range) = byte_range(value)?;
     if let Some(block) = &own.shared {
@@ -809,6 +849,9 @@ pub fn with_bytes_mut<T>(value: &Value, write: impl FnOnce(&mut [u8]) -> T) -> O
         let result = write(&mut after);
         block.write_changed(range.start, &before, &after);
         return Some(result);
+    }
+    if own.is_immutable {
+        return None;
     }
     let mut bytes = own.change();
     let bytes = bytes.as_deref_mut().unwrap_or(&mut []);
@@ -820,10 +863,11 @@ pub(crate) fn bytes_of(value: &Value) -> Option<Vec<u8>> {
     with_bytes(value, <[u8]>::to_vec)
 }
 
-/// A buffer like an `ArrayBuffer`, for its bytes to move to. `None` if it is detached.
+/// A buffer like an `ArrayBuffer`, for its bytes to move to. `None` if they can't, as it is
+/// detached or immutable.
 pub(crate) fn empty_copy(object: &Object) -> Option<Object> {
     let own = buffer(object);
-    own.len()?;
+    own.len().filter(|_| !own.is_immutable)?;
     Some(Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
         Buffer::slots(Vec::new(), own.max_length),
@@ -840,15 +884,21 @@ pub(crate) fn move_buffer(object: &Object, target: &Object) {
 pub(crate) fn copy_buffer(object: &Object) -> Option<Object> {
     let own = buffer(object);
     let bytes = own.bytes.borrow().clone()?;
-    Some(Object::with_slots(
-        Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::slots(bytes, own.max_length),
-    ))
+    Some(if own.is_immutable {
+        immutable_buffer(bytes)
+    } else {
+        create_buffer(bytes, own.max_length)
+    })
 }
 
 /// Takes the bytes out of an `ArrayBuffer` that nothing else will use, and its maximum length.
 pub(crate) fn take_buffer(buffer: &Buffer) -> (Vec<u8>, Option<usize>) {
-    (buffer.take().unwrap_or_default(), buffer.max_length)
+    let bytes = if buffer.is_immutable {
+        buffer.bytes.borrow_mut().take()
+    } else {
+        buffer.take()
+    };
+    (bytes.unwrap_or_default(), buffer.max_length)
 }
 
 /// An `ArrayBuffer` of these bytes.
@@ -856,6 +906,14 @@ pub(crate) fn create_buffer(bytes: Vec<u8>, max_length: Option<usize>) -> Object
     Object::with_slots(
         Some(intrinsics().array_buffer_prototype.clone()),
         Buffer::slots(bytes, max_length),
+    )
+}
+
+/// `AllocateImmutableArrayBuffer`, of these bytes.
+pub(crate) fn immutable_buffer(bytes: Vec<u8>) -> Object {
+    Object::with_slots(
+        Some(intrinsics().array_buffer_prototype.clone()),
+        Buffer::immutable(bytes),
     )
 }
 
@@ -925,6 +983,14 @@ pub(super) fn detached(method: &str) -> crate::Throw {
     ))
 }
 
+/// The error for changing an `ArrayBuffer` that is immutable.
+#[cold]
+pub(super) fn immutable(method: &str) -> crate::Throw {
+    error::type_error(&format!(
+        "Cannot perform {method} on an immutable ArrayBuffer"
+    ))
+}
+
 pub(super) fn set_up(realm: &Intrinsics) {
     set_up_buffer(realm);
     set_up_shared_buffer(realm);
@@ -983,6 +1049,9 @@ fn set_up_buffer(realm: &Intrinsics) {
     prototype.getter(key!("resizable"), |call| {
         Ok(this_buffer(call, "resizable")?.max_length.is_some().into())
     });
+    prototype.getter(key!("immutable"), |call| {
+        Ok(this_buffer(call, "immutable")?.is_immutable.into())
+    });
     prototype.getter(key!("detached"), |call| {
         Ok(this_buffer(call, "detached")?.len().is_none().into())
     });
@@ -1003,6 +1072,9 @@ fn set_up_buffer(realm: &Intrinsics) {
                 _ => return Err(incompatible_receiver(method, &created.into())),
             };
             let room = target.len().ok_or_else(|| detached(method))?;
+            if target.is_immutable {
+                return Err(immutable(method));
+            }
             if created == *this_object(call) {
                 return Err(error::type_error(
                     "ArrayBuffer subclass returned this from species constructor",
@@ -1042,9 +1114,31 @@ fn set_up_buffer(realm: &Intrinsics) {
             bytes.resize(length, 0);
             Ok(Value::Undefined)
         }),
-        ("transfer", 0, |call| transfer(call, "transfer", true)),
+        ("sliceToImmutable", 2, |call| {
+            let own = this_buffer(call, "sliceToImmutable")?;
+            let detached = || detached("ArrayBuffer.prototype.sliceToImmutable");
+            let length = own.len().ok_or_else(detached)?;
+            let start = relative_index(call.borrowed(0), length, 0)?;
+            let end = relative_index(call.borrowed(1), length, length)?;
+            // The arguments' conversions can have changed the length.
+            if own.len().ok_or_else(detached)? < end {
+                return Err(error::range_error(
+                    "ArrayBuffer.prototype.sliceToImmutable: Invalid length",
+                ));
+            }
+            Ok(immutable_buffer(own.read(start..end.max(start))).into())
+        }),
+        ("transfer", 0, |call| {
+            let (bytes, max_length) = transfer(call, "transfer")?;
+            Ok(create_buffer(bytes, max_length).into())
+        }),
         ("transferToFixedLength", 0, |call| {
-            transfer(call, "transferToFixedLength", false)
+            let (bytes, _) = transfer(call, "transferToFixedLength")?;
+            Ok(create_buffer(bytes, None).into())
+        }),
+        ("transferToImmutable", 0, |call| {
+            let (bytes, _) = transfer(call, "transferToImmutable")?;
+            Ok(immutable_buffer(bytes).into())
         }),
     ]);
     prototype.to_string_tag("ArrayBuffer");
@@ -1168,34 +1262,52 @@ fn set_up_shared_buffer(realm: &Intrinsics) {
     prototype.to_string_tag("SharedArrayBuffer");
 }
 
-/// `ArrayBufferCopyAndDetach`.
-fn transfer(call: &Call<'_>, method: &str, keep_resizable: bool) -> Completion {
+/// `ArrayBufferCopyAndDetach`: the bytes of the new buffer, and the maximum length of the old.
+fn transfer(call: &Call<'_>, method: &str) -> Completion<(Vec<u8>, Option<usize>)> {
     let buffer = this_buffer(call, method)?;
     let length = match call.argument(0) {
         Value::Undefined => None,
         length => Some(to_index(&length)?),
     };
+    if buffer.is_immutable {
+        return Err(immutable(&format!("ArrayBuffer.prototype.{method}")));
+    }
+    if length.is_some_and(|length| length > LARGEST_BUFFER) {
+        return Err(error::range_error("Array buffer allocation failed"));
+    }
     let Some(mut bytes) = buffer.take() else {
         return Err(detached(&format!("ArrayBuffer.prototype.{method}")));
     };
     if let Some(length) = length {
         bytes.resize(length, 0);
     }
-    Ok(Object::with_slots(
-        Some(intrinsics().array_buffer_prototype.clone()),
-        Buffer::slots(bytes, buffer.max_length.filter(|_| keep_resizable)),
-    )
-    .into())
+    Ok((bytes, buffer.max_length))
 }
 
 /// `ValidateTypedArray`, with the length.
 fn validate<'v>(call: &Call<'v>) -> Completion<(&'v TypedArray, usize)> {
-    validate_for(call.this, || {
-        let name = call.function.get(&key!("name"), &Value::Undefined);
-        let name = name.and_then(|name| to_string(&name));
-        let name = name.unwrap_or_else(|_| JsString::empty());
-        format!("%TypedArray%.prototype.{name}")
-    })
+    validate_for(call.this, || method_name(call))
+}
+
+/// `ValidateTypedArray` of one that will be written to, with the length.
+fn validate_writable<'v>(call: &Call<'v>) -> Completion<(&'v TypedArray, usize)> {
+    check_writable(call.this, || method_name(call))?;
+    validate(call)
+}
+
+fn method_name(call: &Call<'_>) -> String {
+    let name = call.function.get(&key!("name"), &Value::Undefined);
+    let name = name.and_then(|name| to_string(&name));
+    let name = name.unwrap_or_else(|_| JsString::empty());
+    format!("%TypedArray%.prototype.{name}")
+}
+
+/// Throws for a typed array whose elements can't change.
+pub(super) fn check_writable(value: &Value, method: impl FnOnce() -> String) -> Completion<()> {
+    match value.as_object().map(Object::slots) {
+        Some(Slots::TypedArray(array)) if array.is_immutable() => Err(immutable(&method())),
+        _ => Ok(()),
+    }
 }
 
 fn validate_for(
@@ -1263,26 +1375,30 @@ fn usual_prototype(this: &Object, element: Element) -> Option<Object> {
     is_usual.then_some(prototype)
 }
 
-/// `TypedArraySpeciesCreate`.
-fn species_create(this: &Object, element: Element, arguments: &[Value]) -> Completion<Object> {
+/// `TypedArraySpeciesCreate`, of one that will be written to.
+fn species_create(this: &Object, element: Element, length: usize) -> Completion<Object> {
     let constructor = species_constructor(this, &kind(element).1)?;
-    let created = create_from(&constructor, arguments)?;
+    let created = create_from(&constructor, length)?;
+    check_content(&created, element)?;
+    Ok(created)
+}
+
+fn check_content(created: &Object, element: Element) -> Completion<()> {
     if let Slots::TypedArray(array) = created.slots()
         && array.element.is_bigint() != element.is_bigint()
     {
         return Err(error::type_error("Content type mismatch"));
     }
-    Ok(created)
+    Ok(())
 }
 
-/// `TypedArrayCreateFromConstructor`.
-fn create_from(constructor: &Object, arguments: &[Value]) -> Completion<Object> {
-    let created = constructor.construct(arguments, constructor)?;
+/// `TypedArrayCreateFromConstructor`, of one that will be written to.
+fn create_from(constructor: &Object, wanted: usize) -> Completion<Object> {
+    let created = constructor.construct(&[wanted.into()], constructor)?;
     let created_value = Value::from(&created);
+    check_writable(&created_value, || "Construct".to_owned())?;
     let (_, length) = validate_for(&created_value, || "Construct".to_owned())?;
-    if let [Value::Number(wanted)] = arguments
-        && length_to_number(length) < wanted.get()
-    {
+    if length < wanted {
         return Err(error::type_error(
             "Derived TypedArray constructor created an array which was too small",
         ));
@@ -1298,8 +1414,8 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
             element.name()
         )));
     };
-    let prototype = get_prototype_from_constructor(new_target, &kind(element).0)?;
     let first = call.argument(0);
+    let prototype = || get_prototype_from_constructor(new_target, &kind(element).0);
     let Value::Object(source) = &first else {
         let length = index_or(&first, || {
             error::range_error(&format!(
@@ -1307,8 +1423,9 @@ fn construct(call: &Call<'_>, element: Element) -> Completion {
                 error::describe(&first)
             ))
         })?;
-        return Ok(allocate_array(element, prototype, length)?.into());
+        return Ok(allocate_array(element, prototype()?, length)?.into());
     };
+    let prototype = prototype()?;
     match source.slots() {
         Slots::ArrayBuffer(own) => {
             let (offset, length) = view_range(call, own, element.size(), element.name())?;
@@ -1366,15 +1483,6 @@ fn from_object(element: Element, prototype: Object, source: &Value, object: &Obj
         }
     }
     Ok(created.into())
-}
-
-/// The values of an iterable or array-like object.
-fn list_of(source: &Value) -> Completion<Vec<Value>> {
-    let method = get_method_at(source, symbol_site!(iterator))?;
-    if method.is_undefined() {
-        return crate::create_list_from_array_like(&to_object(source)?.into());
-    }
-    iterated(source, &method)
 }
 
 /// The values of an iterable object.
@@ -1489,13 +1597,30 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
                 Value::Undefined => None,
                 _ => Some(callback(call, 1)?),
             };
-            let values = list_of(call.borrowed(0))?;
-            let created = create_from(constructor, &[values.len().into()])?;
-            for (index, mut value) in values.into_iter().enumerate() {
+            let source = call.borrowed(0);
+            let method = get_method_at(source, symbol_site!(iterator))?;
+            // What isn't iterable is read once there is something to write to.
+            let (values, object) = if method.is_undefined() {
+                (None, to_object(source)?)
+            } else {
+                (Some(iterated(source, &method)?), Object::new())
+            };
+            let length = match &values {
+                Some(values) => values.len(),
+                None => length_of_array_like(&object)?,
+            };
+            let created = create_from(constructor, length)?;
+            let mut values = values.map(Vec::into_iter);
+            for index in 0..length {
+                let key = PropertyKey::from_index(index);
+                let mut value = match &mut values {
+                    Some(values) => values.next().unwrap_or_default(),
+                    None => object.get(&key, &(&object).into())?,
+                };
                 if let Some(mapper) = &mapper {
                     value = self::call(mapper, call.borrowed(2), &[value, index.into()])?;
                 }
-                crate::set(&created, &PropertyKey::from_index(index), value)?;
+                crate::set(&created, &key, value)?;
             }
             Ok(created.into())
         }),
@@ -1506,7 +1631,7 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
                     error::describe(call.this)
                 )));
             };
-            let created = create_from(constructor, &[call.arguments.len().into()])?;
+            let created = create_from(constructor, call.arguments.len())?;
             for (index, value) in call.arguments.iter().enumerate() {
                 crate::set(&created, &PropertyKey::from_index(index), value.clone())?;
             }
@@ -1549,6 +1674,11 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
 struct Validated;
 
 impl array::Receiver for Validated {
+    fn writable(call: &Call<'_>) -> Completion<(Object, usize)> {
+        let (_, length) = validate_writable(call)?;
+        Ok((this_object(call).clone(), length))
+    }
+
     fn receiver(call: &Call<'_>) -> Completion<(Object, usize)> {
         let (_, length) = validate(call)?;
         Ok((this_object(call).clone(), length))
@@ -1595,7 +1725,7 @@ fn set_up_own_methods(prototype: &Object) {
     });
     prototype.methods(&[
         ("copyWithin", 2, |call| {
-            let (array, length) = validate(call)?;
+            let (array, length) = validate_writable(call)?;
             let target = relative_index(call.borrowed(0), length, 0)?;
             let start = relative_index(call.borrowed(1), length, 0)?;
             let end = relative_index(call.borrowed(2), length, length)?;
@@ -1609,7 +1739,7 @@ fn set_up_own_methods(prototype: &Object) {
             Ok(call.this.clone())
         }),
         ("fill", 1, |call| {
-            let (array, length) = validate(call)?;
+            let (array, length) = validate_writable(call)?;
             let value: Value = if array.element.is_bigint() {
                 to_bigint(call.borrowed(0))?.into()
             } else {
@@ -1639,7 +1769,7 @@ fn set_up_own_methods(prototype: &Object) {
                     kept.push(value);
                 }
             }
-            let created = species_create(this_object(call), array.element, &[kept.len().into()])?;
+            let created = species_create(this_object(call), array.element, kept.len())?;
             for (index, value) in kept.into_iter().enumerate() {
                 crate::set(&created, &PropertyKey::from_index(index), value)?;
             }
@@ -1648,7 +1778,7 @@ fn set_up_own_methods(prototype: &Object) {
         ("map", 1, |call| {
             let (array, length) = validate(call)?;
             let mapper = callback(call, 0)?;
-            let created = species_create(this_object(call), array.element, &[length.into()])?;
+            let created = species_create(this_object(call), array.element, length)?;
             for index in 0..length {
                 let value = array.get(index).unwrap_or_default();
                 let arguments = [value, index.into(), call.this.clone()];
@@ -1659,6 +1789,7 @@ fn set_up_own_methods(prototype: &Object) {
         }),
         ("set", 1, |call| {
             let array = this(call)?;
+            check_writable(call.this, || method_name(call))?;
             let offset = to_integer_or_infinity(call.borrowed(1))?;
             if offset < 0.0 {
                 return Err(error::range_error("offset is out of bounds"));
@@ -1706,7 +1837,7 @@ fn set_up_own_methods(prototype: &Object) {
             let start = relative_index(call.borrowed(0), length, 0)?;
             let end = relative_index(call.borrowed(1), length, length)?.max(start);
             let count = end - start;
-            let created = species_create(this_object(call), array.element, &[count.into()])?;
+            let created = species_create(this_object(call), array.element, count)?;
             if count == 0 {
                 return Ok(created.into());
             }
@@ -1732,7 +1863,7 @@ fn set_up_own_methods(prototype: &Object) {
         }),
         ("sort", 1, |call| {
             let comparator = comparator(call)?;
-            let (array, _) = validate(call)?;
+            let (array, _) = validate_writable(call)?;
             for (index, value) in sorted(array, &comparator)?.iter().enumerate() {
                 array.set(index, value)?;
             }
@@ -1766,7 +1897,11 @@ fn set_up_own_methods(prototype: &Object) {
             if !tracks {
                 arguments.push((end - start).into());
             }
-            Ok(species_create(this_object(call), array.element, &arguments)?.into())
+            let constructor = species_constructor(this_object(call), &kind(array.element).1)?;
+            let created = constructor.construct(&arguments, &constructor)?;
+            validate_for(&(&created).into(), || "Construct".to_owned())?;
+            check_content(&created, array.element)?;
+            Ok(created.into())
         }),
         ("toReversed", 0, |call| {
             let (array, _) = validate(call)?;
@@ -1948,6 +2083,10 @@ fn set_view_value(call: &Call<'_>, element: Element) -> Completion {
 
 /// `SetViewValue`.
 fn write_view(view: &View, arguments: &[Value], element: Element) -> Completion {
+    let buffer = buffer(&view.buffer);
+    if buffer.is_immutable {
+        return Err(immutable(&format!("DataView.prototype.set{element:?}")));
+    }
     let argument = |index| arguments.get(index).unwrap_or(&Value::Undefined);
     let index = view_index(argument(0))?;
     let mut value = element.to_bytes(argument(1))?;
@@ -1957,7 +2096,7 @@ fn write_view(view: &View, arguments: &[Value], element: Element) -> Completion 
     if !little_endian {
         bytes.reverse();
     }
-    buffer(&view.buffer).write(start, bytes);
+    buffer.write(start, bytes);
     Ok(Value::Undefined)
 }
 

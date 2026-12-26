@@ -4,6 +4,7 @@ import { URL, URLSearchParams } from "node:url";
 
 /** What Node 22 doesn't have yet. */
 const newer = new Set([
+  "ArrayBuffer.prototype.immutable", "ArrayBuffer.prototype.sliceToImmutable", "ArrayBuffer.prototype.transferToImmutable",
   "DataView.prototype.getFloat16", "DataView.prototype.setFloat16", "Date.prototype.toTemporalInstant", "Error.isError", "Iterator.concat",
   "Iterator.prototype.Symbol(Symbol.dispose)", "Iterator.prototype.chunks", "Iterator.prototype.includes",
   "Iterator.prototype.join", "Iterator.prototype.windows", "Iterator.zip", "Iterator.zipKeyed", "Map.prototype.getOrInsert",

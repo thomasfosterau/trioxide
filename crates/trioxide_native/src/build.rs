@@ -232,6 +232,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/regexp/pattern.rs"),
     ),
     (
+        "builtins/regexp/rewrite.rs",
+        include_str!("../../trioxide_ecma/src/builtins/regexp/rewrite.rs"),
+    ),
+    (
         "builtins/regexp/simple.rs",
         include_str!("../../trioxide_ecma/src/builtins/regexp/simple.rs"),
     ),

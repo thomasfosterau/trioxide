@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
     fmt,
+    rc::Rc,
 };
 
 use crate::{
@@ -36,6 +37,8 @@ pub(crate) enum Brand {
 /// What gives an iterator's values.
 enum Source {
     Closure(Box<dyn FnMut() -> Completion<Option<Value>>>),
+    /// One that can run while it is already running.
+    Shared(Rc<dyn Fn() -> Completion<Option<Value>>>),
     Helper(Box<dyn FnMut(Resumption) -> Completion<Option<Value>>>),
     Collection(Cursor, Items),
 }
@@ -128,11 +131,20 @@ impl BuiltinIterator {
             return Err(already_running());
         };
         self.is_started.set(true);
+        if let Some(Source::Shared(next)) = &*slot {
+            let next = next.clone();
+            drop(slot);
+            let value = next();
+            if !matches!(value, Ok(Some(_))) {
+                *self.source.borrow_mut() = None;
+            }
+            return value;
+        }
         let value = match &mut *slot {
             Some(Source::Helper(resume)) => resume(Resumption::Next),
             Some(Source::Closure(next)) => next(),
             Some(Source::Collection(cursor, items)) => Ok(cursor.next().map(|it| items.of(it))),
-            None => Ok(None),
+            Some(Source::Shared(_)) | None => Ok(None),
         };
         if !matches!(value, Ok(Some(_))) {
             *slot = None;
@@ -205,6 +217,14 @@ pub(crate) fn create(
         None,
         Some(Source::Closure(Box::new(next))),
     )
+}
+
+/// The same for a closure that can run while it is already running.
+pub(crate) fn create_shared(
+    brand: Brand,
+    next: impl Fn() -> Completion<Option<Value>> + 'static,
+) -> Value {
+    build(brand, Vec::new(), None, Some(Source::Shared(Rc::new(next))))
 }
 
 /// An iterator over a `Map` or `Set`.

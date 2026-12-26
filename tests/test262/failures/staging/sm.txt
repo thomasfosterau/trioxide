@@ -3,9 +3,6 @@ Array/change-array-by-copy-cross-compartment-create.js | wrong
 Array/change-array-by-copy-errors-from-correct-realm.js | wrong
 Array/from_realms.js | wrong
 Array/isArray.js | wrong
-Array/set-with-indexed-property-on-prototype-chain.js | wrong
-Array/sort-delete-ascending-order.js | wrong
-Array/sort-typedarray-with-own-length.js | wrong
 Array/species.js | unsupported: eval can't be compiled ahead of time
 ArrayBuffer/slice-species.js | wrong
 AsyncGenerators/for-await-bad-syntax.js | unsupported: eval can't be compiled ahead of time
@@ -54,10 +51,8 @@ Iterator/prototype/lazy-methods-from-other-global.js | wrong
 Iterator/prototype/reduce/error-from-correct-realm.js | wrong
 Iterator/prototype/some/error-from-correct-realm.js | wrong
 Iterator/prototype/toArray/create-in-current-realm.js | wrong
-JSON/cyclic-stringify.js | wrong
 JSON/parse-with-source.js | wrong
 JSON/regress-459293.js | unsupported: eval can't be compiled ahead of time
-Math/f16round.js | wrong
 Number/0x-without-following-hexdigits.js | unsupported: eval can't be compiled ahead of time
 Number/numericSeparator.js | unsupported: eval can't be compiled ahead of time
 PrivateName/error-outside-class.js | unsupported: eval can't be compiled ahead of time
@@ -77,24 +72,17 @@ Reflect/ownKeys.js | wrong
 Reflect/set.js | wrong
 RegExp/7.8.5-01.js | unsupported: eval can't be compiled ahead of time
 RegExp/constructor-constructor.js | wrong
-RegExp/constructor-ordering-2.js | wrong
 RegExp/constructor-regexp.js | wrong
 RegExp/cross-compartment-getter.js | wrong
 RegExp/escape.js | unsupported: eval can't be compiled ahead of time
-RegExp/flags-param-handling.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
-RegExp/match-local-tolength-recompilation.js | wrong
 RegExp/prototype-different-global.js | wrong
-RegExp/replace-local-tolength-recompilation.js | wrong
-RegExp/split-trace.js | wrong
-RegExp/unicode-back-reference.js | wrong
 RegExp/unicode-braced.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-class-braced.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-class-lead-trail.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-class-range.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-class-raw.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-disallow-extended.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-ignoreCase-escape.js | wrong
 RegExp/unicode-lead-trail.js | unsupported: eval can't be compiled ahead of time
 RegExp/unicode-raw.js | unsupported: eval can't be compiled ahead of time
 Set/difference.js | wrong
@@ -118,17 +106,14 @@ TypedArray/entries.js | wrong
 TypedArray/every-and-some.js | wrong
 TypedArray/fill.js | wrong
 TypedArray/forEach.js | wrong
-TypedArray/from_errors.js | wrong
 TypedArray/from_realms.js | wrong
 TypedArray/includes.js | wrong
-TypedArray/indexOf-and-lastIndexOf.js | wrong
 TypedArray/iterator-next-with-detached.js | wrong
 TypedArray/iterator.js | wrong
 TypedArray/join.js | wrong
 TypedArray/keys.js | wrong
 TypedArray/map-and-filter.js | wrong
 TypedArray/of.js | wrong
-TypedArray/prototype-constructor-identity.js | wrong
 TypedArray/reduce-and-reduceRight.js | wrong
 TypedArray/reverse.js | wrong
 TypedArray/set-wrapped.js | wrong
@@ -149,7 +134,6 @@ async-functions/await-error.js | unsupported: eval can't be compiled ahead of ti
 async-functions/await-in-arrow-parameters.js | unsupported: eval can't be compiled ahead of time
 async-functions/await-in-parameters-of-async-func.js | unsupported: eval can't be compiled ahead of time
 async-functions/constructor.js | wrong
-async-functions/inner-caller.js | wrong
 async-functions/no-expression-closure.js | unsupported: eval can't be compiled ahead of time
 async-functions/toString.js | wrong
 class/boundFunctionSubclassing.js | wrong
@@ -182,14 +166,11 @@ class/parenExprToString.js | wrong
 class/strictExecution.js sloppy | wrong
 class/superCallIllegal.js | unsupported: eval can't be compiled ahead of time
 class/superCallOrder.js | wrong
-class/superElemDelete.js | unsupported: this syntax can't be compiled to Rust
 class/superPropBasicGetter.js | unsupported: eval can't be compiled ahead of time
-class/superPropDelete.js | unsupported: this syntax can't be compiled to Rust
 class/superPropDerivedCalls.js | unsupported: eval can't be compiled ahead of time
 class/superPropEvalInsideArrow.js | unsupported: eval can't be compiled ahead of time
 class/superPropEvalInsideNested.js | unsupported: eval can't be compiled ahead of time
 class/superPropHeavyweightArrow.js | unsupported: eval can't be compiled ahead of time
-class/superPropOrdering.js | wrong
 class/superPropProxies.js | wrong
 class/uninitializedThisError.js | unsupported: eval can't be compiled ahead of time
 destructuring/bug1396261.js | wrong
@@ -232,14 +213,13 @@ expressions/object-literal-__proto__.js | wrong
 expressions/object-literal-accessor-arguments.js | unsupported: eval can't be compiled ahead of time
 expressions/octal-literals.js | unsupported: eval can't be compiled ahead of time
 expressions/optional-chain.js | unsupported: eval can't be compiled ahead of time
-expressions/short-circuit-compound-assignment-anon-fns.js | wrong
+expressions/short-circuit-compound-assignment-anon-fns.js strict | wrong
 expressions/short-circuit-compound-assignment.js | unsupported: eval can't be compiled ahead of time
 expressions/string-literal-escape-sequences.js | unsupported: eval can't be compiled ahead of time
 expressions/tagged-template-constant-folding.js | wrong
 extensions/ArrayBuffer-slice-arguments-detaching.js | wrong
 extensions/DataView-construct-arguments-detaching.js | wrong
 extensions/DataView-set-arguments-detaching.js | wrong
-extensions/TypedArray-set-object-funky-length-detaches.js | wrong
 extensions/arguments-property-access-in-function.js | wrong
 extensions/builtin-function-arguments-caller.js | wrong
 extensions/censor-strict-caller.js | wrong
@@ -259,7 +239,6 @@ extensions/newer-type-functions-caller-arguments.js | unsupported: eval can't be
 extensions/recursion.js | wrong
 extensions/regress-650753.js | wrong
 extensions/string-literal-getter-setter-decompilation.js | unsupported: eval can't be compiled ahead of time
-extensions/typedarray-copyWithin-arguments-detaching.js | wrong
 extensions/typedarray-set-detach.js | wrong
 extensions/weakmap.js | wrong
 fields/await-identifier-script.js | unsupported: eval can't be compiled ahead of time

@@ -129,12 +129,9 @@ class/elements/private-derived-cls-indirect-eval-err-contains-supercall-2.js | w
 class/elements/private-derived-cls-indirect-eval-err-contains-supercall.js | wrong
 class/elements/private-direct-eval-err-contains-arguments.js | unsupported: eval can't be compiled ahead of time
 class/elements/private-direct-eval-err-contains-newtarget.js | unsupported: eval can't be compiled ahead of time
-class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wrong
-class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
 class/elements/private-indirect-eval-contains-arguments.js | wrong
 class/elements/private-indirect-eval-err-contains-newtarget.js | wrong
 class/elements/static-field-init-with-this.js | unsupported: eval can't be compiled ahead of time
-class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-eval.js | unsupported: eval can't be compiled ahead of time
 class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
@@ -168,7 +165,6 @@ class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wro
 class/private-static-setter-multiple-evaluations-of-class-realm.js | wrong
 class/restricted-properties.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
-coalesce/chainable.js sloppy | wrong
 coalesce/tco-pos-null.js | wrong
 coalesce/tco-pos-undefined.js | wrong
 comma/S11.14_A1.js | unsupported: eval can't be compiled ahead of time
@@ -199,8 +195,6 @@ conditional/tco-cond.js | wrong
 conditional/tco-pos.js | wrong
 delete/11.4.1-4.a-7.js | unsupported: eval can't be compiled ahead of time
 delete/S11.4.1_A3.1.js | wrong
-delete/super-property-topropertykey.js | unsupported: this syntax can't be compiled to Rust
-delete/super-property-uninitialized-this.js | unsupported: this syntax can't be compiled to Rust
 division/S11.5.2_A1.js | unsupported: eval can't be compiled ahead of time
 division/no-magic-asi-from-block-eval.js | unsupported: eval can't be compiled ahead of time
 does-not-equals/S11.9.2_A1.js | unsupported: eval can't be compiled ahead of time

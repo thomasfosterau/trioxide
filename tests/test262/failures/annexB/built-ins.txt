@@ -1,7 +1,5 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Array/from/iterator-method-emulates-undefined.js | wrong
-Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-invalid.js | wrong
-Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-valid.js | wrong
 Function/createdynfn-html-close-comment-body.js | wrong
 Function/createdynfn-html-close-comment-params.js | wrong
 Function/createdynfn-html-open-comment-body.js | wrong
@@ -33,7 +31,6 @@ RegExp/legacy-accessors/rightContext/prop-desc.js | wrong
 RegExp/legacy-accessors/rightContext/this-cross-realm-constructor.js | wrong
 RegExp/legacy-accessors/rightContext/this-not-regexp-constructor.js | wrong
 RegExp/legacy-accessors/rightContext/this-subclass-constructor.js | wrong
-RegExp/prototype/compile/pattern-regexp-flags-defined.js | wrong
 RegExp/prototype/compile/this-cross-realm-instance.js | wrong
 RegExp/prototype/compile/this-subclass-instance.js | wrong
 String/prototype/match/custom-matcher-emulates-undefined.js | wrong
