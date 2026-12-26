@@ -11,7 +11,7 @@ use oxc_syntax::node::NodeId;
 use super::{Ex, Lowerer, expression::accessor_name, function::called_argument, quote};
 use crate::{
     analysis::Type,
-    structs::{StructId, symbol_key},
+    structs::{StructId, symbol_function, symbol_key},
 };
 
 impl Ex {
@@ -247,10 +247,10 @@ impl<'a> Lowerer<'_, 'a> {
             let key = match &method.key {
                 PropertyKey::StaticIdentifier(key) => format!("js::key!({})", quote(&key.name)),
                 key => match symbol_key(key, &self.module.scoping) {
-                    Some(("[Symbol.iterator]", _)) => {
-                        "js::PropertyKey::from(js::Symbol::iterator())".to_owned()
+                    Some((name, _)) => {
+                        let symbol = symbol_function(name);
+                        format!("js::PropertyKey::from(js::Symbol::{symbol}())")
                     }
-                    Some(_) => "js::PropertyKey::from(js::Symbol::async_iterator())".to_owned(),
                     None => continue,
                 },
             };

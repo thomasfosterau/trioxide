@@ -400,7 +400,7 @@ impl<'a> Index<'a> {
                         Some("is async".into())
                     } else if function.declare || body.is_none() {
                         Some("has no body".into())
-                    } else if body.is_some_and(|body| !body.directives.is_empty()) {
+                    } else if body.is_some_and(|body| super::has_directives(body)) {
                         Some("has directives".into())
                     } else if self
                         .query

@@ -46,7 +46,7 @@ use trioxide_types::TypedArrayKind;
 use crate::{
     bigints::Width,
     bounds,
-    declared::{declared_elements, declared_primitive},
+    declared::{declared_elements, declared_primitive, declared_result},
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
@@ -509,6 +509,8 @@ pub struct Direct {
     pub needs_object: bool,
     /// The type of what it returns.
     pub returns: Type,
+    /// The name of the class whose instances it is declared to return, `null` or `undefined`.
+    pub declared: Option<String>,
     /// What it can return if that is an `i64`.
     pub range: Option<Range>,
     /// Whether it only ever returns texts that are literals in the program, or `undefined`.
@@ -1758,6 +1760,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(it.node_id.get()),
             range: None,
             is_tag: false,
             return_statements,
@@ -1808,6 +1811,19 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
+    /// The class whose instances a function is declared to return.
+    fn declared_result(&self, function: NodeId) -> Option<String> {
+        let body = match self.nodes.kind(function) {
+            AstKind::Function(it) => it.body.as_ref()?,
+            AstKind::ArrowFunctionExpression(it) => match &it.body {
+                ArrowFunctionBody::FunctionBody(body) => body,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        declared_result(&body.directives)
+    }
+
     /// What is known of a function with these parameters and statements.
     fn describe(
         &self,
@@ -1835,6 +1851,7 @@ impl<'a> Collector<'_, 'a> {
             } else {
                 Type::Unknown
             },
+            declared: self.declared_result(function),
             range: None,
             is_tag: false,
             return_statements,
@@ -2964,6 +2981,7 @@ fn find_structs<'a>(
         families: structs::Families::default(),
         changes,
         has_plain_classes: false,
+        named_writes: FxHashSet::default(),
         claims: structs::Uses::default(),
     })
 }
@@ -3450,7 +3468,8 @@ impl Direct {
 
     /// The symbol that names a method, as errors show it.
     pub fn symbol_name(&self) -> &'static str {
-        structs::symbol_name(self.name.ends_with("[Symbol.asyncIterator]"))
+        let name = self.name.split_once(' ').map_or("", |(_, name)| name);
+        structs::symbol_in_errors(name)
     }
 
     /// The variables of its parameters.

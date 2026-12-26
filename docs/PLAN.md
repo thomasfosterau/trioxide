@@ -1010,7 +1010,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
   calls its methods directly: classes that are values are objects if the program has a class that
   extends something it calculates (`Base => class extends Base`), or uses a `prototype` for more
-  than a property of it. So are those with static members.
+  than a property of it. So are those with static members. An assignment to a property with a
+  calculated name is fine if no member's name starts as that one does, as in
+  `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
@@ -1028,6 +1030,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `new Map`, `new Set`, `Array.from`, `Object.fromEntries` and `Promise.all` call them directly,
   and go through what they return as JavaScript does, except that no object is made for each
   result of a generator whose `next` is the original one. That holds for all generators.
+  Methods for `Symbol.dispose` and `Symbol.asyncDispose`, which `using` calls directly,
+  `Symbol.toPrimitive` and a getter for `Symbol.toStringTag` are possible as well. An instance with
+  the last two is still converted through its object.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
@@ -1332,6 +1337,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
   any object with the same members stand in for others, a name that no other class of the program
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
+  A function that is declared to return such instances says so in a directive
+  (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
