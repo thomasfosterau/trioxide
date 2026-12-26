@@ -18,11 +18,11 @@ use std::{
 };
 
 use crate::{
-    Completion, JsString, Object, PropertyKey, Value,
+    Completion, JsString, Object, PropertyKey, Throw, Value,
     builtins::{Slots, function},
     class::class_create,
     error,
-    function::{Call, Code},
+    function::{Call, Code, FunctionKind, function_behind},
     heap::{self, Header},
     instance::{Counted, Cyclic, Instance, Links, Nullable},
     key,
@@ -30,6 +30,7 @@ use crate::{
     mixed::Mixed,
     object::WeakObject,
     properties::Shape,
+    realm::intrinsics,
     trace::{Reference, Tracer},
 };
 
@@ -187,6 +188,12 @@ impl FacedClass {
         }
     }
 
+    /// The same for the objects that literals make.
+    #[must_use]
+    pub fn of_literal(fields: Vec<PropertyKey>) -> Self {
+        Self::new(intrinsics().object_prototype.clone(), fields)
+    }
+
     /// The same for a class whose instances only get some fields at some time.
     #[must_use]
     pub fn with_late(self, given: Vec<Given>) -> Self {
@@ -285,6 +292,16 @@ impl FacedClass {
         ))
     }
 
+    /// Whether a value is the class itself.
+    #[inline]
+    #[must_use]
+    pub fn is_class(&self, value: &Value) -> bool {
+        match (value, &self.constructor) {
+            (Value::Object(object), Some(class)) => object == class,
+            _ => false,
+        }
+    }
+
     /// The class itself, if it is a struct.
     #[must_use]
     pub fn class(&self) -> Value {
@@ -336,6 +353,23 @@ impl Face {
             Known::None => None,
             Known::Weak(face) => face.upgrade(),
             Known::Held(face) => Some(face.clone()),
+        }
+    }
+
+    /// Has the instance hold its face, and returns whether it didn't yet.
+    fn keep(&self, face: &Object) -> bool {
+        if matches!(*self.0.borrow(), Known::Held(_)) {
+            return false;
+        }
+        *self.0.borrow_mut() = Known::Held(face.clone());
+        true
+    }
+
+    /// Frees the memory of a face that is gone, which a weak reference keeps.
+    fn forget(&self) {
+        let is_gone = matches!(&*self.0.borrow(), Known::Weak(face) if face.upgrade().is_none());
+        if is_gone {
+            let _face = self.0.take();
         }
     }
 
@@ -476,13 +510,10 @@ impl FacedInstance {
 
     /// Makes the instance hold its face, which now has something that the instance doesn't.
     pub(crate) fn hold(&self, face: &Object) {
-        let known = &self.behind.known_face().0;
-        if matches!(*known.borrow(), Known::Held(_)) {
-            return;
+        if self.behind.known_face().keep(face) {
+            // The face is newer than the instance.
+            heap::add_candidate(Reference::Instance(&self.behind));
         }
-        *known.borrow_mut() = Known::Held(face.clone());
-        // The face is newer than the instance.
-        heap::add_candidate(Reference::Instance(&self.behind));
     }
 
     pub(crate) fn trace(&self, tracer: &mut Tracer<'_>) {
@@ -490,14 +521,9 @@ impl FacedInstance {
     }
 }
 
-/// Frees the memory of the face, which a weak reference keeps.
 impl Drop for FacedInstance {
     fn drop(&mut self) {
-        let known = &self.behind.known_face().0;
-        let is_gone = matches!(&*known.borrow(), Known::Weak(face) if face.upgrade().is_none());
-        if is_gone {
-            let _face = known.take();
-        }
+        self.behind.known_face().forget();
     }
 }
 
@@ -556,6 +582,125 @@ fn bind_method(face: &Object, key: &PropertyKey) {
     {
         face.show_property(key, bound.into());
     }
+}
+
+/// A kind of function without objects, whose functions can have faces: those are the objects of the
+/// functions.
+pub trait FacedFunction: Cyclic + Sized {
+    /// Where a function keeps its face.
+    fn face(&self) -> &Face;
+
+    /// What the function object is made with.
+    fn about(&self) -> &'static FunctionAbout;
+
+    /// Calls the function as untyped code does.
+    fn call(this: &Instance<Self>, call: &Call<'_>) -> Completion;
+}
+
+/// What all functions that one expression makes have in common.
+#[derive(Debug)]
+pub struct FunctionAbout {
+    /// Whether it is an arrow function, a method or an ordinary function.
+    pub kind: FunctionKind,
+    /// Makes the value of its property `name`.
+    pub name: fn() -> PropertyKey,
+    /// The value of its property `length`.
+    pub length: u32,
+}
+
+/// The function behind a face, of any kind.
+trait Callable: Cyclic {
+    fn known_face(&self) -> &Face;
+    fn call(self: Rc<Self>, call: &Call<'_>) -> Completion;
+}
+
+impl<T: FacedFunction> Callable for T {
+    fn known_face(&self) -> &Face {
+        self.face()
+    }
+
+    fn call(self: Rc<Self>, call: &Call<'_>) -> Completion {
+        T::call(&Instance::from_rc(self), call)
+    }
+}
+
+impl Counted for Rc<dyn Callable> {
+    fn header(&self) -> &Header {
+        (**self).header()
+    }
+
+    fn strong_count(&self) -> usize {
+        Rc::strong_count(self)
+    }
+
+    fn share(&self) -> Rc<dyn Cyclic> {
+        self.clone()
+    }
+}
+
+/// What a function object that is a face keeps of its function.
+pub(crate) struct FunctionBehind {
+    behind: Rc<dyn Callable>,
+    pub(crate) kind: FunctionKind,
+}
+
+impl FunctionBehind {
+    pub(crate) fn call(&self, call: &Call<'_>) -> Completion {
+        self.behind.clone().call(call)
+    }
+
+    /// See [`FacedInstance::hold`].
+    pub(crate) fn hold(&self, face: &Object) {
+        if self.behind.known_face().keep(face) {
+            heap::add_candidate(Reference::Instance(&self.behind));
+        }
+    }
+
+    pub(crate) fn trace(&self, tracer: &mut Tracer<'_>) {
+        tracer.instance(&self.behind);
+    }
+}
+
+impl Drop for FunctionBehind {
+    fn drop(&mut self) {
+        self.behind.known_face().forget();
+    }
+}
+
+/// The object of a function that has none of its own.
+#[must_use]
+pub fn function_face<T: FacedFunction>(function: &Instance<T>) -> Object {
+    let known = T::face(function);
+    if let Some(face) = known.get() {
+        return face;
+    }
+    let about = function.about();
+    let behind = FunctionBehind {
+        behind: function.clone().into_rc(),
+        kind: about.kind,
+    };
+    let face = function_behind(behind, (about.name)(), about.length);
+    let _old = known.0.replace(Known::Weak(face.downgrade()));
+    face
+}
+
+/// The function whose object a value is, if it is one of this kind.
+#[must_use]
+pub fn function_known<T: FacedFunction>(value: &Value) -> Option<Instance<T>> {
+    let Slots::Function(function) = value.as_object()?.slots() else {
+        return None;
+    };
+    let function: Rc<dyn Any> = function.behind()?.behind.clone();
+    function.downcast().ok().map(Instance::from_rc)
+}
+
+/// A struct whose instances have objects that stand for them.
+pub trait Standing: Cyclic + Sized {
+    /// That object.
+    fn object(this: &Instance<Self>) -> Object;
+
+    /// The instance that a value stands for, if it is one of this struct.
+    fn behind(value: &Value) -> Option<Instance<Self>>;
 }
 
 /// The object that stands for an instance.
@@ -626,27 +771,72 @@ pub fn known_instance<T: Faced>(
         .ok_or_else(|| error::type_error(&format!("The value is not an instance of {class}")))
 }
 
+/// A struct for the objects that literals make, for which an object with the same properties can
+/// get an instance.
+pub trait Adopting: Faced {
+    /// An instance whose fields have the values of an object's properties, which `own` finds.
+    /// `None` if it lacks some. A value that isn't of the field's type is an error.
+    fn adopt(own: &dyn Fn(&PropertyKey) -> Option<Value>) -> Completion<Option<Instance<Self>>>;
+}
+
+/// The instance that `this` stands for in a method of an object literal which untyped code calls.
+///
+/// That code may have copied the method to another object, as `{ ...object }` does. If that has the
+/// properties of the literal, it becomes the face of an instance of its own.
+pub fn method_receiver<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
+    match instance_behind(value) {
+        Some(instance) => Ok(instance),
+        None => adopted(value),
+    }
+}
+
+#[cold]
+fn adopted<T: Adopting>(value: &Value) -> Completion<Instance<T>> {
+    let unknown = || {
+        error::type_error(
+            "The method is compiled for the objects of its literal, and this isn't like them",
+        )
+    };
+    let object = value.as_object().ok_or_else(unknown)?;
+    if !matches!(object.slots(), Slots::Ordinary) || !object.is_extensible()? {
+        return Err(unknown());
+    }
+    let instance = T::adopt(&|key| object.own_plain(key))?.ok_or_else(unknown)?;
+    let behind = instance.clone().into_rc();
+    let fields = instance.class().with(|class| class.fields.clone());
+    let fields: Vec<_> = fields
+        .into_iter()
+        .filter(|key| object.own_plain(key).is_some())
+        .collect();
+    // Its properties can be in another order than the fields.
+    let count = None;
+    object.become_face(Slots::Instance(FacedInstance { behind, count }), &fields);
+    // The object may have other properties, or be a key somewhere.
+    object.will_matter();
+    Ok(instance)
+}
+
 /// Something in the representation of a type that the compiler knows, which can be made a value.
 pub trait Handed {
     /// The value. That of an instance is its face.
     fn handed(&self) -> Value;
 }
 
-impl<T: Faced> Handed for Instance<T> {
+impl<T: Standing> Handed for Instance<T> {
     #[inline]
     fn handed(&self) -> Value {
-        face(self).into()
+        T::object(self).into()
     }
 }
 
-impl<T: Faced> Handed for Nullable<T> {
+impl<T: Standing> Handed for Nullable<T> {
     #[inline]
     fn handed(&self) -> Value {
         self.object().map_or_else(|| self.nullish(), Handed::handed)
     }
 }
 
-impl<T: Faced> Handed for Mixed<T> {
+impl<T: Standing> Handed for Mixed<T> {
     #[inline]
     fn handed(&self) -> Value {
         match self {
@@ -719,26 +909,26 @@ impl Fit for OptionalString {
     }
 }
 
-impl<T: Faced> Fit for Instance<T> {
+impl<T: Standing> Fit for Instance<T> {
     fn fit(value: &Value) -> Option<Self> {
-        instance_behind(value)
+        T::behind(value)
     }
 }
 
-impl<T: Faced> Fit for Nullable<T> {
+impl<T: Standing> Fit for Nullable<T> {
     fn fit(value: &Value) -> Option<Self> {
         match value {
             Value::Undefined => Some(Self::UNDEFINED),
             Value::Null => Some(Self::NULL),
-            value => instance_behind(value).map(Self::of),
+            value => T::behind(value).map(Self::of),
         }
     }
 }
 
-impl<T: Faced> Fit for Mixed<T> {
+impl<T: Standing> Fit for Mixed<T> {
     fn fit(value: &Value) -> Option<Self> {
         match value {
-            Value::Object(_) => instance_behind(value).map(Self::Object),
+            Value::Object(_) => T::behind(value).map(Self::Object),
             Value::Symbol(_) | Value::BigInt(_) => None,
             value => Some(value.clone().into()),
         }
@@ -752,6 +942,15 @@ pub fn fitting<T: Fit>(value: &Value, name: &str) -> Completion<T> {
             "Property '{name}' never holds such a value where its type is known"
         ))
     })
+}
+
+/// The error for a value that untyped code assigns to the field `name`, which the compiler found
+/// that nothing assigns.
+#[cold]
+pub fn unwritable(name: &str) -> Throw {
+    error::type_error(&format!(
+        "Property '{name}' is never assigned where its type is known"
+    ))
 }
 
 #[cfg(test)]

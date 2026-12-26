@@ -32,7 +32,8 @@ use crate::{
     analysis::Analysis,
     annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
-    called_values, class_variables, commonjs, comparisons, default_exports, keys, methods,
+    called_values, class_variables, commonjs, comparisons, declared, default_exports, keys,
+    methods,
     names::Names,
     older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
@@ -275,6 +276,7 @@ pub fn parse<'a>(
     ) {
         return None;
     }
+    declared::name_properties(allocator, program);
     if is_script(module.source) {
         scripts::lower(allocator, program, module.source);
     }

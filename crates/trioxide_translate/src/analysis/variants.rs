@@ -22,6 +22,11 @@ pub(super) fn find(analyses: &mut [Analysis]) {
     let mut all = Rc::clone(&first.structs.all);
     for structure in Rc::make_mut(&mut all) {
         let shapes = std::mem::take(&mut structure.shapes);
+        if structure.is_opened
+            && let Some(first) = shapes.first()
+        {
+            structure.given.clone_from(&first.fields);
+        }
         let Some((variants, numbers, tag)) = variants(structure, &shapes) else {
             continue;
         };
@@ -61,7 +66,9 @@ fn variants(
     // `console` shows which properties an object has, and `in` finds out. The order matters to
     // `console` and `JSON.stringify`.
     let is_exact = (structure.is_shown || structure.is_searched) && !has_all
-        || (structure.is_shown || structure.is_written) && !is_ordered;
+        || (structure.is_shown || structure.is_written) && !is_ordered
+        // Neither says anything about what other code gets.
+        || structure.is_opened && shapes.windows(2).any(|it| it[0].fields != it[1].fields);
     if varied.is_empty() && !is_exact {
         return None;
     }

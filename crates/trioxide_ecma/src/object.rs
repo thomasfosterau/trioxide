@@ -102,7 +102,7 @@ pub(crate) struct Data {
     prototype: Prototype,
     properties: RefCell<Properties>,
     rare: OnceCell<Box<RefCell<Rare>>>,
-    slots: Slots,
+    slots: Kept,
 }
 
 impl Data {
@@ -175,6 +175,34 @@ impl Prototype {
     }
 }
 
+/// The internal slots of an object. They are the same for good, but an ordinary object can become the
+/// face of an instance.
+struct Kept(UnsafeCell<Slots>);
+
+impl Kept {
+    #[inline]
+    const fn new(slots: Slots) -> Self {
+        Self(UnsafeCell::new(slots))
+    }
+
+    #[inline]
+    fn get(&self) -> &Slots {
+        // SAFETY: only `fill` changes them, when they are `Slots::Ordinary`. That has nothing in
+        // it that a reference could lead to.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Gives an ordinary object internal slots.
+    fn fill(&self, slots: Slots) {
+        assert!(
+            matches!(self.get(), Slots::Ordinary),
+            "an object's slots stay"
+        );
+        // SAFETY: no reference to what is inside `Slots::Ordinary` exists, and it needs no drop.
+        unsafe { self.0.get().write(slots) };
+    }
+}
+
 /// Frees long chains of objects without recursing as deep as they are long.
 impl Drop for Data {
     #[inline]
@@ -188,7 +216,7 @@ impl Drop for Data {
                 _prototype: self.prototype.replace(None),
                 _properties: self.properties.take(),
                 _rare: self.rare.take(),
-                _slots: std::mem::replace(&mut self.slots, Slots::Ordinary),
+                _slots: std::mem::replace(self.slots.0.get_mut(), Slots::Ordinary),
             }));
         }
     }
@@ -440,7 +468,7 @@ impl Object {
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
             rare: OnceCell::new(),
-            slots,
+            slots: Kept::new(slots),
         }));
         if is_collection {
             object.add_candidate();
@@ -455,7 +483,7 @@ impl Object {
             prototype: Prototype::new(prototype),
             properties: RefCell::new(Properties::new()),
             rare: OnceCell::new(),
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -472,7 +500,7 @@ impl Object {
             prototype: Prototype::new(Some(intrinsics().object_prototype.clone())),
             properties: RefCell::new(Properties::with_shape(shape, values)),
             rare: OnceCell::new(),
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -499,7 +527,7 @@ impl Object {
             prototype: Prototype::new(Some(prototype)),
             properties: RefCell::new(Properties::with_values(shape, values)),
             rare,
-            slots: Slots::Ordinary,
+            slots: Kept::new(Slots::Ordinary),
         }))
     }
 
@@ -530,6 +558,30 @@ impl Object {
         self.insert(key, Property::data(value, Attributes::ALL));
     }
 
+    /// The value of an own property as an assignment leaves it: a plain value that anything can
+    /// change. Only for an ordinary object.
+    pub(crate) fn own_plain(&self, key: &PropertyKey) -> Option<Value> {
+        let property = self.0.properties.borrow().get(key)?;
+        match property.value {
+            PropertyValue::Data(value) if property.attributes == Attributes::ALL => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Makes an ordinary object the face of an instance, which has the values of the properties
+    /// `fields` from now on.
+    pub(crate) fn become_face(&self, slots: Slots, fields: &[PropertyKey]) {
+        self.0.header.special.set(Special::of(&slots));
+        self.0.slots.fill(slots);
+        for key in fields {
+            // Nothing reads it there.
+            self.show_property(key, Value::Undefined);
+        }
+        if self.0.header.is_watched.get() {
+            forget_chains();
+        }
+    }
+
     /// The field that a property of an instance's face stands for.
     fn field(&self, key: &PropertyKey) -> Option<(&FacedInstance, usize)> {
         let Slots::Instance(instance) = self.slots() else {
@@ -542,8 +594,14 @@ impl Object {
     /// were made again: it may only be the face of an instance.
     #[inline]
     pub(crate) fn will_matter(&self) {
-        if let Slots::Instance(instance) = self.slots() {
-            instance.hold(self);
+        match self.slots() {
+            Slots::Instance(instance) => instance.hold(self),
+            Slots::Function(function) => {
+                if let Some(behind) = function.behind() {
+                    behind.hold(self);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -648,7 +706,7 @@ impl Object {
     }
 
     pub(crate) fn slots(&self) -> &Slots {
-        &self.0.slots
+        self.0.slots.get()
     }
 
     pub(crate) fn downgrade(&self) -> WeakObject {
@@ -672,7 +730,7 @@ impl Object {
         if let Some(rare) = self.0.rare.get() {
             tracer.cell(rare);
         }
-        self.0.slots.trace(tracer);
+        self.0.slots.get().trace(tracer);
     }
 
     /// Whether the object has a `[[Call]]` internal method.
