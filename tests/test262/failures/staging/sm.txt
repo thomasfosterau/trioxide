@@ -1,7 +1,6 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Array/set-with-indexed-property-on-prototype-chain.js | wrong
 Array/sort-delete-ascending-order.js | wrong
-Array/sort-typedarray-with-own-length.js | wrong
 Date/non-iso.js | wrong
 Function/Function-prototype.js | wrong
 Function/arguments-parameter-shadowing.js | wrong
@@ -64,8 +63,6 @@ extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
 extensions/typedarray-copyWithin-arguments-detaching.js | wrong
-generators/iteration.js | wrong
-generators/runtime.js | wrong
 generators/yield-star-throw-htmldda.js | wrong
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
