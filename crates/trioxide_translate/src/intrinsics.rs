@@ -350,6 +350,14 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         let name = it.property.name.as_str();
+        // The name of an object's class, which nothing can assign.
+        if name == "name"
+            && let Expression::StaticMemberExpression(member) = it.object.without_parentheses()
+            && member.property.name == "constructor"
+        {
+            self.visit_expression(&member.object);
+            return;
+        }
         self.found |= is_way(name);
         // `globalThis.console`.
         self.console |= name == "console";

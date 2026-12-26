@@ -17,6 +17,7 @@ use crate::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
         Variable,
     },
+    bound_methods::bound_name,
     class_variables::had_no_dead_zone,
     names::Names,
     stack::is_leaf,
@@ -160,10 +161,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             this.code(None, Some(&it.params), code)
         });
         let kind = if it.r#async { "Async" } else { "Method" };
+        let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
             frame,
             kind,
-            key,
+            name.as_deref().unwrap_or(key),
             &it.params,
             &format!("|call| {{ {code} }}"),
         )

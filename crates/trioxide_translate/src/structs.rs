@@ -71,6 +71,7 @@ pub use self::{
 };
 use crate::{
     analysis::{Direct, FunctionPlace, Type, is_decorated},
+    bound_methods::own_method,
     declared::{Declared, DeclaredShape, declared_primitive, json_parse},
     integers::Range,
     intrinsics::Changes,
@@ -1248,6 +1249,9 @@ impl<'a> Candidate<'a> {
                 break;
             }
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
+                if own_method(&it.expression).is_some_and(|it| is_code(Key::Public(it))) {
+                    continue;
+                }
                 initialize(&it.expression, private_id, &is_code, &mut definite)
             } else {
                 let mut exposes = Exposes::new(&definite, private_id);
@@ -5563,6 +5567,13 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        if let Some(class) = self.this
+            && let Some(name) = own_method(&it.expression)
+            && self.context.candidates[class].has_code(Key::Public(name))
+        {
+            // Calling the method does the same without this.
+            return;
+        }
         self.walk_discarded(&it.expression);
     }
 

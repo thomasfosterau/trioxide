@@ -15,10 +15,12 @@
 
 mod analysis;
 mod block_functions;
+mod bound_methods;
 mod bounds;
 mod class_variables;
 mod commonjs;
 mod declared;
+mod default_exports;
 mod environment;
 mod facts;
 mod features;
@@ -120,17 +122,37 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let mut parsed: FxHashMap<ModuleId, Parsed<'_>> = FxHashMap::default();
     let transform = input.transform;
     for module in input.modules {
-        let result = module::parse(&allocator, *module, transform, true, &mut diagnostics);
+        let none = FxHashSet::default();
+        let result = module::parse(
+            &allocator,
+            *module,
+            transform,
+            true,
+            Some(&none),
+            &mut diagnostics,
+        );
         parsed.extend(result.map(|result| (module.id, result)));
     }
     let changes = parsed
         .values()
         .map(|it| Changes::of(it.program, &it.scoping))
         .fold(Changes::default(), Changes::join);
+    let assigned = parsed.values().flat_map(|it| &it.methods.assigned);
+    let assigned: FxHashSet<String> = assigned.cloned().collect();
     for module in input.modules {
-        if changes.arrays && parsed.get(&module.id).is_some_and(|it| it.has_swaps) {
+        let Some(found) = parsed.get(&module.id) else {
+            continue;
+        };
+        if changes.arrays && found.has_swaps || !assigned.is_disjoint(&found.methods.bound) {
             // What it has to say about the module was said the first time.
-            let result = module::parse(&allocator, *module, transform, false, &mut Vec::new());
+            let result = module::parse(
+                &allocator,
+                *module,
+                transform,
+                !changes.arrays,
+                Some(&assigned),
+                &mut Vec::new(),
+            );
             parsed.extend(result.map(|result| (module.id, result)));
         }
     }

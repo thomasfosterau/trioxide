@@ -292,6 +292,11 @@ pub struct Variable {
     pub range: Option<Range>,
     /// Whether it only ever holds texts that are literals in the program, or `undefined`.
     pub is_tag: bool,
+    /// Whether only code of other modules in a cycle of imports could use it uninitialised.
+    /// That throws, so no program does it that works.
+    is_only_early_in_cycle: bool,
+    /// Whether a function could read this `var` while it is still `undefined`.
+    is_read_early: bool,
     declared: u32,
 }
 
@@ -2071,61 +2076,66 @@ impl<'s, 'a> Draft<'s, 'a> {
             frame
         };
 
-        // When each function declaration could first run.
-        let mut first_use: FxHashMap<SymbolId, u32> = collector
-            .hoisted_in_same_frame
-            .iter()
-            .map(|symbol| {
-                let ordinal = if is_cyclic && exported.contains(symbol) {
-                    0
-                } else {
-                    u32::MAX
-                };
-                (*symbol, ordinal)
-            })
-            .collect();
-        // A function can run no earlier than the first statement after it that calls anything.
-        // Other modules can call those of a cyclic one before. Only for top-level variables.
-        let quiet = if is_cyclic {
-            Vec::new()
-        } else {
-            collector.quiet.clone()
-        };
-        let first_run = |created: u32| {
-            quiet.iter().fold(
-                created,
-                |runs, &(start, end)| {
-                    if start <= runs { runs.max(end) } else { runs }
-                },
-            )
-        };
-        loop {
-            let mut changed = false;
-            for reference in references {
-                let Some(&current) = first_use.get(&reference.symbol) else {
-                    continue;
-                };
-                let from = home(frames, reference.frame);
-                let home = frame_of_symbol(reference.symbol);
-                let used = if from == home {
-                    reference.ordinal
-                } else {
-                    let function = &frames[outermost(frames, from, home).0];
-                    match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
-                        Some(&first) => first,
-                        None if home == PROGRAM => first_run(function.created),
-                        None => function.created,
+        // When each function declaration could first run, and other functions of the top level.
+        let first_uses = |is_cyclic: bool| {
+            let mut first_use: FxHashMap<SymbolId, u32> = collector
+                .hoisted_in_same_frame
+                .iter()
+                .map(|symbol| {
+                    let ordinal = if is_cyclic && exported.contains(symbol) {
+                        0
+                    } else {
+                        u32::MAX
+                    };
+                    (*symbol, ordinal)
+                })
+                .collect();
+            // A function can run no earlier than the first statement after it that calls anything.
+            // Other modules can call those of a cyclic one before. Only for top-level variables.
+            let quiet = if is_cyclic {
+                &[][..]
+            } else {
+                &collector.quiet[..]
+            };
+            let first_run = |created: u32| {
+                quiet.iter().fold(
+                    created,
+                    |runs, &(start, end)| {
+                        if start <= runs { runs.max(end) } else { runs }
+                    },
+                )
+            };
+            loop {
+                let mut changed = false;
+                for reference in references {
+                    let Some(&current) = first_use.get(&reference.symbol) else {
+                        continue;
+                    };
+                    let from = home(frames, reference.frame);
+                    let home = frame_of_symbol(reference.symbol);
+                    let used = if from == home {
+                        reference.ordinal
+                    } else {
+                        let function = &frames[outermost(frames, from, home).0];
+                        match function.hoisted.and_then(|symbol| first_use.get(&symbol)) {
+                            Some(&first) => first,
+                            None if home == PROGRAM => first_run(function.created),
+                            None => function.created,
+                        }
+                    };
+                    if used < current {
+                        first_use.insert(reference.symbol, used);
+                        changed = true;
                     }
-                };
-                if used < current {
-                    first_use.insert(reference.symbol, used);
-                    changed = true;
+                }
+                if !changed {
+                    break;
                 }
             }
-            if !changed {
-                break;
-            }
-        }
+            (first_use, first_run)
+        };
+        let (first_use, first_run) = first_uses(is_cyclic);
+        let without_cycle = is_cyclic.then(|| first_uses(false));
 
         let mut variables: FxHashMap<SymbolId, Variable> = scoping
             .symbol_ids()
@@ -2147,6 +2157,8 @@ impl<'s, 'a> Draft<'s, 'a> {
                     is_checked: false,
                     range: None,
                     is_tag: false,
+                    is_only_early_in_cycle: false,
+                    is_read_early: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -2172,6 +2184,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                 if has_dead_zone && (reference.ordinal < variable.declared || !reference.is_ordered)
                 {
                     variable.is_checked = true;
+                    variable.is_only_early_in_cycle = false;
                     variable.is_early = true;
                 }
                 continue;
@@ -2226,7 +2239,20 @@ impl<'s, 'a> Draft<'s, 'a> {
                     function.created
                 }
             };
+            variable.is_read_early |= is_variable && runs < variable.declared;
             if has_dead_zone && (runs < variable.declared || !reference.is_ordered) {
+                let is_only_in_cycle = reference.is_ordered
+                    && variable.frame == PROGRAM
+                    && without_cycle
+                        .as_ref()
+                        .is_some_and(|(first_use, first_run)| {
+                            let hoisted = function.hoisted.and_then(|it| first_use.get(&it));
+                            let runs =
+                                hoisted.map_or_else(|| first_run(function.created), |it| *it);
+                            runs >= variable.declared
+                        });
+                variable.is_only_early_in_cycle =
+                    is_only_in_cycle && (!variable.is_checked || variable.is_only_early_in_cycle);
                 variable.is_checked = true;
                 variable.is_early = true;
             }
@@ -2466,7 +2492,8 @@ fn find_structs<'a>(
         candidates.extend(found.into_iter().filter(|it| {
             let variable = &variables[&it.symbol];
             let constructor = it.constructor.map(|it| it.node_id.get());
-            !variable.is_checked && constructor.is_none_or(|it| draft.direct.contains_key(&it))
+            let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
+            is_initialised && constructor.is_none_or(|it| draft.direct.contains_key(&it))
         }));
         modules.push(structs::ModuleContext {
             program: module.program,
@@ -2523,7 +2550,7 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
         references,
         ..
     } = collector;
-    let exported = &links.exported;
+    let opaque = &links.opaque;
     // Uses of others before their declaration are checked.
     let early: FxHashSet<SymbolId> = references
         .iter()
@@ -2552,10 +2579,12 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => !variable.is_checked,
-                // The variable of a static member says itself if it has no instance yet.
+                // The variable of an instance says itself if it has none yet.
                 Storage::Static => {
-                    (!variable.is_checked || is_member(scoping.symbol_name(symbol)))
-                        && !exported.contains(&symbol)
+                    (!variable.is_checked
+                        || variable.is_only_early_in_cycle
+                        || is_member(scoping.symbol_name(symbol)))
+                        && !opaque.contains(&symbol)
                 }
                 Storage::Constant => false,
             })
@@ -3181,9 +3210,8 @@ impl Analysis {
                 .variables
                 .get(&reference.symbol)
                 .is_some_and(|variable| {
-                    // Functions that use it are called later.
                     let is_same = home(&collector.frames, reference.frame) == variable.frame;
-                    is_same && reference.ordinal < variable.declared
+                    variable.is_read_early || is_same && reference.ordinal < variable.declared
                 })
             {
                 candidates.retain(|symbol| *symbol != reference.symbol);

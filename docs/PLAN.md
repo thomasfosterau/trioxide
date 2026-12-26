@@ -1013,7 +1013,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   as they do there; a property can be a field in some of them and a getter in others, `?.()` gives
   `undefined` for those without the method, and `"name" in object` compares the class.
 - Static members are functions and variables of the module (`trioxide_translate::statics`), if the
-  program uses the class for nothing but `new`, `extends`, `instanceof` and those members.
+  program uses the class for nothing but `new`, `extends`, `instanceof` and those members, and
+  mentions `constructor` as a property only to compare it or read its `name`.
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
@@ -1021,6 +1022,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A `return` within `try` or another part of a function that is a Rust closure or `async` block
   leaves its value in a variable of the function, `returned`, if the function is called directly
   and its result is not just a `js::Value`. So such a function can return an instance too.
+- `this.m.bind(this)` is an arrow function that calls `this.m` and has the bound function's name and
+  `length` (`trioxide_translate::bound_methods`), if the class has the method and nothing in
+  the program assigns or declares a field of that name. A
+  constructor's `this.m = this.m.bind(this)` does nothing in a class that is a struct, because
+  taking the method from an instance keeps the objects anyway.
 - A property name in quotes that is an identifier (`"x": 1`, `["x"]`) is that identifier
   (`trioxide_translate::keys`), as minifiers and generated code write either.
 - A parameter's default value moves into the body (`x = 1` becomes `x = .default === undefined ? 1
@@ -1033,8 +1039,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
 - Modules use each other's structs (`crate::vector::Vector`): the instances are followed through
-  all modules that import from each other at once. Import cycles and namespace objects
-  (`import * as`, `import()`) keep the objects of what they give access to.
+  all modules that import from each other at once. Namespace objects (`import * as`, `import()`)
+  keep the objects of what they give access to. In an import cycle, imported functions and
+  classes are still called directly, but the class's own dead zone is checked where a module of
+  the cycle could use it before it is declared. A constant that holds an instance can be exported,
+  and `export default x` of a constant exports the constant itself
+  (`trioxide_translate::default_exports`).
 - An array of such instances, of Numbers, or of any other values is a list, a struct around a
   vector of them that can also shrink and grow at the front (`trioxide_ecma::list`), if the program only reads and assigns its elements by a proven Number,
   reads `length`, asks with `in` for an index, goes through it with `for`-`of`, and calls `push`,

@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Storage, Type},
+    bound_methods::own_method,
     statics::function_name,
 };
 
@@ -150,6 +151,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block(it, out);
                 out.push_str("}\n");
             }
+            Statement::ExpressionStatement(it)
+                if own_method(&it.expression).is_some()
+                    && self.receiver_of(self.frame).is_some() => {}
             Statement::ExpressionStatement(it) => self.discard(&it.expression, out),
             Statement::IfStatement(it) => {
                 let test = self.condition(&it.test);

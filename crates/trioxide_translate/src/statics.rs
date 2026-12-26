@@ -8,6 +8,7 @@
 
 use oxc_allocator::{Allocator, ArenaVec, CloneIn as _, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
+    AstKind,
     ast::{
         ArrowFunctionExpression, AssignmentTarget, BinaryExpression, BindingIdentifier,
         BindingPattern, CallExpression, Class, ClassElement, Declaration,
@@ -25,6 +26,7 @@ use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_span::{GetSpan as _, SPAN, Span};
 use oxc_str::Ident;
 use oxc_syntax::{
+    node::NodeId,
     operator::{BinaryOperator, UnaryOperator},
     scope::ScopeFlags,
 };
@@ -470,6 +472,42 @@ struct Finder<'f, 'a> {
 }
 
 impl Finder<'_, '_> {
+    /// Whether the program only compares what a node evaluates to, reads its `name`, or replaces
+    /// it. `depth` is how many variables it went through.
+    fn only_compares(&self, node: NodeId, depth: usize) -> bool {
+        let nodes = &self.module.nodes;
+        let span = nodes.kind(node).span();
+        match nodes.parent_kind(node) {
+            AstKind::StaticMemberExpression(it) => {
+                let mut classes = self.classes.values();
+                it.property.name == "name" && !classes.any(|it| it.members.contains_key("name"))
+            }
+            AstKind::BinaryExpression(_)
+            | AstKind::UnaryExpression(_)
+            | AstKind::IfStatement(_)
+            | AstKind::ExpressionStatement(_) => true,
+            AstKind::AssignmentExpression(it) => it.left.span() == span,
+            AstKind::ChainExpression(it) => self.only_compares(it.node_id.get(), depth),
+            AstKind::LogicalExpression(it) => self.only_compares(it.node_id.get(), depth),
+            AstKind::ConditionalExpression(it) => {
+                it.test.span() == span || self.only_compares(it.node_id.get(), depth)
+            }
+            AstKind::VariableDeclarator(it) => {
+                let symbol = it.id.get_binding_identifier();
+                let symbol = symbol.and_then(|id| id.symbol_id.get());
+                let scoping = &self.module.scoping;
+                symbol.is_some_and(|symbol| {
+                    depth < 3
+                        && !self.links.exported.contains(&symbol)
+                        && scoping
+                            .get_resolved_references(symbol)
+                            .all(|it| self.only_compares(it.node_id(), depth + 1))
+                })
+            }
+            _ => false,
+        }
+    }
+
     fn class_of(&self, object: &Expression<'_>) -> Option<Variable> {
         let resolve = |id: &IdentifierReference<'_>| self.resolve(id);
         class_of(object, self.this, resolve)
@@ -618,12 +656,14 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     }
 
     fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
-        self.mentions_constructor |= it.property.name == "constructor";
+        self.mentions_constructor |=
+            it.property.name == "constructor" && !self.only_compares(it.node_id.get(), 0);
         walk::walk_static_member_expression(self, it);
     }
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
-        self.mentions_constructor |= it.value.as_str() == Some("constructor");
+        self.mentions_constructor |=
+            it.value.as_str() == Some("constructor") && !self.only_compares(it.node_id.get(), 0);
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {

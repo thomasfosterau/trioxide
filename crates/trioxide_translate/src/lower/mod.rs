@@ -1082,6 +1082,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Reads another module's export.
     fn read_export(&self, resolved: Resolved, name: &str) -> Ex {
+        if let Resolved::Variable(id, symbol) = resolved
+            && let module = self.graph.module(id)
+            && let Some(variable) = module.analysis.variables.get(&symbol)
+            && let Type::Instance(ty) = variable.ty
+        {
+            let binding = &module.analysis.statics[&Capture::Symbol(symbol)];
+            let path = format!("crate::{}::{binding}", module.name);
+            return self.read_instance(&path, name, variable.storage, ty);
+        }
         let (id, binding) = match resolved {
             Resolved::Namespace(id) => {
                 let module = &self.graph.module(id).name;
