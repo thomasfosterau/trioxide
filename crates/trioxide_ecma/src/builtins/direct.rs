@@ -63,8 +63,7 @@ pub fn object_has_own(value: &Value, key: impl Operand) -> Completion<bool> {
 }
 
 fn has_own(object: &Object, key: impl Operand) -> Completion<bool> {
-    if let Some(text) = key.text()
-        && let Some(sites) = name::sites_of(text)
+    if let Some(sites) = name::sites_of(key)
         && let Some(found) = object.has_own_at(&sites.get)
     {
         return Ok(found);

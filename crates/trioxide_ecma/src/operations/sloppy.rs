@@ -54,9 +54,9 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     match super::object::replace_element(value, property, new) {
         Ok(()) => Ok(()),
         Err(new) => {
-            if let (Value::Object(object), Some(text)) = (value, property.text())
+            if let Value::Object(object) = value
                 && object.has_shape()
-                && let Some(sites) = name::sites_of(text)
+                && let Some(sites) = name::sites_of(property)
             {
                 return put_value_at(value, &sites.set, new);
             }

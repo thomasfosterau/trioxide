@@ -1,4 +1,4 @@
-//! Names of properties that a program computes, such as `row[column]`.
+//! Names of properties that a program computes, such as `row[column]` or `this[kState]`.
 //!
 //! Few of them are used for most accesses. Those get [`Site`]s, as the names in the program's code
 //! have, so that nothing has to look up the name or, in objects like the last ones, the property.
@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 
 use rustc_hash::FxHashMap;
 
-use crate::{JsString, PropertyKey, Site, lasting};
+use crate::{JsString, PropertyKey, Site, Symbol, lasting, operations::Operand};
 
 /// How many strings are remembered at once.
 const REMEMBERED: usize = 256;
@@ -15,22 +15,29 @@ const REMEMBERED: usize = 256;
 /// Longer strings are rarely names.
 const MAX_LENGTH: usize = 48;
 
-/// A string gets sites when it is used as a name this often, while it is remembered.
+/// A name gets sites when it is used as a name this often, while it is remembered.
 const OFTEN: u32 = 4;
 
 /// How many names can have sites, which live as long as the thread.
 const MAX_SITES: usize = 2048;
 
-/// The strings used last, each at a place that follows from its address.
+/// The names used last, each at a place that follows from its address.
 type Names = [Name; REMEMBERED];
 
 #[derive(Default)]
 struct Name {
-    /// Kept, so that no other string gets its address.
-    text: RefCell<Option<JsString>>,
+    /// Kept, so that nothing else gets its address.
+    kept: RefCell<Option<Kept>>,
     address: Cell<usize>,
     uses: Cell<u32>,
     sites: Cell<Option<&'static Sites>>,
+}
+
+/// What a property is called.
+#[derive(Clone)]
+enum Kept {
+    Text(JsString),
+    Symbol(Symbol),
 }
 
 /// What finds a property under a name. Reading and assigning it remember different things of an
@@ -45,10 +52,24 @@ thread_local! {
     static SITES: RefCell<FxHashMap<PropertyKey, &'static Sites>> = RefCell::default();
 }
 
-/// The accesses to the property called `text`, if there were some already.
+/// The accesses to the property that `name` is, if there were some already and it is a String or
+/// a Symbol.
 #[inline]
-pub(crate) fn sites_of(text: &JsString) -> Option<&'static Sites> {
-    let address = text.address();
+pub(crate) fn sites_of(name: impl Operand) -> Option<&'static Sites> {
+    if let Some(text) = name.text() {
+        return sites_at(text.address(), || {
+            let is_likely = text.len() <= MAX_LENGTH && !text.is_stacked();
+            is_likely.then(|| Kept::Text(text.clone()))
+        });
+    }
+    let symbol = name.symbol()?;
+    sites_at(symbol.address(), || Some(Kept::Symbol(symbol.clone())))
+}
+
+/// The accesses to the property whose name is at `address`. `keep` gives the name, if it can have
+/// sites.
+#[inline]
+fn sites_at(address: usize, keep: impl FnOnce() -> Option<Kept>) -> Option<&'static Sites> {
     // Blocks are at least 16 bytes apart.
     let name = &NAMES.with(|names| *names)[(address >> 4 ^ address >> 12) % REMEMBERED];
     if name.address.get() == address
@@ -56,35 +77,35 @@ pub(crate) fn sites_of(text: &JsString) -> Option<&'static Sites> {
     {
         return Some(sites);
     }
-    name.count(text)
+    name.count(address, keep)
 }
 
 impl Name {
     #[inline(never)]
-    fn count(&self, text: &JsString) -> Option<&'static Sites> {
-        let address = text.address();
+    fn count(&self, address: usize, keep: impl FnOnce() -> Option<Kept>) -> Option<&'static Sites> {
         if self.address.get() != address {
-            if text.len() > MAX_LENGTH || text.is_stacked() {
-                return None;
-            }
+            let new = keep()?;
             self.sites.set(None);
             self.uses.set(1);
             self.address.set(address);
-            let old = self.text.replace(Some(text.clone()));
+            let old = self.kept.replace(Some(new));
             drop(old);
             return None;
         }
         let uses = self.uses.get().saturating_add(1);
         self.uses.set(uses);
         if uses == OFTEN {
-            self.sites.set(find(text));
+            self.sites.set(self.kept.borrow().as_ref().and_then(find));
         }
         self.sites.get()
     }
 }
 
-fn find(text: &JsString) -> Option<&'static Sites> {
-    let key = PropertyKey::from(text);
+fn find(name: &Kept) -> Option<&'static Sites> {
+    let key = match name {
+        Kept::Text(text) => PropertyKey::from(text),
+        Kept::Symbol(symbol) => symbol.clone().into(),
+    };
     if matches!(key, PropertyKey::Index(_)) {
         return None;
     }
@@ -107,7 +128,7 @@ fn find(text: &JsString) -> Option<&'static Sites> {
 #[cfg(test)]
 mod tests {
     use super::{MAX_LENGTH, OFTEN, sites_of};
-    use crate::{JsString, PropertyKey};
+    use crate::{JsString, PropertyKey, Symbol, Value};
 
     #[test]
     fn strings_used_often_get_the_sites_of_their_text() {
@@ -121,6 +142,17 @@ mod tests {
         let sites = texts.each_ref().map(|text| sites_of(text).unwrap());
         assert!(std::ptr::eq(sites[0], sites[1]));
         assert_eq!(sites[0].get.key, PropertyKey::from("some name"));
+    }
+
+    #[test]
+    fn symbols_get_sites_of_their_own() {
+        crate::heap::start();
+        let symbols = [0; 2].map(|_| Value::from(Symbol::new(Some("state".into()))));
+        let sites = symbols.each_ref().map(|symbol| {
+            assert!((1..OFTEN).all(|_| sites_of(symbol).is_none()));
+            sites_of(symbol).unwrap()
+        });
+        assert!(!std::ptr::eq(sites[0], sites[1]));
     }
 
     #[test]
