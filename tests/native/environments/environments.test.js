@@ -66,7 +66,7 @@ test('the bare language has only its own globals, and what is added', () => {
     Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set SharedArrayBuffer String
     SuppressedError Symbol SyntaxError TypeError URIError Uint16Array Uint32Array Uint8Array
     Uint8ClampedArray WeakMap WeakRef WeakSet decodeURI decodeURIComponent encodeURI encodeURIComponent
-    escape globalThis isFinite isNaN parseFloat parseInt undefined unescape`.split(/\s+/);
+    escape eval globalThis isFinite isNaN parseFloat parseInt undefined unescape`.split(/\s+/);
   const names = run('language', { extends: 'ecmascript', globals: { console: true } });
   assert.deepEqual(names.trimEnd().split('\n'), [...language, 'console'].sort());
 });

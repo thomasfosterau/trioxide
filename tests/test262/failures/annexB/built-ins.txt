@@ -2,14 +2,7 @@
 Array/from/iterator-method-emulates-undefined.js | wrong
 Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-invalid.js | wrong
 Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-valid.js | wrong
-Function/createdynfn-html-close-comment-body.js | wrong
-Function/createdynfn-html-close-comment-params.js | wrong
-Function/createdynfn-html-open-comment-body.js | wrong
-Function/createdynfn-html-open-comment-params.js | wrong
-Function/createdynfn-no-line-terminator-html-close-comment-body.js | wrong
 Object/is/emulates-undefined.js | wrong
-RegExp/RegExp-leading-escape-BMP.js | unsupported: eval can't be compiled ahead of time
-RegExp/RegExp-trailing-escape-BMP.js | unsupported: eval can't be compiled ahead of time
 RegExp/prototype/compile/pattern-regexp-flags-defined.js | wrong
 String/prototype/match/custom-matcher-emulates-undefined.js | wrong
 String/prototype/matchAll/custom-matcher-emulates-undefined.js | wrong

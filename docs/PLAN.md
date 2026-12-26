@@ -1548,7 +1548,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
   something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
-  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1603,8 +1603,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`,
-  Node's other modules, and npm packages without source.
+  to. Not supported yet: Node's
+  other modules, and npm packages without source.
+- Functions made of strings (`new Function`) and `eval` called indirectly run in an interpreter that
+  is part of the runtime (`trioxide_ecma/src/interpret`): oxc parses the text and checks it for early
+  errors, and a compiler turns it into instructions for a stack machine. Its functions, scopes and
+  classes are the ones that compiled code uses, and it calls the same abstract operations, so each side can
+  use what the other makes. It adds about 1.9 MB, so it is a feature, `interpret`, for programs that name
+  `eval`, or use `Function` for more than `instanceof` and its prototype (`features.rs`).
+- A direct call of `eval` also gets what is around it (`direct_evals.rs` in `trioxide_translate`): each
+  scope's names, with functions that read and assign them, so the analyses keep those variables where any
+  code can change them. If the code is a constant, it gets only the names that are in it. What sloppy
+  code declares goes to an object of the function around the call, and names in that function are looked up
+  there first, as in the object of a `with`. Other functions aren't slower.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's

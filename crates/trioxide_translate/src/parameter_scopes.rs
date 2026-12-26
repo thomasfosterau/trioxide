@@ -13,10 +13,21 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
+use crate::direct_evals::SCOPE;
+
 /// Resolves the names in parameters that oxc found in the body.
 pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) {
     let mut found = Vec::new();
+    let mut objects = Vec::new();
     for symbol in scoping.symbol_ids() {
+        if scoping.symbol_name(symbol).starts_with(SCOPE) {
+            // The body starts with it, but it exists before the parameters, where oxc doesn't see it.
+            let name = scoping.symbol_name(symbol).to_owned();
+            let unresolved = scoping.root_unresolved_references();
+            let unresolved = unresolved.get(name.as_str()).into_iter().flatten();
+            objects.extend(unresolved.map(|reference| (symbol, name.clone(), *reference)));
+            continue;
+        }
         let scope = scoping.symbol_scope_id(symbol);
         let function = scoping.get_node_id(scope);
         let own_name = match nodes.kind(function) {
@@ -36,12 +47,17 @@ pub fn find(scoping: &mut Scoping, nodes: &AstNodes<'_>) {
             is_in_parameters(nodes, node, function).then_some((symbol, scope, *id))
         }));
     }
+    for (symbol, name, reference) in objects {
+        scoping.delete_root_unresolved_reference(name.as_str().into(), reference);
+        scoping.get_reference_mut(reference).set_symbol_id(symbol);
+        scoping.add_resolved_reference(symbol, reference);
+    }
     for (symbol, scope, reference) in found {
         resolve_outside(scoping, nodes, symbol, scope, reference);
     }
 }
 
-fn is_in_parameters(nodes: &AstNodes<'_>, node: NodeId, function: NodeId) -> bool {
+pub fn is_in_parameters(nodes: &AstNodes<'_>, node: NodeId, function: NodeId) -> bool {
     let mut around = nodes
         .ancestor_ids(node)
         .take_while(|it| *it != function)

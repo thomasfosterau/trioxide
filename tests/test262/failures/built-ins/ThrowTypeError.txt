@@ -1,5 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-distinct-cross-realm.js | wrong
 extensible.js | wrong
 frozen.js | wrong
 length.js | wrong
