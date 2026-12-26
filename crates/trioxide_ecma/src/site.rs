@@ -6,12 +6,12 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::{
-    Completion, Holder, Object, PropertyKey, Value,
+    Attributes, Completion, Holder, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
     get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
-    properties::{Layout, Shape},
+    properties::{Layout, Properties, Shape},
     put_value,
     value::length_to_number,
 };
@@ -31,6 +31,8 @@ pub struct Site {
     pub(crate) is_byte_length: bool,
     /// The kinds of keys that this is among.
     pub(crate) special: Special,
+    /// Whether the program computes the key, so that there may be many like it.
+    is_computed: bool,
     first: Entry,
     /// What it found in objects of other kinds than the first.
     more: OnceCell<Box<[Entry; MORE]>>,
@@ -43,7 +45,7 @@ pub struct Site {
 /// What accesses that see many kinds of objects found.
 #[derive(Default)]
 struct Shared {
-    /// The address of the key, which its accesses keep alive.
+    /// The address of the key, which its accesses, that are never freed, keep alive.
     key: Cell<usize>,
     entry: Entry,
 }
@@ -218,17 +220,41 @@ impl Site {
 
     /// The access to the property under `key`, which must not be an array index.
     pub(crate) fn of(key: PropertyKey) -> &'static Self {
+        crate::lasting::keep(Self::with(key, false))
+    }
+
+    /// The accesses with a key that the program computes, which must not be an array index.
+    pub(crate) fn computed(key: PropertyKey) -> Self {
+        Self::with(key, true)
+    }
+
+    fn with(key: PropertyKey, is_computed: bool) -> Self {
         let is_length = key == key!("length");
-        crate::lasting::keep(Self {
+        Self {
+            is_computed,
             is_length,
             is_byte_length: key == key!("byteLength"),
-            special: Special::of_key(is_length, numeric_index(&key).is_some()),
+            special: Special::of_key(
+                is_length,
+                numeric_index(&key).is_some(),
+                key == key!("stack"),
+            ),
             key,
             first: Entry::default(),
             more: OnceCell::new(),
             next: Cell::new(0),
             replaced: Cell::new(0),
-        })
+        }
+    }
+
+    /// The shape of objects with these properties once an assignment has added this one.
+    pub(crate) fn added_to(&self, properties: &Properties) -> Option<&'static Shape> {
+        let shape = properties.shape()?;
+        if self.is_computed {
+            shape.with(&self.key, Attributes::ALL)
+        } else {
+            shape.with_fixed(&self.key, Attributes::ALL)
+        }
     }
 
     /// The position of the property that the access found first, if that was the own one of an
@@ -267,9 +293,11 @@ impl Site {
     }
 
     /// Whether the access sees so many kinds of objects that it would only forget one for another.
+    ///
+    /// Those with a computed key never are: they don't live as long as the memory that is shared.
     #[inline]
     pub(crate) fn is_crowded(&self) -> bool {
-        self.replaced.get() >= CROWDED
+        self.replaced.get() >= CROWDED && !self.is_computed
     }
 
     fn shared(&self, layout: Layout) -> Option<(&'static Shared, usize)> {
@@ -303,7 +331,7 @@ impl Site {
             entry.unwrap_or_else(|| {
                 let next = self.next.get();
                 self.next.set((next + 1) % MORE);
-                self.replaced.set(self.replaced.get() + 1);
+                self.replaced.set(self.replaced.get().saturating_add(1));
                 &more[next]
             })
         };

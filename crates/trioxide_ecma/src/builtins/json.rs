@@ -698,15 +698,24 @@ impl Serializer {
 
 /// `QuoteJSONString`.
 pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
-    output.push_unit(0x22);
     if let Units::Latin1(units) = text.units() {
         // Without an early end, which the compiler makes faster code of.
-        let is_special = |unit: u8| matches!(unit, 0..0x20 | b'"' | b'\\');
-        let any = units
-            .iter()
-            .fold(false, |any, &unit| any | is_special(unit));
+        let special = units.iter().fold(0, |special, &unit| {
+            let is_special = [unit < 0x20, unit == b'"', unit == b'\\'];
+            is_special
+                .map(u8::from)
+                .into_iter()
+                .fold(special, |all, it| all | it)
+        });
+        if special == 0 {
+            return output.push_bytes(&[b"\"", units, b"\""]);
+        }
+        output.push_unit(0x22);
         let mut rest = units;
-        while any && let Some(index) = rest.iter().position(|&unit| is_special(unit)) {
+        while let Some(index) = rest
+            .iter()
+            .position(|unit| matches!(unit, 0..0x20 | b'"' | b'\\'))
+        {
             output.push_units(Units::Latin1(&rest[..index]));
             push_escaped(rest[index].into(), output);
             rest = &rest[index + 1..];
@@ -715,6 +724,7 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
         output.push_unit(0x22);
         return;
     }
+    output.push_unit(0x22);
     let units = text.to_units();
     let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xdc00..0xe000).contains(unit));
     let is_high = |unit: Option<&u16>| unit.is_some_and(|unit| (0xd800..0xdc00).contains(unit));

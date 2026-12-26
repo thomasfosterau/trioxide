@@ -203,12 +203,8 @@ class/private-static-setter-multiple-evaluations-of-class-eval-indirect.js | wro
 class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-setter-multiple-evaluations-of-class-realm.js | wrong
 class/restricted-properties.js | wrong
-class/scope-meth-paramsbody-var-open.js | wrong
 class/scope-name-lex-open-heritage.js | wrong
 class/scope-name-lex-open-no-heritage.js | wrong
-class/scope-setter-paramsbody-var-open.js | wrong
-class/scope-static-meth-paramsbody-var-open.js | wrong
-class/scope-static-setter-paramsbody-var-open.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
 coalesce/chainable.js sloppy | wrong
 coalesce/tco-pos-null.js | wrong

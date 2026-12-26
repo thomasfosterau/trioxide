@@ -48,6 +48,7 @@ mod list;
 mod literal;
 mod mixed;
 mod module;
+mod name;
 mod object;
 mod operations;
 mod path;
@@ -77,7 +78,8 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
     boxed::{
-        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, ShownError, error_message,
+        known_unboxed, unboxed,
     },
     builtins::{
         direct::{
@@ -175,8 +177,9 @@ pub use self::{
     table::{Collection, Table},
     tag::{Tag, name_tags},
     text::{
-        Characters, Part, append, concat, into_string, is_string, known_string, string_of, to_text,
-        unit_of,
+        AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
+        concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
+        known_string, string_of, surround, to_text, unit_of,
     },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,
