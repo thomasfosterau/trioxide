@@ -315,13 +315,13 @@ pub(crate) fn validate_descriptor(
     })
 }
 
-/// Creating objects, and what the runtime keeps in them.
 /// What an access found where a property is.
 enum Found<'o> {
     Value(&'o Value),
     Getter(&'o Value),
 }
 
+/// Creating objects, and what the runtime keeps in them.
 impl Object {
     /// `MakeBasicObject`, with internal slots.
     pub(crate) fn with_slots(prototype: Option<Self>, slots: Slots) -> Self {
