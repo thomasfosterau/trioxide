@@ -37,6 +37,7 @@ mod members;
 mod module;
 mod named_callbacks;
 mod names;
+mod parameter_scopes;
 mod patterns;
 mod reads;
 mod rests;
