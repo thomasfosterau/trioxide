@@ -523,7 +523,7 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
         }
-        if self.is_shared(Capture::This) {
+        if own != self.frame || self.is_shared(Capture::This) {
             return match self.receiver_of(own) {
                 Some(ty) if !frame.is_derived_constructor => Ex {
                     ty: Type::Instance(ty),
@@ -1072,6 +1072,13 @@ impl<'a> Lowerer<'_, 'a> {
                 it.arguments.iter().map(argument_expression).collect();
             self.keep(&mut function, &expressions);
             let arguments = self.arguments(&it.arguments);
+            if let Expression::Identifier(id) = &it.callee
+                && let Some(symbol) = self.symbol(id)
+                && self.module.analysis.on_stack.parameters.contains(&symbol)
+            {
+                let name = self.name(Capture::Symbol(symbol));
+                return Ex::value(format!("{name}.call_passed({arguments}, {source})?"));
+            }
             return Ex::value(format!(
                 "js::call_function({}, {arguments}, {source})?",
                 function.by_ref()
@@ -2538,10 +2545,16 @@ impl<'a> Lowerer<'_, 'a> {
         match expression {
             Expression::FunctionExpression(function) => {
                 let code = self.function(function, key, crate::methods::is_method(function));
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ArrowFunctionExpression(function) => {
                 let code = self.arrow(function, key);
+                if self.is_on_stack(function.node_id.get()) {
+                    return Ex::value(code);
+                }
                 Ex::value(format!("js::Value::Object({code})"))
             }
             Expression::ClassExpression(class) => self.class(class, key),
