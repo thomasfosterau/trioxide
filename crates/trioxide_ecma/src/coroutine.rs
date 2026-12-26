@@ -20,7 +20,7 @@ use crate::{
     context, create_iter_result_object, error,
     function::too_deep,
     function_result, get_v_at, hooks,
-    promise::{self, Capability},
+    promise::{self, Capability, Handler},
     realm::{Entered, Intrinsics, intrinsics},
     site,
     site::symbol_site,
@@ -921,36 +921,54 @@ impl Suspended {
     }
 }
 
-/// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9). `outer` is the promise of
-/// the async function.
-fn when_settled(
-    value: &Value,
-    outer: Option<&Object>,
-    continuation: impl Fn(Completion) + 'static,
-) {
-    if !matches!(value, Value::Object(_)) && !hooks::hears_promises() {
-        let value = value.clone();
-        return next_turn(move || continuation(Ok(value.clone())));
-    }
-    if hooks::hears_promises() && outer.is_some() && !promise::is_promise(value) {
-        // The same, for hooks to hear where the promise is from.
-        let promise = promise::derived_promise(outer);
-        promise::resolve_promise(&promise, value.clone());
-        return promise::then_native(&promise, continuation);
+/// Continues with `value`'s outcome once it settles (`Await` steps 2 to 9).
+fn when_settled(value: &Value, handler: Handler) {
+    if hooks::hears_promises() {
+        if let Handler::Await(Waiting { promise: outer, .. }) = &handler
+            && !promise::is_promise(value)
+        {
+            // The same, for hooks to hear where the promise is from.
+            let promise = promise::derived_promise(Some(outer));
+            promise::resolve_promise(&promise, value.clone());
+            return promise::then_handle(&promise, handler);
+        }
+    } else if !matches!(value, Value::Object(_)) {
+        return match handler {
+            Handler::Await(waiting) => promise::go_on(waiting, value.clone()),
+            handler => promise::enqueue_handler(handler, Ok(value.clone())),
+        };
     }
     match promise::promise_resolve(&intrinsics().promise(), value) {
-        Ok(Value::Object(promise)) => promise::then_native(&promise, continuation),
+        Ok(Value::Object(promise)) => match handler {
+            Handler::Await(waiting) => promise::then_go_on(&promise, waiting),
+            handler => promise::then_handle(&promise, handler),
+        },
         Ok(_) => unreachable!("PromiseResolve returns an object"),
         // Awaiting it throws at once, but the body is still suspended here.
-        Err(throw) => continuation(Err(throw)),
+        Err(throw) => handler.run(Err(throw)),
     }
 }
 
-/// Continues in a job of its own.
-fn next_turn(continuation: impl Fn() + 'static) {
-    match context::runner() {
-        None => promise::enqueue_job(continuation),
-        Some(run) => promise::enqueue_job(move || run(&continuation)),
+/// An async function that waits for a promise.
+pub(crate) struct Waiting {
+    body: Rc<Suspended>,
+    /// The function's own.
+    promise: Object,
+}
+
+impl Waiting {
+    /// Runs the function until it waits again or ends.
+    pub(crate) fn go_on(self, with: Completion) {
+        match self.body.resume(with.map_err(Into::into)) {
+            Step::Completed(Ok(value)) => promise::resolve_promise(&self.promise, value),
+            Step::Completed(Err(throw)) => {
+                promise::reject_promise(&self.promise, throw.into_value());
+            }
+            Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
+                when_settled(&suspension.awaited(), Handler::Await(self));
+            }
+            Step::Suspended(_) => unreachable!("async functions can't yield"),
+        }
     }
 }
 
@@ -965,23 +983,12 @@ where
 
 /// Runs the body of an async function up to its first `await`, and returns its promise.
 fn start(body: Suspended) -> Value {
-    fn step(body: &Rc<Suspended>, promise: &Object, with: Completion) {
-        match body.resume(with.map_err(Into::into)) {
-            Step::Completed(Ok(value)) => promise::resolve_promise(promise, value),
-            Step::Completed(Err(throw)) => promise::reject_promise(promise, throw.into_value()),
-            Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
-                let (body, promise) = (Rc::clone(body), promise.clone());
-                let outer = promise.clone();
-                let value = suspension.awaited();
-                when_settled(&value, Some(&outer), move |outcome| {
-                    step(&body, &promise, outcome);
-                });
-            }
-            Step::Suspended(_) => unreachable!("async functions can't yield"),
-        }
-    }
     let promise = promise::new_promise();
-    step(&Rc::new(body), &promise, Ok(Value::Undefined));
+    let waiting = Waiting {
+        body: Rc::new(body),
+        promise: promise.clone(),
+    };
+    waiting.go_on(Ok(Value::Undefined));
     promise.into()
 }
 
@@ -1188,12 +1195,13 @@ fn async_generator_drain(object: &Object) {
                     // AsyncGeneratorAwaitReturn.
                     generator.executing.set(true);
                     let object = object.clone();
-                    when_settled(&value, None, move |outcome| {
+                    let continuation = move |outcome: Completion| {
                         let generator = slots_of(&object);
                         generator.executing.set(false);
                         async_generator_complete(generator, outcome.map(|value| (value, true)));
                         async_generator_drain(&object);
-                    });
+                    };
+                    when_settled(&value, Handler::Native(Box::new(continuation)));
                     return;
                 }
                 abrupt => async_generator_complete(
@@ -1226,12 +1234,13 @@ fn async_generator_step(object: &Object, with: StatementCompletion<Value>) {
         Step::Suspended(suspension @ (Suspension::Await(_) | Suspension::Turn)) => {
             let value = suspension.awaited();
             let object = object.clone();
-            when_settled(&value, None, move |outcome| {
+            let continuation = move |outcome: Completion| {
                 async_generator_step(&object, outcome.map_err(Into::into));
                 if !slots_of(&object).executing.get() {
                     async_generator_drain(&object);
                 }
-            });
+            };
+            when_settled(&value, Handler::Native(Box::new(continuation)));
         }
     }
 }
