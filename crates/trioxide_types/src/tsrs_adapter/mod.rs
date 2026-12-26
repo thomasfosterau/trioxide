@@ -132,6 +132,7 @@ pub struct TsrsOracle {
     fs: Arc<OverlayFs>,
     root: String,
     tsconfig: Option<String>,
+    check_js: bool,
     check: bool,
     modules: FxHashMap<ModuleId, ModuleEntry>,
     by_path: FxHashMap<String, ModuleId>,
@@ -187,6 +188,7 @@ impl TsrsOracle {
             fs: Arc::new(fs),
             root: "/".into(),
             tsconfig: None,
+            check_js: false,
             check: false,
             modules: FxHashMap::default(),
             by_path: FxHashMap::default(),
@@ -253,7 +255,8 @@ impl TsrsOracle {
         } else {
             // A config only the checker sees; strict, modern defaults.
             let path = tspath::combine_paths(&self.root, &["tsconfig.trioxide.json"]);
-            self.fs.set(&path, Arc::from(DEFAULT_TSCONFIG));
+            let text = DEFAULT_TSCONFIG.replace("$checkJs", &self.check_js.to_string());
+            self.fs.set(&path, Arc::from(text));
             path
         };
         let (config, errors) = get_parsed_command_line_of_config_file(
@@ -733,6 +736,7 @@ impl TypeOracle for TsrsOracle {
         self.root = normalize(input.root);
         self.tsconfig = input.tsconfig.map(normalize);
         self.check = input.check;
+        self.check_js = input.check_js;
         self.modules.clear();
         self.by_path.clear();
         let case_sensitive = self.fs.use_case_sensitive_file_names();
@@ -894,6 +898,7 @@ const DEFAULT_TSCONFIG: &str = r#"{
     "module": "esnext",
     "moduleResolution": "bundler",
     "allowJs": true,
+    "checkJs": $checkJs,
     "jsx": "preserve",
     "noEmit": true,
     "skipLibCheck": true

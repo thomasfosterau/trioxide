@@ -132,6 +132,16 @@ fn objects_that_do_not_escape() {
     snapshot(&dir, "scalars", &program_text(&program));
 }
 
+/// The types of a bundle's variables come from the files that its source map leads to.
+#[test]
+fn bundles_with_source_maps() {
+    let dir = repo().join("tests/native/fixtures/declared-bundle");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let modules = &program.modules;
+    let (_, source) = modules.iter().find(|it| it.0.contains("bundle")).unwrap();
+    snapshot(&dir, "generated", source);
+}
+
 #[test]
 fn unsupported_programs() {
     let dir = repo().join("tests/native/unsupported-language");

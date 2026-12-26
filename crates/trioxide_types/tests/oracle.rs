@@ -53,6 +53,7 @@ impl Fixture {
             tsconfig,
             modules: &modules,
             check,
+            check_js: false,
         });
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         Self { oracle, files }
@@ -360,6 +361,7 @@ fn reads_the_projects_tsconfig() {
             source,
         }],
         check: true,
+        check_js: false,
     });
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     // Without strictNullChecks, assigning null is fine.

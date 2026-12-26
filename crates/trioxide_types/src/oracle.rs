@@ -27,6 +27,8 @@ pub struct OracleInput<'a> {
     pub modules: &'a [SourceText<'a>],
     /// Whether to collect TypeScript's own errors (`Options::check`).
     pub check: bool,
+    /// Whether that includes the errors in JavaScript files, when there is no `tsconfig`.
+    pub check_js: bool,
 }
 
 /// Answers questions about TypeScript types: the seam between trioxide and a TS checker.
@@ -232,6 +234,7 @@ mod tests {
             tsconfig: None,
             modules: &[],
             check: true,
+            check_js: false,
         };
         assert_eq!(oracle.load(&input), Vec::new());
         assert_eq!(oracle.type_at(module, Span::new(0, 1)), None);
