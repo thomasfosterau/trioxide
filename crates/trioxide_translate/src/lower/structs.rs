@@ -768,10 +768,12 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.temporary("values");
         let mut code = format!("{{ let mut {name} = ::std::vec::Vec::new(); ");
         for (value, is_spread) in values {
-            if is_spread
-                && !is_call
-                && let Some(items) = self.iteration_of(value, stored)
-            {
+            let items = match is_spread {
+                true if is_call => self.generated_items(value, stored),
+                true => self.iteration_of(value, stored),
+                false => None,
+            };
+            if let Some(items) = items {
                 let _ = write!(code, "{name}.extend({items}); ");
                 continue;
             }
@@ -1795,7 +1797,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Declares the variables that an array pattern gives elements of a tuple or list.
-    fn take_elements(
+    pub(super) fn take_elements(
         &mut self,
         taken: &[Taken<'_, 'a>],
         ty: InstanceType,

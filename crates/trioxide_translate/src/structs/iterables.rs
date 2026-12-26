@@ -102,7 +102,7 @@ fn takes_iterable(object: Option<&str>, name: &str) -> bool {
 
 impl<'a> Walker<'_, '_, 'a> {
     /// The methods of candidates that going through the value of `it` can call.
-    fn iterator_methods<'e>(
+    pub(super) fn iterator_methods<'e>(
         &self,
         it: &'e Expression<'a>,
         is_async: bool,

@@ -170,8 +170,10 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// An iterator over what `it` evaluates to, with items of type `ty`.
     pub(super) fn iteration_of(&mut self, it: &Expression<'a>, ty: Type) -> Option<String> {
-        let iteration = self.iteration(it)?;
-        Some(self.converted(iteration, ty))
+        match self.iteration(it) {
+            Some(iteration) => Some(self.converted(iteration, ty)),
+            None => self.generated_items(it, ty),
+        }
     }
 
     /// The same for an iterator that there is already.

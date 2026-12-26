@@ -63,8 +63,13 @@ impl<'a> Lowerer<'_, 'a> {
             return returned(function.result(), format!("{path}({arguments})?"));
         }
         if let Some(coroutine) = self.generating.borrow_mut().remove(&call) {
+            let is_typed = function.yields().is_some();
             let body = match coroutine {
-                Some(own) => format!("{path}_each(&{own}, {arguments})?"),
+                Some((own, yields)) if is_typed => {
+                    format!("{path}_each(&{own}, &{yields}, {arguments})?")
+                }
+                Some((own, _)) => format!("{path}_each(&{own}, {arguments})?"),
+                None if is_typed => format!("{path}(&coroutine, &yields, {arguments})"),
                 None => format!("{path}(&coroutine, {arguments})"),
             };
             return Ex::value(if self.names.recursive.contains(&place) {
@@ -92,8 +97,13 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers the call that gives the generator which `it` is or has, if the generator needs no
     /// object, to the generator's code, for something that goes through all of it right away. That
-    /// runs with the coroutine called `own`, or as part of the code here.
-    pub(super) fn generating(&mut self, it: &Expression<'a>, own: Option<&str>) -> Option<String> {
+    /// runs with the coroutine called `own.0`, or as part of the code here. Also returns the type of
+    /// what it puts into the variable `own.1`, if it yields instances.
+    pub(super) fn generating(
+        &mut self,
+        it: &Expression<'a>,
+        own: Option<(&str, &str)>,
+    ) -> Option<(String, Option<Type>)> {
         if self.module.analysis.changes.generators {
             return None;
         }
@@ -108,23 +118,59 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let node = call.map_or(implied, |it| it.node_id.get());
-        let own = own.map(str::to_owned);
+        let yields = self.called(node).and_then(|(_, it)| it.yields());
+        let own = own.map(|(channel, yields)| (channel.to_owned(), yields.to_owned()));
         self.generating.borrow_mut().insert(node, own);
         let body = match call {
             Some(call) => Some(self.call(call)),
             None => self.implied_generator(it),
         };
         let is_missed = self.generating.borrow_mut().remove(&node).is_some();
-        body.filter(|_| !is_missed).map(|it| it.code)
+        body.filter(|_| !is_missed).map(|it| (it.code, yields))
+    }
+
+    /// The parameter that a generator gets for the instances that it yields, with a reference that
+    /// lives as long as `lifetime` says.
+    pub(super) fn yields_parameter(&self, function: &Direct, lifetime: &str) -> String {
+        let ty = function.yields().map(|it| self.representation(it));
+        ty.map_or_else(String::new, |it| {
+            format!("yields: &{lifetime} js::Yields<{it}>, ")
+        })
     }
 
     /// Code for a `Vec` of all that the generator which `it` is or has yields, if that needs no
     /// object.
     pub(super) fn generated(&mut self, it: &Expression<'a>) -> Option<String> {
         let channel = self.temporary("channel");
-        let body = self.generating(it, Some(&channel))?;
+        let yields = self.temporary("yields");
+        let (body, ty) = self.generating(it, Some((&channel, &yields)))?;
+        // Those that yield instances are for typed lists.
+        ty.is_none().then(|| {
+            format!(
+                "{{ let {channel} = js::Coroutine::default(); js::generated(&{channel}, {body})? }}"
+            )
+        })
+    }
+
+    /// The same as an iterator over items of type `item`, for a typed list.
+    pub(super) fn generated_items(&mut self, it: &Expression<'a>, item: Type) -> Option<String> {
+        let channel = self.temporary("channel");
+        let yields = self.temporary("yields");
+        let (body, ty) = self.generating(it, Some((&channel, &yields)))?;
+        let value = returned(ty.unwrap_or(Type::Any), "item".to_owned()).represented_as(item);
+        let (made, next) = match ty {
+            Some(ty) => (
+                format!(
+                    "let {yields} = js::Yields::<{}>::default();",
+                    self.representation(ty)
+                ),
+                format!("|it| it.step_into(&{yields})"),
+            ),
+            None => (String::new(), "|it| it.step_value()".to_owned()),
+        };
         Some(format!(
-            "{{ let {channel} = js::Coroutine::default(); js::generated(&{channel}, {body})? }}"
+            "{{ let {channel} = js::Coroutine::default(); {made}
+                js::generated_as(&{channel}, {body}, {next}, |item| Ok({value}))? }}.into_iter()"
         ))
     }
 
@@ -186,6 +232,9 @@ impl<'a> Lowerer<'_, 'a> {
             );
             return;
         }
+        if function.yields().is_some() {
+            return self.each_function(id, name, public, function, (&signature, &kept, &passed));
+        }
         let result = returned(returns, format!("self::{name}(&coroutine{passed}).await?"));
         let start = match (function.is_generator(), function.is_async_generator()) {
             (false, _) => "async_function_start",
@@ -200,17 +249,33 @@ impl<'a> Lowerer<'_, 'a> {
             }}\n",
             result.handed().owned()
         );
-        if self.names.looped.contains(&(self.place, id)) {
-            let _ = write!(
-                self.items,
-                "\n{public}fn {name}_each<'c>(coroutine: &'c js::Coroutine, {signature}) -> js::Completion<
-                    impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>
-                > {{
-                    let _depth = js::Depth::enter()?; {kept}
-                    Ok(async move {{ self::{name}(coroutine{passed}).await }})
-                }}\n",
-            );
+        self.each_function(id, name, public, function, (&signature, &kept, &passed));
+    }
+
+    /// The function that gives a loop the code of a generator, if there is such a loop. It keeps the
+    /// arguments, which come with the code that declares, keeps and passes them.
+    fn each_function(
+        &mut self,
+        id: NodeId,
+        name: &str,
+        public: &str,
+        function: &Direct,
+        (signature, kept, passed): (&str, &str, &str),
+    ) {
+        if !self.names.looped.contains(&(self.place, id)) {
+            return;
         }
+        let parameter = self.yields_parameter(function, "'c");
+        let yields = if parameter.is_empty() { "" } else { ", yields" };
+        let _ = write!(
+            self.items,
+            "\n{public}fn {name}_each<'c>(coroutine: &'c js::Coroutine, {parameter}{signature}) -> js::Completion<
+                impl ::std::future::Future<Output = js::StatementCompletion<js::Value>> + use<'c>
+            > {{
+                let _depth = js::Depth::enter()?; {kept}
+                Ok(async move {{ self::{name}(coroutine{yields}{passed}).await }})
+            }}\n",
+        );
     }
 }
 

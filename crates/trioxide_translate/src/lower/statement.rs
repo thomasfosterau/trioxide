@@ -26,7 +26,7 @@ use crate::{
     bound_methods::own_method,
     patterns,
     statics::function_name,
-    structs::bound_field,
+    structs::{bound_field, loop_elements},
 };
 
 /// What leaves a statement early.
@@ -680,10 +680,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let coroutine = self.unique("channel");
         let generator = self.unique("generator");
+        let yields = self.unique("yields");
         let generating = if it.r#await || entries.is_some() {
             None
         } else {
-            self.generating(&it.right, Some(&coroutine))
+            self.generating(&it.right, Some((&coroutine, &yields)))
         };
         let start = if generating.is_some() {
             let make = if suspends { "suspending" } else { "new" };
@@ -704,7 +705,13 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let iterator = self.unique("iterator");
         let _ = write!(out, "{{ {head}");
-        if let Some(body) = generating {
+        let mut yielded = None;
+        if let Some((body, ty)) = generating {
+            yielded = ty;
+            if let Some(ty) = ty {
+                let ty = self.representation(ty);
+                let _ = write!(out, "let {yields} = js::Yields::<{ty}>::default();");
+            }
             let _ = write!(
                 out,
                 "let {coroutine} = js::Coroutine::default(); let {generator} = ::std::pin::pin!({body});"
@@ -718,20 +725,24 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         };
         let mut pattern = String::new();
-        let elements = if suspends {
+        let elements = if suspends || yielded.is_some() {
             None
         } else {
             plain_elements(&it.left)
         };
         let step = match &elements {
             Some(elements) => format!("step_elements::<{}>()?", elements.len()),
+            None if yielded.is_some() => format!("step_into(&{yields})?"),
             None => "step_value()?".to_owned(),
         };
         let mut body = |this: &mut Self, out: &mut String| {
             let body = |this: &mut Self, out: &mut String| {
                 let left = match &elements {
                     Some(elements) => this.for_elements(&it.left, elements, out),
-                    None => this.for_left(&it.left, out),
+                    None => match (yielded, loop_variable(&it.left)) {
+                        (Some(ty), Some(id)) => this.yielded_item(it, id, ty, out),
+                        _ => this.for_left(&it.left, out),
+                    },
                 };
                 this.nested(&it.body, out);
                 left
@@ -781,7 +792,7 @@ impl<'a> Lowerer<'_, 'a> {
                 "{{ let result = coroutine.await_value({iterator}.start_next()?).await?; {iterator}.complete_next(&result)? }}"
             )
         } else {
-            format!("{iterator}.step_value()?")
+            format!("{iterator}.{step}")
         };
         let close = if it.r#await {
             format!("{iterator}.close_after_async(&coroutine, {completion}).await")
@@ -947,6 +958,24 @@ impl<'a> Lowerer<'_, 'a> {
         };
         self.bind(variable, &bound, out);
         value
+    }
+
+    /// The same for an instance that a generator yields, which a pattern can take apart.
+    fn yielded_item(
+        &mut self,
+        it: &ForOfStatement<'a>,
+        variable: &BindingPattern<'a>,
+        ty: Type,
+        out: &mut String,
+    ) -> String {
+        match (loop_elements(&it.left), ty) {
+            (Some(taken), Type::Instance(ty)) => {
+                let source = self.unique("source");
+                self.take_elements(&taken, ty, &source, out);
+                source
+            }
+            _ => self.loop_item(Some(variable), ty, false, false, out),
+        }
     }
 
     fn switch(&mut self, it: &SwitchStatement<'a>, labels: Vec<String>, out: &mut String) {
@@ -1466,4 +1495,12 @@ fn plain_elements<'e, 'a>(
         });
     let elements = pattern.elements.iter().map(|it| it.as_binding_pattern());
     is_plain.then(|| elements.collect())
+}
+
+/// The variable that a loop declares.
+fn loop_variable<'e, 'a>(left: &'e ForStatementLeft<'a>) -> Option<&'e BindingPattern<'a>> {
+    match left {
+        ForStatementLeft::VariableDeclaration(it) => Some(&it.declarations.first()?.id),
+        _ => None,
+    }
 }

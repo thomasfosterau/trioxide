@@ -847,6 +847,8 @@ struct Body {
     is_derived_constructor: bool,
     /// How it represents what it returns. `Any` unless it is called directly.
     returns: Type,
+    /// What it yields as it is, for loops that get that. Other generators yield any value.
+    yields: Option<Type>,
     /// Whether it is called directly, with what it captures as parameters.
     is_direct: bool,
     /// Whether it is on the stack of the code around it, whose variables it refers to.
@@ -867,6 +869,7 @@ impl Body {
         is_generator: false,
         is_derived_constructor: false,
         returns: Type::Any,
+        yields: None,
         is_direct: false,
         is_passed: false,
         is_started: false,
@@ -926,8 +929,9 @@ struct Lowerer<'g, 'a> {
     /// The calls that an `await` is of, which are lowered as a part of that.
     awaited: FxHashSet<NodeId>,
     /// The calls of generators that need no object, until they are lowered, with the coroutine
-    /// that each gets, unless its code runs as part of the caller's.
-    generating: RefCell<FxHashMap<NodeId, Option<String>>>,
+    /// that each gets, and where it puts instances that it yields, unless its code runs as part of
+    /// the caller's.
+    generating: RefCell<FxHashMap<NodeId, Option<(String, String)>>>,
     /// The expression being lowered whose value goes where any can be, though it is an instance.
     own: Option<NodeId>,
     next_id: u32,

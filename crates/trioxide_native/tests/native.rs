@@ -230,6 +230,21 @@ fn lists_of_unused_instances() {
     assert!(text.contains("js::Elements<js::Value>"), "{text}");
 }
 
+/// What generators yield is of the types that the program shows, which no output does.
+#[test]
+fn yielded_instances() {
+    let dir = repo().join("tests/native/fixtures/structs-yielded");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for ty in [
+        "js::Instance<Tree>",
+        "js::Nullable<Tree>",
+        "js::Instance<Tuple>",
+    ] {
+        let yields = format!("js::Yields<{ty}>");
+        assert!(text.contains(&yields), "{yields} is missing: {text}");
+    }
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");

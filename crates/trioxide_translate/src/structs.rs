@@ -33,6 +33,7 @@ mod emitters;
 mod errors;
 mod families;
 mod functions;
+mod generators;
 mod iterables;
 mod named_writes;
 mod narrowing;
@@ -889,6 +890,8 @@ pub struct Structs {
     pub variables: FxHashMap<SymbolId, Type>,
     /// The functions that return instances.
     pub returns: FxHashMap<NodeId, Type>,
+    /// The generators that yield instances, whose calls all need no object.
+    pub yields: FxHashMap<NodeId, Type>,
     /// The calls and `new`s of the structs' methods and constructors, with the function.
     pub calls: Vec<(NodeId, FunctionPlace)>,
     /// The methods that code which doesn't know their class can call.
@@ -1432,6 +1435,8 @@ enum Slot {
     Field(usize, usize),
     /// What a function returns.
     Result(FunctionPlace),
+    /// What a generator yields, if nothing needs its object.
+    Yield(FunctionPlace),
     /// The elements of a kind of list, or values of a kind of `Map`.
     Element(usize),
     /// The keys of a kind of `Map`, or elements of a kind of `Set`.
@@ -2675,6 +2680,8 @@ struct Walker<'w, 'c, 'a> {
     /// Whether `this` is an instance of the class around it.
     has_own_this: bool,
     is_async_generator: bool,
+    /// The calls whose generators need no object, with their modules.
+    generating: FxHashSet<(usize, NodeId)>,
     /// The types of expressions, by their module and node.
     types: FxHashMap<(usize, NodeId), Ty>,
     /// The calls in each module.
@@ -2815,6 +2822,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_method: false,
             has_own_this: false,
             is_async_generator: false,
+            generating: FxHashSet::default(),
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
@@ -3881,6 +3889,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if known.is_some_and(|it| it.can_complete) {
             self.join(Slot::Result(place), Ty::UNDEFINED);
         }
+        if known.is_none() && function.generator {
+            self.join(Slot::Yield(place), Ty::OTHER);
+        }
         if known.is_some_and(Direct::is_generator) {
             self.join(Slot::Result(place), Ty::OTHER);
             // What it returns is for whatever goes through the generator.
@@ -4101,7 +4112,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Result((module, function)) => {
                     found[*module].0.texts.results.insert(*function);
                 }
-                Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
+                Slot::Yield(_)
+                | Slot::Field(..)
+                | Slot::Element(_)
+                | Slot::Key(_)
+                | Slot::Lacks(..) => {}
             }
         }
         for (slot, ty) in &self.slots {
@@ -4118,6 +4133,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Result((module, function)) => {
                     use_in(*module, of, all);
                     found[*module].0.returns.insert(*function, ty);
+                }
+                Slot::Yield((module, function)) => {
+                    use_in(*module, of, all);
+                    found[*module].0.yields.insert(*function, ty);
                 }
                 Slot::Field(..) | Slot::Element(_) | Slot::Key(_) | Slot::Lacks(..) => {}
             }
@@ -4615,9 +4634,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         (!it.optional && has_right_arguments).then_some((list, method))
     }
 
-    /// Whether an expression evaluates to a list, or to `null` or `undefined`, as far as is known.
+    /// Whether an expression evaluates to a list, or to `null` or `undefined`, or to a generator that
+    /// needs no object, as far as is known.
     fn is_spreadable(&self, it: &Expression<'a>) -> bool {
-        self.ty(it) == Ty::default() || self.list(it).is_some()
+        self.ty(it) == Ty::default()
+            || self.list(it).is_some()
+            || self.direct_generator(it).is_some()
     }
 
     /// The function that a call passes to a method of arrays, if that can be a closure.
@@ -6215,7 +6237,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         };
         let Some((kind, object, items)) = self.iterated(from) else {
-            self.walk_unknown(from, target);
+            if self.form(target) != Form::List || !self.walk_generated_items(from, target) {
+                self.walk_unknown(from, target);
+            }
             return;
         };
         if items == Items::Elements && self.form(target) == Form::List {
@@ -6349,7 +6373,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The elements of a list go to another one, so they are of the same kind.
     fn walk_spread(&mut self, from: &Expression<'a>, to: usize) {
         let Some(list) = self.list(from) else {
-            self.walk_unknown(from, to);
+            if !self.walk_generated_items(from, to) {
+                self.walk_unknown(from, to);
+            }
             return;
         };
         self.walk(from);
@@ -6794,6 +6820,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         {
             self.walk(&argument.argument);
         } else if let Some((function, _)) = self.function(it) {
+            self.note_generator(it.node_id.get(), function);
             self.pass_arguments(function, &it.arguments);
         } else if let Some((first, declared)) = self.parsed(it) {
             if let Some(text) = it.arguments.first().and_then(|it| it.as_expression()) {
@@ -7068,6 +7095,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for target in targets {
             let place = self.place(target.owner, target.function);
             self.note_called(target);
+            self.note_generator(call, place);
             self.pass_arguments(place, arguments);
             let count = self.direct(place).map_or(0, Direct::count);
             let has_rest = self.direct(place).is_some_and(|it| it.rest().is_some());
@@ -7671,13 +7699,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same for a pattern of an array.
     fn take_elements(&mut self, taken: &[Taken<'_, 'a>], object: &Expression<'a>, ty: Ty) {
-        let kind = ty.only();
-        let kind = kind.filter(|kind| matches!(self.form(*kind), Form::List | Form::Tuple));
-        if kind.is_some() {
+        if self.array_kind(ty).is_some() {
             self.walk(object);
         } else {
             self.visit_iterable(object, false);
         }
+        self.give_elements(taken, ty);
+    }
+
+    /// The kind of list or tuple that values of this type are.
+    fn array_kind(&self, ty: Ty) -> Option<usize> {
+        ty.only()
+            .filter(|kind| matches!(self.form(*kind), Form::List | Form::Tuple))
+    }
+
+    /// Gives variables the elements of an array of this type.
+    fn give_elements(&mut self, taken: &[Taken<'_, 'a>], ty: Ty) {
+        let kind = self.array_kind(ty);
         for it in taken {
             let variable = (self.module, it.symbol);
             let slot = Slot::Variable(variable);
@@ -7802,12 +7840,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
 
     fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
         match &it.argument {
-            Some(argument) if it.delegate => {
-                // In an async generator that prefers async iterators.
-                self.visit_iterable(argument, self.is_async_generator);
-            }
-            Some(argument) => self.visit_expression(argument),
-            None => {}
+            Some(argument) if it.delegate => self.walk_delegated(argument),
+            argument => self.walk_yielded(argument.as_ref()),
         }
     }
 
@@ -8032,6 +8066,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        if self.walk_generated(it) {
+            return;
+        }
         let ty = self.ty(&it.right);
         let variables = LoopVariables::of(it);
         if let Some((kind, object, items)) = self.iterated(&it.right)
@@ -8082,25 +8119,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
                 return;
             }
         }
-        let symbols = variables.iter().flat_map(LoopVariables::symbols).flatten();
-        let module = self.module;
-        for symbol in symbols.map(|symbol| (module, symbol)) {
-            if ty.is_string()
-                && !self.context.changes.strings
-                && matches!(variables, Some(LoopVariables::Item(_)))
-            {
-                self.join(Slot::Variable(symbol), Ty::STRING);
-            } else if ty.class.is_some() || ty.has_others() {
-                self.join(Slot::Variable(symbol), Ty::OTHER);
-            } else if self.is_checking {
-                self.drop_class(self.slot(Slot::Variable(symbol)).class);
-            }
-        }
-        self.guarded(|this| {
-            this.visit_for_statement_left(&it.left);
-            this.visit_iterable(&it.right, it.r#await);
-            this.visit_statement(&it.body);
-        });
+        self.walk_loop(it, ty, variables);
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
@@ -8237,6 +8256,19 @@ impl LoopVariables {
         };
         symbols.into_iter()
     }
+}
+
+/// The array pattern whose `let`s or `const`s a loop gives elements of each item, if that is all it
+/// does with it.
+pub fn loop_elements<'e, 'a>(left: &'e ForStatementLeft<'a>) -> Option<Vec<Taken<'e, 'a>>> {
+    let ForStatementLeft::VariableDeclaration(declaration) = left else {
+        return None;
+    };
+    let pattern = &declaration.declarations.first()?.id;
+    let is_array = matches!(pattern, BindingPattern::ArrayPattern(_));
+    (is_array && !declaration.kind.is_var())
+        .then(|| taken_apart(pattern))
+        .flatten()
 }
 
 /// What holds the items that going through a list or collection of this kind gives, unless they

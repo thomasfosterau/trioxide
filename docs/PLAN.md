@@ -1090,7 +1090,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   through. A loop holds the generator's future itself and polls it for each value
   (`js::Generation`), and leaving the loop resumes it with a `return` completion, for its `finally`
   blocks. The code of `yield* walk(node)` runs as part of the generator around it, with that one's
-  coroutine. Generators that go through others of themselves are boxed. A program that can reach
+  coroutine. Generators that go through others of themselves are boxed. If that holds for all calls
+  of the function, instances and other structs that it yields go to the loop as they are
+  (`js::Yields`, `structs/generators.rs`), and one that yields for another yields the same type. A
+  loop's pattern then takes them apart as a declaration would. Other values that a generator yields
+  are any value on their way. A program that can reach
   what generators inherit (`Changes::generators`) makes the objects.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if

@@ -208,6 +208,13 @@ impl Coroutine {
         self.delegate(&iterator, false).await
     }
 
+    /// `Yield` in a generator that only loops get values of, as [`Generation::step_into`] does. They
+    /// are of the type that the program gives them.
+    pub async fn yield_into<T>(&self, yields: &Yields<T>, value: T) -> StatementCompletion<Value> {
+        yields.0.set(Some(value));
+        self.suspend(Suspension::Turn).await
+    }
+
     /// `yield*` of a call of a generator function, whose code runs as part of the generator that
     /// this is of.
     pub fn delegate_to<F>(&self, body: F) -> impl Future<Output = StatementCompletion<Value>>
@@ -399,6 +406,21 @@ impl<F: Future<Output = StatementCompletion<Value>>> Future for Delegated<'_, F>
     }
 }
 
+/// Where a generator puts what it yields, for a loop to take.
+pub struct Yields<T>(Cell<Option<T>>);
+
+impl<T> fmt::Debug for Yields<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Yields").finish_non_exhaustive()
+    }
+}
+
+impl<T> Default for Yields<T> {
+    fn default() -> Self {
+        Self(Cell::new(None))
+    }
+}
+
 /// The code of a generator that a loop goes through and nothing else sees, so that it needs no
 /// object. It has the methods of [`Iterator`](crate::Iterator) that loops use.
 #[derive(Debug)]
@@ -451,7 +473,13 @@ impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
         }
     }
 
-    /// The same, for a value that is only taken apart, as
+    /// The next value of a generator that [yields into](Coroutine::yield_into) `yields`.
+    pub fn step_into<T>(&mut self, yields: &Yields<T>) -> Completion<Option<T>> {
+        let suspended = self.resume(Ok(Value::Undefined))?;
+        Ok(suspended.and_then(|_| yields.0.take()))
+    }
+
+    /// The same as [`step_value`](Self::step_value) for a value that is only taken apart, as
     /// [`Iterator::step_elements`](crate::Iterator::step_elements) does.
     pub fn step_elements<const N: usize>(&mut self) -> Completion<Option<[Value; N]>> {
         let value = self.step_value()?;
@@ -513,6 +541,25 @@ pub fn generated(
     let mut values = Vec::new();
     while let Some(value) = generation.step_value()? {
         values.push(value);
+    }
+    Ok(values)
+}
+
+/// The same with values that `next` gets, each converted with `convert`.
+pub fn generated_as<F, T, U>(
+    coroutine: &Coroutine,
+    body: F,
+    next: impl Fn(&mut Generation<'_, F>) -> Completion<Option<T>>,
+    convert: impl Fn(T) -> Completion<U>,
+) -> Completion<Vec<U>>
+where
+    F: Future<Output = StatementCompletion<Value>>,
+{
+    let body = pin!(body);
+    let mut generation = Generation::new(coroutine, body);
+    let mut values = Vec::new();
+    while let Some(value) = next(&mut generation)? {
+        values.push(convert(value)?);
     }
     Ok(values)
 }

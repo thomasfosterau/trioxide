@@ -1138,6 +1138,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             returns: function.result(),
             is_async: function.is_async() || function.is_async_generator(),
             is_generator: function.is_generator(),
+            yields: function.yields(),
             receiver: function.is_method().then_some(receiver),
             is_direct: true,
             ..Body::PLAIN
@@ -1219,6 +1220,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         if function.is_coroutine() {
             let signature = signature.join(", ");
+            let yields = self.yields_parameter(function, "");
             // One that is told to return completes with that.
             let completion = if function.is_generator() {
                 "js::StatementCompletion<js::Value>".to_owned()
@@ -1227,7 +1229,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
             let _ = write!(
                 self.items,
-                "\n{public}async fn {name}(coroutine: &js::Coroutine, {signature}) -> {completion} {{ {code} }}\n",
+                "\n{public}async fn {name}(coroutine: &js::Coroutine, {yields}{signature}) -> {completion} {{ {code} }}\n",
             );
             let suspends = code.contains("coroutine");
             self.starting_function(id, &name, public, &types, function, suspends);
