@@ -476,6 +476,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "operations/sloppy.rs",
         include_str!("../../trioxide_ecma/src/operations/sloppy.rs"),
     ),
+    (
+        "parallel.rs",
+        include_str!("../../trioxide_ecma/src/parallel.rs"),
+    ),
     ("path.rs", include_str!("../../trioxide_ecma/src/path.rs")),
     (
         "promise.rs",

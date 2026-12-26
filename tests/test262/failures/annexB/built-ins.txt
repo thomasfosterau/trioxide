@@ -10,32 +10,7 @@ Function/createdynfn-no-line-terminator-html-close-comment-body.js | wrong
 Object/is/emulates-undefined.js | wrong
 RegExp/RegExp-leading-escape-BMP.js | unsupported: eval can't be compiled ahead of time
 RegExp/RegExp-trailing-escape-BMP.js | unsupported: eval can't be compiled ahead of time
-RegExp/legacy-accessors/index/prop-desc.js | wrong
-RegExp/legacy-accessors/index/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/index/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/index/this-subclass-constructor.js | wrong
-RegExp/legacy-accessors/input/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/input/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/input/this-subclass-constructor.js | wrong
-RegExp/legacy-accessors/lastMatch/prop-desc.js | wrong
-RegExp/legacy-accessors/lastMatch/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/lastMatch/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/lastMatch/this-subclass-constructor.js | wrong
-RegExp/legacy-accessors/lastParen/prop-desc.js | wrong
-RegExp/legacy-accessors/lastParen/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/lastParen/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/lastParen/this-subclass-constructor.js | wrong
-RegExp/legacy-accessors/leftContext/prop-desc.js | wrong
-RegExp/legacy-accessors/leftContext/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/leftContext/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/leftContext/this-subclass-constructor.js | wrong
-RegExp/legacy-accessors/rightContext/prop-desc.js | wrong
-RegExp/legacy-accessors/rightContext/this-cross-realm-constructor.js | wrong
-RegExp/legacy-accessors/rightContext/this-not-regexp-constructor.js | wrong
-RegExp/legacy-accessors/rightContext/this-subclass-constructor.js | wrong
 RegExp/prototype/compile/pattern-regexp-flags-defined.js | wrong
-RegExp/prototype/compile/this-cross-realm-instance.js | wrong
-RegExp/prototype/compile/this-subclass-instance.js | wrong
 String/prototype/match/custom-matcher-emulates-undefined.js | wrong
 String/prototype/matchAll/custom-matcher-emulates-undefined.js | wrong
 String/prototype/replace/custom-replacer-emulates-undefined.js | wrong

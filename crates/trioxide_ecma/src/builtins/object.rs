@@ -497,7 +497,7 @@ pub(super) fn to_string_method(this: &Value) -> Completion {
             Slots::Number(_) => crate::string!("[object Number]"),
             Slots::String(_) => crate::string!("[object String]"),
             Slots::Date(_) => crate::string!("[object Date]"),
-            Slots::RegExp(_) => crate::string!("[object RegExp]"),
+            Slots::RegExp(..) => crate::string!("[object RegExp]"),
             _ => crate::string!("[object Object]"),
         }
     };

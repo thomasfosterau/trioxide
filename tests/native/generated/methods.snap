@@ -180,11 +180,10 @@ pub fn evaluate() -> js::Completion<()> {
                     [],
                     |call| {
                         let argument_count = call.argument_count();
-                        let rest = call.rest(0);
+                        let rest = call.rest_slice(0);
                         return Ok(
                             js::Value::number(
-                                js::get_number_at(&rest, js::site!("length"))?
-                                    + argument_count,
+                                f64::from((rest.len() as u32)) + argument_count,
                             ),
                         );
                     },
