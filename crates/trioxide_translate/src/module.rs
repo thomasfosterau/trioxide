@@ -30,7 +30,7 @@ use crate::{
     analysis::Analysis,
     annotations, block_functions, block_variables,
     bound_methods::{self, Methods},
-    class_variables, commonjs, comparisons, default_exports, keys, methods,
+    called_values, class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
     older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
@@ -270,6 +270,7 @@ pub fn parse<'a>(
         default_exports::name(allocator, program);
     }
     let has_swaps = patterns::lower(allocator, program, can_swap);
+    called_values::separate(allocator, program);
     let syntax = Syntax {
         program,
         required: commonjs.required,

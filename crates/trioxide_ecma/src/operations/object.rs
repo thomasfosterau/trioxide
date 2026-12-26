@@ -191,7 +191,7 @@ pub(super) fn set_number_element(value: &Value, index: f64, new: f64) -> bool {
     reason = "checks that the cast is exact"
 )]
 #[inline]
-fn exact_index(number: f64) -> Option<u32> {
+pub(crate) fn exact_index(number: f64) -> Option<u32> {
     let index = number as u32;
     (f64::from(index) == number && index != u32::MAX).then_some(index)
 }

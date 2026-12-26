@@ -1101,6 +1101,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be called directly. Its `length` still leaves the parameter out.
 - A constant that holds a function is called directly if the program does nothing but call it and
   no call can come before it is there, by other modules too if it is exported.
+- A function inside another that is both called and used as a value is two (`called_values.rs`): the
+  calls go to a Rust function, with types, and what is used as a value is a function that calls it. That
+  isn't done if it uses its own `arguments` or `this`, has defaults or a rest parameter, is reassigned, or
+  captures nothing, as an object can then call the Rust function as it is.
 - `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and

@@ -6,7 +6,30 @@ class Named extends Float64Array {
   name = "named";
 }
 
+function shorten(list: unknown[], length: number): string {
+  try {
+    list.length = length;
+    return `${JSON.stringify(list)} ${list.length}`;
+  } catch (error) {
+    return `${(error as Error).name} ${list.length}`;
+  }
+}
+
+function assignLengths(): void {
+  const sparse: unknown[] = [];
+  sparse[5000] = 1;
+  const kept = [1, 2, 3];
+  Object.defineProperty(kept, 1, { configurable: false });
+  const lists = [[1, 2, 3], ["a"], [], sparse, kept, Object.freeze([1, 2]) as number[]];
+  for (const length of [2, 2, -0, 4, 1.5, -1, NaN, 2 ** 32]) {
+    console.log(lists.map((list) => shorten(list, length)).join(" | "));
+  }
+  sparse.length = 2 ** 32 - 1;
+  console.log(sparse.length, Object.keys(["a", , "c"]), Object.keys(new Array(120).fill(0)).at(-1));
+}
+
 export function main(): void {
+  assignLengths();
   const values: any[] = [
     new Uint8Array(5),
     new Uint16Array(5),

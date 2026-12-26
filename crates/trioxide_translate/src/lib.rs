@@ -18,6 +18,7 @@ mod block_functions;
 mod block_variables;
 mod bound_methods;
 mod bounds;
+mod called_values;
 mod class_variables;
 mod commonjs;
 mod comparisons;

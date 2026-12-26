@@ -21,6 +21,7 @@ use crate::{
     face::FacedInstance,
     heap::{self, Header},
     key,
+    operations::exact_index,
     properties::{Properties, Shape, Slot},
     proxy,
     realm::{intrinsics, is_intrinsic},
@@ -2060,12 +2061,18 @@ impl Object {
     #[inline]
     fn known_value(&self, site: &Site) -> Option<Found<'_>> {
         let is_size = site.is_length || site.is_byte_length;
-        if is_size || self.0.header.special.get().0 & site.special.0 != 0 {
+        if is_size && matches!(self.slots(), Slots::TypedArray(_)) {
+            return None;
+        }
+        // The face of an instance is only special where the property is its own.
+        let is_special = self.0.header.special.get().0 & site.special.0 != 0;
+        if is_special && !matches!(self.slots(), Slots::Instance(_)) {
             return None;
         }
         // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
         let slot = match site.known(properties.layout(), || self.chain())? {
+            Known::Own(_) if is_special => return None,
             Known::Own(position) => properties.slot_at(position)?,
             Known::Inherited(holder, position) => {
                 // SAFETY: the chain is as it was, so it still holds the object.
@@ -2345,7 +2352,7 @@ impl Object {
     #[inline]
     pub(crate) fn set_number_at(&self, site: &Site, new: f64) -> bool {
         if !matches!(self.slots(), Slots::Ordinary | Slots::RegExp(..)) {
-            return false;
+            return site.is_length && self.set_whole_length(new);
         }
         let mut properties = self.0.properties.borrow_mut();
         let Some(position) = site.first_writable(properties.layout()) else {
@@ -2355,6 +2362,18 @@ impl Object {
             Some(Value::Number(number)) => {
                 *number = Number::new(new);
                 true
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets the `length` of an array whose elements all are where they usually are, or returns
+    /// false.
+    #[inline(never)]
+    fn set_whole_length(&self, new: f64) -> bool {
+        match self.slots() {
+            Slots::Array(array) if array.length_writable.get() => {
+                exact_index(new).is_some_and(|length| array.set_dense_length(length))
             }
             _ => false,
         }

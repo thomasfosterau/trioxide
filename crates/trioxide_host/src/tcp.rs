@@ -557,8 +557,13 @@ pub fn write(call: &Call<'_>) -> Completion {
 }
 
 fn chunks(chunks: &Value) -> Completion<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for pair in js::create_list_from_array_like(chunks)?.chunks(2) {
+    let chunks = js::create_list_from_array_like(chunks)?;
+    let size = |data: &Value| match data {
+        Value::String(text) => text.len(),
+        _ => js::with_bytes(data, <[u8]>::len).unwrap_or(0),
+    };
+    let mut bytes = Vec::with_capacity(chunks.iter().step_by(2).map(size).sum());
+    for pair in chunks.chunks(2) {
         if let [data, encoding] = pair {
             buffer::append(&mut bytes, data, encoding);
         }
