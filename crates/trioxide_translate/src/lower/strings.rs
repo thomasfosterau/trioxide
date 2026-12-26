@@ -612,8 +612,10 @@ impl<'a> Lowerer<'_, 'a> {
                 method.rust,
                 "slice" | "between" | "trim" | "trim_start" | "trim_end"
             );
+        let is_unchanged = is_cut && self.is_unchanged(object);
         let cut = is_cut.then(|| {
-            let is_lasting = self.is_unchanged(object);
+            // Not a String that is made where this is, as of a `js::Tag`.
+            let is_lasting = is_unchanged && operands[0].kind != Kind::Owned;
             Box::new(Cut {
                 text: if is_lasting {
                     operands[0].string_ref()
@@ -627,8 +629,8 @@ impl<'a> Lowerer<'_, 'a> {
             })
         });
         Some(Ex {
-            parts: cut.as_ref().filter(|it| it.is_lasting).map(|it| {
-                let (method, text) = (it.method, &it.text);
+            parts: cut.as_ref().filter(|_| is_unchanged).map(|it| {
+                let (method, text) = (it.method, operands[0].string_ref());
                 vec![format!("js::Part::{method}({text}, {})", it.arguments)]
             }),
             cut,

@@ -1,9 +1,9 @@
 // Strings that are only made to look at, which are on the stack, and those among them that something
 // keeps after all.
 
-const SENTENCE = 'It was the best of times, it was the worst of times, ';
+const SENTENCE = ['It was the best of times', 'it was the worst of times', ''].join(', ');
 const LONG = SENTENCE.repeat(20);
-const MIXED = 'plain text Ж 中文 and é again ';
+const MIXED = ['plain text Ж', '中文 and é again '].join(' ');
 
 function kept(text: string, from: number, to: number, all: string[], seen: Set<string>): string {
   const part = text.slice(from, to);

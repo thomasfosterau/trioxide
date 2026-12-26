@@ -50,15 +50,16 @@ pub fn format_direct(
                 &js::to_fixed(amount, digits)?,
                 &currency.text(&crate::TAGS).known_string(),
             )?,
-            &js::concat(
-                &[
-                    js::Part::text(&note.text(&crate::TAGS).known_string()),
-                    js::Part::text(
-                        &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
-                            .known_string(),
-                    ),
-                ],
-            )?,
+            js::StackText::new()
+                .concat(
+                    &[
+                        js::Part::text(&note.text(&crate::TAGS).known_string()),
+                        js::Part::text(
+                            &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
+                                .known_string(),
+                        ),
+                    ],
+                )?,
         )?,
     );
 }
