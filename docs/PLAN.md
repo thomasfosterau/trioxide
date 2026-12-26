@@ -1038,6 +1038,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- So is a class that extends Node's `EventEmitter` (`structs/emitters.rs`). The emitter's methods are
+  JavaScript, get the object that stands for the instance, and keep it from then on. Its
+  constructor only runs when that object is made, unless it gets options or the program mentions
+  `captureRejections`. So an instance that nothing listens to or emits from costs no more than
+  another. A class that calls such a method by `super`, or has a field with the name of one, stays an
+  object.
 - `new` of a value that can only be one of certain classes, as in `new makers[kind](size)` with
   `const makers = { circle: Circle, square: Square }`, compares it with each of them and calls that
   class's maker directly (`new_of_value` in `lower/expression.rs`). The result is an instance of the
@@ -1392,6 +1398,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   The declared type of a constructor parameter that is a field too (`private size: number`) is in a
   directive as well (`"trioxide:property …"`), since renaming the parameter would rename the field.
   `trioxide_translate` renames it once the field has its own declaration.
+  Those of other fields are in one of the class's methods
+  (`"trioxide:fields total$trioxide_n …"`). A field whose values could
+  be anything, as when untyped code could call the method that assigns it, is then a Number, String,
+  Boolean or instance as declared, and other values throw when they are assigned. This doesn't apply
+  to names of properties that some code of the program compares with `null`, tests for a falsy
+  value, takes the `typeof` of or gives a value with `as` (`trioxide/src/declared_properties.rs`).
 - Node's own modules (`trioxide_host/lib`) can declare types too, as TypeScript
   (`const state: ReadableState = stream._readableState`). No checker looks at them: a parameter or
   variable that is declared to be a Number, String, Boolean or of a class is taken to be one, or

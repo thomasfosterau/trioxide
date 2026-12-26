@@ -7,13 +7,14 @@
 //! `true` or this object, `*` for anything, then `~` if it can be `null` and `?` if a property can be
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
 //! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
-//! A directive says it for what a function returns, see [`instance_result`].
+//! Directives say it for other fields, see [`typed_fields`], and for what a function returns, see
+//! [`instance_result`].
 
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        Argument, BindingIdentifier, CallExpression, Directive, Expression, IdentifierReference,
-        MethodDefinition, Program,
+        Argument, BindingIdentifier, CallExpression, Class, ClassElement, Directive, Expression,
+        IdentifierReference, MethodDefinition, Program,
     },
     builder::AstBuilder,
 };
@@ -89,6 +90,26 @@ const PROPERTY: &str = "trioxide:property ";
 /// The directive for such a parameter.
 pub fn typed_property(name: &str) -> String {
     format!("\"{PROPERTY}{name}\";")
+}
+
+/// The start of a directive that has the names with their types of fields of its method's class.
+/// Other objects can have properties of these names, so the fields keep them.
+const FIELDS: &str = "trioxide:fields ";
+
+/// The directive for such fields.
+pub fn typed_fields(names: &[String]) -> String {
+    format!("\"{FIELDS}{}\";", names.join(" "))
+}
+
+/// The names with their types of the fields of a class that has them in a directive.
+pub fn declared_fields<'a>(class: &'a Class<'a>) -> Vec<&'a str> {
+    let methods = class.body.body.iter().filter_map(|it| match it {
+        ClassElement::MethodDefinition(it) => it.value.body.as_ref(),
+        _ => None,
+    });
+    let mut directives = methods.flat_map(|it| &it.directives);
+    let names = directives.find_map(|it| it.directive.as_str().strip_prefix(FIELDS));
+    names.unwrap_or_default().split_whitespace().collect()
 }
 
 /// Gives the parameters of constructors the names that directives have for them. This is done once
