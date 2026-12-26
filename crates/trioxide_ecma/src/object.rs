@@ -1292,7 +1292,11 @@ impl Object {
 
     /// `[[Get]]` where `site` expects the property, or finds it now. `None` if it can't be
     /// found so.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "reading a property is the most frequent operation, and a call costs a fifth of it"
+    )]
+    #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
         if !self.is_plain(site) {
             return None;
@@ -1312,6 +1316,24 @@ impl Object {
             }
         }
         self.get_at_place(site, receiver)
+    }
+
+    /// Whether the object or one in its prototype chain has the property.
+    pub(crate) fn has_at(&self, site: &Site) -> Option<bool> {
+        if !self.is_plain(site) {
+            return None;
+        }
+        // SAFETY: looking for a property changes none.
+        let properties = unsafe { self.properties() };
+        let place = match site.find(properties.layout(), || self.chain()) {
+            Some(place) => place,
+            None => self.find_at(site, properties)?,
+        };
+        match place {
+            Place::Own { .. } | Place::Inherited { .. } => Some(true),
+            Place::Missing(_) => Some(false),
+            Place::Added { .. } => None,
+        }
     }
 
     /// The rest of [`get_at`](Self::get_at).
@@ -1391,7 +1413,11 @@ impl Object {
 
     /// The value of the object's own property where `site` first found one, if it is there and a
     /// data property. Most are, so this comes before [`get_at`](Self::get_at).
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "reading a property is the most frequent operation, and a call costs a fifth of it"
+    )]
+    #[inline(always)]
     pub(crate) fn own_at(&self, site: &Site) -> Option<Value> {
         if self.0.special.get().0 & site.special.0 != 0 {
             return None;

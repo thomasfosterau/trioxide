@@ -6308,13 +6308,13 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let id = it.node_id.get();
         let direct = self.here().direct.get(&id);
-        if let Some(direct) = direct.filter(|it| it.is_value()) {
+        if let Some(direct) = direct.filter(|it| it.is_value() || it.needs_object) {
             // It has an object, which anything can call.
             for parameter in direct.parameters() {
                 self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
             }
         }
-        let direct = direct.filter(|it| !it.is_callback() && !it.is_value());
+        let direct = direct.filter(|it| !it.is_callback() && !it.is_value() && !it.needs_object);
         let function = std::mem::replace(&mut self.function, direct.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);

@@ -148,18 +148,26 @@ impl<'g, 'a> Lowerer<'g, 'a> {
 
     /// Lowers an arrow function to a `js::Object`.
     pub(super) fn arrow(&mut self, it: &ArrowFunctionExpression<'a>, key: &str) -> String {
-        let frame = self.module.analysis.frame_of[&it.node_id.get()];
+        let id = it.node_id.get();
+        let frame = self.module.analysis.frame_of[&id];
         let body = Body {
             is_async: it.r#async,
             ..Body::PLAIN
         };
-        let code = self.in_function(frame, body, |this| {
-            let code = match &it.body {
-                ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
-                body => Code::Value(body.to_expression()),
-            };
-            this.code(None, Some(&it.params), code)
-        });
+        let code = match &it.body {
+            ArrowFunctionBody::FunctionBody(body) => Code::Statements(&body.statements),
+            body => Code::Value(body.to_expression()),
+        };
+        let direct = self.module.analysis.direct.get(&id);
+        let code = if let Some(function) = direct.filter(|it| it.needs_object) {
+            // A constant of the module holds it.
+            self.direct_code(id, code, function, Type::Any);
+            self.direct_object_code(id, function)
+        } else {
+            let code =
+                self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
+            format!("{{ {code} }}")
+        };
         let kind = if it.r#async { "Async" } else { "Method" };
         let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
         self.create(
@@ -167,7 +175,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             kind,
             name.as_deref().unwrap_or(key),
             &it.params,
-            &format!("|call| {{ {code} }}"),
+            &format!("|call| {code}"),
         )
     }
 
@@ -790,8 +798,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     pub(super) fn local_function(&mut self, it: &Expression<'a>) -> bool {
         let id = it.node_id();
         let function = self.module.analysis.direct.get(&id);
-        let (Some(function), Some(code)) = (function.filter(|it| !it.is_value()), Code::of(it))
-        else {
+        let function = function.filter(|it| !it.is_value() && !it.needs_object);
+        let (Some(function), Some(code)) = (function, Code::of(it)) else {
             return false;
         };
         self.direct_code(id, code, function, Type::Any);
