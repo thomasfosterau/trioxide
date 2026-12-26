@@ -716,6 +716,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
+                if let Some(callee) = self.called_field(&it.object, &it.property.name) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let site = super::site(&it.property.name);
                 format!("js::Callee::member({object}, {site})?")
@@ -730,6 +733,10 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::Callee::element({object}, {property})?")
             }
             Expression::PrivateFieldExpression(it) => {
+                let field = self.module.analysis.private_field(&it.field);
+                if let Some(callee) = self.called_field(&it.object, &field) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");

@@ -14,6 +14,7 @@ use super::{Ex, Lowerer, expression::returned};
 use crate::{
     analysis::{Direct, FunctionPlace, Type, home},
     module::Graph,
+    structs::StructId,
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -80,8 +81,9 @@ impl<'a> Lowerer<'_, 'a> {
         suspends: bool,
     ) {
         let returns = function.result();
-        // The promise can't be for an instance.
-        if returns.structure().is_some() {
+        // Otherwise a promise can't be for an instance.
+        let is_opened = |of: StructId| self.module.analysis.structs.all[of.0].is_opened;
+        if returns.structure().is_some_and(|of| !is_opened(of)) {
             return;
         }
         let (mut signature, mut kept, mut passed) = (String::new(), String::new(), String::new());
@@ -104,7 +106,7 @@ impl<'a> Lowerer<'_, 'a> {
                     let coroutine = js::Coroutine::idle();
                     js::async_function_run(async {{ Ok({}) }})
                 }}\n",
-                result.owned()
+                result.handed().owned()
             );
             return;
         }
@@ -120,7 +122,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _depth = js::Depth::enter()?; {kept}
                 js::{start}(move |coroutine| async move {{ Ok({}) }})
             }}\n",
-            result.owned()
+            result.handed().owned()
         );
     }
 }

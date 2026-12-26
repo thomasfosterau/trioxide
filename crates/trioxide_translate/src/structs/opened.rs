@@ -11,8 +11,8 @@
 //!   those are all fields.
 
 use oxc_ast::ast::{
-    CallExpression, Expression, PrivateIdentifier, SimpleAssignmentTarget, StaticMemberExpression,
-    UnaryExpression,
+    CallExpression, Expression, Function, PrivateFieldExpression, PrivateIdentifier,
+    SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::operator::UnaryOperator;
@@ -43,121 +43,177 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
-    /// Lets instances of a class be in any value, and returns whether that works.
+    /// Whether instances of a class can be in any value.
+    pub(super) fn is_opened(&self, class: usize) -> bool {
+        self.opened.contains(&self.context.families.root(class))
+    }
+
+    /// Lets instances of a class and those that share its struct be in any value, and returns
+    /// whether that works.
     fn open(&mut self, class: usize) -> bool {
-        if self.opened.contains(&class) {
+        if self.is_opened(class) {
             return true;
         }
-        if !self.can_open(class) {
+        if class >= self.context.candidates.len() {
             return false;
         }
-        self.opened.insert(class);
+        let root = self.context.families.root(class);
+        if !self.can_open(root) {
+            return false;
+        }
+        self.opened.insert(root);
         self.has_dropped = true;
         true
     }
 
-    fn can_open(&self, class: usize) -> bool {
-        let Some(candidate) = self.context.candidates.get(class) else {
-            return false;
+    fn can_open(&self, root: usize) -> bool {
+        let is_callable = |class: usize, key: Key<'_>, function| match key.property() {
+            Key::Public(name) => {
+                self.direct(self.place(class, function)).is_some() && !is_symbol(name)
+            }
+            _ => true,
         };
-        let families = &self.context.families;
-        let is_callable =
-            |(key, function): &(Key<'a>, &'a oxc_ast::ast::Function<'a>)| match key.property() {
-                Key::Public(name) => {
-                    let direct = self.direct(self.place(class, function));
-                    direct.is_some_and(|it| !it.is_coroutine()) && !is_symbol(name)
-                }
-                _ => true,
-            };
-        candidate.class.is_some()
-            && candidate.extends.is_none()
+        self.context.families.members(root).iter().all(|&class| {
+            let candidate = &self.context.candidates[class];
+            let mut methods = candidate.methods.iter();
             // Errors are more than objects with these properties.
-            && candidate.native.is_none()
-            && families.root(class) == class
-            && families.members(class) == [class]
-            && self.properties(class).is_some()
-            && candidate.methods.iter().all(is_callable)
+            candidate.native.is_none()
+                && self.properties(class).is_some()
+                && methods.all(|(key, function)| is_callable(class, *key, function))
+        })
+    }
+
+    /// The public methods, getters and setters that instances of a family can have.
+    pub(super) fn public_methods(&self, root: usize) -> Vec<(usize, &'a Function<'a>)> {
+        let members = self.context.families.members(root).iter();
+        let used = members.filter(|it| self.used.contains(it));
+        used.flat_map(|class| {
+            let methods = self.context.candidates[*class].methods.iter();
+            let methods = methods.filter(|(key, _)| matches!(key.property(), Key::Public(_)));
+            methods.map(|(_, function)| (*class, *function))
+        })
+        .collect()
     }
 
     /// Goes through what code that doesn't know the classes could do with their instances.
     pub(super) fn expose(&mut self) {
-        let opened = self.opened.iter().copied();
-        let opened: Vec<usize> = opened.filter(|it| self.constructed.contains(it)).collect();
-        for class in opened {
-            let candidate = &self.context.candidates[class];
-            let methods = candidate.methods.iter();
-            let methods = methods.filter(|(key, _)| matches!(key.property(), Key::Public(_)));
-            for &(_, function) in methods {
-                let place = self.place(class, function);
-                if !self
-                    .called
-                    .iter()
-                    .any(|(owner, it)| self.place(*owner, it) == place)
-                {
-                    self.called.push((class, function));
-                    self.has_changed = true;
-                }
-                let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
-                for parameter in parameters {
-                    self.join(Slot::Variable((place.0, *parameter)), Ty::OTHER);
-                }
-                if self.is_checking {
-                    self.hand_out(self.slot(Slot::Result(place)));
-                }
+        let is_made = |root: &usize| {
+            let mut members = self.context.families.members(*root).iter();
+            members.any(|it| self.constructed.contains(it))
+        };
+        let opened: Vec<usize> = self.opened.iter().copied().filter(is_made).collect();
+        for root in opened {
+            for (class, function) in self.public_methods(root) {
+                self.expose_method(class, function);
             }
-            for field in self.properties(class).unwrap_or_default() {
-                let slot = Slot::Field(class, field);
-                let (key, _) = self.context.families.fields(class)[field];
-                if let Key::Public(name) = key
-                    && let Some(ty) = self.written_names.get(name).copied()
-                {
-                    self.join(slot, ty);
+            let members = self.context.families.members(root).iter().copied();
+            let used: Vec<usize> = members.filter(|it| self.used.contains(it)).collect();
+            for class in used {
+                self.expose_fields(root, class);
+                if self.is_checking && self.may_replace(class) {
+                    self.drop_class(Some(root));
                 }
-                if self.writes_any {
-                    self.join(slot, Ty::OTHER);
-                }
-                if self.is_checking {
-                    let ty = self.slot(slot);
-                    self.hand_out(ty);
-                    // Which of those it is isn't known.
-                    let ty = if ty.is_nullish() || ty == Ty::default() {
-                        Type::Any
-                    } else {
-                        ty.item_type()
-                    };
-                    self.module = candidate.module;
-                    self.value(class, field, Assigned::Known(ty));
-                }
-            }
-            let is_replaced = |name: &str| self.written_names.contains_key(name);
-            let is_changed = candidate.methods.iter().any(|(key, _)| {
-                matches!(*key, Key::Public(name) if is_replaced(name))
-                    || matches!(key.property(), Key::Public(name) if self.deleted.contains(name))
-            }) || candidate
-                .fields
-                .iter()
-                .any(|field| matches!(field.key, Key::Public(name) if self.deleted.contains(name)));
-            if self.is_checking && is_changed {
-                self.drop_class(Some(class));
             }
         }
+    }
+
+    fn expose_method(&mut self, class: usize, function: &'a Function<'a>) {
+        let place = self.place(class, function);
+        let mut called = self.called.iter();
+        if !called.any(|(owner, it)| self.place(*owner, it) == place) {
+            self.called.push((class, function));
+            self.has_changed = true;
+        }
+        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        for parameter in parameters {
+            self.join(Slot::Variable((place.0, *parameter)), Ty::OTHER);
+        }
+        if self.is_checking {
+            self.hand_out(self.slot(Slot::Result(place)));
+        }
+    }
+
+    fn expose_fields(&mut self, root: usize, class: usize) {
+        for field in self.properties(class).unwrap_or_default() {
+            let slot = Slot::Field(root, field);
+            let (key, _) = self.context.families.fields(root)[field];
+            if let Key::Public(name) = key
+                && let Some(ty) = self.written_names.get(name).copied()
+            {
+                self.join(slot, ty);
+            }
+            if self.writes_any {
+                self.join(slot, Ty::OTHER);
+            }
+            if self.is_checking {
+                let ty = self.slot(slot);
+                self.hand_out(ty);
+                // Which of those it is isn't known.
+                let ty = if ty.is_nullish() || ty == Ty::default() {
+                    Type::Any
+                } else {
+                    ty.item_type()
+                };
+                self.module = self.context.candidates[class].module;
+                self.value(root, field, Assigned::Known(ty));
+            }
+        }
+    }
+
+    /// Whether code that doesn't know a class may replace a method of it or delete a field.
+    fn may_replace(&self, class: usize) -> bool {
+        let candidate = &self.context.candidates[class];
+        let is_deleted =
+            |key: Key<'_>| matches!(key, Key::Public(name) if self.deleted.contains(name));
+        let mut methods = candidate.methods.iter();
+        methods.any(|(key, _)| {
+            matches!(*key, Key::Public(name) if self.written_names.contains_key(name))
+                || is_deleted(key.property())
+        }) || candidate.fields.iter().any(|field| is_deleted(field.key))
     }
 
     /// Notes that code uses a property of `object` as a struct's, if it isn't its own.
     pub(super) fn note_known_use(&mut self, object: &Expression<'a>) {
         let class = self.ty(object).class;
-        if class != self.this {
-            self.known_uses.extend(class);
+        if class != self.this && !matches!(object, Expression::Super(_)) {
+            self.known_uses
+                .extend(class.map(|it| self.context.families.root(it)));
         }
     }
 
-    /// Drops open classes that gain nothing from being structs: all code that uses instances gets
+    /// Drops open classes that can't be structs, or gain nothing from it: all code that uses instances gets
     /// them as objects then, which cost more than ordinary ones.
     pub(super) fn check_opened(&mut self) {
+        let is_unused = |root: &usize| !self.known_uses.contains(root);
         let opened = self.opened.iter().copied();
-        let unused: Vec<usize> = opened.filter(|it| !self.known_uses.contains(it)).collect();
-        for class in unused {
+        let given_up: Vec<usize> = opened
+            .filter(|it| is_unused(it) || self.is_frozen_but_assigned(*it))
+            .collect();
+        for class in given_up {
             self.drop_class(Some(class));
+        }
+    }
+
+    /// Whether the program makes fields of instances read-only and also assigns to some. A
+    /// struct's field can't throw then.
+    fn is_frozen_but_assigned(&self, root: usize) -> bool {
+        self.frozen.contains(&root) && self.reassigned.iter().any(|(class, _)| *class == root)
+    }
+
+    /// Notes a call that can make fields of an instance read-only.
+    pub(super) fn note_frozen(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && self.is_global_call(it)
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && matches!(
+                member.property.name.as_str(),
+                "freeze" | "defineProperty" | "defineProperties"
+            )
+            && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
+            && let Some(class) = self.ty(object).class
+            && class < self.context.candidates.len()
+        {
+            self.frozen.insert(self.context.families.root(class));
         }
     }
 
@@ -269,6 +325,16 @@ impl<'a> Walker<'_, '_, 'a> {
                 it.arguments.first().and_then(|it| it.as_expression()),
                 Some(Expression::ObjectExpression(_))
             )
+    }
+
+    /// Whether this is a private field that the program calls, of an instance that it knows. The
+    /// call gets the object that stands for the instance, but not the field from there.
+    pub(super) fn is_field_of_opened(&self, it: &PrivateFieldExpression<'a>) -> bool {
+        let ty = self.ty(&it.object);
+        ty.only().is_some_and(|class| !self.is_boxable(class))
+            && !ty.undefined
+            && !ty.null
+            && self.private(it).is_some_and(|it| self.field(it).is_some())
     }
 
     /// Something looks for a private name in an object that this doesn't know. The object that

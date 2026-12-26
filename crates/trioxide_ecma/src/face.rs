@@ -32,8 +32,8 @@ pub trait Faced: Cyclic + Sized {
     /// Where an instance keeps its face.
     fn face(&self) -> &Face;
 
-    /// What the faces of its instances have in common.
-    fn class() -> &'static LocalKey<FacedClass>;
+    /// What the faces of instances of its class have in common.
+    fn class(&self) -> &'static LocalKey<FacedClass>;
 
     /// The value of the public field at a position in [`FacedClass`].
     fn read(this: &Instance<Self>, field: usize) -> Value;
@@ -43,13 +43,17 @@ pub trait Faced: Cyclic + Sized {
 
     /// Whether code that knows the class assigns to such a field of an instance that is complete.
     /// Such a field can't become read-only.
-    fn is_assigned(field: usize) -> bool;
+    fn is_assigned(&self, field: usize) -> bool;
 }
 
 /// What the faces of a class's instances have in common.
 #[derive(Debug)]
 pub struct FacedClass {
     prototype: Object,
+    /// Of a class that is a struct.
+    constructor: Option<Object>,
+    /// What the class extends.
+    parent: Option<&'static LocalKey<Self>>,
     fields: Vec<PropertyKey>,
     shape: Option<&'static Shape>,
 }
@@ -61,30 +65,45 @@ impl FacedClass {
         let shape = Shape::of(&fields);
         Self {
             prototype,
+            constructor: None,
+            parent: None,
             fields,
             shape,
         }
     }
 
-    /// The same for a class that is a struct. `define` gives the prototype its methods.
+    /// The same for a class that is a struct. `define` gives the prototype its methods, `parent`
+    /// is for the class that it extends.
     #[must_use]
     pub fn of_struct(
         name: &str,
         length: u32,
+        parent: Option<&'static LocalKey<Self>>,
         fields: Vec<PropertyKey>,
         define: impl FnOnce(&Object) -> Completion<()>,
     ) -> Self {
-        let class = class_create(&PropertyKey::from(name), None, length, [], |_| {
-            Err(error::type_error(
-                "The class is compiled to a struct, so only its name can construct instances",
-            ))
-        });
-        let prototype = class.and_then(|(_, prototype)| {
+        let extends = parent.and_then(|it| it.with(|it| it.constructor.clone()));
+        let class = class_create(
+            &PropertyKey::from(name),
+            extends.map(Value::Object),
+            length,
+            [],
+            |_| {
+                Err(error::type_error(
+                    "The class is compiled to a struct, so only its name can construct instances",
+                ))
+            },
+        );
+        let class = class.and_then(|(constructor, prototype)| {
             define(&prototype)?;
-            Ok(prototype)
+            Ok((constructor, prototype))
         });
-        match prototype {
-            Ok(prototype) => Self::new(prototype, fields),
+        match class {
+            Ok((constructor, prototype)) => Self {
+                constructor: Some(constructor),
+                parent,
+                ..Self::new(prototype, fields)
+            },
             Err(_) => unreachable!("a new object can have any property"),
         }
     }
@@ -93,6 +112,16 @@ impl FacedClass {
     #[must_use]
     pub fn prototype(&self) -> &Object {
         &self.prototype
+    }
+
+    /// Whether instances inherit a method or accessor with a name from the class or one that it
+    /// extends.
+    fn has_method(&self, key: &PropertyKey) -> bool {
+        let method = self.prototype.get_own_property(key);
+        method.is_ok_and(|it| it.is_some()) && *key != key!("constructor")
+            || self
+                .parent
+                .is_some_and(|parent| parent.with(|it| it.has_method(key)))
     }
 
     fn position(&self, key: &PropertyKey) -> Option<usize> {
@@ -153,7 +182,7 @@ impl<T: Faced> Behind for T {
     }
 
     fn position(&self, key: &PropertyKey) -> Option<usize> {
-        T::class().with(|class| class.position(key))
+        self.class().with(|class| class.position(key))
     }
 
     fn read_field(self: Rc<Self>, field: usize) -> Value {
@@ -165,14 +194,11 @@ impl<T: Faced> Behind for T {
     }
 
     fn is_field_assigned(&self, field: usize) -> bool {
-        T::is_assigned(field)
+        self.is_assigned(field)
     }
 
     fn has_method(&self, key: &PropertyKey) -> bool {
-        T::class().with(|class| {
-            let method = class.prototype.get_own_property(key);
-            method.is_ok_and(|it| it.is_some()) && *key != key!("constructor")
-        })
+        self.class().with(|class| class.has_method(key))
     }
 }
 
@@ -277,9 +303,10 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
         return face;
     }
     let behind = instance.clone().into_rc();
-    let count = T::class().with(|class| class.fields.len());
+    let class = instance.class();
+    let count = class.with(|class| class.fields.len());
     let slots = Slots::Instance(FacedInstance { behind, count });
-    let face = T::class()
+    let face = class
         .with(|class| Object::face(class.prototype.clone(), slots, class.shape, &class.fields));
     let _old = known.0.replace(Known::Weak(face.downgrade()));
     face
@@ -473,7 +500,7 @@ mod tests {
             &self.face
         }
 
-        fn class() -> &'static std::thread::LocalKey<FacedClass> {
+        fn class(&self) -> &'static std::thread::LocalKey<FacedClass> {
             &CLASS
         }
 
@@ -493,7 +520,7 @@ mod tests {
             Ok(())
         }
 
-        fn is_assigned(field: usize) -> bool {
+        fn is_assigned(&self, field: usize) -> bool {
             field == 0
         }
     }

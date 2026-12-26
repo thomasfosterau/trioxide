@@ -1069,7 +1069,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 }
 
-fn function_kind(it: &Function<'_>, is_method: bool) -> &'static str {
+pub(super) fn function_kind(it: &Function<'_>, is_method: bool) -> &'static str {
     match (it.r#async, it.generator) {
         (true, true) => "AsyncGenerator",
         (true, false) => "Async",

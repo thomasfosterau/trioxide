@@ -55,7 +55,7 @@ impl<'a> Walker<'_, '_, 'a> {
                     let candidate = &candidates[*it];
                     let mut methods = candidate.methods.iter();
                     !self.dropped[*it]
-                        && !self.opened.contains(it)
+                        && !self.is_opened(*it)
                         && methods.all(
                             |(key, _)| !matches!(key.property(), Key::Public(name) if is_special(name)),
                         )
@@ -66,7 +66,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     pub(super) fn is_boxable(&self, class: usize) -> bool {
         class < self.context.candidates.len()
-            && !self.opened.contains(&class)
+            && !self.is_opened(class)
             && self.boxable.contains(&self.context.families.root(class))
     }
 

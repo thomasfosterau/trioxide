@@ -822,8 +822,9 @@ pub enum InstanceTest {
     Classes(Vec<usize>),
     /// For values that hold an instance of the struct, of one of these classes if it has others.
     Boxed(StructId, Option<Vec<usize>>),
-    /// For whether any value is an object that stands for an instance of this struct.
-    Faced(StructId),
+    /// For whether any value is an object that stands for an instance of this struct, of one of
+    /// these classes if it has others.
+    Faced(StructId, Option<Vec<usize>>),
     /// For whether the object of a literal has a property with this name.
     Property(String),
     /// The same, where those that have it never have `undefined` in it.
@@ -1865,6 +1866,9 @@ fn find_in<'a>(
                 families,
                 ..
             } = context;
+            // What is open has to be found out again for both.
+            opened.remove(&families.root(one));
+            opened.remove(&families.root(other));
             if families.unite(candidates, one, other) {
                 // Literals come after all candidates.
                 dropped.insert(first, false);
@@ -1873,8 +1877,6 @@ fn find_in<'a>(
                 }
             }
         }
-        // Only a class on its own can be open.
-        opened.retain(|it| context.families.members(*it) == [*it]);
         for literal in turned {
             literals.turn(literal);
         }
@@ -2264,7 +2266,7 @@ struct Walker<'w, 'c, 'a> {
     /// The kinds of objects that `JSON.parse` makes.
     parsed: Vec<usize>,
     has_dropped: bool,
-    /// The candidates whose instances can be in any value.
+    /// The roots of the families whose instances can be in any value.
     opened: BTreeSet<usize>,
     /// The expressions whose instances are values, by their module and node.
     faced: FxHashSet<(usize, NodeId)>,
@@ -2274,6 +2276,8 @@ struct Walker<'w, 'c, 'a> {
     writes_any: bool,
     /// The fields of candidates that something else than a constructor assigns.
     reassigned: BTreeSet<(usize, usize)>,
+    /// The families with instances whose fields the program makes read-only.
+    frozen: BTreeSet<usize>,
     /// The names of properties that such code deletes.
     deleted: FxHashSet<String>,
     /// The candidates whose instances code outside of the class uses, knowing what they are.
@@ -2400,6 +2404,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             deleted: FxHashSet::default(),
             known_uses: FxHashSet::default(),
             reassigned: BTreeSet::new(),
+            frozen: BTreeSet::new(),
             given_target: None,
             turned: Vec::new(),
             met: RefCell::default(),
@@ -2900,7 +2905,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         path.push(kind);
         for slot in slots {
             if let Some(held) = self.slot(slot).class {
-                if self.opened.contains(&held) {
+                if self.is_opened(held) {
                     // The object that stands for it can have other properties too.
                     self.hand_out(Ty::instance(kind));
                 } else {
@@ -2960,7 +2965,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         };
         for slot in slots {
             if let Some(held) = self.slot(slot).class {
-                if self.opened.contains(&held) {
+                if self.is_opened(held) {
                     // The object that stands for it can have other properties too.
                     self.hand_out(Ty::instance(kind));
                 } else {
@@ -3081,7 +3086,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             ty.only().map(|kind| self.form(kind)),
             Some(Form::Class | Form::List | Form::Object | Form::Record)
         );
-        let is_known = is_known && ty.class.is_none_or(|it| !self.opened.contains(&it));
+        let is_known = is_known && ty.class.is_none_or(|it| !self.is_opened(it));
         (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
 
@@ -3362,11 +3367,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             all.push(self.class_struct(root, kept));
             if self.opened.contains(&root) {
-                let candidate = &self.context.candidates[root];
-                let methods = candidate.methods.iter();
-                let methods = methods.filter(|(key, _)| matches!(key.property(), Key::Public(_)));
-                let methods = methods.map(|(_, function)| function.node_id.get());
-                found[candidate.module].0.exposed.extend(methods);
+                for (class, function) in self.public_methods(root) {
+                    let module = self.context.candidates[class].module;
+                    found[module].0.exposed.insert(function.node_id.get());
+                }
             }
         }
         for &(module, node, class) in &self.made {
@@ -3400,10 +3404,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     InstanceTest::Classes(families.below(right).map(number).collect())
                 }
             } else if left.is_none()
-                && self.opened.contains(&right)
-                && let Some(of) = ids.get(&right)
+                && self.is_opened(right)
+                && let Some(of) = ids.get(&families.root(right))
             {
-                InstanceTest::Faced(*of)
+                let is_family = families.members(families.root(right)).len() > 1;
+                let classes = || families.below(right).map(number).collect();
+                InstanceTest::Faced(*of, is_family.then(classes))
             } else {
                 InstanceTest::Never
             };
@@ -4941,8 +4947,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     && let Some(result) = self.async_result(it)
                 {
                     // What the promise is for is any value.
-                    self.drop_class(result.class);
+                    self.hand_out(result);
                 }
+                self.note_frozen(it);
                 self.walk_call(it);
             }
             Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {
@@ -5935,7 +5942,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     Some((kind, form))
                         if matches!(form, Form::List | Form::Object | Form::Record)
                             || form == Form::Class
-                                && !self.opened.contains(&kind)
+                                && !self.is_opened(kind)
                                 && !(is_format && self.has_text_method(kind)) =>
                     {
                         self.walk(value);
@@ -6297,7 +6304,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::StaticMemberExpression(it) => &it.object,
             Expression::ComputedMemberExpression(it) => &it.object,
             Expression::PrivateFieldExpression(it) => {
-                self.checks_private(&it.field);
+                if !self.is_field_of_opened(it) {
+                    self.checks_private(&it.field);
+                }
                 &it.object
             }
             _ => return,
