@@ -193,7 +193,8 @@ impl<'a> Walker<'_, '_, 'a> {
                 !is_noted && self.boxes.assigned.contains(name)
                     || is_copy && self.boxes.read.contains(name)
             });
-            if is_called || is_used || self.property_slots(root).is_none() {
+            let converts = self.json_methods(root).is_none_or(|(it, _)| !it.is_empty());
+            if is_called || is_used || converts || self.property_slots(root).is_none() {
                 // One that such code can use in more ways takes its place.
                 self.hand_out(Ty::instance(root));
             } else if self.constructed.iter().any(|it| families.root(*it) == root) {

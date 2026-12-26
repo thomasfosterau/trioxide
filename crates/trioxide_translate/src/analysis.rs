@@ -4484,7 +4484,7 @@ impl Analysis {
                 }
             }
             it if let Some(value) = self.stringified(it) => {
-                if value.is_nullable {
+                if self.may_omit(value) {
                     Type::OptionalString
                 } else {
                     Type::String
@@ -4580,6 +4580,12 @@ impl Analysis {
         let (value, _) = structs::json_stringify(it)?;
         let ty = *self.structs.types.get(&value.node_id())?;
         self.structs.all[ty.of.0].is_written.then_some(ty)
+    }
+
+    /// Whether `JSON.stringify` can return `undefined` for a value of this type.
+    pub fn may_omit(&self, ty: InstanceType) -> bool {
+        let call = self.structs.all[ty.of.0].json_call;
+        ty.is_nullable || call.is_some_and(|(_, may_omit)| may_omit)
     }
 
     /// The type of a member expression that calls getters.

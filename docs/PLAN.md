@@ -1328,8 +1328,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - An instance of a class can be printed, written as JSON and spread like an object if it always has
   its public fields and gets them in one order: those of the class it extends, the declared ones,
   then those the constructor assigns. Its copy for `console` has a constructor with the class's name.
-  A class with a `toJSON`, or whose instances can contain themselves, stays an object if JSON
-  needs it, and one with a `toString` does if `%s` could call it.
+  JSON calls a `toJSON` without parameters directly, if that returns a primitive value or something
+  whose class has no `toJSON`. A class with another one, or whose instances can contain themselves,
+  stays an object if JSON needs it, and one with a `toString` does if `%s` could call it.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.
