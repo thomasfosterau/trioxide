@@ -1273,9 +1273,7 @@ impl<'w, 'a> Analyzer<'w, 'a> {
                     body => {
                         if let Some(expression) = body.as_expression() {
                             let value = cx.expr(expression);
-                            cx.escape_value(&value, Escape::Known);
-                            cx.returned = cx.returned.join(&value);
-                            cx.env = Env::unreachable();
+                            cx.returns(&value);
                         }
                     }
                 }
@@ -1685,6 +1683,18 @@ impl Cx<'_, '_, '_> {
     /// escape to at least `Known`.
     pub fn escape_value(&mut self, value: &Val, level: Escape) {
         self.an.escape(&value.pts, level);
+    }
+
+    /// Leaves the unit with `value`. Code that trioxide doesn't see gets it from an open one.
+    pub fn returns(&mut self, value: &Val) {
+        let level = if self.an.is_open(self.unit) {
+            Escape::Unknown
+        } else {
+            Escape::Known
+        };
+        self.escape_value(value, level);
+        self.returned = self.returned.join(value);
+        self.env = Env::unreachable();
     }
 
     /// Notes an effect. `proven` and `declared` say whether the operation is known *not* to
