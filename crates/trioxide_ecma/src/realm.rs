@@ -198,6 +198,7 @@ intrinsics! {
         typed_array_prototype: object_prototype,
         disposable_stack_prototype: object_prototype,
         async_disposable_stack_prototype: object_prototype,
+        shadow_realm_prototype: object_prototype,
     }
     functions {
         array_values,
@@ -279,7 +280,6 @@ impl Realm {
     /// `InitializeHostDefinedRealm`. The realm lives as long as the thread.
     #[expect(clippy::new_without_default, reason = "it is never freed")]
     pub fn new() -> Self {
-        let first = first();
         let place: Place = Box::leak(Box::default());
         let realm = crate::heap::outside(|| {
             let realm = place.get_or_init(|| Intrinsics::create(Some(place)));
@@ -287,12 +287,18 @@ impl Realm {
             realm.set_up();
             realm
         });
-        for name in first.host_global.get().map_or(&[][..], |it| it.hidden) {
+        for name in hidden_globals() {
             let deleted = realm.global.delete(&(*name).into());
             deleted.expect("the global object is ordinary");
         }
         OTHERS.with_borrow_mut(|others| others.push(realm));
         Self(realm)
+    }
+
+    /// The realm with these intrinsics.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn of(intrinsics: &'static Intrinsics) -> Self {
+        Self(intrinsics)
     }
 
     /// The current realm.
@@ -425,6 +431,11 @@ pub fn hide_globals(names: &'static [&'static str]) {
         hidden: names,
     };
     assert!(realm.host_global.set(host).is_ok(), "called once");
+}
+
+/// The globals that the environment of this thread's program lacks.
+pub(crate) fn hidden_globals() -> &'static [&'static str] {
+    first().host_global.get().map_or(&[], |it| it.hidden)
 }
 
 /// The global object for the library's modules. Its `globalThis` is the program's.

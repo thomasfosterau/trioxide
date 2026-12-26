@@ -23,6 +23,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
     let reflect = Object::create(Some(realm.object_prototype.clone()));
     reflect.methods(&[
         ("apply", 3, |call| {
+            let target = call.borrowed(0);
+            if target.as_callable().is_none() {
+                let kind = match target {
+                    Value::Null => "null",
+                    Value::Object(_) => "an object",
+                    _ => &format!("a {}", crate::to_string(&crate::typeof_operator(target))?),
+                };
+                return Err(error::type_error(&format!(
+                    "Function.prototype.apply was called on {}, which is {kind} and not a function",
+                    error::describe(target),
+                )));
+            }
             crate::call(
                 call.borrowed(0),
                 call.borrowed(1),

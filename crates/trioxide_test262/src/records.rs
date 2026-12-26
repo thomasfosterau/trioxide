@@ -121,6 +121,9 @@ impl Expectations {
         for (test, mut failures) in tests {
             let asked = variants(test)?;
             failures.retain(|(variant, _)| asked.contains(variant));
+            if failures.is_empty() {
+                continue;
+            }
             let area = area(test);
             let name = &test[area.len() + 1..];
             let text = files.entry(area).or_insert_with(|| START.to_owned());

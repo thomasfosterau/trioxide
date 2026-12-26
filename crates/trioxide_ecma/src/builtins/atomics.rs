@@ -103,12 +103,15 @@ fn place<'v>(call: &'v Call<'_>, waitable: bool) -> Completion<Place<'v>> {
         ))
     })?;
     let length = checked_length(array)?;
-    let outside = || error::range_error("Invalid atomic access index");
-    let index = index_or(call.borrowed(1), outside)?;
+    let index = index_or(call.borrowed(1), outside_error)?;
     if index >= length {
-        return Err(outside());
+        return Err(outside_error());
     }
     Ok(Place { array, index })
+}
+
+fn outside_error() -> crate::Throw {
+    error::range_error("Invalid atomic access index")
 }
 
 fn checked_length(array: &TypedArray) -> Completion<usize> {
@@ -134,8 +137,7 @@ impl Place<'_> {
         if self.index < checked_length(self.array)? {
             return Ok(());
         }
-        // V8 throws the same as for a detached buffer.
-        Err(detached())
+        Err(outside_error())
     }
 
     /// The element.
@@ -197,13 +199,21 @@ struct Wait<'v> {
 impl<'v> Wait<'v> {
     /// The first steps of `DoWait`, which check the arguments.
     fn new(call: &'v Call<'_>) -> Completion<Self> {
-        let place = place(call, true)?;
-        let (block, position) = place.array.shared(place.index).ok_or_else(|| {
+        let unshared = || {
             error::type_error(&format!(
                 "{} is not a shared typed array.",
                 describe(call.borrowed(0))
             ))
-        })?;
+        };
+        // Before the index is converted, which code can see.
+        if let Some(Slots::TypedArray(array)) = call.borrowed(0).as_object().map(Object::slots)
+            && matches!(array.element, Element::Int32 | Element::BigInt64)
+            && array.shared(0).is_none()
+        {
+            return Err(unshared());
+        }
+        let place = place(call, true)?;
+        let (block, position) = place.array.shared(place.index).ok_or_else(unshared)?;
         let expected: Value = if place.array.element.is_bigint() {
             to_bigint(call.borrowed(2))?.into()
         } else {
@@ -371,6 +381,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("isLockFree", 1, |call| {
             let size = to_integer_or_infinity(call.borrowed(0))?;
             Ok([1.0, 2.0, 4.0, 8.0].contains(&size).into())
+        }),
+        ("pause", 0, |call| {
+            match call.argument(0) {
+                Value::Undefined => {}
+                Value::Number(times) if times.get().fract() == 0.0 => {}
+                _ => return Err(error::type_error("Atomics.pause needs an integer")),
+            }
+            std::hint::spin_loop();
+            Ok(Value::Undefined)
         }),
         ("wait", 4, wait),
         ("waitAsync", 4, wait_async),
