@@ -19,7 +19,7 @@ use trioxide_ecma::{
 };
 use worker::{
     js_sys::{self, Array, ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array},
-    wasm_bindgen::{JsCast as _, JsValue, closure::Closure},
+    wasm_bindgen::{self, JsCast as _, JsValue, closure::Closure, prelude::wasm_bindgen},
     wasm_bindgen_futures::JsFuture,
 };
 
@@ -31,6 +31,18 @@ thread_local! {
     /// The promise for the end of the program's own evaluation, until that ended well.
     static STARTED: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     static TIMERS: RefCell<HashMap<u64, JsValue>> = RefCell::default();
+}
+
+#[wasm_bindgen(module = "cloudflare:workers")]
+extern "C" {
+    /// The Worker's settings and bindings, which are there before the first event.
+    #[wasm_bindgen(thread_local_v2, js_name = env)]
+    static ENVIRONMENT: JsValue;
+}
+
+/// `environment()`: the Worker's settings and bindings.
+pub fn environment(_: &Call<'_>) -> Completion {
+    Ok(to_handle(ENVIRONMENT.with(Clone::clone)))
 }
 
 /// Runs `program`, which lasts as long as the module's instance.

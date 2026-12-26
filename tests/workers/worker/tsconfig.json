@@ -4,8 +4,9 @@
     "module": "esnext",
     "moduleResolution": "bundler",
     "lib": ["es2024"],
-    "types": ["@cloudflare/workers-types"],
+    "types": ["@cloudflare/workers-types", "node"],
     "strict": true,
+    "skipLibCheck": true,
     "noEmit": true
   },
   "include": ["src"]

@@ -1407,7 +1407,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
-  has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
+  has, and no modules), `"workers"` (those, `Buffer`, `process` and the modules of Node's that
+  Cloudflare Workers have too and that compile to WebAssembly), `"ecmascript"` (ECMA-262 and `Intl` only), or
   `{ "extends", "globals", "modules" }`, which adds to one of them or takes away by name
   (`trioxide_translate`'s `environment.rs` has the list). An import of a module the environment
   lacks is an error. A global it lacks isn't on `globalThis`, so `typeof` and `in` see what they
@@ -1417,7 +1418,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - What runs the program is another question than what it can use there: `--target`
   (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
   A target decides how the program starts, who runs its event loop, which globals come from
-  outside, and the environment, unless the options have one (`web` for Workers).
+  outside, and the environment, unless the options have one (`workers` for Workers).
+  It can also put a module in JavaScript in the place of one of `trioxide_host`'s, so that Workers have
+  the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
   modules when an isolate starts and exports a function for each handler that the program names. The
@@ -1432,8 +1435,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
   `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
   Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
-  streams, aborting `request.signal`, and Node's modules, except for those that compile to
-  WebAssembly when `environment` adds them.
+  streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
+  processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
