@@ -1387,11 +1387,26 @@ impl<'a> Lowerer<'_, 'a> {
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
         let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
-        let new = match self.module.analysis.structs.made.get(&it.node_id.get()) {
+        let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
         };
-        Ex::instance(format!("{new}({})?", arguments.join(", ")), ty)
+        let new = format!("{new}({})?", arguments.join(", "));
+        let class = made.copied().unwrap_or(0);
+        // There is an instance where `this` is one, so the class is declared.
+        let has_instance = self
+            .receiver_of(self.frame)
+            .is_some_and(|it| it.of == ty.of)
+            && self.structure(ty.of).0.classes.len() == 1;
+        match self.declared(ty.of, class).filter(|_| !has_instance) {
+            Some(declared) => {
+                let name = quote(&self.structure(ty.of).0.classes[class].name);
+                let check = format!("js::check_declared({declared}.get(), {name})?;");
+                Ex::instance(format!("{{ {check} {new} }}"), ty)
+            }
+            None => Ex::instance(new, ty),
+        }
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {

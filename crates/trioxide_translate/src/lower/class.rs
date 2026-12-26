@@ -88,7 +88,7 @@ impl<'a> Lowerer<'_, 'a> {
         let structs = &self.module.analysis.structs;
         if let Some(&(id, class)) = structs.by_class.get(&it.node_id.get()) {
             self.note_private_names(it);
-            self.struct_class(it, id, class);
+            self.struct_class(it, id, class, out);
             return;
         }
         if structs.unused.contains_key(&it.node_id.get()) {

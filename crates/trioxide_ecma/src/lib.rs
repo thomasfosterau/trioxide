@@ -122,7 +122,7 @@ pub use self::{
         legacy_decorate_metadata, legacy_decorate_param,
     },
     disposable::Disposables,
-    environment::{Binding, ModuleBinding, assign_to_constant},
+    environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,

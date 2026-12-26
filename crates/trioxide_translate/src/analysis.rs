@@ -2821,11 +2821,13 @@ fn find_structs<'a>(
                 !frame.uses_call && shared.iter().all(|it| *it == Capture::This)
             },
         );
-        candidates.extend(found.into_iter().filter(|it| {
+        candidates.extend(found.into_iter().filter_map(|mut it| {
             let variable = &variables[&it.symbol];
+            it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
             let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
-            is_initialised && constructor.is_none_or(|it| draft.direct.contains_key(&it))
+            let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
+            (is_initialised && is_direct).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
