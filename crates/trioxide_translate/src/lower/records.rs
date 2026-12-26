@@ -43,8 +43,8 @@ impl<'a> Lowerer<'_, 'a> {
             };
         }
         match name.ty {
-            Type::String => name.string_ref(),
-            Type::Number => format!("&js::number_to_string({})", name.code),
+            Type::String => name.looked_ref(),
+            Type::Number => Ex::number_text(&name.code).looked_ref(),
             Type::OptionalString => format!("&{}.name()", name.operand()),
             _ => format!("&js::to_string({})?", name.by_ref()),
         }

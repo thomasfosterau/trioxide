@@ -12,7 +12,8 @@ use std::{
 use memchr::{memchr, memmem, memrchr};
 
 use self::block::Header;
-pub use self::block::StringBuilder;
+pub(crate) use self::block::Piece;
+pub use self::block::{StackText, StringBuilder};
 
 mod block;
 
@@ -23,6 +24,7 @@ mod block;
 /// with `+=` takes linear time. A long substring keeps the string that it is part of.
 ///
 /// It points to a block with a count, as [`Rc`] does, or to a [`StaticText`].
+#[repr(transparent)]
 pub struct JsString(NonNull<Header>, PhantomData<Rc<()>>);
 
 /// A text that is part of the program.
@@ -102,6 +104,12 @@ impl Units<'_> {
         found.map(|index| from + index)
     }
 
+    /// Whether `search` is in this at `index`.
+    #[inline]
+    pub(crate) fn has_at(self, search: Units<'_>, index: usize) -> bool {
+        has_at(self, search, index)
+    }
+
     /// Those from `start` to before `end`.
     #[inline]
     pub(crate) fn range(self, start: usize, end: usize) -> Self {
@@ -125,9 +133,6 @@ fn position(units: &[u16], unit: u16) -> Option<usize> {
 
 /// In longer texts, preparing a search for a word pays off.
 const MOST_SCANNED: usize = 256;
-
-/// Longer results aren't copied at once.
-const MIN_ROPE: usize = 32;
 
 impl JsString {
     /// The string of a text that is part of the program.
@@ -172,12 +177,8 @@ impl JsString {
 
     /// The string-concatenation of this and text of only ASCII characters.
     pub(crate) fn concat_ascii(&self, text: &[u8]) -> Self {
-        match self.units() {
-            Units::Latin1(units) if units.len() + text.len() < MIN_ROPE => {
-                Self::from_latin1(&[units, text])
-            }
-            _ => self.concat(&Self::from_latin1(&[text])),
-        }
+        let pieces = [Piece::Text(self), Piece::Units(Units::Latin1(text))];
+        Self::of_pieces(&pieces)
     }
 
     /// The string of one code unit.
@@ -193,6 +194,12 @@ impl JsString {
     /// A string of the given code units.
     pub fn from_utf16(units: &[u16]) -> Self {
         Self::of(Units::Utf16(units))
+    }
+
+    /// Where the string is in memory.
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        self.0.addr().get()
     }
 
     /// Whether both are the same string in memory.
@@ -262,11 +269,8 @@ impl JsString {
         if other.is_empty() {
             return self.clone();
         }
-        let length = self.len() + other.len();
-        if length < MIN_ROPE {
-            return Self::joining(length, [self.units(), other.units()].into_iter());
-        }
-        Self::rope(self.clone(), other.clone())
+        let pieces = [Piece::Text(self), Piece::Text(other)];
+        Self::of_pieces(&pieces)
     }
 
     /// `StringIndexOf`: where `search` first occurs at or after `from`.
@@ -563,8 +567,7 @@ mod tests {
             let same = JsString::from(fill.repeat(300)).concat(&"c".into());
             assert_eq!(inner, same);
             assert_eq!(inner.content_hash(), same.content_hash());
-            // It isn't the only one that has these units, so it doesn't change in place.
-            assert!(!text.extend(1, [Units::Latin1(b"!")].into_iter()));
+            text.append(&[Piece::Units(Units::Latin1(b"!"))]);
             drop(text);
             assert_eq!(part.code_unit_at(301), Some(u16::from(b'c')));
             drop(part);
@@ -628,23 +631,145 @@ mod tests {
         );
     }
 
+    /// What programs do with strings, in a random order, each compared with a plain list of code
+    /// units. Many of these strings share memory.
     #[test]
-    fn only_strings_with_one_owner_change() {
-        let piece = [Units::Latin1(b"!")];
-        let mut text = JsString::from("text");
-        let copy = text.clone();
-        assert!(!text.extend(1, piece.into_iter()));
-        drop(copy);
-        assert!(text.extend(1, piece.into_iter()));
-        assert_eq!(text.to_string(), "text!");
-        assert!(!JsString::empty().extend(1, piece.into_iter()));
-        // Until it has to grow, and with what needs two bytes.
-        for _ in 0..100 {
-            assert!(text.extend(1, piece.into_iter()));
+    fn strings_made_of_others_keep_every_unit() {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).expect("31 bits") % below
+        };
+        let mut all: Vec<(JsString, Vec<u16>)> = vec![(JsString::empty(), Vec::new())];
+        for step in 0..60_000 {
+            let (text, units) = all[random(all.len())].clone();
+            let (other, more) = all[random(all.len())].clone();
+            let short = &[0x61, 0xE9, 0x416][..=random(20) / 9];
+            let (length, start) = (text.len(), random(text.len() + 1));
+            let made = match random(8) {
+                0 | 1 if length + other.len() < 20_000 => {
+                    (text.concat(&other), [units, more].concat())
+                }
+                2 => {
+                    let end = start + random(length - start + 1);
+                    (text.substring(start, end), units[start..end].to_vec())
+                }
+                3 if length + 2 * other.len() < 20_000 => {
+                    let pieces = [
+                        Piece::Units(Units::Utf16(short)),
+                        Piece::Text(&other),
+                        Piece::Units(Units::Latin1(b"<")),
+                        Piece::Text(&text),
+                        Piece::Text(&other),
+                    ];
+                    let all = [short, &more, &[0x3C], &units, &more].concat();
+                    (JsString::of_pieces(&pieces), all)
+                }
+                4 => {
+                    let index = random(all.len());
+                    all.swap_remove(index);
+                    if all.is_empty() {
+                        all.push((JsString::empty(), Vec::new()));
+                    }
+                    continue;
+                }
+                // As `+=` does, often many times, to a string that others can have too.
+                _ if length < 20_000 => {
+                    let index = random(all.len());
+                    drop(text);
+                    let (text, units) = &mut all[index];
+                    let way = random(6);
+                    for _ in 0..random(30) {
+                        let pieces = [Piece::Units(Units::Utf16(short)), Piece::Text(&other)];
+                        let count = 1 + random(1 + usize::from(other.len() < 100));
+                        let pieces = &pieces[..count];
+                        let added = [short, if count > 1 { &more } else { &[] }].concat();
+                        match way {
+                            0 => {
+                                text.surround(pieces, &[]);
+                                units.splice(..0, added);
+                            }
+                            1 => {
+                                if !text.surround_short(&[pieces[0]], &[pieces[count - 1]]) {
+                                    text.surround(&pieces[..1], &pieces[count - 1..]);
+                                }
+                                units.splice(..0, short.iter().copied());
+                                units.extend(if count > 1 { &more[..] } else { short });
+                            }
+                            _ => {
+                                text.append(pieces);
+                                units.extend(added);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            all.push(made);
+            if step % 16 == 0 {
+                let (text, units) = &all[random(all.len())];
+                assert_eq!(text.to_units(), *units);
+                let anew = JsString::from_utf16(units);
+                assert_eq!(text.content_hash(), anew.content_hash());
+                assert_eq!(*text, anew);
+                assert_eq!(text.is_ascii(), units.iter().all(|unit| *unit < 0x80));
+            }
+            if all.len() > 60 {
+                all.drain(..30);
+            }
         }
-        assert!(text.extend(1, [Units::Utf16(&[0x416])].into_iter()));
-        assert!(text.extend(1, piece.into_iter()));
-        assert_eq!(text.to_string(), format!("text{}\u{416}!", "!".repeat(101)));
+        for (text, units) in &all {
+            assert_eq!(text.to_units(), *units);
+        }
+    }
+
+    #[test]
+    fn adding_to_the_start_of_a_string_copies_it_rarely() {
+        let piece = JsString::from("0123456789");
+        let mut kept = Vec::new();
+        let mut text = JsString::from("x".repeat(600));
+        for step in 0..2000 {
+            text.surround(&[Piece::Text(&piece)], &[]);
+            if step % 2 == 0 {
+                kept.push(text.clone());
+            }
+        }
+        let ends = kept.iter().map(|text| match text.units() {
+            Units::Latin1(units) => units.as_ptr_range().end,
+            Units::Utf16(_) => unreachable!("they are narrow"),
+        });
+        let mut ends: Vec<_> = ends.collect();
+        ends.dedup();
+        assert!(ends.len() < 20, "{}", ends.len());
+        for (index, text) in kept.iter().enumerate() {
+            assert_eq!(text.len(), 610 + 20 * index);
+            assert_eq!(text.code_unit_at(10 + 20 * index), Some(u16::from(b'x')));
+        }
+    }
+
+    #[test]
+    fn adding_to_a_string_copies_it_rarely() {
+        let piece = JsString::from("0123456789");
+        let mut kept = Vec::new();
+        let mut text = JsString::from("x".repeat(600));
+        for _ in 0..1000 {
+            text = text.concat(&piece);
+            kept.push(text.clone());
+        }
+        let starts = kept.iter().map(|text| match text.units() {
+            Units::Latin1(units) => units.as_ptr(),
+            Units::Utf16(_) => unreachable!("they are narrow"),
+        });
+        let mut starts: Vec<_> = starts.collect();
+        starts.dedup();
+        assert!(starts.len() < 10, "{}", starts.len());
+        for (index, text) in kept.iter().enumerate() {
+            assert_eq!(text.len(), 610 + 10 * index);
+            assert_eq!(text.code_unit_at(text.len() - 1), Some(u16::from(b'9')));
+        }
     }
 
     #[test]

@@ -7,6 +7,3 @@ prototype/reverse/immutable-buffer.js | wrong
 prototype/set/immutable-buffer.js | wrong
 prototype/slice/speciesctor-destination-backed-by-immutable-buffer.js | wrong
 prototype/sort/immutable-buffer.js | wrong
-prototype/sort/sort-tonumber.js | wrong
-prototype/with/index-validated-against-current-length.js | wrong
-prototype/with/valid-typedarray-index-checked-after-coercions.js | wrong

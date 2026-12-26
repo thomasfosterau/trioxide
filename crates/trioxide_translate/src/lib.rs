@@ -34,6 +34,7 @@ mod keys;
 mod library;
 mod lower;
 mod members;
+mod methods;
 mod module;
 mod named_callbacks;
 mod names;

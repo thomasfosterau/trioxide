@@ -47,8 +47,6 @@ Function/rest-has-duplicated.js | unsupported: eval can't be compiled ahead of t
 Function/rest-parameter-names.js | unsupported: eval can't be compiled ahead of time
 Function/strict-arguments.js | unsupported: eval can't be compiled ahead of time
 Function/throw-type-error.js | wrong
-Iterator/from/modify-next.js | wrong
-Iterator/from/proxy-wrap-next.js | wrong
 Iterator/from/wrap-functions-on-other-global.js | wrong
 Iterator/from/wrap-new-global.js | wrong
 Iterator/prototype/every/error-from-correct-realm.js | wrong
@@ -56,7 +54,6 @@ Iterator/prototype/find/error-from-correct-realm.js | wrong
 Iterator/prototype/forEach/error-from-correct-realm.js | wrong
 Iterator/prototype/iterator-helpers-from-other-global.js | wrong
 Iterator/prototype/lazy-methods-from-other-global.js | wrong
-Iterator/prototype/map/proxy-abrupt-completion-in-yield.js | wrong
 Iterator/prototype/reduce/error-from-correct-realm.js | wrong
 Iterator/prototype/some/error-from-correct-realm.js | wrong
 Iterator/prototype/toArray/create-in-current-realm.js | wrong
@@ -88,7 +85,6 @@ RegExp/constructor-regexp.js | wrong
 RegExp/cross-compartment-getter.js | wrong
 RegExp/escape.js | unsupported: eval can't be compiled ahead of time
 RegExp/flags-param-handling.js | wrong
-RegExp/ignoreCase-non-latin1-to-latin1.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
 RegExp/match-local-tolength-recompilation.js | wrong
 RegExp/prototype-different-global.js | wrong

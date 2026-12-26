@@ -5,6 +5,7 @@ pub(crate) use atomics::forget_waiters;
 pub(crate) mod array;
 pub(crate) mod async_iterator;
 mod atomics;
+mod base64;
 mod bigint;
 mod boolean;
 pub(crate) mod collections;
@@ -53,7 +54,8 @@ use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,
     coroutine::{AsyncGenerator, Suspended},
-    error,
+    create_data_property_or_throw, error,
+    face::FacedInstance,
     function::{BoundFunction, Function, get_prototype_from_constructor},
     promise::Promise,
     proxy::Proxy,
@@ -80,14 +82,18 @@ pub(crate) enum Slots {
     Date(Cell<f64>),
     DataView(typed_array::View),
     DisposableStack(Box<disposable::DisposableStack>),
-    Error,
+    /// Whether it has its `stack` already, which it is given when something first reads that.
+    Error(Cell<bool>),
     Event(Box<events::Event>),
     EventTarget(Box<events::EventTarget>),
-    FinalizationRegistry,
+    /// What `unregister` can be given.
+    FinalizationRegistry(collections::WeakTable),
     Function(Box<Function>),
     Generator(Suspended),
     /// What a library made of Rust keeps in it, which refers to no objects.
     Host(Box<dyn Any>),
+    /// The object is the face of an instance (`face.rs`).
+    Instance(FacedInstance),
     #[cfg(feature = "intl")]
     Intl(Box<intl::IntlSlots>),
     Iterator(Box<iterator::BuiltinIterator>),
@@ -131,6 +137,7 @@ impl Trace for Slots {
             Self::Event(event) => event.trace(tracer),
             Self::EventTarget(target) => target.trace(tracer),
             Self::Function(function) => function.trace(tracer),
+            Self::Instance(instance) => instance.trace(tracer),
             #[cfg(feature = "intl")]
             Self::Intl(slots) => slots.trace(tracer),
             Self::Iterator(iterator) => iterator.trace(tracer),
@@ -139,7 +146,9 @@ impl Trace for Slots {
             Self::Promise(promise) => promise.trace(tracer),
             Self::Proxy(proxy) => proxy.trace(tracer),
             Self::TypedArray(array) => array.trace(tracer),
-            Self::WeakMap(table) | Self::WeakSet(table) => table.trace(tracer),
+            Self::FinalizationRegistry(table) | Self::WeakMap(table) | Self::WeakSet(table) => {
+                table.trace(tracer);
+            }
             // The variables of a suspended body can't be looked into, no more than instances, and
             // weak references aren't counted.
             Self::Generator(_)
@@ -151,8 +160,7 @@ impl Trace for Slots {
             | Self::Boolean(_)
             | Self::Boxed(_)
             | Self::Date(_)
-            | Self::Error
-            | Self::FinalizationRegistry
+            | Self::Error(_)
             | Self::Number(_)
             | Self::RawJson
             | Self::RegExp(_)
@@ -226,6 +234,18 @@ fn incompatible_receiver(method: &str, value: &Value) -> crate::Throw {
 }
 
 /// The callback argument of an iteration method.
+/// An object without a prototype that has `values` at `keys`.
+fn create_keyed(
+    keys: &[PropertyKey],
+    values: impl IntoIterator<Item = Value>,
+) -> Completion<Object> {
+    let object = Object::create(None);
+    for (key, value) in keys.iter().zip(values) {
+        create_data_property_or_throw(&object, key, value)?;
+    }
+    Ok(object)
+}
+
 fn callback(call: &Call<'_>, index: usize) -> Completion {
     let callback = call.argument(index);
     if callback.as_callable().is_none() {

@@ -13,8 +13,9 @@ use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
 use crate::buffer;
 
 pub use self::headers::{
-    append_header, append_pairs, clear_headers, combine_headers, create_headers, delete_header,
-    get_header, has_header, header_pairs, list_cookies, list_headers, set_header, sort_headers,
+    append_header, append_pairs, append_valid, clear_headers, combine_headers, create_headers,
+    delete_header, find_header, get_header, has_header, header_pairs, list_cookies, list_headers,
+    set_header, set_valid, sort_headers,
 };
 
 /// What a parser reports, as the first of the values `node:http` gets for it.
@@ -808,6 +809,57 @@ fn has_line_end_in(text: &JsString) -> bool {
         Some(text) => text.bytes().any(|byte| is_end(byte.into())),
         None => text.to_units().into_iter().any(is_end),
     }
+}
+
+/// `is_header(name, value)`: whether a header can be these, which are strings. Of others, and of
+/// ones that aren't ASCII, `node:http` finds out itself.
+pub fn is_header(call: &Call<'_>) -> Completion {
+    let (Value::String(name), Value::String(value)) = (call.borrowed(0), call.borrowed(1)) else {
+        return Ok(false.into());
+    };
+    let is_value = value.as_ascii().is_some_and(|value| {
+        value
+            .bytes()
+            .all(|byte| byte == b'\t' || (32..127).contains(&byte))
+    });
+    Ok((is_value && is_token_text(name)).into())
+}
+
+/// `join_headers(headers)`: the lines of the headers that a message was given, which are lists of a
+/// name and a value under the name in lower case. It is `undefined` if one has several values, or
+/// says how the message is sent, but for its length.
+pub fn join_headers(call: &Call<'_>) -> Completion {
+    Ok(joined(call.borrowed(0)).map_or(Value::Undefined, Value::from))
+}
+
+fn joined(headers: &Value) -> Option<JsString> {
+    const OTHERS: [&str; 5] = [
+        "connection",
+        "transfer-encoding",
+        "expect",
+        "trailer",
+        "keep-alive",
+    ];
+    let mut lines = String::new();
+    for (key, header) in js::plain_entries(headers)? {
+        if OTHERS
+            .iter()
+            .any(|name| key == js::PropertyKey::from(*name))
+        {
+            return None;
+        }
+        let elements = js::create_list_from_array_like(&header).ok()?;
+        let [Value::String(name), value] = elements.as_slice() else {
+            return None;
+        };
+        let value = match value {
+            Value::String(value) => value.clone(),
+            Value::Number(_) => js::to_string(value).ok()?,
+            _ => return None,
+        };
+        lines.extend([name.as_ascii()?, ": ", value.as_ascii()?, "\r\n"]);
+    }
+    Some(lines.into())
 }
 
 /// `is_header_value(text)`: whether a header can have it.

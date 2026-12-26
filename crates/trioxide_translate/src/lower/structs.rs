@@ -15,15 +15,17 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of};
+use super::{
+    Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of, undefined,
+};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     integers::Range,
     names::Names,
     patterns,
     structs::{
-        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place, Struct,
-        StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
+        ErrorStatement, Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place,
+        Struct, StructClass, StructId, Taken, element_name, object_assign, parts, taken_apart,
     },
 };
 
@@ -42,6 +44,9 @@ pub(super) struct StructNames {
     pub new: String,
     /// The variable that says whether its only class is declared, if that is checked.
     declared: Option<String>,
+    /// The variable for what the objects that stand for its instances have in common, if it is of
+    /// one class.
+    objects: String,
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
     /// That of the enum with some of the fields.
@@ -68,6 +73,14 @@ pub(super) struct ClassNames {
     fields: String,
     /// The variable that says whether the class is declared, if that is checked.
     declared: Option<String>,
+    /// The variable for what the objects that stand for its instances have in common.
+    objects: String,
+}
+
+/// Chooses the name of that variable.
+fn objects_name(class: &str, items: &mut Names) -> String {
+    let snake = crate::names::snake_case(class);
+    items.unique(format!("{}_OBJECTS", snake.to_uppercase()))
 }
 
 /// Chooses the name of the variable that says whether a class is declared, if that is checked.
@@ -86,6 +99,7 @@ impl ClassNames {
             init: name("init"),
             fields: name("fields"),
             declared: declared_name(class, items),
+            objects: objects_name(&class.name, items),
         }
     }
 }
@@ -106,11 +120,17 @@ impl StructNames {
         let mut fields = Names::default();
         // The collector's.
         fields.unique("header".to_owned());
+        if structure.is_opened {
+            fields.unique("face".to_owned());
+        }
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
         if structure.boxing.is_some() {
             fields.unique("carrier".to_owned());
+        }
+        if structure.is_error() {
+            fields.unique("error".to_owned());
         }
         if !structure.variants.is_empty() {
             fields.unique(VARIANT.to_owned());
@@ -150,6 +170,7 @@ impl StructNames {
                 [class] => declared_name(class, items),
                 _ => None,
             },
+            objects: objects_name(&structure.name, items),
             classes: Vec::new(),
         }
     }
@@ -323,6 +344,14 @@ impl FieldAccess {
             stored,
             ..value
         }
+    }
+
+    /// The `js::Field` of `object` that this is, if it holds a String.
+    pub fn text_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::String
+            && !(self.is_tag || self.is_fixed || self.is_link || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
     }
 
     /// Assigns the field of `object`, code that can be used twice, as a statement.
@@ -1019,8 +1048,8 @@ impl<'a> Lowerer<'_, 'a> {
             String::new()
         };
         Some(match method {
-            ListMethod::IndexOf => Ex::number(format!("{list}.index_of(&{values})")).simple(),
-            ListMethod::Includes => Ex::boolean(format!("{list}.includes(&{values})")).simple(),
+            ListMethod::IndexOf => Ex::number(format!("{list}.index_of({values})")).simple(),
+            ListMethod::Includes => Ex::boolean(format!("{list}.includes({values})")).simple(),
             ListMethod::Fill => Ex::instance(format!("{list}.fill(&{values})"), list_type),
             ListMethod::Reverse => Ex::instance(format!("{list}.reverse()"), list_type),
             ListMethod::Sort => Ex::instance(format!("{list}.sort_as_text()?"), list_type),
@@ -1091,6 +1120,30 @@ impl<'a> Lowerer<'_, 'a> {
         Some(self.item(structure.classes.get(class)?.module, name))
     }
 
+    /// A statement that throws if one of a struct's classes isn't declared yet, if that is checked.
+    pub(super) fn check_declared(&self, id: StructId, class: usize) -> Option<String> {
+        let declared = self.declared(id, class)?;
+        let name = quote(&self.structure(id).0.classes[class].name);
+        Some(format!("js::check_declared({declared}.get(), {name})?;"))
+    }
+
+    /// [`Self::check_declared`] for the class that an expression in [`Structs::early`] names.
+    pub(super) fn check_early(&self, node: NodeId) -> Option<String> {
+        let &(of, class) = self.module.analysis.structs.early.get(&node)?;
+        self.check_declared(of, class)
+    }
+
+    /// The path of the variable for what the objects that stand for instances of one of a struct's
+    /// classes have in common.
+    pub(super) fn objects(&self, id: StructId, class: usize) -> String {
+        let (structure, names) = self.structure(id);
+        let own = names.classes.get(class).map(|it| &it.objects);
+        self.item(
+            structure.classes[class].module,
+            own.unwrap_or(&names.objects),
+        )
+    }
+
     /// Declares the top-level variables that hold instances and functions use.
     pub(super) fn instance_variables(&self) -> String {
         let analysis = &self.module.analysis;
@@ -1123,6 +1176,38 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         out
+    }
+
+    /// The module's variables that are in static `Cell`s, which hold what a `var` starts with.
+    pub(super) fn cell_variables(&self) -> String {
+        let analysis = &self.module.analysis;
+        let mut all: Vec<_> = analysis
+            .variables
+            .iter()
+            .filter(|(_, variable)| variable.storage == Storage::StaticCell)
+            .map(|(symbol, variable)| {
+                let ty = variable.stored();
+                (self.name(Capture::Symbol(*symbol)), ty)
+            })
+            .collect();
+        all.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        all.iter().fold(String::new(), |mut out, (name, ty)| {
+            let initial = match ty {
+                Type::Number => "f64::NAN",
+                Type::Integer | Type::BigInt(_) => "0",
+                Type::Boolean => "false",
+                Type::Tag => "js::Tag::UNDEFINED",
+                ty => undefined(*ty),
+            };
+            let ty = self.representation(*ty);
+            let _ = write!(
+                out,
+                "\n::std::thread_local! {{
+                    static {name}: ::std::cell::Cell<{ty}> = const {{ ::std::cell::Cell::new({initial}) }};
+                }}\n",
+            );
+            out
+        })
     }
 
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
@@ -1257,12 +1342,21 @@ impl<'a> Lowerer<'_, 'a> {
             fields.push_str("header: js::Header,");
             initial.push_str("header: js::Header::new(),");
         }
+        if structure.is_opened {
+            fields.push_str("face: js::Face,");
+            initial.push_str("face: ::std::default::Default::default(),");
+            links.push_str("links.face(&self.face);");
+        }
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
         }
         if structure.boxing.is_some() {
             let _ = write!(fields, "{public}carrier: js::Carrier,");
             initial.push_str("carrier: ::std::default::Default::default(),");
+        }
+        if structure.is_error() {
+            let _ = write!(fields, "{public}error: js::ErrorPart,");
+            initial.push_str("error: ::std::default::Default::default(),");
         }
         for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
             if field.place != Place::Struct {
@@ -1859,6 +1953,10 @@ impl<'a> Lowerer<'_, 'a> {
         class: usize,
         out: &mut String,
     ) {
+        let parent = self.module.analysis.structs.all[id.0].classes[class].parent;
+        if let Some(check) = parent.and_then(|it| self.check_declared(id, it)) {
+            let _ = writeln!(out, "{check}");
+        }
         if let Some(declared) = self.declared(id, class) {
             let _ = writeln!(out, "{declared}.set(true);");
             let name = declared.rsplit("::").next().unwrap_or(&declared);
@@ -1888,7 +1986,9 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
-        let (signature, arguments) = self.passed_on(class);
+        self.faced_struct(id);
+        self.faced_class(it, id, 0);
+        let (signature, arguments) = self.passed_on(class, false);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
                 start,
@@ -1919,22 +2019,28 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if number == 0 {
             self.items.push_str(&declaration);
+            self.faced_struct(id);
         }
         if !class.is_used {
             return;
         }
         let fields = self.instance_fields(it, id);
         self.struct_methods(it, id, class);
+        self.faced_class(it, id, number);
         let name = self.type_name(id);
         let names = &self.names.structs[id.0].classes[number];
-        let (signature, arguments) = self.passed_on(class);
+        let (signature, arguments) = self.passed_on(class, structure.is_error_class(number));
         let constructor = class.constructor.map(|constructor| {
             let name = &self.names.direct[self.place][&constructor];
             format!("self::{name}(this{arguments})?;")
         });
         let code = match (class.parent, constructor) {
+            (None, None) if class.native.is_some() => {
+                let start = self.start_error(id, "this", "argument_0", "&argument_1");
+                start + &fields
+            }
             // It starts with `super(…)`, which runs the initialisers too.
-            (Some(_), Some(constructor)) => {
+            (parent, Some(constructor)) if parent.is_some() || class.native.is_some() => {
                 if !fields.is_empty() {
                     let _ = write!(
                         self.items,
@@ -1948,7 +2054,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let parent = self.class_init(id, parent);
                 format!("{parent}(this{arguments})?; {fields}")
             }
-            (None, constructor) => fields + &constructor.unwrap_or_default(),
+            (_, constructor) => fields + &constructor.unwrap_or_default(),
         };
         let _ = write!(
             self.items,
@@ -1967,6 +2073,49 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Code that does what the constructor of `Error` does with a message, which is a
+    /// `js::OptionalString`, and options.
+    fn start_error(&self, id: StructId, this: &str, message: &str, options: &str) -> String {
+        let Some(index) = self.structure(id).0.message() else {
+            return String::new();
+        };
+        let text = Ex::string(format!("{this}.error.start({message}, {options})?"));
+        self.field_access(id, index).set(this, &text)
+    }
+
+    /// The arguments for that.
+    pub(super) fn error_arguments(operands: &[Ex]) -> (String, String) {
+        let message = operands.first().map_or_else(
+            || undefined(Type::OptionalString).to_owned(),
+            |it| match it.ty {
+                Type::String | Type::OptionalString => it.represented_as(Type::OptionalString),
+                _ => format!("js::error_message({})?", it.by_ref()),
+            },
+        );
+        let options = operands.get(1).cloned().unwrap_or_else(Ex::undefined);
+        (message, options.owned())
+    }
+
+    /// Whether this is one of the statements in the constructor of an error that say what it is
+    /// for the language, which nothing has to run.
+    pub(super) fn is_error_statement(&self, it: &Statement<'a>) -> bool {
+        let Some(this) = self.receiver_of(self.frame) else {
+            return false;
+        };
+        let (structure, analysis) = (self.structure(this.of).0, &self.module.analysis);
+        let is_constructor = structure.classes.iter().enumerate().any(|(index, class)| {
+            class.module == self.place
+                && structure.is_error_class(index)
+                && class
+                    .constructor
+                    .is_some_and(|it| analysis.frame_of[&it] == self.frame)
+        });
+        if !is_constructor {
+            return false;
+        }
+        ErrorStatement::of(&self.module.scoping, it).is_some()
+    }
+
     /// The path of the function that runs the constructor of one of the classes of a struct.
     fn class_init(&self, id: StructId, class: usize) -> String {
         let (structure, names) = self.structure(id);
@@ -1975,7 +2124,11 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Parameters like those of the constructor that `new` of a class runs, and code that passes
     /// them on after another argument.
-    fn passed_on(&self, class: &StructClass) -> (String, String) {
+    fn passed_on(&self, class: &StructClass, is_error: bool) -> (String, String) {
+        if is_error && class.runs.is_none() {
+            let signature = "argument_0: js::OptionalString, argument_1: js::Value,";
+            return (signature.to_owned(), ", argument_0, argument_1".to_owned());
+        }
         let (mut signature, mut arguments) = (String::new(), String::new());
         let runs = class.runs.and_then(|(place, function)| {
             let direct = self.graph.0[place].analysis.direct.get(&function)?;
@@ -2070,9 +2223,19 @@ impl<'a> Lowerer<'_, 'a> {
         let expressions = it.arguments.iter();
         let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
         let mut arguments = vec![self.this().by_ref()];
-        arguments.extend(self.constructor_arguments(call, &expressions));
-        let parent = self.class_init(id, class.parent?);
-        let mut code = format!("{{ {parent}({})?;", arguments.join(", "));
+        let mut code = if class.native.is_some() {
+            let (message, options) = Self::error_arguments(&self.operands(&expressions));
+            let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
+            format!("{{ {start}")
+        } else {
+            let of = (id, class.parent?);
+            arguments.extend(self.constructor_arguments(call, Some(of), &expressions));
+            format!(
+                "{{ {}({})?;",
+                self.class_init(of.0, of.1),
+                arguments.join(", ")
+            )
+        };
         if class.has_initializers {
             let _ = write!(
                 code,
@@ -2289,8 +2452,8 @@ impl<'a> Lowerer<'_, 'a> {
                 target.returns
             }
         });
-        let ty = match analysis.structs.types.get(&call) {
-            Some(ty) => Type::Instance(*ty),
+        let ty = match analysis.structs.own(call) {
+            Some(ty) => Type::Instance(ty),
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
         // An optional call only evaluates arguments if there is a method.
@@ -2343,7 +2506,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = write!(code, "_ => {},", Ex::undefined().represented_as(ty));
             }
             None if may_lack_method => {
-                let _ = write!(code, "_ => return Err(js::type_error({error})),");
+                let _ = write!(code, "_ => Err(js::type_error({error}))?,");
             }
             None => code.push_str("_ => unreachable!(),"),
         }
@@ -2357,11 +2520,35 @@ impl<'a> Lowerer<'_, 'a> {
         if it.operator == BinaryOperator::In {
             return self.name_test(it, test);
         }
+        let found = self.tested(it, test)?;
+        let Some(check) = self.check_early(it.node_id.get()) else {
+            return Some(found);
+        };
+        // What is on the left runs first.
+        Some(Ex::boolean(format!(
+            "{{ let is_one = {}; {check} is_one }}",
+            found.code
+        )))
+    }
+
+    /// Whether what is on the left of an `instanceof` is an instance.
+    fn tested(&mut self, it: &BinaryExpression<'a>, test: &InstanceTest) -> Option<Ex> {
         let left = self.expression(&it.left);
         let is_nullable = match left.ty {
             Type::Instance(ty) => ty.is_nullable,
             ty => matches!(ty, Type::Mixed(_)),
         };
+        if let InstanceTest::Faced(of, classes) = test {
+            let name = self.type_name(*of);
+            let found = format!("js::instance_behind::<{name}>({})", left.by_ref());
+            return Some(Ex::boolean(match classes {
+                Some(classes) => format!(
+                    "{found}.is_some_and(|it| matches!(it.class, {}))",
+                    numbers(classes)
+                ),
+                None => format!("{found}.is_some()"),
+            }));
+        }
         let left = left.operand();
         Some(Ex::boolean(match (test, is_nullable) {
             (InstanceTest::Never, _) => format!("{{ let _ = {left}; false }}"),
@@ -2386,18 +2573,20 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             // Only `in` is for that.
-            (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
+            (InstanceTest::Property(_) | InstanceTest::Defined(_) | InstanceTest::Faced(..), _) => {
+                return None;
+            }
         }))
     }
 
-    /// `it.constructor.name` of an instance.
+    /// `it.constructor.name` of an instance, or `new.target.name` in its constructor.
     pub(super) fn class_name(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
         let names = &self.module.analysis.structs.class_names;
         let names = names.get(&it.node_id.get())?;
-        let Expression::StaticMemberExpression(constructor) = &it.object else {
-            return None;
+        let object = match &it.object {
+            Expression::StaticMemberExpression(constructor) => self.expression(&constructor.object),
+            _ => self.this(),
         };
-        let object = self.expression(&constructor.object);
         let mut instance = object.operand();
         if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
             instance = format!("{instance}.reading(\"constructor\")?");
@@ -2429,6 +2618,7 @@ impl<'a> Lowerer<'_, 'a> {
             InstanceTest::Never | InstanceTest::Boxed(..) => {
                 format!("{{ let _ = {instance}; false }}")
             }
+            InstanceTest::Faced(..) => return None,
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))

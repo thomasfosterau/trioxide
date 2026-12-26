@@ -18,7 +18,7 @@ use crate::{
     get_iterator, get_v, get_v_at, key,
     object::WeakObject,
     realm::{Intrinsics, intrinsics},
-    same_value_zero, site,
+    same_value, same_value_zero, site,
     table::{self, Position, TableKey},
     to_integer_or_infinity, to_number,
     trace::{Trace, Tracer},
@@ -98,6 +98,24 @@ impl Drop for Cursor {
     fn drop(&mut self) {
         self.table.stop();
     }
+}
+
+/// `new Map(map).set(key, value)` for a `Map` or `undefined`, and nothing for another value.
+pub fn map_with(map: &Value, key: Value, value: Value) -> Option<Object> {
+    let entries = match map {
+        Value::Undefined => Vec::new(),
+        map => match map.as_object()?.slots() {
+            Slots::Map(table) => table.entries(),
+            _ => return None,
+        },
+    };
+    let table = Table::default();
+    for (key, value) in entries {
+        table.set(key, value);
+    }
+    table.set(key, value);
+    let prototype = intrinsics().map_prototype.clone();
+    Some(Object::with_slots(Some(prototype), Slots::Map(table)))
 }
 
 fn this_map<'v>(call: &Call<'v>, method: &str) -> Completion<&'v Table> {
@@ -213,11 +231,16 @@ fn set_up_map(realm: &Intrinsics) {
         ("getOrInsertComputed", 2, |call| {
             let map = this_map(call, "getOrInsertComputed")?;
             let compute = callback(call, 1)?;
-            if let Some(value) = map.get(call.borrowed(0)) {
+            let key = match call.argument(0) {
+                // `CanonicalizeKeyedCollectionKey`.
+                Value::Number(number) if number.get() == 0.0 => 0.into(),
+                key => key,
+            };
+            if let Some(value) = map.get(&key) {
                 return Ok(value);
             }
-            let value = self::call(&compute, &Value::Undefined, &[call.argument(0)])?;
-            map.set(call.argument(0), value.clone());
+            let value = self::call(&compute, &Value::Undefined, std::slice::from_ref(&key))?;
+            map.set(key, value.clone());
             Ok(value)
         }),
         ("keys", 0, |call| {
@@ -591,6 +614,24 @@ fn set_up_weak(realm: &Intrinsics) {
             )),
         }
     }
+    fn registry<'v>(call: &Call<'v>, method: &str) -> Completion<&'v WeakTable> {
+        match call.this.as_object().map(Object::slots) {
+            Some(Slots::FinalizationRegistry(tokens)) => Ok(tokens),
+            _ => Err(super::incompatible_receiver(
+                &format!("FinalizationRegistry.prototype.{method}"),
+                call.this,
+            )),
+        }
+    }
+    fn valid_token(token: &Value) -> Completion {
+        if can_be_held_weakly(token) {
+            return Ok(token.clone());
+        }
+        let shown = error::describe(token);
+        Err(error::type_error(&format!(
+            "Invalid unregisterToken ('{shown}')"
+        )))
+    }
     fn key(call: &Call<'_>, what: &str) -> Completion {
         let key = call.argument(0);
         if can_be_held_weakly(&key) {
@@ -679,7 +720,10 @@ fn set_up_weak(realm: &Intrinsics) {
             return Err(error::type_error("Constructor WeakRef requires 'new'"));
         }
         let target = match key(call, "as WeakRef target") {
-            Ok(Value::Object(object)) => WeakTarget::Object(object.downgrade()),
+            Ok(Value::Object(object)) => {
+                object.will_matter();
+                WeakTarget::Object(object.downgrade())
+            }
             Ok(Value::Symbol(symbol)) => WeakTarget::Symbol(symbol),
             _ => {
                 return Err(error::type_error("WeakRef: target must be an object"));
@@ -707,12 +751,33 @@ fn set_up_weak(realm: &Intrinsics) {
     realm.constructor("FinalizationRegistry", 1, prototype, |call| {
         callback(call, 0)?;
         let default = &intrinsics().finalization_registry_prototype;
-        let slots = Slots::FinalizationRegistry;
+        let slots = Slots::FinalizationRegistry(WeakTable::new());
         Ok(create_from_constructor(call, "FinalizationRegistry", default, slots)?.into())
     });
     prototype.methods(&[
-        ("register", 2, |_| Ok(Value::Undefined)),
-        ("unregister", 1, |_| Ok(false.into())),
+        ("register", 2, |call| {
+            let tokens = registry(call, "register")?;
+            let target = call.borrowed(0);
+            if !can_be_held_weakly(target) {
+                return Err(error::type_error(
+                    "FinalizationRegistry.prototype.register: invalid target",
+                ));
+            }
+            if same_value(target, call.borrowed(1)) {
+                return Err(error::type_error(
+                    "FinalizationRegistry.prototype.register: target and holdings must not be same",
+                ));
+            }
+            match call.borrowed(2) {
+                Value::Undefined => {}
+                token => tokens.set(&valid_token(token)?, Value::Undefined),
+            }
+            Ok(Value::Undefined)
+        }),
+        ("unregister", 1, |call| {
+            let tokens = registry(call, "unregister")?;
+            Ok(tokens.delete(&valid_token(call.borrowed(0))?).into())
+        }),
     ]);
     prototype.to_string_tag("FinalizationRegistry");
 }

@@ -26,7 +26,10 @@ static TAGS: [js::StaticText; 4] = [
 use trioxide_ecma as js;
 use js::ModuleBinding as _;
 js::module_environment! {
-    SHAPE_MADE, NAMESPACE
+    NAMESPACE
+}
+::std::thread_local! {
+    static SHAPE_MADE : ::std::cell::Cell < i64 > = const { ::std::cell::Cell::new(0) };
 }
 struct List {
     elements: js::Elements<js::Value>,
@@ -44,7 +47,7 @@ fn list_new<const N: usize>(elements: [js::Value; N]) -> js::Instance<List> {
     js::Instance::new(js::List::holding(js::Elements::new(elements)))
 }
 fn shape_made_direct() -> js::Completion<i64> {
-    return Ok(js::known_integer(SHAPE_MADE.number()));
+    return Ok(SHAPE_MADE.get());
 }
 struct Shape {
     class: u32,
@@ -58,7 +61,7 @@ fn shape_constructor_direct(
 ) -> js::Completion {
     let name = default0;
     (this).name.set(name);
-    SHAPE_MADE.set_number(SHAPE_MADE.number() + 1.0);
+    SHAPE_MADE.set(js::rounded_integer(SHAPE_MADE.get() + 1));
     Ok(js::Value::Undefined)
 }
 fn shape_describe_direct(
@@ -137,7 +140,7 @@ fn square_new_2(argument_0: i64) -> js::Completion<js::Instance<Shape>> {
 pub fn instantiate() {}
 /// Runs the module.
 pub fn evaluate() -> js::Completion<()> {
-    SHAPE_MADE.set_number(0.0);
+    SHAPE_MADE.set(0_i64);
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &{

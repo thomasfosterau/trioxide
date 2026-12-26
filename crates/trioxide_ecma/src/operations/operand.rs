@@ -36,6 +36,12 @@ pub trait Operand: Copy {
 
     /// `ToPropertyKey`.
     fn to_key(self) -> Completion<PropertyKey>;
+
+    /// Lends what `ToPropertyKey` returns, which can take less than making it.
+    #[inline]
+    fn with_key<T>(self, read: impl FnOnce(&PropertyKey) -> Completion<T>) -> Completion<T> {
+        read(&self.to_key()?)
+    }
 }
 
 impl Operand for &Value {
@@ -73,6 +79,14 @@ impl Operand for &Value {
     #[inline]
     fn to_key(self) -> Completion<PropertyKey> {
         super::convert::value_to_key(self)
+    }
+
+    #[inline]
+    fn with_key<T>(self, read: impl FnOnce(&PropertyKey) -> Completion<T>) -> Completion<T> {
+        match self {
+            Value::String(text) => PropertyKey::lend(text, read),
+            _ => read(&super::convert::value_to_key(self)?),
+        }
     }
 }
 
@@ -139,6 +153,11 @@ impl Operand for &JsString {
     #[inline]
     fn to_key(self) -> Completion<PropertyKey> {
         Ok(self.into())
+    }
+
+    #[inline]
+    fn with_key<T>(self, read: impl FnOnce(&PropertyKey) -> Completion<T>) -> Completion<T> {
+        PropertyKey::lend(self, read)
     }
 }
 

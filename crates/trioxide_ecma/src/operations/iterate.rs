@@ -11,6 +11,7 @@ use crate::{
     function::native_closure,
     get_v_at, literal, object_literal,
     operations::get_method_at,
+    properties::Shape,
     realm::intrinsics,
     site,
     site::symbol_site,
@@ -201,8 +202,23 @@ impl Iterator {
         call(&self.next, &self.iterator, arguments)
     }
 
+    /// `[[NextMethod]]`.
+    pub(crate) fn next_method(&self) -> &Value {
+        &self.next
+    }
+
     /// `IteratorStepValue`: the next value, or `None` when it is done.
+    #[inline]
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
+        self.advance::<true>()
+    }
+
+    /// `IteratorStep`: whether there is a next value, which isn't read.
+    pub(crate) fn step(&mut self) -> Completion<bool> {
+        Ok(self.advance::<false>()?.is_some())
+    }
+
+    fn advance<const READS: bool>(&mut self) -> Completion<Option<Value>> {
         if let Steps::Array(array, index) = &mut self.steps {
             let elements = array.as_array().expect("checked when it was made");
             if *index >= elements.length() {
@@ -245,7 +261,11 @@ impl Iterator {
             if to_boolean(&get_v_at(&result, site!("done"))?) {
                 return Ok(None);
             }
-            get_v_at(&result, site!("value")).map(Some)
+            if READS {
+                get_v_at(&result, site!("value")).map(Some)
+            } else {
+                Ok(Some(Value::Undefined))
+            }
         };
         let value = step();
         self.done = !matches!(value, Ok(Some(_)));
@@ -522,7 +542,17 @@ pub fn spread_arguments(value: &Value, name: &str) -> Completion<Vec<Value>> {
 #[derive(Debug)]
 pub struct PropertyEnumerator {
     object: Option<Object>,
-    keys: std::vec::IntoIter<PropertyKey>,
+    keys: Keys,
+}
+
+/// The keys that a `for…in` loop still has to visit.
+#[derive(Debug)]
+enum Keys {
+    /// Those of a shape from a position on, which the object had when the loop started. The
+    /// object has the same keys for as long as it has the shape.
+    Shared(&'static Shape, usize),
+    /// Any others.
+    Own(std::vec::IntoIter<PropertyKey>),
 }
 
 /// Starts `for (… in value)`: nothing for `undefined` and `null`.
@@ -530,18 +560,25 @@ pub fn enumerate_object_properties(value: &Value) -> Completion<PropertyEnumerat
     if value.is_nullish() {
         return Ok(PropertyEnumerator {
             object: None,
-            keys: Vec::new().into_iter(),
+            keys: Keys::Own(Vec::new().into_iter()),
         });
     }
     let object = super::to_object(value)?;
+    let inherits_none = object.inherits_no_enumerable();
+    if inherits_none && let Some(shape) = object.plain_shape() {
+        return Ok(PropertyEnumerator {
+            object: Some(object),
+            keys: Keys::Shared(shape, 0),
+        });
+    }
     let mut keys = object.own_property_keys()?;
-    if !object.inherits_no_enumerable() {
+    if !inherits_none {
         let own = std::mem::take(&mut keys);
         keys = keys_of_chain(&object, own)?;
     }
     Ok(PropertyEnumerator {
         object: Some(object),
-        keys: keys.into_iter(),
+        keys: Keys::Own(keys.into_iter()),
     })
 }
 
@@ -574,19 +611,39 @@ fn keys_of_chain(object: &Object, own: Vec<PropertyKey>) -> Completion<Vec<Prope
 impl PropertyEnumerator {
     /// The next key, as a String.
     pub fn step_value(&mut self) -> Completion<Option<Value>> {
-        for key in self.keys.by_ref() {
-            if key.is_symbol() {
-                continue;
-            }
+        loop {
+            let key = match &mut self.keys {
+                Keys::Shared(shape, next) => {
+                    let Some((key, attributes)) = shape.entries().get(*next) else {
+                        return Ok(None);
+                    };
+                    *next += 1;
+                    if key.is_symbol() {
+                        continue;
+                    }
+                    let now = self.object.as_ref().and_then(Object::plain_shape);
+                    if now.is_some_and(|now| std::ptr::eq(now, *shape)) {
+                        if attributes.enumerable {
+                            return Ok(Some(key.to_value()));
+                        }
+                        continue;
+                    }
+                    key.clone()
+                }
+                Keys::Own(keys) => match keys.next() {
+                    Some(key) if key.is_symbol() => continue,
+                    Some(key) => key,
+                    None => return Ok(None),
+                },
+            };
             let mut next = self.object.clone();
             while let Some(object) = next {
                 match object.is_own_enumerable(&key)? {
-                    Some(true) => return Ok(Some(key.to_value())),
+                    Some(true) => return Ok(Some(key.into_value())),
                     Some(false) => break,
                     None => next = object.get_prototype_of()?,
                 }
             }
         }
-        Ok(None)
     }
 }

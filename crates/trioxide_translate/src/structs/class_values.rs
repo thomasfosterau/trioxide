@@ -1,0 +1,138 @@
+//! Classes that the program uses as values, like `new Map([['circle', Circle]])`.
+//!
+//! The value is the class object that goes with the objects that stand for the class's instances,
+//! see [`super::opened`]. Constructing it makes a struct, and gives the object that stands for
+//! that. Whatever has the object can construct it with any arguments.
+//!
+//! This only works if nothing gives instances other methods than those that the class has, as code
+//! that knows the class calls these directly. See [`stay_as_declared`].
+
+use oxc_ast::ast::{
+    Class, Expression, IdentifierReference, PropertyKey, StaticMemberExpression, StringLiteral,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::node::NodeId;
+
+use super::{Direct, ModuleContext, Slot, Ty, Walker};
+
+impl Walker<'_, '_, '_> {
+    /// Goes through a name of a class that is used as a value.
+    pub(super) fn use_class(&mut self, node: NodeId, class: usize) {
+        let candidates = &self.context.candidates;
+        let can_be_value = self.context.has_plain_classes
+            && candidates
+                .get(class)
+                .is_some_and(|it| !it.is_early_variable());
+        if !self.is_checking {
+            if can_be_value && self.is_opened(class) {
+                self.construct_anyhow(class);
+            }
+            return;
+        }
+        if can_be_value && !self.has_other_prototype(class) && self.open(class) {
+            self.construct_anyhow(class);
+            self.note_named(node, class);
+            self.class_values.push((self.module, node, class));
+        } else {
+            self.drop_class(Some(class));
+        }
+    }
+
+    /// Something constructs a class with arguments that nothing is known of.
+    fn construct_anyhow(&mut self, class: usize) {
+        self.note_constructed(class);
+        let families = &self.context.families;
+        let Some((owner, constructor)) = families.constructor(&self.context.candidates, class)
+        else {
+            return;
+        };
+        let place = self.place(owner, constructor);
+        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        for parameter in parameters {
+            self.join(Slot::Variable((place.0, *parameter)), Ty::OTHER);
+        }
+    }
+}
+
+/// Whether nothing in the program could extend a class that it has as a value, or change the
+/// prototype of one in a way that [`super::opened::Writes`] don't tell.
+pub(super) fn stay_as_declared(modules: &[ModuleContext<'_, '_>]) -> bool {
+    modules.iter().filter(|it| !it.is_library).all(|module| {
+        let mut finder = Finder {
+            module,
+            found: false,
+        };
+        finder.visit_program(module.program);
+        !finder.found
+    })
+}
+
+struct Finder<'f, 'c, 'a> {
+    module: &'f ModuleContext<'c, 'a>,
+    found: bool,
+}
+
+impl Finder<'_, '_, '_> {
+    fn is_global(&self, id: &IdentifierReference<'_>) -> bool {
+        let reference = id.reference_id.get();
+        reference.is_some_and(|it| {
+            let reference = self.module.scoping.get_reference(it);
+            reference.symbol_id().is_none()
+        })
+    }
+
+    /// Whether what a class extends is a certain class. An import that isn't one of the program's
+    /// variables is one of the host's.
+    fn is_certain(&self, extends: &Expression<'_>) -> bool {
+        let id = match extends {
+            Expression::Identifier(id) => id,
+            Expression::StaticMemberExpression(it) => match &it.object {
+                Expression::Identifier(id) => id,
+                _ => return false,
+            },
+            Expression::NullLiteral(_) => return true,
+            _ => return false,
+        };
+        let Some(reference) = id.reference_id.get() else {
+            return false;
+        };
+        let Some(symbol) = self.module.scoping.get_reference(reference).symbol_id() else {
+            return true;
+        };
+        let flags = self.module.scoping.symbol_flags(symbol);
+        let is_changed = self.module.scoping.symbol_is_mutated(symbol);
+        flags.is_import() || flags.is_class() && !is_changed
+    }
+}
+
+impl<'a> Visit<'a> for Finder<'_, '_, 'a> {
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if let Some(heritage) = &it.heritage {
+            self.found |= !self.is_certain(&heritage.expression);
+        }
+        walk::walk_class(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if let Expression::StaticMemberExpression(object) = &it.object
+            && object.property.name == "prototype"
+        {
+            // Of what this could be, only an assignment changes anything.
+            self.visit_expression(&object.object);
+            return;
+        }
+        if it.property.name == "prototype" {
+            self.found |= !matches!(&it.object, Expression::Identifier(id) if self.is_global(id));
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_property_key(&mut self, it: &PropertyKey<'a>) {
+        self.found |= it.is_specific_id("prototype");
+        walk::walk_property_key(self, it);
+    }
+
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        self.found |= it.value == "prototype";
+    }
+}

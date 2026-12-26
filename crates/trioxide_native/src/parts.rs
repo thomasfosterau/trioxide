@@ -37,7 +37,7 @@ pub fn split(main: &str, modules: &[(String, String)]) -> Option<(Vec<Part>, Str
 }
 
 fn split_by(main: &str, modules: &[(String, String)], limit: usize) -> (Vec<Part>, String) {
-    let shared = main.lines().find(|line| line.starts_with(SHARED));
+    let shared = shared(main);
     let mut nodes: Vec<(&str, &str)> = modules
         .iter()
         .map(|(path, source)| (path.trim_end_matches(".rs"), source.as_str()))
@@ -99,7 +99,7 @@ fn split_by(main: &str, modules: &[(String, String)], limit: usize) -> (Vec<Part
             let _ = if *index < modules.len() {
                 writeln!(root, "pub mod {};", nodes[*index].0)
             } else {
-                writeln!(root, "pub {}", nodes[*index].1)
+                write!(root, "pub {}", nodes[*index].1)
             };
         }
         parts.push(Part {
@@ -115,7 +115,8 @@ fn split_by(main: &str, modules: &[(String, String)], limit: usize) -> (Vec<Part
     }
 
     let mut root = String::new();
-    for line in main.lines().filter(|line| Some(*line) != shared) {
+    let rest = shared.map_or_else(|| main.to_owned(), |item| main.replacen(item, "", 1));
+    for line in rest.lines() {
         let module = line
             .strip_prefix("mod ")
             .and_then(|rest| indices.get(rest.strip_suffix(';')?));
@@ -129,6 +130,20 @@ fn split_by(main: &str, modules: &[(String, String)], limit: usize) -> (Vec<Part
         }
     }
     (parts, root)
+}
+
+/// The item of `main.rs` that modules use, which can have several lines.
+fn shared(main: &str) -> Option<&str> {
+    let start = main.find(&format!("\n{SHARED}"))? + 1;
+    let mut end = start;
+    for line in main[start..].split_inclusive('\n') {
+        end += line.len();
+        // Texts are escaped, and a comma follows each.
+        if line.trim_end().ends_with("];") {
+            return Some(&main[start..end]);
+        }
+    }
+    None
 }
 
 /// The names in the crate's root that code refers to. Text in it that looks like such a
@@ -205,7 +220,7 @@ mod tests {
             module("right", "crate::left::A; crate::unknown::A"),
             module("base", ""),
         ];
-        let main = "#![allow(warnings)]\nuse trioxide_ecma as js;\n\nmod entry;\nmod left;\nmod right;\nmod base;\nstatic TAGS: [u8; 0] = [];\nfn main() { entry::evaluate(&TAGS); }\n";
+        let main = "#![allow(warnings)]\nuse trioxide_ecma as js;\n\nmod entry;\nmod left;\nmod right;\nmod base;\nstatic TAGS: [u8; 1] = [\n    0,\n];\nfn main() { entry::evaluate(&TAGS); }\n";
         let (parts, main) = split_by(main, &modules, 1);
         let start = "//! Compiled from TypeScript by trioxide. Do not edit.\n#![allow(warnings, clippy::all)]\nuse trioxide_ecma as js;\n\n";
         let roots: Vec<_> = parts
@@ -215,7 +230,7 @@ mod tests {
         assert_eq!(
             roots,
             [
-                ("pub static TAGS: [u8; 0] = [];\n", &[][..]),
+                ("pub static TAGS: [u8; 1] = [\n    0,\n];\n", &[][..]),
                 (
                     "use app_0::{TAGS};\npub mod left;\npub mod right;\n",
                     &[1, 2]

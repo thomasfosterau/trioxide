@@ -29,12 +29,22 @@ use crate::{
     keys::is_name,
     members::namespace_member,
     module::constant_specifier,
-    structs::{Form, InstanceType, array_test, print_console},
+    structs::{Form, InstanceType, StructId, array_test, print_console},
 };
 
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        if let Some(value) = self.faced(expression) {
+            return value;
+        }
+        let outer = self.own.take();
+        let value = self.plain_expression(expression);
+        self.own = outer;
+        value
+    }
+
+    fn plain_expression(&mut self, expression: &Expression<'a>) -> Ex {
         let ty = self.type_of(expression);
         if let Type::BigInt(width) = ty
             && let Some(value) = self.constant_bigint(expression)
@@ -44,7 +54,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.evaluated(expression).known(ty)
     }
 
-    fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+    pub(super) fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
         if types.is_boxed(node) {
@@ -87,8 +97,14 @@ impl<'a> Lowerer<'_, 'a> {
                 let flags = quote(&it.regex.flags.to_string());
                 Ex::value(format!("js::regexp!({source}, {flags})?"))
             }
-            Expression::TemplateLiteral(it) => self.template(it),
+            Expression::TemplateLiteral(it) => {
+                let value = self.template(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
+            Expression::Identifier(it) if let Some(class) = self.class_value(it.node_id.get()) => {
+                class
+            }
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
                     let value = self.read(symbol);
@@ -126,7 +142,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block_value(code, last)
             }
             Expression::UnaryExpression(it) => self.unary(it),
-            Expression::BinaryExpression(it) => self.binary(it),
+            Expression::BinaryExpression(it) => {
+                let value = self.binary(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::LogicalExpression(it) => self.logical(it, self.type_of(expression)),
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
@@ -364,6 +383,10 @@ impl<'a> Lowerer<'_, 'a> {
         match expression {
             // Inlined calls of static methods start with their class.
             Expression::Identifier(id) if self.is_ready(id) => return,
+            Expression::Identifier(id) if let Some(check) = self.check_early(id.node_id.get()) => {
+                let _ = writeln!(out, "{check}");
+                return;
+            }
             Expression::AssignmentExpression(it) => {
                 self.assignment_statement(it, out);
                 return;
@@ -700,6 +723,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
+                if let Some(callee) = self.called_field(&it.object, &it.property.name) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let site = super::site(&it.property.name);
                 format!("js::Callee::member({object}, {site})?")
@@ -714,6 +740,10 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("js::Callee::element({object}, {property})?")
             }
             Expression::PrivateFieldExpression(it) => {
+                let field = self.module.analysis.private_field(&it.field);
+                if let Some(callee) = self.called_field(&it.object, &field) {
+                    return callee;
+                }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");
@@ -871,6 +901,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some((number, radix)) = self.module.analysis.to_radix(&self.module.scoping, it) {
             let number = self.expression(number).to_number();
+            if radix == 10 {
+                return Ex::number_text(&number);
+            }
             return Ex::string(format!("js::number_to_radix({number}, {radix})"));
         }
         if let Some(call) = self.bigint_call(it) {
@@ -1364,10 +1397,15 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn constructor_arguments(
         &mut self,
         call: NodeId,
+        class: Option<(StructId, usize)>,
         expressions: &[&Expression<'a>],
     ) -> Vec<String> {
         let operands = self.operands(expressions);
         let Some((place, function)) = self.called(call) else {
+            if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {
+                let (message, options) = Self::error_arguments(&operands);
+                return vec![message, options];
+            }
             return Vec::new();
         };
         (0..function.count())
@@ -1386,8 +1424,9 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
-        let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
         let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let class = made.map(|class| (ty.of, *class));
+        let arguments = self.constructor_arguments(it.node_id.get(), class, &expressions);
         let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
@@ -1399,19 +1438,14 @@ impl<'a> Lowerer<'_, 'a> {
             .receiver_of(self.frame)
             .is_some_and(|it| it.of == ty.of)
             && self.structure(ty.of).0.classes.len() == 1;
-        match self.declared(ty.of, class).filter(|_| !has_instance) {
-            Some(declared) => {
-                let name = quote(&self.structure(ty.of).0.classes[class].name);
-                let check = format!("js::check_declared({declared}.get(), {name})?;");
-                Ex::instance(format!("{{ {check} {new} }}"), ty)
-            }
+        match self.check_declared(ty.of, class).filter(|_| !has_instance) {
+            Some(check) => Ex::instance(format!("{{ {check} {new} }}"), ty),
             None => Ex::instance(new, ty),
         }
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
-        if let Some(ty) = self.module.analysis.structs.types.get(&it.node_id.get()) {
-            let ty = *ty;
+        if let Some(ty) = self.module.analysis.structs.own(it.node_id.get()) {
             if let Some(list) = self.new_list(it) {
                 return list;
             }
@@ -2001,6 +2035,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
+        }
+        let is_test = operator.is_equality();
+        if is_test
+            && let Some(test) =
+                (left.concatenation_is(right, true)).or_else(|| right.concatenation_is(left, false))
+        {
+            let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+            return Ex::boolean(format!("{}{test}", if is_negated { "!" } else { "" }));
         }
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;

@@ -56,6 +56,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/atomics.rs"),
     ),
     (
+        "builtins/base64.rs",
+        include_str!("../../trioxide_ecma/src/builtins/base64.rs"),
+    ),
+    (
         "builtins/bigint.rs",
         include_str!("../../trioxide_ecma/src/builtins/bigint.rs"),
     ),
@@ -308,6 +312,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "inspect.rs",
         include_str!("../../trioxide_ecma/src/inspect.rs"),
     ),
+    ("face.rs", include_str!("../../trioxide_ecma/src/face.rs")),
     (
         "instance.rs",
         include_str!("../../trioxide_ecma/src/instance.rs"),
@@ -352,6 +357,7 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/list/lent.rs"),
     ),
     ("key.rs", include_str!("../../trioxide_ecma/src/key.rs")),
+    ("name.rs", include_str!("../../trioxide_ecma/src/name.rs")),
     ("lib.rs", include_str!("../../trioxide_ecma/src/lib.rs")),
     (
         "object.rs",

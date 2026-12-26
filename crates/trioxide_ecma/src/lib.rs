@@ -34,6 +34,7 @@ mod decorators;
 mod disposable;
 mod environment;
 mod error;
+mod face;
 mod function;
 mod heap;
 mod hooks;
@@ -48,6 +49,7 @@ mod list;
 mod literal;
 mod mixed;
 mod module;
+mod name;
 mod object;
 mod operations;
 mod path;
@@ -77,9 +79,11 @@ pub use self::{
     array::{create_array_from_list, create_array_from_literal},
     bigint::BigInt,
     boxed::{
-        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, error_message, known_unboxed, unboxed,
+        BoxStruct, BoxedClass, Carrier, ErrorPart, Parent, ShownError, error_message,
+        known_unboxed, unboxed,
     },
     builtins::{
+        collections::map_with,
         direct::{
             has_own_property, object_create, object_entries, object_has_own, object_keys,
             object_names, object_own_names, object_own_symbols, object_prototype,
@@ -124,6 +128,10 @@ pub use self::{
     disposable::Disposables,
     environment::{Binding, ModuleBinding, assign_to_constant, check_declared},
     error::{range_error, reference_error, syntax_error, type_error},
+    face::{
+        Face, Faced, FacedClass, check_constructed, face, fitting, handed, instance_behind,
+        known_instance,
+    },
     function::{
         Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
         function_create, make_method, native_closure, native_function, shared_closure, with_values,
@@ -171,12 +179,13 @@ pub use self::{
         InstanceSite, Site, get_length, get_number_at, get_numbers_length, get_v_at,
         has_property_at, put_number_at, put_value_at,
     },
-    string::{JsString, StaticText, StringBuilder, Units, case_text},
+    string::{JsString, StackText, StaticText, StringBuilder, Units, case_text},
     table::{Collection, Table},
     tag::{Tag, name_tags},
     text::{
-        Characters, Part, append, concat, into_string, is_string, known_string, string_of, to_text,
-        unit_of,
+        AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
+        concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
+        known_string, string_of, surround, to_text, unit_of,
     },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_worker,

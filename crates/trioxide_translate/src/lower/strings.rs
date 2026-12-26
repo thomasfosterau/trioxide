@@ -4,10 +4,14 @@ use oxc_ast::ast::{
     CallExpression, ComputedMemberExpression, Expression, SimpleAssignmentTarget,
     StaticMemberExpression, TemplateLiteral,
 };
-use oxc_syntax::operator::BinaryOperator;
+use oxc_semantic::SymbolFlags;
+use oxc_syntax::{node::NodeId, operator::BinaryOperator, symbol::SymbolId};
 
-use super::{Ex, Integer, Kind, Lowerer, Stored, Unit, expression::returned, quote, tag_of};
-use crate::analysis::{Type, Variable};
+use super::{
+    Cut, Ex, Integer, Kind, Lowerer, Stored, Unit, assign::Place, expression::returned, quote,
+    tag_of,
+};
+use crate::analysis::{Capture, Storage, Type};
 
 impl Ex {
     /// A `js::JsString` that nothing else owns.
@@ -27,13 +31,62 @@ impl Ex {
         }
     }
 
+    /// `ToString` of a Number.
+    pub(super) fn number_text(number: &str) -> Self {
+        Self {
+            parts: Some(vec![format!("js::Part::number({number})")]),
+            ..Self::string(format!("js::number_to_string({number})"))
+        }
+    }
+
+    /// The code for what this adds to the end of the String that `held` is the code of, if it
+    /// only does that.
+    pub(super) fn added_to(&self, held: &Self) -> Option<String> {
+        let (first, rest) = self.parts.as_ref()?.split_first()?;
+        (held.parts.is_none() && held.string_parts("to_text") == [first.as_str()])
+            .then(|| rest.join(", "))
+    }
+
     /// The code for what this adds to the end of the variable `name`, if it only does that.
-    pub(super) fn added_to(&self, name: &str) -> Option<String> {
+    pub(super) fn added_to_variable(&self, name: &str) -> Option<String> {
         let (first, rest) = self.parts.as_ref()?.split_first()?;
         let rest = rest.join(", ");
-        let mut words = rest.split(|it: char| !it.is_alphanumeric() && it != '_');
-        (*first == format!("js::Part::text(&{name})") && !words.any(|word| word == name))
-            .then_some(rest)
+        let is_first = [
+            format!("js::Part::text(&{name})"),
+            format!("js::Part::optional(&{name})"),
+        ]
+        .contains(first);
+        (is_first && !has_word(&rest, name)).then_some(rest)
+    }
+
+    /// The code for what this adds before and after the String of the variable `name`, if it only
+    /// does that.
+    pub(super) fn added_around_variable(&self, name: &str) -> Option<(String, String)> {
+        let parts = self.parts.as_ref()?;
+        let (text, optional) = (
+            format!("js::Part::text(&{name})"),
+            format!("js::Part::optional(&{name})"),
+        );
+        let index = parts
+            .iter()
+            .position(|part| *part == text || *part == optional)?;
+        let (before, after) = (parts[..index].join(", "), parts[index + 1..].join(", "));
+        (!has_word(&before, name) && !has_word(&after, name)).then_some((before, after))
+    }
+
+    /// Whether this concatenation is the same as `other`, or the other way around, without making
+    /// a String of it.
+    pub(super) fn concatenation_is(&self, other: &Self, is_first: bool) -> Option<String> {
+        let parts = self.parts.as_ref()?.join(", ");
+        if !matches!(other.ty, Type::String | Type::OptionalString) || other.text.is_some() {
+            return None;
+        }
+        let other = other.looked_ref();
+        Some(if is_first {
+            format!("js::concatenation_is(&[{parts}], {other})?")
+        } else {
+            format!("js::is_concatenation({other}, &[{parts}])?")
+        })
     }
 
     /// A String as a `&js::JsString`.
@@ -42,6 +95,27 @@ impl Ex {
             Kind::Reference => self.code.clone(),
             _ => format!("&{}", self.operand()),
         }
+    }
+
+    /// A String as a `&js::JsString` for something that only looks at it, which lasts until the end
+    /// of the Rust statement.
+    pub(super) fn looked_ref(&self) -> String {
+        self.looked_at().unwrap_or_else(|| self.string_ref())
+    }
+
+    /// The same for one that would be allocated otherwise.
+    pub(super) fn looked_at(&self) -> Option<String> {
+        if self.ty != Type::String || self.kind != Kind::Owned || self.unit.is_some() {
+            return None;
+        }
+        if let Some(cut) = &self.cut {
+            let (method, text, arguments) = (cut.method, &cut.looked_at, &cut.arguments);
+            return Some(format!(
+                "js::StackText::new().{method}({text}, {arguments})"
+            ));
+        }
+        let parts = self.parts.as_ref()?.join(", ");
+        Some(format!("js::StackText::new().concat(&[{parts}])?"))
     }
 
     /// A String as an owned `js::JsString`.
@@ -56,7 +130,10 @@ impl Ex {
     pub(super) fn string_place(&self) -> String {
         match self.kind {
             Kind::Reference => format!("*{}", self.operand()),
-            _ => self.operand(),
+            _ => match self.looked_at() {
+                Some(text) => format!("*{text}"),
+                None => self.operand(),
+            },
         }
     }
 
@@ -140,6 +217,19 @@ impl Ex {
     }
 }
 
+/// Whether Rust code is only a variable, or a reference to one.
+fn is_variable(code: &str) -> bool {
+    let name = code.strip_prefix('&').unwrap_or(code);
+    name.bytes()
+        .all(|it| it.is_ascii_alphanumeric() || it == b'_')
+}
+
+/// Whether Rust code can use the variable `name`.
+fn has_word(code: &str, name: &str) -> bool {
+    code.split(|it: char| !it.is_alphanumeric() && it != '_')
+        .any(|word| word == name)
+}
+
 /// The String, or what may be `undefined`, that `unit`, an `Option<u16>`, stands for.
 pub(super) fn unit_as(ty: Type, unit: String, or_empty: bool) -> Ex {
     let method = if or_empty {
@@ -171,6 +261,116 @@ fn single_unit(text: &str) -> Option<String> {
 }
 
 impl<'a> Lowerer<'_, 'a> {
+    /// The variable that a concatenation starts with.
+    fn first_of(&self, mut it: &Expression<'a>) -> Option<SymbolId> {
+        loop {
+            it = match it.without_parentheses() {
+                Expression::BinaryExpression(sum) if sum.operator == BinaryOperator::Addition => {
+                    &sum.left
+                }
+                Expression::TemplateLiteral(template)
+                    if template.quasis.first()?.value.raw.is_empty() =>
+                {
+                    template.expressions.first()?
+                }
+                Expression::Identifier(id) => return self.symbol(id),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Whether `one` or `other` adds to the String that the variable has.
+    pub(super) fn is_growing(
+        &self,
+        symbol: SymbolId,
+        one: &Expression<'a>,
+        other: &Expression<'a>,
+    ) -> bool {
+        let is_text = self
+            .variable(symbol)
+            .is_some_and(|it| matches!(it.ty, Type::String | Type::OptionalString));
+        is_text
+            && [one, other]
+                .map(|it| self.first_of(it))
+                .contains(&Some(symbol))
+    }
+
+    /// Remembers the concatenations that are the value of `returned` and start with a variable
+    /// of the function's own, which nothing uses after them.
+    pub(super) fn consume(&mut self, returned: &Expression<'a>) {
+        let node = match returned.without_parentheses() {
+            Expression::BinaryExpression(it) => it.node_id.get(),
+            Expression::TemplateLiteral(it) => it.node_id.get(),
+            Expression::ConditionalExpression(it) => {
+                self.consume(&it.consequent);
+                return self.consume(&it.alternate);
+            }
+            _ => return,
+        };
+        if let Some(symbol) = self.first_of(returned)
+            && let Some(variable) = self.variable(symbol)
+            && variable.ty == Type::String
+            && variable.storage == Storage::Local
+            && variable.frame == self.frame
+            && !variable.is_checked
+        {
+            self.consumed.push((node, symbol));
+        }
+    }
+
+    /// The value of a concatenation, which grows in the memory of the variable that it starts
+    /// with if that is consumed.
+    pub(super) fn consuming(&self, node: NodeId, value: Ex) -> Ex {
+        let Some((_, symbol)) = self.consumed.iter().find(|(it, _)| *it == node) else {
+            return value;
+        };
+        let name = self.name(Capture::Symbol(*symbol));
+        match value.added_to_variable(&name) {
+            Some(added) => Ex::string(format!("js::appended({name}, &[{added}])?")),
+            None => value,
+        }
+    }
+
+    /// `place += …` as a statement, where a field or a variable that other functions have holds
+    /// a String. It can then grow in place.
+    pub(super) fn grow(&mut self, place: &Place, value: &Ex) -> Option<String> {
+        value.parts.as_ref()?;
+        let (held, cell) = match place {
+            Place::Field(object, field) => (field.get(object), field.text_cell(object)?),
+            Place::Variable(symbol) => {
+                let variable = self.variable(*symbol)?;
+                let is_binding = matches!(variable.storage, Storage::Shared | Storage::Static)
+                    && variable.ty == Type::String
+                    && !variable.is_checked;
+                let flags = self.module.scoping.symbol_flags(*symbol);
+                if !is_binding
+                    || flags.intersects(SymbolFlags::ConstVariable | SymbolFlags::Import)
+                    || flags.is_function()
+                {
+                    return None;
+                }
+                let name = self.name(Capture::Symbol(*symbol));
+                (self.read(*symbol), format!("&{name}"))
+            }
+            _ => return None,
+        };
+        let added = value.added_to(&held)?;
+        let is_simple = |part: &String| {
+            part.starts_with("js::Part::ascii(")
+                || part
+                    .split_once('(')
+                    .and_then(|(_, inner)| inner.strip_suffix(')'))
+                    .is_some_and(is_variable)
+        };
+        // Then nothing can change what the place holds meanwhile.
+        if value.parts.as_ref()?.iter().skip(1).all(is_simple) {
+            return Some(format!("js::grow({cell}, &[{added}])?;"));
+        }
+        let held = held.string_owned();
+        // The program sees what the place held before the rest was evaluated.
+        Some(format!("js::append_to({cell}, {held}, &[{added}])?;"))
+    }
+
     /// `left + right`, where one is a String.
     pub(super) fn added(&self, left: &Ex, right: &Ex) -> Ex {
         let is_primitive = !matches!(left.ty.defined(), Type::Any | Type::Unknown);
@@ -244,14 +444,18 @@ impl<'a> Lowerer<'_, 'a> {
         })
     }
 
-    /// Whether this is a variable whose value never changes, which is in a Rust variable.
+    /// Whether this is a variable whose value never changes, so that a reference to it is valid
+    /// as long as what is in scope now.
     fn is_unchanged(&self, it: &Expression<'a>) -> bool {
         let Expression::Identifier(id) = it.without_parentheses() else {
             return false;
         };
         self.symbol(id).is_some_and(|symbol| {
-            !self.module.scoping.symbol_is_mutated(symbol)
-                && self.variable(symbol).is_some_and(Variable::is_held)
+            let Some(variable) = self.variable(symbol) else {
+                return false;
+            };
+            let is_held = variable.is_held() && !self.module.scoping.symbol_is_mutated(symbol);
+            is_held || !variable.is_checked && self.is_lasting_binding(self.module, symbol)
         })
     }
 
@@ -320,6 +524,12 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let object = self.expression(&it.object);
+        if check.is_empty()
+            && let Some(parts) = &object.parts
+        {
+            let length = format!("js::concatenation_length(&[{}])?", parts.join(", "));
+            return Some(Ex::integer(Integer::Unsigned(length)));
+        }
         let around = self.view(&it.object).unwrap_or_else(|| object.place());
         let length = around.wrap(&format!("{}{check}.length()", around.place));
         Some(Ex::integer(Integer::Unsigned(length)))
@@ -350,7 +560,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return "::std::option::Option::None".to_owned();
                 };
                 let code = match value.ty {
-                    Type::String => value.string_ref(),
+                    Type::String => value.looked_ref(),
                     _ => value.to_number(),
                 };
                 if index < method.required.len() {
@@ -397,17 +607,33 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(unit_as(Type::String, unit, true));
         }
         let code = format!("{text}.{}({}){check}", method.rust, arguments.join(", "));
-        let is_part =
-            matches!(method.rust, "slice" | "between") && !is_optional && self.is_unchanged(object);
+        let is_cut = !is_optional
+            && matches!(
+                method.rust,
+                "slice" | "between" | "trim" | "trim_start" | "trim_end"
+            );
+        let is_unchanged = is_cut && self.is_unchanged(object);
+        let cut = is_cut.then(|| {
+            // Not a String that is made where this is, as of a `js::Tag`.
+            let is_lasting = is_unchanged && operands[0].kind != Kind::Owned;
+            Box::new(Cut {
+                text: if is_lasting {
+                    operands[0].string_ref()
+                } else {
+                    operands[0].string_owned()
+                },
+                looked_at: operands[0].looked_ref(),
+                is_lasting,
+                method: method.rust,
+                arguments: arguments.join(", "),
+            })
+        });
         Some(Ex {
-            parts: is_part.then(|| {
-                vec![format!(
-                    "js::Part::{}({}, {})",
-                    method.rust,
-                    operands[0].string_ref(),
-                    arguments.join(", ")
-                )]
+            parts: cut.as_ref().filter(|_| is_unchanged).map(|it| {
+                let (method, text) = (it.method, operands[0].string_ref());
+                vec![format!("js::Part::{method}({text}, {})", it.arguments)]
             }),
+            cut,
             ..returned(method.returns(&types), around.wrap(&code))
         })
     }

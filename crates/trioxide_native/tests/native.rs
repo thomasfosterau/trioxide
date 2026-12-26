@@ -100,6 +100,7 @@ fn translated_programs() {
         "structs",
         "extends",
         "numbers",
+        "bigints",
         "list-methods",
         "built-ins",
         "callbacks",
@@ -152,6 +153,13 @@ fn bundles_with_source_maps() {
 #[test]
 fn unsupported_programs() {
     let dir = repo().join("tests/native/unsupported-language");
+    diagnostics(&dir, compile(&dir.join("input.ts")).unwrap_err());
+}
+
+/// Errors in a program's regular expressions.
+#[test]
+fn invalid_regular_expressions() {
+    let dir = repo().join("tests/native/invalid-regexps");
     diagnostics(&dir, compile(&dir.join("input.ts")).unwrap_err());
 }
 

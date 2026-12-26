@@ -131,7 +131,7 @@ pub struct Frame {
     pub uses_this: bool,
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
-    /// Whether it uses `super`, for which only structs don't need the caller.
+    /// Whether it uses `super` or `new.target`, for which only structs don't need the caller.
     pub uses_super: bool,
     /// Whether it is a closure that only a list's method calls, whose code uses variables like
     /// that around it. Those of its own belong to the frame around it.
@@ -209,6 +209,21 @@ pub enum Storage {
     Shared,
     /// In a static: a top-level variable that functions or other modules use.
     Static,
+    /// In a `Cell` in a static: such a variable of only this module that holds a Number, a
+    /// Boolean or a `BigInt` as Rust does.
+    StaticCell,
+}
+
+impl Storage {
+    /// Whether it is an item of the module, which functions don't capture.
+    pub fn is_static(self) -> bool {
+        matches!(self, Self::Constant | Self::Static | Self::StaticCell)
+    }
+
+    /// Whether it is read and written with the methods of a `Cell`.
+    pub fn is_cell(self) -> bool {
+        matches!(self, Self::Cell | Self::StaticCell)
+    }
 }
 
 /// The type of a value, as far as it matters to its representation.
@@ -259,9 +274,18 @@ pub enum Elements {
 }
 
 impl Elements {
-    /// Those of the typed arrays of a kind, if they are Numbers.
-    pub fn of(kind: TypedArrayKind) -> Option<Self> {
-        kind.element().map(|_| Self::One(kind))
+    /// Whether they are `BigInt`s.
+    pub fn are_bigints(self) -> bool {
+        self.bigint_range().is_some()
+    }
+
+    /// The range of those that are `BigInt`s.
+    pub fn bigint_range(self) -> Option<Range> {
+        match self {
+            Self::One(TypedArrayKind::BigInt64) => Some(Range::I64),
+            Self::One(TypedArrayKind::BigUint64) => Some(Range::U64),
+            _ => None,
+        }
     }
 
     /// The type that they have in Rust, if there is one.
@@ -279,7 +303,8 @@ impl Elements {
             TypedArrayKind::Uint32 => "u32",
             TypedArrayKind::Float32 => "f32",
             TypedArrayKind::Float64 => "f64",
-            TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => return None,
+            TypedArrayKind::BigInt64 => "i64",
+            TypedArrayKind::BigUint64 => "u64",
         })
     }
 
@@ -311,7 +336,9 @@ impl Type {
                 Self::BigInt(_) | Self::OptionalBigInt(_),
                 Self::BigInt(_) | Self::OptionalBigInt(_),
             ) => Self::OptionalBigInt(Width::Unknown),
-            (Self::Numbers(_), Self::Numbers(_)) => Self::Numbers(Elements::Several),
+            (Self::Numbers(a), Self::Numbers(b)) if !a.are_bigints() && !b.are_bigints() => {
+                Self::Numbers(Elements::Several)
+            }
             (Self::Undefined, ty) | (ty, Self::Undefined) => ty.or_undefined(),
             (a, b) if a.is_optional() && a == b.or_undefined() => a,
             (a, b) if b.is_optional() && b == a.or_undefined() => b,
@@ -417,12 +444,16 @@ impl Variable {
     /// The type of what the Rust variable holds.
     pub fn stored(self) -> Type {
         match self.storage {
-            Storage::Local | Storage::Cell if self.range.is_some() => match self.ty {
-                Type::Number => Type::Integer,
-                Type::OptionalNumber => Type::OptionalInteger,
-                ty => ty,
-            },
-            Storage::Local | Storage::Cell if self.is_tag => tag_type(self.ty),
+            Storage::Local | Storage::Cell | Storage::StaticCell if self.range.is_some() => {
+                match self.ty {
+                    Type::Number => Type::Integer,
+                    Type::OptionalNumber => Type::OptionalInteger,
+                    ty => ty,
+                }
+            }
+            Storage::Local | Storage::Cell | Storage::StaticCell if self.is_tag => {
+                tag_type(self.ty)
+            }
             _ => self.ty,
         }
     }
@@ -837,7 +868,7 @@ impl<'a> Collector<'_, 'a> {
         mapped
     }
 
-    /// `is_super` is whether this is for a `super`.
+    /// `is_super` is whether this is for a `super` or `new.target`.
     fn use_for(&mut self, what: Capture, is_super: bool) {
         self.own_uses.push((what, self.current));
         let frame = self.owner();
@@ -1557,7 +1588,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
     }
 
     fn visit_new_target(&mut self, _: &NewTarget) {
-        self.use_own(Capture::NewTarget);
+        self.use_for(Capture::NewTarget, true);
     }
 
     fn visit_super(&mut self, _: &Super) {
@@ -2053,8 +2084,8 @@ pub fn analyse(
     ranges::find(&mut analyses, &parts);
     variants::find(&mut analyses);
     borrows::find(&mut analyses, &parts);
-    for (analysis, parts) in analyses.iter_mut().zip(parts) {
-        analysis.finish(parts);
+    for ((analysis, parts), links) in analyses.iter_mut().zip(parts).zip(links) {
+        analysis.finish(parts, &links.exported);
     }
     analyses
 }
@@ -2612,10 +2643,10 @@ impl<'s, 'a> Draft<'s, 'a> {
 
 impl Analysis {
     /// Finds what depends on the types.
-    fn finish(&mut self, parts: Parts<'_, '_>) {
+    fn finish(&mut self, parts: Parts<'_, '_>, exported: &FxHashSet<SymbolId>) {
         let collector = parts.collector;
         let scoping = collector.scoping;
-        for variable in self.variables.values_mut() {
+        for (symbol, variable) in &mut self.variables {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.stored().is_copied(),
                 Storage::Fixed => matches!(variable.ty, Type::Instance(_) | Type::Mixed(_)),
@@ -2623,6 +2654,13 @@ impl Analysis {
             };
             if is_shared {
                 variable.storage = Storage::Shared;
+            }
+            if variable.storage == Storage::Static
+                && !variable.is_checked
+                && !exported.contains(symbol)
+                && variable.stored().is_copied()
+            {
+                variable.storage = Storage::StaticCell;
             }
         }
         let functions = self.direct.values().filter(|it| it.callback.is_none());
@@ -2663,7 +2701,7 @@ impl Analysis {
                         Storage::Local | Storage::Cell | Storage::Fixed => {
                             variable.frame != home(&frames, reference.frame)
                         }
-                        Storage::Static | Storage::Constant => false,
+                        Storage::Static | Storage::StaticCell | Storage::Constant => false,
                     })
             })
             .map(|reference| {
@@ -2815,6 +2853,7 @@ fn find_structs<'a>(
             collector.scoping,
             &imports,
             &private_id,
+            !changes.errors,
             |function| {
                 let frame = frame(function);
                 let shared = &frame.shared;
@@ -2825,16 +2864,27 @@ fn find_structs<'a>(
             let variable = &variables[&it.symbol];
             it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
-            let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
             let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
-            (is_initialised && is_direct).then_some(it)
+            // It is `undefined` before it runs, where the name of a struct's class throws.
+            let is_undefined = it.is_early_variable() && !variable.is_only_early_in_cycle;
+            (is_direct && !is_undefined).then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
             program: module.program,
+            is_library: module.is_library,
             scoping: collector.scoping,
             imports,
             tracked: Box::new(tracked(draft)),
+            needs_instance: Box::new(|symbol| {
+                let variable = variables.get(&symbol);
+                variable.is_some_and(|it| {
+                    let is_static = matches!(it.storage, Storage::Static | Storage::StaticCell);
+                    let is_member = is_static && is_member(collector.scoping.symbol_name(symbol));
+                    let is_only_in_cycle = is_static && it.is_only_early_in_cycle;
+                    it.is_checked && !is_only_in_cycle && !is_member
+                })
+            }),
             direct: &draft.direct,
             direct_calls: &draft.direct_calls,
             imported_calls: &draft.imported_calls,
@@ -2868,6 +2918,7 @@ fn find_structs<'a>(
         candidates,
         families: structs::Families::default(),
         changes,
+        has_plain_classes: false,
     })
 }
 
@@ -2916,13 +2967,12 @@ fn tracked<'r>(draft: &'r Draft<'_, '_>) -> impl Fn(SymbolId) -> bool + 'r {
             .is_some_and(|variable| match variable.storage {
                 Storage::Local | Storage::Cell | Storage::Fixed => true,
                 Storage::Shared => {
-                    !variable.is_checked
-                        || always_holds_instance(symbol, scoping, nodes, assignments)
+                    !variable.is_checked || is_set_once(symbol, scoping, nodes, assignments)
                 }
                 // The variable of an instance says itself if it has none yet.
-                Storage::Static => {
+                Storage::Static | Storage::StaticCell => {
                     (!variable.is_checked
-                        || always_holds_instance(symbol, scoping, nodes, assignments)
+                        || is_set_once(symbol, scoping, nodes, assignments)
                         || variable.is_only_early_in_cycle
                         || is_member(scoping.symbol_name(symbol)))
                         && !opaque.contains(&symbol)
@@ -2954,13 +3004,21 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         }
     }
     for ((draft, (structs, _)), calls_of) in drafts.iter_mut().zip(found).zip(calls_of) {
-        // Any other calls are in code that never runs, whose values have no type.
+        // Code that doesn't know them calls those too, with any arguments.
+        let exposed = &structs.exposed;
+        // Any other calls are in code that never runs, whose values have no type, or have an
+        // object that stands for the instance.
         draft
             .direct_calls
-            .retain(|_, function| !calls_of.contains_key(function));
+            .retain(|_, it| !calls_of.contains_key(it) && !exposed.contains(it));
         for function in &draft.collector.only_for_structs {
-            if !calls_of.contains_key(function) {
+            if !calls_of.contains_key(function) && !exposed.contains(function) {
                 draft.direct.remove(function);
+            }
+        }
+        for function in exposed {
+            if let Some(direct) = draft.direct.get_mut(function) {
+                direct.needs_object = false;
             }
         }
         for (function, calls) in calls_of {
@@ -2968,7 +3026,9 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
             draft.direct_calls.extend(direct_calls);
             if let Some(direct) = draft.direct.get_mut(&function) {
                 direct.needs_object = false;
-                direct.note_arguments(&mut draft.collector.assigned, &calls);
+                if !exposed.contains(&function) {
+                    direct.note_arguments(&mut draft.collector.assigned, &calls);
+                }
             }
         }
         for (function, direct) in &draft.direct {
@@ -3633,7 +3693,7 @@ impl Analysis {
                 self.variables.get(*symbol).is_some_and(|variable| {
                     let can_be_typed = match variable.storage {
                         Storage::Local | Storage::Cell | Storage::Fixed => true,
-                        Storage::Shared | Storage::Static => {
+                        Storage::Shared | Storage::Static | Storage::StaticCell => {
                             !variable.is_checked
                                 && !parameters.contains(*symbol)
                                 && !mapped.contains(*symbol)
@@ -4017,6 +4077,9 @@ impl Analysis {
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
         }
+        if self.structs.faced.contains_key(&expression.node_id()) {
+            return Type::Any;
+        }
         if self.structs.class_names.contains_key(&expression.node_id()) {
             return Type::String;
         }
@@ -4396,12 +4459,27 @@ impl Analysis {
         self.elements(scoping, &it.object)?.small_range()
     }
 
+    /// The range of `array[index]` for a typed array of `BigInt`s.
+    pub fn typed_bigint_range(
+        &self,
+        scoping: &Scoping,
+        it: &ComputedMemberExpression<'_>,
+    ) -> Option<Range> {
+        if it.optional || self.type_of(scoping, &it.expression) != Type::Number {
+            return None;
+        }
+        self.elements(scoping, &it.object)?.bigint_range()
+    }
+
     /// The type of `object[index]`, for one that isn't an instance.
     fn type_of_item(&self, scoping: &Scoping, it: &ComputedMemberExpression<'_>) -> Type {
         let types = [&it.object, &it.expression].map(|it| self.type_of(scoping, it));
         match types {
             [Type::Unknown, _] | [Type::String | Type::Numbers(_), Type::Unknown] => Type::Unknown,
             [Type::String, Type::Number] => Type::OptionalString,
+            [Type::Numbers(elements), Type::Number] if elements.are_bigints() => {
+                Type::OptionalBigInt(Width::Unknown)
+            }
             [Type::Numbers(_), Type::Number] => Type::OptionalNumber,
             _ => self.type_of_element(it),
         }
@@ -4664,7 +4742,7 @@ impl Analysis {
             .collect();
         statics.sort_unstable_by_key(|(symbol, _)| *symbol);
         for (symbol, variable) in &statics {
-            if matches!(variable.storage, Storage::Static | Storage::Constant) {
+            if variable.storage.is_static() {
                 let name = self.items.constant(scoping.symbol_name(*symbol));
                 self.statics.insert(Capture::Symbol(*symbol), name);
             }
@@ -4678,10 +4756,9 @@ impl Analysis {
         }
         for index in 0..self.frames.len() {
             let captures = self.frames[index].captures.clone();
-            let own = statics.iter().filter(|(_, variable)| {
-                variable.frame.0 == index
-                    && !matches!(variable.storage, Storage::Static | Storage::Constant)
-            });
+            let own = statics
+                .iter()
+                .filter(|(_, variable)| variable.frame.0 == index && !variable.storage.is_static());
             let private = self
                 .private_names
                 .iter()
@@ -4723,31 +4800,20 @@ fn private_name_text(name: &str) -> &str {
     }
 }
 
-/// Whether a variable is a constant that starts with a literal of an object or list, or with
-/// `new`. Reading it throws before that, and gives the instance after.
-fn always_holds_instance(
+/// Whether a variable is a constant that its declaration gives a value. If that is an instance,
+/// reading it throws before that, and gives the instance after.
+fn is_set_once(
     symbol: SymbolId,
     scoping: &Scoping,
     nodes: &AstNodes<'_>,
     assignments: &[Assigned],
 ) -> bool {
-    let [Assigned::Declarator(node)] = assignments else {
+    let [Assigned::Declarator(node) | Assigned::Property(node)] = assignments else {
         return false;
     };
-    let AstKind::VariableDeclarator(declarator) = nodes.kind(*node) else {
-        return false;
-    };
-    scoping
-        .symbol_flags(symbol)
-        .intersects(SymbolFlags::ConstVariable)
-        && declarator.init.as_ref().is_some_and(|value| {
-            matches!(
-                value.get_inner_expression(),
-                Expression::ObjectExpression(_)
-                    | Expression::ArrayExpression(_)
-                    | Expression::NewExpression(_)
-            )
-        })
+    let flags = scoping.symbol_flags(symbol);
+    flags.intersects(SymbolFlags::ConstVariable)
+        && matches!(nodes.kind(*node), AstKind::VariableDeclarator(it) if it.init.is_some())
 }
 
 /// Whether a variable never holds `undefined` because its declaration hasn't run yet.

@@ -5,8 +5,11 @@ import { URL, URLSearchParams } from "node:url";
 /** What Node 22 doesn't have yet. */
 const newer = new Set([
   "DataView.prototype.getFloat16", "DataView.prototype.setFloat16", "Error.isError", "Iterator.concat",
-  "Iterator.prototype.Symbol(Symbol.dispose)", "Map.prototype.getOrInsert",
-  "Map.prototype.getOrInsertComputed", "Promise.try", "RegExp.escape", "Symbol.metadata",
+  "Iterator.prototype.Symbol(Symbol.dispose)", "Iterator.prototype.chunks", "Iterator.prototype.includes",
+  "Iterator.prototype.join", "Iterator.prototype.windows", "Iterator.zip", "Iterator.zipKeyed", "Map.prototype.getOrInsert",
+  "Map.prototype.getOrInsertComputed", "Math.f16round", "Math.sumPrecise", "Promise.allKeyed", "Promise.allSettledKeyed", "Promise.try", "RegExp.escape", "Symbol.metadata",
+  "Uint8Array.fromBase64", "Uint8Array.fromHex", "Uint8Array.prototype.setFromBase64", "Uint8Array.prototype.setFromHex",
+  "Uint8Array.prototype.toBase64", "Uint8Array.prototype.toHex",
   "WeakMap.prototype.getOrInsert", "WeakMap.prototype.getOrInsertComputed",
 ]);
 /** What only Node or V8 has, or has differently. */

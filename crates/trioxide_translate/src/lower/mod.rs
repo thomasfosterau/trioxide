@@ -9,12 +9,14 @@ mod class;
 mod closures;
 mod collections;
 mod expression;
+mod faces;
 mod function;
 mod globals;
 mod integers;
 mod iterables;
 mod json;
 mod records;
+mod stack_texts;
 mod statement;
 mod strings;
 mod structs;
@@ -72,6 +74,8 @@ struct Ex {
     integer: Option<Integer>,
     /// The code for the `js::Part`s that a String is the concatenation of.
     parts: Option<Vec<String>>,
+    /// The String that this is a part of, and the call that makes that part of it.
+    cut: Option<Box<Cut>>,
     /// How to look at the value where it is stored.
     stored: Option<Stored>,
     /// How to only get the code unit of a String that has at most one.
@@ -93,6 +97,20 @@ enum Lender {
     /// `this`, or the list that a loop goes through: what lasts longer than all that is declared
     /// in its scope.
     Scope,
+}
+
+/// Code for a part of a String.
+#[derive(Debug, Clone)]
+struct Cut {
+    /// The String as a `&js::JsString`, if that is there as long as what is in scope now, or as an
+    /// owned `js::JsString`.
+    text: String,
+    /// The same as a `&js::JsString` that is there until the end of the Rust statement.
+    looked_at: String,
+    is_lasting: bool,
+    /// The method of `js::StackText`, and its other arguments.
+    method: &'static str,
+    arguments: String,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -185,6 +203,7 @@ impl Ex {
             text: None,
             integer: None,
             parts: None,
+            cut: None,
             stored: None,
             unit: None,
             tag: None,
@@ -204,7 +223,7 @@ impl Ex {
     /// Where the value is stored, or otherwise the value itself.
     fn place(&self) -> Stored {
         self.stored.clone().unwrap_or_else(|| Stored {
-            place: self.operand(),
+            place: self.looked_at().unwrap_or_else(|| self.operand()),
             ..Stored::default()
         })
     }
@@ -456,7 +475,11 @@ impl Ex {
         is_quiet: bool,
     ) -> Self {
         let value = Self::plain_element(object, index, is_quiet);
-        if (index.ty, ty.defined()) != (Type::Number, Type::Number) {
+        let are_bigints = items.is_some_and(|it| it.elements.are_bigints());
+        if are_bigints && index.ty != Type::Number {
+            return value.known(ty);
+        }
+        if !are_bigints && (index.ty, ty.defined()) != (Type::Number, Type::Number) {
             return value.known(ty);
         }
         let elements = items.map(|it| it.elements);
@@ -466,7 +489,9 @@ impl Ex {
                 Some(view) => format!("{view}.get({holder}, {index})?"),
                 None => format!("js::get_typed_element::<{element}>({holder}, {index})?"),
             };
-            if elements.and_then(Elements::small_range).is_some() {
+            if are_bigints {
+                Self::optional(Type::OptionalBigInt(crate::bigints::Width::Wide), code)
+            } else if elements.and_then(Elements::small_range).is_some() {
                 Self::optional_integer(code)
             } else {
                 Self::optional(Type::OptionalNumber, code)
@@ -607,11 +632,22 @@ impl Ex {
 
     /// The same for something to look for among values of that type, which it needn't be one of.
     fn sought_as(&self, ty: Type) -> String {
-        if !matches!(ty, Type::Tag | Type::OptionalTag) || self.as_tag().is_some() {
-            return self.represented_as(ty);
+        let looked = self.looked_at().or_else(|| {
+            (self.ty == Type::String && self.kind != Kind::Owned && self.text.is_none())
+                .then(|| self.string_ref())
+        });
+        let is_text = looked.is_some();
+        let text = match looked {
+            Some(text) => format!("js::OptionalString::of_text({text})"),
+            None => format!("&{}", self.represented_as(Type::OptionalString)),
+        };
+        match ty {
+            Type::Tag | Type::OptionalTag if self.as_tag().is_none() => {
+                format!("&js::Tag::sought(&crate::TAGS, {text})")
+            }
+            Type::OptionalString if is_text => text,
+            _ => format!("&{}", self.represented_as(ty)),
         }
-        let text = self.represented_as(Type::OptionalString);
-        format!("js::Tag::sought(&crate::TAGS, &{text})")
     }
 
     fn represented_as(&self, ty: Type) -> String {
@@ -788,6 +824,8 @@ struct Lowerer<'g, 'a> {
     /// Whether there are globals only the library can use.
     has_hidden_globals: bool,
     frame: FrameId,
+    /// Concatenations that the function returns, and the variable that each starts with.
+    consumed: Vec<(NodeId, SymbolId)>,
     body: Body,
     jumps: Vec<Jump>,
     chains: Vec<Chain>,
@@ -795,6 +833,8 @@ struct Lowerer<'g, 'a> {
     disposables: Vec<String>,
     /// The calls that an `await` is of, which are lowered as a part of that.
     awaited: FxHashSet<NodeId>,
+    /// The expression being lowered whose value goes where any can be, though it is an instance.
+    own: Option<NodeId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -1004,6 +1044,7 @@ pub fn program(
             is_dynamic,
             has_hidden_globals: !missing.is_empty(),
             frame: PROGRAM,
+            consumed: Vec::new(),
             body: Body {
                 is_async: module.is_async,
                 ..Body::PLAIN
@@ -1012,6 +1053,7 @@ pub fn program(
             chains: Vec::new(),
             disposables: Vec::new(),
             awaited: FxHashSet::default(),
+            own: None,
             next_id: 0,
             items: String::new(),
             constants: FxHashSet::default(),
@@ -1077,6 +1119,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let Module {
             analysis, scoping, ..
         } = &self.module;
+        if self.own == Some(expression.node_id())
+            && let Some(ty) = analysis.structs.faced.get(&expression.node_id())
+        {
+            return *ty;
+        }
         match analysis.type_of(scoping, expression) {
             // They are kept as any value.
             Type::Numbers(_) => Type::Any,
@@ -1196,7 +1243,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     is_pure,
                     ..Ex::integer(Integer::Wide(name))
                 },
-                Storage::Cell => Ex::integer(Integer::Wide(format!("{name}.get()"))),
+                Storage::Cell | Storage::StaticCell => {
+                    Ex::integer(Integer::Wide(format!("{name}.get()")))
+                }
                 Storage::Constant => Ex {
                     integer: Some(match i32::try_from(range.min) {
                         Ok(value) if range.min == range.max => Integer::Literal(value.into()),
@@ -1212,7 +1261,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             };
         }
         if variable.stored() == Type::OptionalInteger {
-            return if variable.storage == Storage::Cell {
+            return if variable.storage.is_cell() {
                 Ex::optional_integer(format!("{name}.get()"))
             } else {
                 Ex {
@@ -1224,11 +1273,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         if matches!(variable.stored(), Type::Tag | Type::OptionalTag) {
             let code = match variable.storage {
-                Storage::Cell => format!("{name}.get()"),
+                Storage::Cell | Storage::StaticCell => format!("{name}.get()"),
                 _ => name,
             };
             return Ex {
-                is_pure: is_pure && variable.storage != Storage::Cell,
+                is_pure: is_pure && !variable.storage.is_cell(),
                 ..structs::tag_as(variable.ty, code)
             };
         }
@@ -1243,13 +1292,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 text: None,
                 integer: None,
                 parts: None,
+                cut: None,
                 stored: None,
                 unit: None,
                 tag: None,
                 borrows: None,
                 path: None,
             },
-            Storage::Cell => Ex {
+            Storage::Cell | Storage::StaticCell => Ex {
                 ty: variable.ty,
                 ..Ex::value(format!("{name}.get()"))
             },
@@ -1280,6 +1330,15 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ty: Type::Number,
                 ..Ex::value(format!("{name}.number()"))
             },
+            storage @ (Storage::Shared | Storage::Static)
+                if variable.ty == Type::String && self.is_lasting_binding(self.module, symbol) =>
+            {
+                Ex {
+                    ty: Type::String,
+                    borrows: (storage == Storage::Static).then_some(Lender::Scope),
+                    ..Ex::reference(format!("js::known_string({name}.lasting())"))
+                }
+            }
             Storage::Shared | Storage::Static => {
                 let value = Ex::value(format!("{name}.value()"));
                 if variable.ty == Type::Any {
@@ -1394,7 +1453,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let is_early_class = flags.intersects(SymbolFlags::Class)
             && (variable.is_checked || self.cyclic.contains(&module.id));
         matches!(variable.storage, Storage::Shared | Storage::Static)
-            && variable.ty == Type::Any
+            && matches!(variable.ty, Type::Any | Type::String)
             && !is_early_class
             && !flags.intersects(SymbolFlags::FunctionScopedVariable)
             && !module.scoping.symbol_is_mutated(symbol)
@@ -1689,6 +1748,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         out.push_str("NAMESPACE }\n");
         out.push_str(&self.instance_variables());
+        out.push_str(&self.cell_variables());
         out.push_str(&self.items);
         let _ = write!(
             out,

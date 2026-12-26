@@ -5,6 +5,9 @@
 //! function, in other modules too. No other variable has a name with a dot. This is only done if
 //! the program uses the class for nothing but its members and its instances, so that nothing can
 //! tell the difference. What is left is a class that can be a struct.
+//!
+//! For older targets TypeScript writes `class C { static { this.made = 0; } }` or
+//! `class C {} C.made = 0;` instead, which means the same.
 
 use oxc_allocator::{Allocator, ArenaVec, CloneIn as _, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
@@ -14,7 +17,7 @@ use oxc_ast::{
         ExportDefaultDeclarationKind, ExportSpecifier, Expression, ExpressionStatement,
         FormalParameterKind, FormalParameters, Function, FunctionBody, FunctionType,
         IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleDeclaration,
-        ModuleExportName, NewExpression, ObjectPropertyKind, PrivateIdentifier, Program,
+        ModuleExportName, NewExpression, NewTarget, ObjectPropertyKind, PrivateIdentifier, Program,
         PropertyKey, SequenceExpression, SimpleAssignmentTarget, Statement, StaticBlock,
         StringLiteral, Super, ThisExpression, VariableDeclaration, VariableDeclarationKind,
         VariableDeclarator,
@@ -22,12 +25,14 @@ use oxc_ast::{
     builder::AstBuilder,
 };
 use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
+use oxc_semantic::Scoping;
 use oxc_span::{GetSpan as _, SPAN, Span};
 use oxc_str::Ident;
 use oxc_syntax::{
     node::NodeId,
-    operator::{BinaryOperator, UnaryOperator},
+    operator::{AssignmentOperator, BinaryOperator, UnaryOperator},
     scope::ScopeFlags,
+    symbol::SymbolId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -97,11 +102,75 @@ struct ClassInfo {
     assigned: FxHashSet<String>,
     /// The fields that other modules read.
     shared: FxHashSet<String>,
+    /// The fields that hold functions without a name, as [assigning](Initial) one gives it none.
+    unnamed: FxHashSet<String>,
     /// Whether it has a static block.
     has_block: bool,
 }
 
+/// A statement `C.name = value;` right after the class or a block `static { this.name = value; }`
+/// in it, which is what TypeScript makes of a static field for older targets.
+struct Initial<'e, 'a> {
+    statement: NodeId,
+    name: &'a str,
+    value: &'e Expression<'a>,
+}
+
+impl<'e, 'a> Initial<'e, 'a> {
+    /// `in_block` is whether the statement is in the class, where `this` is the class too.
+    fn of(
+        it: &'e Statement<'a>,
+        class: SymbolId,
+        in_block: bool,
+        scoping: &Scoping,
+    ) -> Option<Self> {
+        let Statement::ExpressionStatement(it) = it else {
+            return None;
+        };
+        let Expression::AssignmentExpression(assignment) = &it.expression else {
+            return None;
+        };
+        let AssignmentTarget::StaticMemberExpression(target) = &assignment.left else {
+            return None;
+        };
+        let is_class = match &target.object {
+            Expression::Identifier(id) => {
+                let reference = scoping.get_reference(id.reference_id.get()?);
+                reference.symbol_id() == Some(class)
+            }
+            Expression::ThisExpression(_) => in_block,
+            _ => false,
+        };
+        let name = target.property.name.as_str();
+        // Classes have those from the start, and they can't be assigned.
+        let is_special = matches!(name, "name" | "length" | "prototype");
+        (assignment.operator == AssignmentOperator::Assign && is_class && !is_special).then_some(
+            Self {
+                statement: it.node_id.get(),
+                name,
+                value: &assignment.right,
+            },
+        )
+    }
+}
+
 impl ClassInfo {
+    /// Adds the field that a statement after the class gives its first value, unless it has a
+    /// member of that name.
+    fn add_initial(&mut self, it: &Initial<'_, '_>) -> bool {
+        let name = it.name.to_owned();
+        if self.members.contains_key(&name) {
+            return false;
+        }
+        self.members.insert(name.clone(), Member::Field);
+        if it.value.is_anonymous_function_definition() {
+            self.unnamed.insert(name.clone());
+        }
+        let parameters = named_callbacks::of_expression(it.value);
+        self.functions.extend(parameters.map(|it| (name, it)));
+        true
+    }
+
     /// Whether other modules get the value of a field from a function.
     fn has_reader(&self, name: &str) -> bool {
         let is_field = self.members.get(name) == Some(&Member::Field);
@@ -115,6 +184,8 @@ pub struct Statics {
     classes: FxHashMap<Variable, ClassInfo>,
     /// The modules that have such classes or use members of them.
     modules: FxHashSet<usize>,
+    /// The statements of each module that are the [first values](Initial) of fields.
+    initial: FxHashMap<(usize, NodeId), (Variable, String)>,
 }
 
 /// The variable of a class that code refers to by a name or `this`.
@@ -188,14 +259,38 @@ impl Statics {
     pub fn find(graph: &Graph<'_>, links: &[Links]) -> Self {
         let mut classes = FxHashMap::default();
         let mut escaped = FxHashSet::default();
+        let mut initial = FxHashMap::default();
         for (place, module) in graph.0.iter().enumerate() {
             if module.is_library {
                 continue;
             }
-            for class in module.program.body.iter().filter_map(declared) {
+            for (index, statement) in module.program.body.iter().enumerate() {
+                let Some(class) = declared(statement) else {
+                    continue;
+                };
                 let id = class.id.as_ref().and_then(|id| id.symbol_id.get());
                 let Some(symbol) = id else { continue };
-                let class_info = info(class, |id| resolve(module, &links[place], place, id));
+                let mut class_info = info(class, |id| resolve(module, &links[place], place, id));
+                if let Some(info) = &mut class_info {
+                    let initial_of =
+                        |it, in_block| Initial::of(it, symbol, in_block, &module.scoping);
+                    let blocks = class.body.body.iter().filter_map(|it| match it {
+                        ClassElement::StaticBlock(it) => match it.body.as_slice() {
+                            [statement] => initial_of(statement, true),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                    let after = module.program.body[index + 1..].iter();
+                    let after = after.map_while(|it| initial_of(it, false));
+                    for it in blocks.chain(after) {
+                        // Another value for the same field is an assignment like any other.
+                        if info.add_initial(&it) {
+                            let member = ((place, symbol), it.name.to_owned());
+                            initial.insert((place, it.statement), member);
+                        }
+                    }
+                }
                 let is_opaque = links[place].opaque.contains(&symbol)
                     || module.scoping.symbol_is_mutated(symbol)
                     || !class.decorators.is_empty();
@@ -203,6 +298,20 @@ impl Statics {
                     escaped.insert((place, symbol));
                 }
                 classes.insert((place, symbol), class_info.unwrap_or_default());
+            }
+        }
+        for (class, name) in initial.values() {
+            // Assigning a name that only has a getter throws.
+            let parent = classes.get(class).and_then(|info| info.parent);
+            let inherited = parent.and_then(|parent| owner(&classes, parent, name));
+            if let Some((
+                _,
+                Member::Method {
+                    is_getter: true, ..
+                },
+            )) = inherited
+            {
+                escaped.insert(*class);
             }
         }
         let mut modules = FxHashSet::default();
@@ -218,8 +327,10 @@ impl Statics {
                 links: &links[place],
                 place,
                 classes: &classes,
+                initial: &initial,
                 this: None,
                 within: None,
+                constructs: None,
                 escaped: &mut escaped,
                 has_uses: false,
                 mentions_constructor: false,
@@ -263,7 +374,11 @@ impl Statics {
                 .filter(|(_, info)| !info.members.is_empty() || info.has_block)
                 .map(|((place, _), _)| *place),
         );
-        Self { classes, modules }
+        Self {
+            classes,
+            modules,
+            initial,
+        }
     }
 
     /// The modules that [`Statics::moved`] changes.
@@ -319,9 +434,9 @@ impl Statics {
         let classes = self.classes.iter().filter(|((of, _), _)| *of == place);
         let names = classes.flat_map(|(class, info)| {
             let functions = info.members.keys().filter(|name| !info.has_reader(name));
-            let functions = functions.map(|name| variable(graph, *class, name));
+            let functions = functions.map(|name| variable(graph, *class, info, name));
             let shared = info.shared.iter().filter(|name| info.has_reader(name));
-            functions.chain(shared.map(|name| reader(&variable(graph, *class, name))))
+            functions.chain(shared.map(|name| reader(&variable(graph, *class, info, name))))
         });
         let mut names: Vec<String> = names.collect();
         names.sort_unstable();
@@ -347,8 +462,11 @@ fn named_function(
 }
 
 /// The variable for a member, in the module of its class.
-fn variable(graph: &Graph<'_>, (place, symbol): Variable, name: &str) -> String {
-    format!("{}.{name}", graph.0[place].scoping.symbol_name(symbol))
+fn variable(graph: &Graph<'_>, (place, symbol): Variable, info: &ClassInfo, name: &str) -> String {
+    // A function gets what comes after the last dot as its name.
+    let end = if info.unnamed.contains(name) { "." } else { "" };
+    let class = graph.0[place].scoping.symbol_name(symbol);
+    format!("{class}.{name}{end}")
 }
 
 /// The function that reads a field for other modules.
@@ -464,10 +582,13 @@ struct Finder<'f, 'a> {
     links: &'f Links,
     place: usize,
     classes: &'f FxHashMap<Variable, ClassInfo>,
+    initial: &'f FxHashMap<(usize, NodeId), (Variable, String)>,
     /// The class that `this` is.
     this: Option<Variable>,
     /// The class that has the static member that this goes through.
     within: Option<Variable>,
+    /// The class whose constructor this is in.
+    constructs: Option<Variable>,
     escaped: &'f mut FxHashSet<Variable>,
     /// Whether this uses members.
     has_uses: bool,
@@ -570,6 +691,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
 
     /// Reading a class for nothing shows nothing of it.
     fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        if self.initial.contains_key(&(self.place, it.node_id.get()))
+            && let Expression::AssignmentExpression(it) = &it.expression
+        {
+            self.visit_expression(&it.right);
+            return;
+        }
         if self.class_of(&it.expression).is_none() {
             walk::walk_expression_statement(self, it);
         }
@@ -647,10 +774,17 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             it.value.as_str() == Some("constructor") && !self.only_compares(it.node_id.get());
     }
 
+    /// It is the class or one that extends it.
+    fn visit_new_target(&mut self, it: &NewTarget) {
+        if !self.only_compares(it.node_id.get()) {
+            self.escaped.extend(self.constructs);
+        }
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let outer = self.this.take();
+        let outer = (self.this.take(), self.constructs.take());
         walk::walk_function(self, it, flags);
-        self.this = outer;
+        (self.this, self.constructs) = outer;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
@@ -672,10 +806,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
             self.visit_expression(&heritage.expression);
         }
         for element in &it.body.body {
-            let outer = (self.this, self.within);
+            let outer = (self.this, self.within, self.constructs.take());
             match element {
                 ClassElement::MethodDefinition(it) => {
-                    if !it.kind.is_constructor() {
+                    if it.kind.is_constructor() {
+                        self.constructs = own;
+                    } else {
                         self.visit_property_key(&it.key);
                     }
                     self.this = own.filter(|_| it.r#static);
@@ -700,7 +836,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                     walk::walk_class_element(self, element);
                 }
             }
-            (self.this, self.within) = outer;
+            (self.this, self.within, self.constructs) = outer;
         }
     }
 }
@@ -777,7 +913,7 @@ impl<'a> Mover<'_, 'a> {
     fn variable(&mut self, object: &Expression<'_>, name: &str) -> Option<Ident<'a>> {
         let class = class_of(object, self.this, |id| self.resolve(id))?;
         let (owner, _) = self.statics.owner(class, name)?;
-        let mut variable = variable(self.graph, owner, name);
+        let mut variable = variable(self.graph, owner, &self.statics.classes[&owner], name);
         if owner.0 == self.place {
             return Some(self.name(&variable));
         }
@@ -812,7 +948,7 @@ impl<'a> Mover<'_, 'a> {
             match element {
                 ClassElement::MethodDefinition(mut it) if it.r#static => {
                     let name = member_name(&it.key).unwrap_or_default();
-                    let name = self.name(&variable(self.graph, own, &name));
+                    let name = self.name(&variable(self.graph, own, info, &name));
                     let mut function = it.value.take_in_box(&self.ast);
                     function.r#type = FunctionType::FunctionDeclaration;
                     function.id = Some(BindingIdentifier::new(it.key.span(), name, &self.ast));
@@ -820,22 +956,28 @@ impl<'a> Mover<'_, 'a> {
                 }
                 ClassElement::PropertyDefinition(mut it) if it.r#static => {
                     let name = member_name(&it.key).unwrap_or_default();
-                    let variable = variable(self.graph, own, &name);
+                    let variable = variable(self.graph, own, info, &name);
                     is_first &= it.value.as_ref().is_none_or(|it| self.does_nothing(it));
                     let list = if is_first { &mut before } else { &mut after };
                     let span = it.key.span();
-                    let kind = if it.value.is_none() || info.assigned.contains(&name) {
-                        VariableDeclarationKind::Let
-                    } else {
-                        VariableDeclarationKind::Const
-                    };
-                    let variable_name = self.name(&variable);
-                    list.push(self.declaration(kind, span, variable_name, it.value.take()));
+                    list.push(self.field(info, &name, &variable, span, it.value.take()));
                     if info.shared.contains(&name) && info.has_reader(&name) {
                         after.push(self.reader(&variable));
                     }
                 }
                 ClassElement::StaticBlock(mut it) => {
+                    if let [statement] = it.body.as_mut_slice() {
+                        let does_nothing = matches!(&*statement, Statement::ExpressionStatement(it)
+                            if matches!(&it.expression, Expression::AssignmentExpression(it)
+                                if self.does_nothing(&it.right)));
+                        if let Some([field, reader]) = self.take_initial(statement) {
+                            is_first &= does_nothing;
+                            let list = if is_first { &mut before } else { &mut after };
+                            list.extend(field);
+                            after.extend(reader);
+                            continue;
+                        }
+                    }
                     is_first = false;
                     let body = it.body.take_in(&self.ast);
                     after.push(Statement::new_block_statement(it.span, body, &self.ast));
@@ -845,6 +987,42 @@ impl<'a> Mover<'_, 'a> {
         }
         class.body.body = ArenaVec::from_iter_in(rest, &self.ast.allocator());
         [before, after]
+    }
+
+    /// The declaration of a field instead of the statement that gives it its first value, and that
+    /// of its [`reader`] if it has one.
+    fn take_initial(&self, statement: &mut Statement<'a>) -> Option<[Option<Statement<'a>>; 2]> {
+        let Statement::ExpressionStatement(it) = statement else {
+            return None;
+        };
+        let (class, name) = self.statics.initial.get(&(self.place, it.node_id.get()))?;
+        let info = self.statics.classes.get(class)?;
+        let Expression::AssignmentExpression(assignment) = &mut it.expression else {
+            return None;
+        };
+        let variable = variable(self.graph, *class, info, name);
+        let value = assignment.right.take_in(&self.ast);
+        let span = assignment.left.span();
+        let field = self.field(info, name, &variable, span, Some(value));
+        let is_read = info.shared.contains(name) && info.has_reader(name);
+        Some([Some(field), is_read.then(|| self.reader(&variable))])
+    }
+
+    /// The declaration of the variable for a field.
+    fn field(
+        &self,
+        info: &ClassInfo,
+        name: &str,
+        variable: &str,
+        span: Span,
+        value: Option<Expression<'a>>,
+    ) -> Statement<'a> {
+        let kind = if value.is_none() || info.assigned.contains(name) {
+            VariableDeclarationKind::Let
+        } else {
+            VariableDeclarationKind::Const
+        };
+        self.declaration(kind, span, self.name(variable), value)
     }
 
     /// Whether evaluating an expression runs no code and depends on nothing.
@@ -974,6 +1152,10 @@ impl<'a> VisitMut<'a> for Mover<'_, 'a> {
         walk_mut::walk_program(self, it);
         let mut body = Vec::new();
         for mut statement in it.body.take_in(&self.ast) {
+            if let Some(found) = self.take_initial(&mut statement) {
+                body.extend(found.into_iter().flatten());
+                continue;
+            }
             let class = declared_mut(&mut statement);
             let members = class.map(|class| self.take_members(class));
             let [before, after] = members.unwrap_or_default();
@@ -1019,7 +1201,12 @@ impl<'a> VisitMut<'a> for Mover<'_, 'a> {
 
     fn visit_private_identifier(&mut self, it: &mut PrivateIdentifier<'a>) {
         if let Some(class) = self.within {
-            it.name = self.name(&variable(self.graph, class, &it.name));
+            it.name = self.name(&variable(
+                self.graph,
+                class,
+                &self.statics.classes[&class],
+                &it.name,
+            ));
         }
     }
 

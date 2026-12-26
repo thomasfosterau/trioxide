@@ -684,8 +684,11 @@ fn array_species_create(original: &Object, length: usize) -> Completion<Object> 
     }
     if matches!(constructor, Value::Object(_)) {
         constructor = get_v_at(&constructor, symbol_site!(species))?;
+        if constructor.is_nullish() {
+            constructor = Value::Undefined;
+        }
     }
-    if constructor.is_nullish() {
+    if constructor.is_undefined() {
         return array_create(length_to_number(length), None);
     }
     match constructor.as_constructor() {

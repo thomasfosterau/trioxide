@@ -6,18 +6,22 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::{
-    Completion, Holder, Object, PropertyKey, Value,
+    Attributes, Completion, Holder, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
     get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
-    properties::{Layout, Shape},
+    properties::{Layout, Properties, Shape},
     put_value,
     value::length_to_number,
 };
 
 /// How many more kinds of objects than one an access remembers.
 const MORE: usize = 3;
+/// How often an access can replace what still holds before it uses the memory that all share.
+const CROWDED: u8 = 8;
+/// How many places accesses remember together. A power of two.
+const SHARED: usize = 512;
 
 /// One place in the program that reads or writes the property under a fixed key.
 #[derive(Debug)]
@@ -27,11 +31,28 @@ pub struct Site {
     pub(crate) is_byte_length: bool,
     /// The kinds of keys that this is among.
     pub(crate) special: Special,
+    /// Whether the program computes the key, so that there may be many like it.
+    is_computed: bool,
     first: Entry,
     /// What it found in objects of other kinds than the first.
     more: OnceCell<Box<[Entry; MORE]>>,
     /// Which of `more` is the next to go.
     next: Cell<usize>,
+    /// How often it replaced what still held, up to `CROWDED`.
+    replaced: Cell<u8>,
+}
+
+/// What accesses that see many kinds of objects found.
+#[derive(Default)]
+struct Shared {
+    /// The address of the key, which its accesses, that are never freed, keep alive.
+    key: Cell<usize>,
+    entry: Entry,
+}
+
+thread_local! {
+    static FOUND: &'static [Shared; SHARED] =
+        crate::lasting::keep(std::array::from_fn(|_| Shared::default()));
 }
 
 /// The layout of an object's own properties, and where an access found its property then: a
@@ -199,16 +220,41 @@ impl Site {
 
     /// The access to the property under `key`, which must not be an array index.
     pub(crate) fn of(key: PropertyKey) -> &'static Self {
+        crate::lasting::keep(Self::with(key, false))
+    }
+
+    /// The accesses with a key that the program computes, which must not be an array index.
+    pub(crate) fn computed(key: PropertyKey) -> Self {
+        Self::with(key, true)
+    }
+
+    fn with(key: PropertyKey, is_computed: bool) -> Self {
         let is_length = key == key!("length");
-        crate::lasting::keep(Self {
+        Self {
+            is_computed,
             is_length,
             is_byte_length: key == key!("byteLength"),
-            special: Special::of_key(is_length, numeric_index(&key).is_some()),
+            special: Special::of_key(
+                is_length,
+                numeric_index(&key).is_some(),
+                key == key!("stack"),
+            ),
             key,
             first: Entry::default(),
             more: OnceCell::new(),
             next: Cell::new(0),
-        })
+            replaced: Cell::new(0),
+        }
+    }
+
+    /// The shape of objects with these properties once an assignment has added this one.
+    pub(crate) fn added_to(&self, properties: &Properties) -> Option<&'static Shape> {
+        let shape = properties.shape()?;
+        if self.is_computed {
+            shape.with(&self.key, Attributes::ALL)
+        } else {
+            shape.with_fixed(&self.key, Attributes::ALL)
+        }
     }
 
     /// The position of the property that the access found first, if that was the own one of an
@@ -237,13 +283,47 @@ impl Site {
     }
 
     /// What the access found in an object of this layout with this prototype chain.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "a `Place` returned in memory is copied before its parts have arrived there, \
+                  which takes longer than all the rest"
+    )]
+    #[inline(always)]
     pub(crate) fn find(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Place> {
         if self.first.is_of(layout, &chain) {
             return self.first.place();
         }
         let more = self.more.get()?;
         more.iter().find(|it| it.is_of(layout, &chain))?.place()
+    }
+
+    /// Whether the access sees so many kinds of objects that it would only forget one for another.
+    ///
+    /// Those with a computed key never are: they don't live as long as the memory that is shared.
+    #[inline]
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.replaced.get() >= CROWDED && !self.is_computed
+    }
+
+    fn shared(&self, layout: Layout) -> Option<(&'static Shared, usize)> {
+        let key = self.key.address()?;
+        let place = layout.number().wrapping_mul(31).wrapping_add(key) / 16 % SHARED;
+        Some((&FOUND.with(|found| *found)[place], key))
+    }
+
+    /// The same as [`find`](Self::find), of what any crowded access to this key found.
+    pub(crate) fn find_shared(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Place> {
+        let (shared, key) = self.shared(layout)?;
+        let is_it = shared.key.get() == key && shared.entry.is_of(layout, &chain);
+        is_it.then(|| shared.entry.place())?
+    }
+
+    /// Remembers what a crowded access found.
+    pub(crate) fn note_shared(&self, layout: Layout, place: Place) {
+        if let Some((shared, key)) = self.shared(layout) {
+            shared.key.set(key);
+            shared.entry.set(layout, place);
+        }
     }
 
     /// Remembers what the access found, in place of what is out of date.
@@ -256,6 +336,7 @@ impl Site {
             entry.unwrap_or_else(|| {
                 let next = self.next.get();
                 self.next.set((next + 1) % MORE);
+                self.replaced.set(self.replaced.get().saturating_add(1));
                 &more[next]
             })
         };
@@ -489,6 +570,36 @@ mod tests {
             }
             assert_eq!(read(site, &without), "undefined");
         }
+    }
+
+    #[test]
+    fn finds_the_property_among_many_shapes() {
+        crate::heap::start();
+        let site = Site::new("many");
+        let names: Vec<String> = (0..12).map(|index| format!("k{index}")).collect();
+        let parent = object(None, &["many"]);
+        let read_all = |inherited: &str| {
+            for (index, name) in names.iter().enumerate() {
+                let own = object(None, &[name, "many"]);
+                let child = object(parent.as_object().cloned(), &[name]);
+                let without = object(None, &[name, "x"]);
+                assert_eq!(read(site, &own), "many", "{index}");
+                assert_eq!(read(site, &child), inherited, "{index}");
+                assert_eq!(read(site, &without), "undefined", "{index}");
+            }
+        };
+        for _ in 0..3 {
+            read_all("many");
+        }
+        assert!(site.is_crowded());
+        put_value(&parent, &"many".into(), 1.0.into()).unwrap();
+        read_all("1");
+        parent.as_object().unwrap().delete(&"many".into()).unwrap();
+        read_all("undefined");
+        read_all("undefined");
+        put_value(&parent, &"other".into(), 1.0.into()).unwrap();
+        put_value(&parent, &"many".into(), 2.0.into()).unwrap();
+        read_all("2");
     }
 
     #[test]

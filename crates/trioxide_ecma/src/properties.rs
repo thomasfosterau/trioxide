@@ -36,6 +36,19 @@ const MAX_SEARCH: usize = 8;
 
 type Index = FxHashMap<PropertyKey, usize>;
 
+/// The position of a key among a few.
+#[inline]
+fn search(keys: &[(PropertyKey, Attributes)], key: &PropertyKey) -> Option<usize> {
+    let mut keys = keys.iter();
+    match key {
+        // The usual case, which is one comparison of addresses each.
+        PropertyKey::String(key) => {
+            keys.position(|(own, _)| matches!(own, PropertyKey::String(own) if own == key))
+        }
+        key => keys.position(|(own, _)| own == key),
+    }
+}
+
 /// The keys and attributes that objects share.
 #[derive(Debug, Default)]
 pub(crate) struct Shape {
@@ -61,7 +74,7 @@ impl Shape {
     #[inline]
     pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
         if self.keys.len() <= MAX_SEARCH {
-            return self.keys.iter().position(|(own, _)| own == key);
+            return search(&self.keys, key);
         }
         self.index
             .get_or_init(|| index(self.keys.iter().map(|(key, _)| key)))
@@ -226,6 +239,13 @@ pub(crate) struct Properties {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layout(NonZeroUsize);
 
+impl Layout {
+    /// A number that no other layout has.
+    pub(crate) fn number(self) -> usize {
+        self.0.get()
+    }
+}
+
 #[derive(Debug)]
 enum Keys {
     Shared(Changed, &'static Shape),
@@ -276,7 +296,7 @@ impl OwnKeys {
     fn position(&self, key: &PropertyKey) -> Option<usize> {
         match &self.index {
             Some(index) => index.get(key).copied(),
-            None => self.keys.iter().position(|(own, _)| own == key),
+            None => search(&self.keys, key),
         }
     }
 

@@ -3,7 +3,7 @@
 import { _startReading } from 'net';
 import { Readable, Stream, finished } from 'stream';
 import { codedError, invalidArgumentType, invalidArgumentValue } from 'internal/errors';
-import { date, is_header_value, is_token } from 'native:http';
+import { date, is_header, is_header_value, is_token, join_headers } from 'native:http';
 
 export const nop = () => {};
 
@@ -263,7 +263,17 @@ export function storeHead(message, firstLine, headers) {
     hasTrailer: false,
   };
   if (headers) {
-    if (headers === message[kHeadersOut]) {
+    const lines = headers === message[kHeadersOut] ? join_headers(headers) : undefined;
+    if (lines !== undefined) {
+      state.head += lines;
+      state.hasDate = headers.date !== undefined;
+      const length = headers['content-length'];
+      if (length !== undefined) {
+        state.hasLength = true;
+        message._contentLength = +length[1];
+        message._isLengthRemoved = false;
+      }
+    } else if (headers === message[kHeadersOut]) {
       for (const key in headers) {
         const [name, value] = headers[key];
         storeHeader(message, state, name, value, true);
@@ -475,8 +485,10 @@ inherit(OutgoingMessage, Stream, {
   },
   setHeader(name, value) {
     if (this._header) throw headersSent('set');
-    validateHeaderName(name);
-    validateHeaderValue(name, value);
+    if (!is_header(name, value)) {
+      validateHeaderName(name);
+      validateHeaderValue(name, value);
+    }
     setOut(this, name, value);
     return this;
   },
@@ -612,8 +624,8 @@ inherit(OutgoingMessage, Stream, {
       const isText = typeof data === 'string';
       this._isHeadSent = true;
       if (isText && (encoding === 'utf8' || encoding === 'latin1' || !encoding)) {
-        // Header values are Latin-1, and nothing else in the head needs more than ASCII.
-        if (/^[\x00-\x7f]*$/.test(this._header)) return this._writeRaw(this._header + data, encoding, callback);
+        // As in Node, headers that aren't ASCII then have the encoding of the body.
+        return this._writeRaw(this._header + data, encoding, callback);
       }
       this._writeRaw(this._header, 'latin1', null);
     }

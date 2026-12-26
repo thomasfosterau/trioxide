@@ -5,8 +5,9 @@ use std::any::Any;
 use super::Operand;
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key,
-    realm::intrinsics, site, site::symbol_site, to_length, to_object, to_property_key,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
+    put_value_at, realm::intrinsics, site, site::symbol_site, to_length, to_object,
+    to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -42,7 +43,7 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
                     return Ok(crate::JsString::from_unit(unit).into());
                 }
             }
-            _ if *key == key!("length") => return Ok(text.len().into()),
+            _ if key.is_length() => return Ok(text.len().into()),
             _ => {}
         }
     }
@@ -68,6 +69,11 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
 /// The same for what isn't an element of an array.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
+    if let (Value::Object(_), Some(text)) = (value, property.text())
+        && let Some(sites) = name::sites_of(text)
+    {
+        return get_v_at(value, &sites.get);
+    }
     if let Some(index) = property.number().and_then(exact_index) {
         match value {
             Value::Object(object) => {
@@ -88,7 +94,7 @@ fn get_other_element(value: &Value, property: impl Operand) -> Completion {
     if value.is_nullish() {
         return property.with(|property| get_element_of_nothing(value, property));
     }
-    get_v(value, &property.to_key()?)
+    property.with_key(|key| get_v(value, key))
 }
 
 /// The error for reading a property of `undefined` or `null`.
@@ -257,6 +263,12 @@ pub(super) fn put_other_element(
     property: impl Operand,
     new: Value,
 ) -> Completion<()> {
+    if let (Value::Object(object), Some(text)) = (value, property.text())
+        && object.has_shape()
+        && let Some(sites) = name::sites_of(text)
+    {
+        return put_value_at(value, &sites.set, new);
+    }
     if value.is_nullish() {
         let name = property.with(|property| match property {
             Value::Symbol(symbol) => Ok(symbol.clone().into()),
@@ -264,7 +276,7 @@ pub(super) fn put_other_element(
         })?;
         return put_value(value, &name, new);
     }
-    put_value(value, &property.to_key()?, new)
+    property.with_key(|key| put_value(value, key, new))
 }
 
 fn set_with_receiver(
@@ -878,7 +890,13 @@ pub fn has_property(value: &Value, key: impl Operand) -> Completion<bool> {
             error::describe(value).trim_matches('"')
         )));
     };
-    object.has_property(&to_property_key(key)?)
+    if let Some(text) = key.text()
+        && let Some(sites) = name::sites_of(text)
+        && let Some(found) = object.has_at(&sites.get)
+    {
+        return Ok(found);
+    }
+    key.with_key(|key| object.has_property(key))
 }
 
 /// Appends to an array without holes or changed attributes, as `push` would.
