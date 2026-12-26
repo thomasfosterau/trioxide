@@ -7,8 +7,6 @@ Array/set-with-indexed-property-on-prototype-chain.js | wrong
 Array/sort-delete-ascending-order.js | wrong
 Array/sort-typedarray-with-own-length.js | wrong
 Array/species.js | unsupported: eval can't be compiled ahead of time
-Array/unscopables.js | unsupported: with can't be compiled to Rust
-Array/values.js | unsupported: with can't be compiled to Rust
 ArrayBuffer/slice-species.js | wrong
 AsyncGenerators/for-await-bad-syntax.js | unsupported: eval can't be compiled ahead of time
 AsyncGenerators/for-await-of-error.js | unsupported: eval can't be compiled ahead of time
@@ -17,7 +15,6 @@ Date/constructor-one-Date-argument.js | wrong
 Date/defaultvalue.js | wrong
 Date/non-iso.js | wrong
 Error/AggregateError.js | wrong
-Function/10.2.1.1.6.js | unsupported: with can't be compiled to Rust
 Function/Function-prototype.js | wrong
 Function/Function-with-eval.js | wrong
 Function/arguments-iterator.js | wrong
@@ -268,7 +265,7 @@ extensions/weakmap.js | wrong
 fields/await-identifier-script.js | unsupported: eval can't be compiled ahead of time
 fields/bug1587574.js | unsupported: eval can't be compiled ahead of time
 generators/gen-with-call-obj.js | wrong
-generators/iteration.js | unsupported: with can't be compiled to Rust
+generators/iteration.js | wrong
 generators/regress-366941.js | unsupported: eval can't be compiled ahead of time
 generators/runtime.js | wrong
 generators/syntax.js | wrong
@@ -277,37 +274,26 @@ generators/yield-star-throw-htmldda.js | wrong
 global/adding-global-var-nonextensible-error.js | unsupported: eval can't be compiled ahead of time
 global/bug-320887.js | unsupported: eval can't be compiled ahead of time
 global/eval-01.js | unsupported: eval can't be compiled ahead of time
-global/eval-02.js | unsupported: with can't be compiled to Rust
+global/eval-02.js | unsupported: eval can't be compiled ahead of time
 global/eval-in-strict-eval-in-normal-function.js | unsupported: eval can't be compiled ahead of time
-global/eval-inside-with-is-direct.js | unsupported: with can't be compiled to Rust
+global/eval-inside-with-is-direct.js | unsupported: eval can't be compiled ahead of time
 global/eval-native-callback-is-indirect.js | wrong
 global/parenthesized-eval-is-direct.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
-lexical-environment/block-scoped-functions-annex-b-eval.js | unsupported: with can't be compiled to Rust
+lexical-environment/block-scoped-functions-annex-b-eval.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-generators.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-if.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-label.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/block-scoped-functions-annex-b-with.js | unsupported: with can't be compiled to Rust
+lexical-environment/block-scoped-functions-annex-b-with.js | wrong
 lexical-environment/block-scoped-functions-deprecated-redecl.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/const-declaration-in-for-loop.js | wrong
 lexical-environment/eval-has-lexical-environment.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/for-loop-with-bindings-added-at-runtime.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/for-loop.js | wrong
-lexical-environment/implicit-this-in-with.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-basics.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-closures.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-const.js | unsupported: with can't be compiled to Rust
+lexical-environment/unscopables-closures.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/unscopables-delete.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/unscopables-getters.js | unsupported: with can't be compiled to Rust
 lexical-environment/unscopables-global.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/unscopables-ignored.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-miss.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-mutation-frozen.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-proto.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-proxy.js | unsupported: with can't be compiled to Rust
-lexical-environment/unscopables-tdz.js | unsupported: with can't be compiled to Rust
 lexical-environment/var-in-catch-body-annex-b-eval.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/with-global-ignores-global-let-variables.js | unsupported: with can't be compiled to Rust
 literals/numeric/idstart-after-numeric.js | unsupported: eval can't be compiled ahead of time
 misc/function-definition-eval.js | unsupported: eval can't be compiled ahead of time
 misc/future-reserved-words.js | unsupported: eval can't be compiled ahead of time
@@ -333,7 +319,6 @@ regress/regress-470758-02.js | unsupported: eval can't be compiled ahead of time
 regress/regress-499524.js | unsupported: eval can't be compiled ahead of time
 regress/regress-541255-3.js | unsupported: eval can't be compiled ahead of time
 regress/regress-541455.js | unsupported: eval can't be compiled ahead of time
-regress/regress-551763-0.js | unsupported: with can't be compiled to Rust
 regress/regress-554955-1.js | unsupported: eval can't be compiled ahead of time
 regress/regress-554955-2.js | unsupported: eval can't be compiled ahead of time
 regress/regress-554955-3.js | unsupported: eval can't be compiled ahead of time
@@ -352,7 +337,6 @@ regress/regress-586482-2.js | wrong
 regress/regress-586482-3.js | wrong
 regress/regress-586482-4.js | wrong
 regress/regress-588339.js | unsupported: eval can't be compiled ahead of time
-regress/regress-591897.js | unsupported: with can't be compiled to Rust
 regress/regress-592556-c35.js | wrong
 regress/regress-593256.js | unsupported: eval can't be compiled ahead of time
 regress/regress-596103.js | wrong
@@ -363,7 +347,6 @@ regress/regress-619003-1.js | unsupported: eval can't be compiled ahead of time
 regress/regress-636364.js | wrong
 regress/regress-640075.js | unsupported: eval can't be compiled ahead of time
 regress/regress-643222.js | unsupported: eval can't be compiled ahead of time
-regress/regress-672892.js | unsupported: with can't be compiled to Rust
 regress/regress-694306.js | unsupported: eval can't be compiled ahead of time
 regress/regress-698028-1.js | unsupported: eval can't be compiled ahead of time
 regress/regress-699682.js | unsupported: eval can't be compiled ahead of time

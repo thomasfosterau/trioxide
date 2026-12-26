@@ -1468,8 +1468,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
   `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
   fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
-  the whole-program analysis leave such files alone, so strict ones are faster. `with`, `eval` and a function's `caller` and `arguments`
-  are missing. `node:module` lacks what loads or
+  the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
+  object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
+  something outside. `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1524,7 +1525,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`,
+  to. Not supported yet: `eval` and `new Function`,
   Node's other modules, and npm packages without source.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
@@ -1535,6 +1536,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   programs that use `Intl` or a method that takes a locale, `intl-dates` for those that format
   dates for one, and `intl-names` for those that may use `Intl.DisplayNames`
   (`trioxide_translate`'s `features.rs`).
+- `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
+  write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
+  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
+  far.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.

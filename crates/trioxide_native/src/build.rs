@@ -256,6 +256,62 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/symbol.rs"),
     ),
     (
+        "builtins/temporal/duration.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/duration.rs"),
+    ),
+    (
+        "builtins/temporal/fields.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/fields.rs"),
+    ),
+    (
+        "builtins/temporal/instant.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/instant.rs"),
+    ),
+    (
+        "builtins/temporal/locale.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/locale.rs"),
+    ),
+    (
+        "builtins/temporal/mod.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/mod.rs"),
+    ),
+    (
+        "builtins/temporal/now.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/now.rs"),
+    ),
+    (
+        "builtins/temporal/options.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/options.rs"),
+    ),
+    (
+        "builtins/temporal/plain_date.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/plain_date.rs"),
+    ),
+    (
+        "builtins/temporal/plain_date_time.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/plain_date_time.rs"),
+    ),
+    (
+        "builtins/temporal/plain_month_day.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/plain_month_day.rs"),
+    ),
+    (
+        "builtins/temporal/plain_time.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/plain_time.rs"),
+    ),
+    (
+        "builtins/temporal/plain_year_month.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/plain_year_month.rs"),
+    ),
+    (
+        "builtins/temporal/provider.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/provider.rs"),
+    ),
+    (
+        "builtins/temporal/zoned_date_time.rs",
+        include_str!("../../trioxide_ecma/src/builtins/temporal/zoned_date_time.rs"),
+    ),
+    (
         "builtins/typed_array.rs",
         include_str!("../../trioxide_ecma/src/builtins/typed_array.rs"),
     ),
@@ -394,6 +450,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "operations/operators.rs",
         include_str!("../../trioxide_ecma/src/operations/operators.rs"),
+    ),
+    (
+        "operations/scope.rs",
+        include_str!("../../trioxide_ecma/src/operations/scope.rs"),
     ),
     (
         "operations/sloppy.rs",
