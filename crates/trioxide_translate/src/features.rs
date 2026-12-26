@@ -14,7 +14,8 @@ pub struct Features {
     dates: bool,
     names: bool,
     /// Running code from strings.
-    interpret: bool,
+    /// Whether it can run code from strings.
+    pub interpret: bool,
     temporal: bool,
 }
 

@@ -158,3 +158,29 @@ console.log(eval('this === module.exports'), eval('typeof require'));
   },
 }).method();
 console.log(eval('"\ud800a"').charCodeAt(0), eval('/\udfff/').source.charCodeAt(0), eval('"\u{10ffff}"').codePointAt(0));
+
+// The text of a function can be run again.
+{
+  const methods = {
+    async *a() {},
+    get b() {
+      return 1;
+    },
+    set c(value) {},
+    d() {},
+  };
+  class Sample {
+    static static() {}
+    e() {}
+  }
+  function add(a, b = 2) {
+    return a + b;
+  }
+  const again = (it) => eval(`(${it})`);
+  console.log(again(add)(1), again((a) => a * 2)(4), new (again(Sample))().e.name);
+  const text = (it) => String(it).replace(/\s+/g, ' ');
+  const { get } = Object.getOwnPropertyDescriptor(methods, 'b');
+  const { set } = Object.getOwnPropertyDescriptor(methods, 'c');
+  console.log([methods.a, get, set, methods.d, Sample.static, Sample.prototype.e].map(text));
+  console.log(String(Math.max));
+}

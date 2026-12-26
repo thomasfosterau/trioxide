@@ -2,11 +2,15 @@
 
 use std::fmt::Write as _;
 
-use oxc_ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, Declaration, ExportDefaultDeclarationKind,
-    Expression, FormalParameter, FormalParameters, Function, Statement,
+use oxc_ast::{
+    AstKind,
+    ast::{
+        ArrowFunctionBody, ArrowFunctionExpression, Declaration, ExportDefaultDeclarationKind,
+        Expression, FormalParameter, FormalParameters, Function, Statement,
+    },
 };
 use oxc_semantic::SymbolFlags;
+use oxc_span::{GetSpan as _, Span};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use rustc_hash::FxHashMap;
@@ -102,7 +106,49 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let (frame, code) = self.function_code(it, false);
         let code = self.compiled_code(&code);
-        self.create(frame, function_kind(it, is_method), &key, &it.params, &code)
+        let kind = function_kind(it, is_method);
+        let function = self.create(frame, kind, &key, &it.params, &code);
+        self.with_source(function, self.function_span(it.node_id.get(), it.span))
+    }
+
+    /// Gives code for a function object that function's source text, if the module keeps those.
+    pub(super) fn with_source(&self, function: String, span: Span) -> String {
+        if !self.module.keeps_source || span.is_empty() {
+            return function;
+        }
+        format!(
+            "js::with_source({function}, &SOURCE[{}..{}])",
+            span.start, span.end
+        )
+    }
+
+    /// Where a function's text is. That of a method includes its name.
+    fn function_span(&self, id: NodeId, span: Span) -> Span {
+        let source = self.module.source;
+        let between = |start: u32, end: u32| source.get(start as usize..end as usize);
+        match self.module.nodes.parent_kind(id) {
+            AstKind::ObjectMethodProperty(method) => method.span,
+            AstKind::MethodDefinition(method) => {
+                let decorators = method.decorators.last();
+                let start = decorators.map_or(method.span.start, |it| it.span.end);
+                let key = method.key.span().start;
+                let text = between(start, key).unwrap_or_default().trim_start();
+                let text = match text.strip_prefix("static") {
+                    Some(rest) if method.r#static => rest.trim_start(),
+                    _ => text,
+                };
+                let before_key = u32::try_from(text.len()).unwrap_or_default();
+                Span::new(key - before_key, method.span.end)
+            }
+            // [`crate::methods`] makes methods ordinary properties, which have a `:`.
+            AstKind::ObjectProperty(property)
+                if between(property.key.span().end, span.start)
+                    .is_some_and(|text| !text.contains(':')) =>
+            {
+                property.span
+            }
+            _ => span,
+        }
     }
 
     /// What a function object gets for its code: a closure, or the name of a Rust function if the
@@ -190,13 +236,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         let kind = if it.r#async { "Async" } else { "Method" };
         let name = bound_name(it).map(|name| format!("js::key!({})", quote(&name)));
-        self.create(
+        let function = self.create(
             frame,
             kind,
             name.as_deref().unwrap_or(key),
             &it.params,
             &code,
-        )
+        );
+        self.with_source(function, self.function_span(id, it.span))
     }
 
     /// A function that evaluates a field's initialiser, or runs a static block.
@@ -1063,13 +1110,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     fn direct_object(&mut self, it: &Function<'a>, function: &Direct, key: &str) -> String {
         let id = it.node_id.get();
         let call = self.direct_object_code(id, function, "call.this");
-        self.create(
+        let function = self.create(
             self.module.analysis.frame_of[&id],
             function_kind(it, function.is_method()),
             key,
             &it.params,
             &format!("|call| {call}"),
-        )
+        );
+        self.with_source(function, self.function_span(it.node_id.get(), it.span))
     }
 
     /// Lowers a function declaration. A top-level one becomes a Rust function. Returns code for
@@ -1105,7 +1153,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         } else {
             name
         };
-        Some(self.create(frame, function_kind(it, false), &key, &it.params, &code))
+        let function = self.create(frame, function_kind(it, false), &key, &it.params, &code);
+        Some(self.with_source(function, it.span))
     }
 }
 

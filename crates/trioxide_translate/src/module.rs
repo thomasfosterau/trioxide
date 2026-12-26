@@ -82,6 +82,8 @@ pub struct Module<'a> {
     pub name: String,
     /// Whether it is one of Node's.
     pub is_library: bool,
+    /// Whether its functions keep their source text.
+    pub keeps_source: bool,
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.

@@ -222,6 +222,9 @@ pub(crate) struct Function {
     pub(crate) class: RefCell<Option<Rc<ClassFields>>>,
     /// The name and length, until they become properties.
     initial: Cell<Option<(PropertyKey, u32)>>,
+    /// `[[SourceText]]`, if the program keeps it.
+    #[cfg(feature = "interpret")]
+    source: Cell<Option<&'static str>>,
 }
 
 impl fmt::Debug for Function {
@@ -272,6 +275,8 @@ impl Function {
             home_object: RefCell::new(None),
             class: RefCell::new(None),
             initial: Cell::new(Some((name, length))),
+            #[cfg(feature = "interpret")]
+            source: Cell::new(None),
         }
     }
 
@@ -441,6 +446,15 @@ pub fn with_values<const N: usize>(function: Object, values: [&Value; N]) -> Obj
     function
 }
 
+/// Gives a function that was just made its `[[SourceText]]`.
+#[cfg(feature = "interpret")]
+pub fn with_source(function: Object, source: &'static str) -> Object {
+    if let Slots::Function(slots) = function.slots() {
+        slots.source.set(Some(source));
+    }
+    function
+}
+
 /// `CreateBuiltinFunction`.
 pub(crate) fn builtin(name: impl Into<PropertyKey>, length: u32, code: Code) -> Object {
     let behaviour = Behaviour::Builtin {
@@ -592,12 +606,19 @@ pub(crate) fn function_name(function: &Object) -> String {
     }
 }
 
-/// `Function.prototype.toString`. The source text isn't available
-/// (`HostHasSourceTextAvailable`), except of functions made at run time.
+/// `Function.prototype.toString`. The source text is only available
+/// (`HostHasSourceTextAvailable`) in programs that can run code from strings.
 pub(crate) fn function_to_string(function: &Object) -> JsString {
     #[cfg(feature = "interpret")]
-    if let Some(source) = crate::interpret::source_of(function) {
-        return source;
+    {
+        if let Some(source) = crate::interpret::source_of(function) {
+            return source;
+        }
+        if let Slots::Function(slots) = function.slots()
+            && let Some(source) = slots.source.get()
+        {
+            return source.into();
+        }
     }
     format!("function {}() {{ [native code] }}", function_name(function)).into()
 }
