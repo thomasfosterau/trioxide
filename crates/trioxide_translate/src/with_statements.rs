@@ -39,7 +39,7 @@ use oxc_str::Ident;
 use oxc_syntax::{node::NodeId, operator::AssignmentOperator, scope::ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{block_functions, parameter_scopes};
+use crate::{block_functions, parameter_scopes, scripts};
 
 /// The function that makes an object of what a `with` is given, and the start of the names of the
 /// variables for those. No variable of the program has such a name.
@@ -156,7 +156,7 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
         )
     });
     let names: FxHashMap<ScopeId, Ident<'a>> = names.collect();
-    block_functions::find(&mut scoping, &nodes);
+    block_functions::find(&mut scoping, &nodes, &scripts::scopes(&nodes));
     parameter_scopes::find(&mut scoping, &nodes);
     let (uses, declarations) = Finder {
         scoping: &scoping,
@@ -173,6 +173,46 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
         hoisted: Vec::new(),
     };
     lowering.visit_program(program);
+}
+
+/// Makes assignments of these declarations of `var`s.
+pub fn assign_variables<'a>(
+    allocator: &'a Allocator,
+    program: &mut Program<'a>,
+    declarations: FxHashSet<NodeId>,
+) {
+    let mut lowering = Lowering {
+        ast: AstBuilder::from_program(allocator, program),
+        names: FxHashMap::default(),
+        uses: FxHashMap::default(),
+        declarations,
+        hoisted: Vec::new(),
+    };
+    lowering.visit_program(program);
+}
+
+/// `() => name = .value`, which tells the analyses that something else assigns a variable.
+pub fn assigner<'a>(name: Ident<'a>, ast: &AstBuilder<'a>) -> Expression<'a> {
+    let target = AssignmentTarget::new_assignment_target_identifier(SPAN, name, ast);
+    let value = Expression::new_identifier(SPAN, VALUE, ast);
+    let kind = FormalParameterKind::ArrowFormalParameters;
+    Expression::new_arrow_function_expression(
+        SPAN,
+        false,
+        None,
+        FormalParameters::boxed(SPAN, kind, ArenaVec::new_in(ast), None, ast),
+        None,
+        ArrowFunctionBody::from(assignment(target, value, ast)),
+        ast,
+    )
+}
+
+fn assignment<'a>(
+    target: AssignmentTarget<'a>,
+    value: Expression<'a>,
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    Expression::new_assignment_expression(SPAN, AssignmentOperator::Assign, target, value, ast)
 }
 
 /// How a name is used, and the objects it is looked up in.
@@ -198,7 +238,8 @@ impl<'a> Finder<'_, '_, 'a> {
         let mut declarations = FxHashSet::default();
         for node in self.nodes.iter() {
             match node.kind() {
-                AstKind::IdentifierReference(id) => {
+                // Names with dots are the compiler's own.
+                AstKind::IdentifierReference(id) if !id.name.starts_with('.') => {
                     let Some(reference) = id.reference_id.get() else {
                         continue;
                     };
@@ -294,18 +335,7 @@ impl<'a> Lowering<'a> {
             arguments.push(Argument::new_identifier(SPAN, name, ast));
         }
         if it.is_write {
-            let target = AssignmentTarget::new_assignment_target_identifier(SPAN, name, ast);
-            let value = Expression::new_identifier(SPAN, self.name(VALUE), ast);
-            let kind = FormalParameterKind::ArrowFormalParameters;
-            arguments.push(Argument::new_arrow_function_expression(
-                SPAN,
-                false,
-                None,
-                FormalParameters::boxed(SPAN, kind, ArenaVec::new_in(ast), None, ast),
-                None,
-                ArrowFunctionBody::from(self.assignment(target, value)),
-                ast,
-            ));
+            arguments.push(Argument::from(assigner(name, ast)));
         }
         let call = Expression::new_call_expression(
             SPAN,
@@ -322,8 +352,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn assignment(&self, target: AssignmentTarget<'a>, value: Expression<'a>) -> Expression<'a> {
-        let operator = AssignmentOperator::Assign;
-        Expression::new_assignment_expression(SPAN, operator, target, value, &self.ast)
+        assignment(target, value, &self.ast)
     }
 
     fn sequence(&self, mut all: Vec<Expression<'a>>) -> Option<Expression<'a>> {

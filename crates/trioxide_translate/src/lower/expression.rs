@@ -29,6 +29,7 @@ use crate::{
     keys::is_name,
     members::namespace_member,
     module::constant_specifier,
+    scripts::ScriptCall,
     structs::{Form, InstanceType, StructId, array_test, print_console},
     with_statements::{ScopedName, with_object},
 };
@@ -856,6 +857,9 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
+        }
+        if let Some(call) = ScriptCall::of(it) {
+            return self.script_call(&call);
         }
         if let Some(object) = with_object(it) {
             let object = self.expression(object).by_ref();
