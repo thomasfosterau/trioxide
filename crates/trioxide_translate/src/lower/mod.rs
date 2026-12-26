@@ -21,6 +21,7 @@ mod statement;
 mod strings;
 mod structs;
 mod views;
+mod with_names;
 
 use std::{cell::RefCell, fmt::Write as _};
 
@@ -49,6 +50,7 @@ use crate::{
     module::{ExportEntry, Graph, ImportName, Module, Resolved},
     patterns,
     statics::{function_name, is_member},
+    with_statements::ScopedName,
 };
 
 const HEADER: &str = "//! Compiled from TypeScript by trioxide. Do not edit.\n";
@@ -867,6 +869,8 @@ struct Lowerer<'g, 'a> {
     uses_import_meta: bool,
     /// Where the value of the next pattern comes from.
     destructured: Destructured,
+    /// The iterators of the array patterns around what is lowered, in this function.
+    patterns: Vec<String>,
     /// The strings whose code units the loops around here have at hand.
     views: Vec<views::View>,
     /// The typed arrays whose elements the loops around here have at hand.
@@ -1077,6 +1081,7 @@ pub fn program(
             errors: Vec::new(),
             uses_import_meta: false,
             destructured: Destructured::Nested,
+            patterns: Vec::new(),
             views: Vec::new(),
             array_views: Vec::new(),
             units: FxHashMap::default(),
@@ -1897,6 +1902,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let parts: Vec<String> =
                     it.expressions.iter().map(|it| self.describe(it)).collect();
                 format!("({})", parts.join(" , "))
+            }
+            Expression::StaticMemberExpression(it) if let Some(name) = ScopedName::of(it) => {
+                name.name.to_owned()
             }
             Expression::StaticMemberExpression(it) => {
                 let object = self.describe(&it.object);

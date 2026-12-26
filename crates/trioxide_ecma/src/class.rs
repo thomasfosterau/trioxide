@@ -164,6 +164,7 @@ impl FieldDefinition {
         };
         match &self.name {
             ElementName::Property(key) => {
+                check_static(receiver, key)?;
                 crate::create_data_property_or_throw(receiver, key, value)?;
             }
             ElementName::Private(name) => private_field_add(receiver, name, value)?,
@@ -491,6 +492,18 @@ pub fn super_base(home_object: &Value) -> Completion {
     }
 }
 
+/// Throws for a static element that would replace the prototype of its class.
+fn check_static(object: &Object, key: &PropertyKey) -> Completion<()> {
+    let is_class = matches!(object.slots(), Slots::Function(function)
+        if matches!(function.kind(), Some(FunctionKind::Class | FunctionKind::DerivedClass)));
+    if is_class && *key == key!("prototype") {
+        return Err(error::type_error(
+            "Classes may not have a static property named 'prototype'",
+        ));
+    }
+    Ok(())
+}
+
 /// Defines a method on a class or object literal, and makes it a method of that object.
 pub fn define_method(
     object: &Object,
@@ -498,6 +511,7 @@ pub fn define_method(
     method: &Object,
     enumerable: bool,
 ) -> Completion<()> {
+    check_static(object, key)?;
     make_method(method, object);
     crate::define_property_or_throw(
         object,
@@ -519,6 +533,7 @@ pub fn define_getter(
     getter: &Object,
     enumerable: bool,
 ) -> Completion<()> {
+    check_static(object, key)?;
     make_method(getter, object);
     crate::define_property_or_throw(
         object,
@@ -539,6 +554,7 @@ pub fn define_setter(
     setter: &Object,
     enumerable: bool,
 ) -> Completion<()> {
+    check_static(object, key)?;
     make_method(setter, object);
     crate::define_property_or_throw(
         object,

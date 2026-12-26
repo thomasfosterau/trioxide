@@ -29,16 +29,7 @@ get/trap-is-not-callable-realm.js | wrong
 getOwnPropertyDescriptor/result-type-is-not-object-nor-undefined-realm.js | wrong
 getOwnPropertyDescriptor/trap-is-not-callable-realm.js | wrong
 getPrototypeOf/trap-is-not-callable-realm.js | wrong
-has/call-with.js | unsupported: with can't be compiled to Rust
-has/null-handler-using-with.js | unsupported: with can't be compiled to Rust
-has/return-false-target-not-extensible-using-with.js | unsupported: with can't be compiled to Rust
-has/return-false-target-prop-exists-using-with.js | unsupported: with can't be compiled to Rust
-has/return-false-targetdesc-not-configurable-using-with.js | unsupported: with can't be compiled to Rust
-has/return-is-abrupt-with.js | unsupported: with can't be compiled to Rust
-has/return-true-target-prop-exists-using-with.js | unsupported: with can't be compiled to Rust
 has/trap-is-not-callable-realm.js | wrong
-has/trap-is-not-callable-using-with.js | unsupported: with can't be compiled to Rust
-has/trap-is-undefined-using-with.js | unsupported: with can't be compiled to Rust
 isExtensible/trap-is-not-callable-realm.js | wrong
 ownKeys/return-not-list-object-throws-realm.js | wrong
 ownKeys/trap-is-not-callable-realm.js | wrong

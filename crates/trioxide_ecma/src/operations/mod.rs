@@ -9,6 +9,9 @@ mod iterate;
 mod object;
 mod operand;
 mod operators;
+mod scope;
 pub mod sloppy;
 
-pub use self::{compare::*, convert::*, iterate::*, object::*, operand::Operand, operators::*};
+pub use self::{
+    compare::*, convert::*, iterate::*, object::*, operand::Operand, operators::*, scope::*,
+};

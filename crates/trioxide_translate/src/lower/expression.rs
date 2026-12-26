@@ -30,6 +30,7 @@ use crate::{
     members::namespace_member,
     module::constant_specifier,
     structs::{Form, InstanceType, StructId, array_test, print_console},
+    with_statements::{ScopedName, with_object},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -195,6 +196,9 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::AssignmentExpression(it) => self.assignment(it),
             Expression::UpdateExpression(it) => self.update(it, true),
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.read_scoped(&name);
+                }
                 if let Some(name) = self.class_name(it) {
                     return name;
                 }
@@ -258,8 +262,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).as_operand();
-                    return self.super_property(&format!("js::to_property_key({property})?"));
+                    return self.super_element(&it.expression);
                 }
                 if let Some(element) = self.list_element(it) {
                     return element;
@@ -456,7 +459,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    fn read_global(&mut self, name: &str) -> Ex {
+    pub(super) fn read_global(&mut self, name: &str) -> Ex {
         match name {
             "undefined" => Ex::undefined(),
             "NaN" => Ex::number("f64::NAN").simple().pure(),
@@ -710,6 +713,34 @@ impl<'a> Lowerer<'_, 'a> {
         Ex::value(format!("js::get_super(&{base}, &{key}, {this})?"))
     }
 
+    /// `super[property]`. Whether there is a `this` comes before the property, and what has the
+    /// property is found before that becomes a key.
+    fn super_element(&mut self, property: &Expression<'a>) -> Ex {
+        let check = self.check_this();
+        let value = self.expression(property);
+        if check.is_empty() && value.is_pure {
+            let key = format!("js::to_property_key({})?", value.as_operand());
+            return self.super_property(&key);
+        }
+        let name = self.temporary("property");
+        let found = self.super_property(&format!("js::to_property_key(&{name})?"));
+        Ex::value(format!(
+            "{{ {check} let {name} = {}; {} }}",
+            value.owned(),
+            found.code
+        ))
+    }
+
+    /// Throws where a derived constructor hasn't called `super` yet; nothing elsewhere.
+    pub(super) fn check_this(&mut self) -> String {
+        let this = self.this().code;
+        if this.ends_with('?') {
+            format!("{this};")
+        } else {
+            String::new()
+        }
+    }
+
     /// `GetSuperBase`.
     pub(super) fn super_base(&self) -> String {
         if self.is_shared(Capture::HomeObject) {
@@ -723,8 +754,13 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.scoped_callee(&name);
+                }
                 if matches!(it.object, Expression::Super(_)) {
-                    return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
+                    let key = format!("js::key!({})", quote(&it.property.name));
+                    let function = self.super_property(&key).code;
+                    return self.super_callee(&function);
                 }
                 if let Some(callee) = self.called_field(&it.object, &it.property.name) {
                     return callee;
@@ -735,8 +771,8 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    let property = self.expression(&it.expression).as_operand();
-                    return self.super_callee(&format!("js::to_property_key({property})?"));
+                    let function = self.super_element(&it.expression).code;
+                    return self.super_callee(&function);
                 }
                 let object = self.object_of(&it.object, it.optional).owned();
                 let property = self.expression(&it.expression).as_operand();
@@ -793,8 +829,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    fn super_callee(&mut self, key: &str) -> String {
-        let function = self.super_property(key).code;
+    fn super_callee(&mut self, function: &str) -> String {
         let this = self.this().owned();
         format!("js::Callee {{ function: {function}, this: {this} }}")
     }
@@ -824,6 +859,10 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
+        }
+        if let Some(object) = with_object(it) {
+            let object = self.expression(object).by_ref();
+            return Ex::value(format!("js::Value::Object(js::to_object({object})?)"));
         }
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
@@ -1115,7 +1154,8 @@ impl<'a> Lowerer<'_, 'a> {
             it.arguments.iter().map(argument_expression).collect();
         match &it.callee {
             Expression::StaticMemberExpression(member)
-                if !matches!(member.object, Expression::Super(_)) =>
+                if !matches!(member.object, Expression::Super(_))
+                    && ScopedName::of(member).is_none() =>
             {
                 let mut object = self.object_of(&member.object, member.optional);
                 self.keep(&mut object, &arguments);
@@ -1741,21 +1781,28 @@ impl<'a> Lowerer<'_, 'a> {
         self.module.analysis.frames[self.frame.0].is_sloppy
     }
 
+    /// `delete name`.
+    pub(super) fn delete_variable(&self, id: &IdentifierReference<'a>) -> String {
+        match self.symbol(id) {
+            Some(_) => "false".to_owned(),
+            None if id.name == "arguments" && self.own_frame() != PROGRAM => "false".to_owned(),
+            None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
+        }
+    }
+
     fn delete(&mut self, argument: &Expression<'a>) -> Ex {
         if let Some(deleted) = self.delete_entry(argument) {
             return deleted;
         }
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match argument {
-            Expression::Identifier(id) => Ex::boolean(match self.symbol(id) {
-                Some(_) => "false".to_owned(),
-                None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
-            }),
+            Expression::Identifier(id) => Ex::boolean(self.delete_variable(id)),
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.delete_scoped(&name);
+                }
                 if matches!(it.object, Expression::Super(_)) {
-                    return Ex::boolean(
-                        "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())",
-                    );
+                    return Ex::boolean(format!("{{ {} {NO_SUPER} }}", self.check_this()));
                 }
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 Ex::boolean(format!(
@@ -1765,6 +1812,13 @@ impl<'a> Lowerer<'_, 'a> {
                 .simple()
             }
             Expression::ComputedMemberExpression(it) => {
+                if matches!(it.object, Expression::Super(_)) {
+                    let mut code = format!("{{ {}", self.check_this());
+                    self.discard(&it.expression, &mut code);
+                    code.push_str(NO_SUPER);
+                    code.push('}');
+                    return Ex::boolean(code);
+                }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
                 let property = self.expression(&it.expression).as_operand();
@@ -1941,6 +1995,9 @@ impl<'a> Lowerer<'_, 'a> {
             && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
         {
             return None;
+        }
+        if let Some(name) = ScopedName::of_expression(argument) {
+            return Some(self.typeof_scoped(&name));
         }
         Some(self.expression(argument))
     }
@@ -2144,9 +2201,12 @@ impl<'a> Lowerer<'_, 'a> {
         if both_numbers {
             return number_operator(operator, left, right);
         }
+        let is_bigint = |it: &Ex| matches!(it.ty, Type::BigInt(_));
         if left.ty == Type::Any && right.ty == Type::Any
             || left.ty == Type::Boolean
             || right.ty == Type::Boolean
+            || is_bigint(left)
+            || is_bigint(right)
         {
             // `>>>`, whose result is a Number whatever its operands.
             return Ex::number(format!("js::to_number(&{})?", runtime(name))).simple();
@@ -2326,7 +2386,12 @@ impl<'a> Lowerer<'_, 'a> {
             (true, false) => "async_yield_value",
             (true, true) => "async_yield_delegate",
         };
-        Ex::value(format!("coroutine.{method}({value}).await?"))
+        let mut resumed = format!("coroutine.{method}({value}).await");
+        // `return` goes through the patterns around this, and what it closes there can throw.
+        for iterator in self.patterns.iter().rev() {
+            resumed = format!("{iterator}.close_on_return({resumed})");
+        }
+        Ex::value(format!("{resumed}?"))
     }
 
     /// `NamedEvaluation`: lowers an expression, naming it if it is an anonymous function.
@@ -2350,6 +2415,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 }
+
+/// What `delete super.key` ends with.
+const NO_SUPER: &str =
+    "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())";
 
 /// The name of a method: getters and setters have a prefix.
 pub(super) fn accessor_name(kind: ObjectMethodKind, key: &str) -> String {
