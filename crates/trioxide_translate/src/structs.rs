@@ -4746,9 +4746,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 // Such code never runs, so that an instance is behind any value is enough there.
                 // Where any value can be, an instance is in an object.
                 let count = self.context.candidates.len();
-                let is_enough = |class| {
-                    class < count || self.is_boxable(class) && self.can_be_boxed(holds)
-                };
+                let is_enough =
+                    |class| class < count || self.is_boxable(class) && self.can_be_boxed(holds);
                 if !holds.class.is_some_and(is_enough) {
                     self.unknown.extend(holds.class);
                 }
