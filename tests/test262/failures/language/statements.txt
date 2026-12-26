@@ -126,10 +126,6 @@ class/elements/static-field-init-with-this.js | unsupported: eval can't be compi
 class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/method-static/dflt-params-ref-later.js strict | wrong
 class/name-binding/const.js | wrong
-class/params-dflt-gen-meth-ref-arguments.js | rust
-class/params-dflt-gen-meth-static-ref-arguments.js | rust
-class/params-dflt-meth-ref-arguments.js | rust
-class/params-dflt-meth-static-ref-arguments.js | rust
 class/restricted-properties.js | wrong
 class/scope-meth-paramsbody-var-open.js | wrong
 class/scope-name-lex-close.js | wrong
@@ -138,9 +134,6 @@ class/scope-name-lex-open-no-heritage.js | wrong
 class/scope-setter-paramsbody-var-open.js | wrong
 class/scope-static-meth-paramsbody-var-open.js | wrong
 class/scope-static-setter-paramsbody-var-open.js | wrong
-class/static-init-arguments-functions.js | rust
-class/static-init-arguments-methods.js | rust
-class/static-init-expr-new-target.js strict | rust
 class/strict-mode/arguments-callee.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
 class/subclass/builtin-objects/ArrayBuffer/regular-subclassing.js | wrong
@@ -160,8 +153,6 @@ class/subclass/private-class-field-on-nonextensible-return-override.js | wrong
 class/super/in-constructor-superproperty-evaluation.js | wrong
 class/super/in-static-setter.js strict | wrong
 const/cptn-value.js | unsupported: eval can't be compiled ahead of time
-const/syntax/const-invalid-assignment-next-expression-for.js | rust
-const/syntax/const-invalid-assignment-statement-body-for-of.js strict | rust
 continue/S12.7_A7.js | unsupported: eval can't be compiled ahead of time
 do-while/S12.6.1_A3.js | unsupported: eval can't be compiled ahead of time
 do-while/S12.6.1_A5.js | unsupported: eval can't be compiled ahead of time
@@ -291,17 +282,12 @@ function/S13.2.2_A8_T3.js | wrong
 function/S13_A11_T1.js | wrong
 function/S13_A14_T1.js | unsupported: eval can't be compiled ahead of time
 function/S13_A15_T4.js | wrong
-function/arguments-with-arguments-fn.js | rust
-function/arguments-with-arguments-lex.js | rust
 function/cptn-decl.js | unsupported: eval can't be compiled ahead of time
 function/dflt-params-ref-later.js strict | wrong
 function/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 function/name-eval-stricteval.js | unsupported: eval can't be compiled ahead of time
 function/name-unicode.js | unsupported: eval can't be compiled ahead of time
-function/param-duplicated-non-strict.js | rust
-function/param-duplicated-trailing-comma-non-strict.js | rust
 function/param-eval-stricteval.js | unsupported: eval can't be compiled ahead of time
-function/params-dflt-ref-arguments.js | rust
 function/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahead of time
 function/scope-param-elem-var-open.js | unsupported: eval can't be compiled ahead of time
@@ -310,12 +296,9 @@ function/scope-param-rest-elem-var-open.js | unsupported: eval can't be compiled
 function/scope-paramsbody-var-open.js | wrong
 function/unscopables-with-in-nested-fn.js | unsupported: with can't be compiled to Rust
 function/unscopables-with.js | unsupported: with can't be compiled to Rust
-generators/arguments-with-arguments-fn.js | rust
-generators/arguments-with-arguments-lex.js | rust
 generators/cptn-decl.js | unsupported: eval can't be compiled ahead of time
 generators/eval-var-scope-syntax-err.js | unsupported: eval can't be compiled ahead of time
 generators/invoke-as-constructor.js strict | wrong
-generators/params-dflt-ref-arguments.js | rust
 generators/restricted-properties.js | wrong
 generators/scope-body-lex-distinct.js | unsupported: eval can't be compiled ahead of time
 generators/scope-param-elem-var-close.js | unsupported: eval can't be compiled ahead of time
