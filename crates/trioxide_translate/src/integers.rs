@@ -337,8 +337,11 @@ impl Analysis {
     ) -> Option<Range> {
         let (left, right) = (&it.left, &it.right);
         let range = if let Some(range) = bitwise(it.operator) {
-            let are_numbers = self.is_number(scoping, left) && self.is_number(scoping, right);
-            are_numbers.then_some(range)?
+            // Next to a Number, or for `>>>`, a BigInt throws.
+            let is_number = it.operator == BinaryOperator::ShiftRightZeroFill
+                || self.is_number(scoping, left)
+                || self.is_number(scoping, right);
+            is_number.then_some(range)?
         } else {
             let of = |it: &Expression<'_>| self.range_in(scoping, it, ranges);
             let sides = (of(left), of(right));
@@ -391,17 +394,17 @@ impl Analysis {
     }
 
     /// The range that a variable has before a compound assignment, given everything it can be,
-    /// and what it gets.
+    /// and what it gets. Operators on bits give integers whatever is on their right.
     pub fn compound_range(
         &self,
         it: &AssignmentExpression<'_>,
         operator: BinaryOperator,
         all: Range,
-        right: Range,
+        right: Option<Range>,
     ) -> Option<(Range, Range)> {
         let before = all.within(self.known.range(it.left.node_id()));
         let known = self.known.range(it.node_id.get());
-        let range = bitwise(operator).or_else(|| Range::calculate(operator, before, right))?;
+        let range = bitwise(operator).or_else(|| Range::calculate(operator, before, right?))?;
         Some((before, range.within(known).rounded()?))
     }
 }

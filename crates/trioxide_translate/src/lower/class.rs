@@ -462,6 +462,10 @@ impl<'a> Lowerer<'_, 'a> {
         is_static: bool,
         parts: &Parts,
     ) -> String {
+        if matches!(value.map(Expression::get_inner_expression), Some(Expression::ArrayExpression(it)) if it.elements.is_empty())
+        {
+            return format!("js::FieldDefinition::{create}({key}, None).empty_array()");
+        }
         if let Some(value) = value.filter(|value| is_constant(value)) {
             let value = self.expression(value).owned();
             return format!("js::FieldDefinition::{create}({key}, None).constant({value})");
@@ -661,8 +665,10 @@ fn is_constant(value: &Expression<'_>) -> bool {
         | Expression::NumericLiteral(_)
         | Expression::StringLiteral(_) => true,
         Expression::UnaryExpression(it) => {
-            it.operator == UnaryOperator::UnaryNegation
-                && matches!(it.argument, Expression::NumericLiteral(_))
+            matches!(
+                it.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::Void
+            ) && matches!(it.argument, Expression::NumericLiteral(_))
         }
         _ => false,
     }

@@ -1,7 +1,12 @@
 //! Testing and comparison (ECMA-262 §7.2).
 
 use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
-use crate::{BigInt, Completion, Object, Value, builtins::Slots, error, site::symbol_site};
+use crate::{
+    BigInt, Completion, Object, Value,
+    builtins::{Slots, is_has_instance},
+    error,
+    site::symbol_site,
+};
 
 /// `SameValue`.
 pub fn same_value(x: &Value, y: &Value) -> bool {
@@ -220,7 +225,7 @@ pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
         ));
     }
     let handler = super::get_method_at(target, symbol_site!(has_instance))?;
-    if !handler.is_undefined() {
+    if !handler.is_undefined() && !is_has_instance(&handler) {
         return Ok(super::to_boolean(&crate::call(
             &handler,
             target,

@@ -387,6 +387,10 @@ impl Properties {
         self.slots.is_empty()
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
     /// Makes these the properties that [`is_changed`](Self::is_changed) compares with.
     pub(crate) fn settle(&mut self) {
         self.is_changed = false;
