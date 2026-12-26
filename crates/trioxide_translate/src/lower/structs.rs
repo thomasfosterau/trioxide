@@ -1752,6 +1752,13 @@ impl<'a> Lowerer<'_, 'a> {
         let (declaration, initial) = self.declare_struct(id);
         self.items.push_str(&declaration);
         let mut start = self.instance_fields(it, id);
+        // What the fields call takes `this` by reference, as it is in methods.
+        if ["(this,", "(this)", " this,", " this)"]
+            .iter()
+            .any(|passed| start.contains(passed))
+        {
+            start = format!("{{ let this = &this; {start} }}\n");
+        }
         self.struct_methods(it, id, class);
         let (signature, arguments) = self.passed_on(class);
         if let Some(constructor) = &class.constructor {
