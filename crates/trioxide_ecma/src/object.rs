@@ -980,26 +980,41 @@ impl Object {
         }
         // SAFETY: looking for properties and at prototypes changes none.
         let properties = unsafe { self.properties() };
-        let find = |site: &Site| {
-            let known = site.find(properties.layout(), || self.chain());
-            known.or_else(|| self.find_at(site, properties))
+        let layout = properties.layout();
+        let first = site.test.first_inherited(layout, || self.chain());
+        let (holder, position) = match (first, site.prototype.first_own(layout)) {
+            (Some((holder, _)), Some(position)) => (holder, position),
+            _ => self.find_instance_parts(properties, site)?,
         };
         // `Function.prototype` can't lose or change its method.
-        let Place::Inherited { holder, .. } = find(site.test)? else {
-            return None;
-        };
         if holder != Rc::as_ptr(&crate::realm::intrinsics().function_prototype.0) {
             return None;
         }
-        let Place::Own { position, .. } = find(site.prototype)? else {
-            return None;
-        };
         let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
             return None;
         };
         match value {
             Value::Object(object) => object.inherits(prototype, 32),
             _ => Some(false),
+        }
+    }
+
+    /// Which object this function inherits `Symbol.hasInstance` from, and the position of its own
+    /// `prototype`.
+    fn find_instance_parts(
+        &self,
+        properties: &Properties,
+        site: &InstanceSite,
+    ) -> Option<(*const Data, usize)> {
+        let find = |site: &Site| {
+            let known = site.find(properties.layout(), || self.chain());
+            known.or_else(|| self.find_at(site, properties))
+        };
+        match (find(site.test)?, find(site.prototype)?) {
+            (Place::Inherited { holder, .. }, Place::Own { position, .. }) => {
+                Some((holder, position))
+            }
+            _ => None,
         }
     }
 
@@ -1596,6 +1611,10 @@ impl Object {
 
     /// Looks for the property itself, and notes where it is.
     fn find_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let is_crowded = site.is_crowded();
+        if is_crowded && let Some(place) = site.find_shared(properties.layout(), || self.chain()) {
+            return Some(place);
+        }
         let place = match properties.position(&site.key) {
             Some(position) => Place::Own {
                 position,
@@ -1603,7 +1622,11 @@ impl Object {
             },
             None => self.find_inherited(site)?,
         };
-        site.note(properties.layout(), place);
+        if is_crowded {
+            site.note_shared(properties.layout(), place);
+        } else {
+            site.note(properties.layout(), place);
+        }
         Some(place)
     }
 
