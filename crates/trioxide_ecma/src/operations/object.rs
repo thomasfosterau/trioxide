@@ -4,8 +4,9 @@ use std::any::Any;
 
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key,
-    realm::intrinsics, site, site::symbol_site, to_length, to_object, to_property_key,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key, name,
+    put_value_at, realm::intrinsics, site, site::symbol_site, to_length, to_object,
+    to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
@@ -60,6 +61,11 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 pub fn get_element(value: &Value, property: &Value) -> Completion {
     if let Some(element) = peek_element(value, property) {
         return Ok(element.clone());
+    }
+    if let (Value::Object(_), Value::String(text)) = (value, property)
+        && let Some(sites) = name::sites_of(text)
+    {
+        return get_v_at(value, &sites.get);
     }
     if let (Value::Object(object), Value::Number(index)) = (value, property)
         && let Slots::TypedArray(array) = object.slots()
@@ -215,6 +221,12 @@ pub(super) fn replace_element(value: &Value, property: &Value, new: &Value) -> b
 pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
     if replace_element(value, property, &new) {
         return Ok(());
+    }
+    if let (Value::Object(object), Value::String(text)) = (value, property)
+        && object.has_shape()
+        && let Some(sites) = name::sites_of(text)
+    {
+        return put_value_at(value, &sites.set, new);
     }
     if value.is_nullish() && !matches!(property, Value::Symbol(_)) {
         return put_value(value, &(&crate::to_string(property)?).into(), new);
@@ -768,6 +780,12 @@ pub fn has_property(value: &Value, key: &Value) -> Completion<bool> {
             error::describe(value).trim_matches('"')
         )));
     };
+    if let Value::String(text) = key
+        && let Some(sites) = name::sites_of(text)
+        && let Some(found) = object.has_at(&sites.get)
+    {
+        return Ok(found);
+    }
     object.has_property(&to_property_key(key)?)
 }
 
