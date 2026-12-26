@@ -1091,6 +1091,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
+- Where the literals of one kind of object give it different properties, as those of a tagged union
+  do (`{ kind: 'num', value } | { kind: 'op', op }`), the struct has a Rust enum with a variant for
+  each (`trioxide_translate`'s `analysis/variants.rs`). A property that tells them apart by itself
+  isn't stored, as the variant says what it is. Fields that all objects have, and those that something
+  assigns later, stay in the struct. So does the tag if anything can change it. Reading a
+  property that the variant lacks gives `undefined`, as in JavaScript, so no proof of the variant is
+  needed. There is an enum only if it takes no more space than all fields next to each other.
+  `JSON.stringify` and `console.log` match on it, and know from the variant which properties
+  an object has, in which order.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1135,11 +1144,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
   an index of 4 bytes an entry once there are more than 8. It can change while something goes
   through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
-- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if every
-  object of the kind has all of its properties, in one known order. The copies are made once all
+- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if the
+  literal that made an object says which properties it has, in one known order. The copies are made once all
   arguments are evaluated, breadth first and no further in than Node prints.
 - `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
-  (`trioxide_ecma::json`), if every object of the kind has its properties in one known order and
+  (`trioxide_ecma::json`), if the properties of each object have one known order and
   the only other arguments are `null` and a literal for the indentation.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call

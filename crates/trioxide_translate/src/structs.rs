@@ -101,6 +101,11 @@ pub struct Struct {
     /// Those of the classes, or one for all elements of a list, for all keys and for all values of
     /// a `Map` or dictionary, or for all elements of a `Set`.
     pub fields: Vec<Field>,
+    /// What each literal gives its objects, until that is in `variants`. Empty if something else
+    /// makes such objects too.
+    pub shapes: Vec<Shape>,
+    /// Those of the enum that has some of the fields, if there is one.
+    pub variants: Vec<Variant>,
     /// Whether its instances can be part of a cycle.
     pub is_cyclic: bool,
     /// Whether closures can hold its instances.
@@ -109,6 +114,50 @@ pub struct Struct {
     pub is_written: bool,
     /// Whether `console` prints its instances, which has the fields in their order too.
     pub is_shown: bool,
+}
+
+/// What an object literal gives its objects.
+#[derive(Debug, Clone)]
+pub struct Shape {
+    /// Where its module is in the graph.
+    pub module: usize,
+    pub node: NodeId,
+    /// The fields by their numbers, in their order in the object.
+    pub fields: Vec<usize>,
+    /// Those that get a text that is a literal too.
+    pub texts: Vec<(usize, String)>,
+}
+
+impl Shape {
+    /// The literal that it gives a field.
+    pub fn text(&self, field: usize) -> Option<&str> {
+        let mut texts = self.texts.iter();
+        let (_, text) = texts.find(|(of, _)| *of == field)?;
+        Some(text)
+    }
+}
+
+/// One of the variants of the enum in a struct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Variant {
+    /// The fields that its objects have, by their numbers. If `console` prints them, all of its
+    /// objects have all of these in this order.
+    pub given: Vec<usize>,
+    /// The fields in it, by their numbers.
+    pub fields: Vec<usize>,
+    /// What the field that is a [`Place::Discriminant`] holds.
+    pub tag: Option<String>,
+}
+
+/// Where a struct has a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    #[default]
+    Struct,
+    /// In some of the variants of its enum.
+    Variant,
+    /// Nowhere, as the variant says what it holds.
+    Discriminant,
 }
 
 /// A class whose instances are of a struct.
@@ -513,6 +562,7 @@ pub struct Field {
     pub is_nested: bool,
     /// What it can be if it is an `i64`.
     pub range: Option<Range>,
+    pub place: Place,
 }
 
 impl Field {
@@ -555,6 +605,8 @@ pub struct Structs {
     pub by_class: FxHashMap<NodeId, (StructId, usize)>,
     /// What each `new` makes an instance of, by the class's number.
     pub made: FxHashMap<NodeId, usize>,
+    /// The variant of what each object literal makes, if that is an enum.
+    pub variants: FxHashMap<NodeId, usize>,
     /// The `super(…)`s, with the struct and the number of the class they are in.
     pub super_calls: FxHashMap<NodeId, (StructId, usize)>,
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
@@ -1646,6 +1698,20 @@ enum Given {
     Spread(usize),
 }
 
+/// An object literal that is evaluated.
+struct Made {
+    module: usize,
+    node: NodeId,
+    kind: usize,
+    /// The numbers of the names of the properties that it can give.
+    names: Vec<usize>,
+    /// Whether it gives all of them for sure.
+    is_certain: bool,
+    order: Vec<Given>,
+    /// The texts among those that are literals too.
+    texts: Vec<(usize, String)>,
+}
+
 /// Stands for the elements of a list among the names of properties.
 const ELEMENTS: usize = usize::MAX;
 
@@ -1731,6 +1797,10 @@ struct Walker<'w, 'c, 'a> {
     evaluated: Vec<usize>,
     /// In what order the literals of each kind give their objects properties.
     orders: Vec<(usize, Vec<Given>)>,
+    /// The object literals that are evaluated.
+    objects: Vec<Made>,
+    /// The kinds of objects that `next()` of an iterator makes.
+    firsts: Vec<usize>,
     /// The properties that something may add to objects without them, or of which the place among
     /// the others isn't known, by the kind and the number of the name.
     unordered: Vec<(usize, usize)>,
@@ -1827,6 +1897,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             known: RefCell::default(),
             evaluated: Vec::new(),
             orders: Vec::new(),
+            objects: Vec::new(),
+            firsts: Vec::new(),
             unordered: Vec::new(),
             changed: FxHashSet::default(),
             written: Vec::new(),
@@ -2092,14 +2164,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // The others need more than their fields.
             _ => return self.drop_class(Some(kind)),
         };
-        if path.contains(&kind) {
-            // Its objects could contain themselves, which is an error.
-            return self.drop_class(Some(kind));
+        if let Some(start) = path.iter().position(|of| *of == kind) {
+            if self.can_have_cycles(&path[start..]) {
+                // Its objects could contain themselves, which is an error.
+                self.drop_class(Some(kind));
+            }
+            return;
         }
         if let Some(names) = names {
             let mut texts = names.iter().map(|name| self.literals.names[*name]);
             let is_plain = texts.all(|name| name != "toJSON" && name.is_ascii());
-            match self.order(kind, &mut Vec::new()).filter(|_| is_plain) {
+            let order = self.order(kind, &mut Vec::new());
+            let order = order.or_else(|| self.has_shapes(kind, &names).then_some(names));
+            match order.filter(|_| is_plain) {
                 Some(order) => {
                     let literal = kind - self.context.candidates.len();
                     self.records.borrow_mut()[literal] = Some(order);
@@ -2117,6 +2194,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         done.push(kind);
     }
 
+    /// Whether objects of kinds that lead to each other can contain themselves. What an object is
+    /// made with is older than it, so that takes a change.
+    fn can_have_cycles(&self, kinds: &[usize]) -> bool {
+        let mut changed = self.changed.iter();
+        kinds.iter().any(|kind| self.form(*kind) == Form::Record)
+            || changed.any(|(of, name)| {
+                let kind = self.kind(*of);
+                let slot = if *name == ELEMENTS {
+                    Slot::Element(kind)
+                } else {
+                    Slot::Field(kind, *name)
+                };
+                kinds.contains(&kind) && self.slot(slot).class.is_some()
+            })
+    }
+
     /// Finds everything that `console` prints of a kind, and in what order. Drops what it can't.
     fn show(&mut self, kind: usize, done: &mut Vec<usize>) {
         if done.contains(&kind) {
@@ -2129,8 +2222,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let mut all = names.iter();
                 // It shows a property that is `undefined`, but not one that isn't there.
                 let has_all = all.all(|name| self.slot(Slot::Lacks(kind, *name)) == Ty::default());
-                let order = self.order(kind, &mut Vec::new());
-                let Some(order) = order.filter(|_| has_all) else {
+                let order = self.order(kind, &mut Vec::new()).filter(|_| has_all);
+                let shapes = || self.has_shapes(kind, &names).then(|| names.clone());
+                let Some(order) = order.or_else(shapes) else {
                     return self.drop_class(Some(kind));
                 };
                 let literal = kind - self.context.candidates.len();
@@ -2146,6 +2240,49 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// Whether the literal that makes an object says for good which of these properties it has.
+    fn has_shapes(&self, kind: usize, names: &[usize]) -> bool {
+        let is_kind = |of: &usize| self.kind(*of) == kind;
+        let mut others = self.parsed.iter().chain(&self.firsts);
+        let mut objects = self.objects.iter().filter(|it| is_kind(&it.kind));
+        let is_changed = |name: &usize| {
+            let mut changed = self.changed.iter();
+            changed.any(|(of, other)| other == name && is_kind(of))
+        };
+        !others.any(is_kind)
+            && objects.all(|it| {
+                let mut lacking = names.iter().filter(|name| !it.names.contains(name));
+                self.given(it).is_some() && !lacking.any(is_changed)
+            })
+    }
+
+    /// The order that a literal which makes an object of a kind gives it properties in, if that is
+    /// known. `path` has the kinds that this is asked for.
+    fn sequence(&self, kind: usize, given: &[Given], path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        let mut sequence: Vec<usize> = Vec::new();
+        for part in given {
+            let names = match part {
+                Given::Property(name) => vec![*name],
+                // It has every property that comes before others.
+                Given::Spread(from) if self.kind(*from) == kind => break,
+                Given::Spread(from) => self.order(self.kind(*from), path)?,
+            };
+            for name in names {
+                if !sequence.contains(&name) {
+                    sequence.push(name);
+                }
+            }
+        }
+        Some(sequence)
+    }
+
+    /// The names of the properties that a literal gives, in their order, if it gives all of them
+    /// for sure and nothing else gives the object others first.
+    fn given(&self, made: &Made) -> Option<Vec<usize>> {
+        let sequence = self.sequence(usize::MAX, &made.order, &mut Vec::new())?;
+        (made.is_certain && sequence.len() == made.names.len()).then_some(sequence)
+    }
+
     /// The order that the properties of all objects of a kind are in, if there is one.
     fn order(&self, kind: usize, path: &mut Vec<usize>) -> Option<Vec<usize>> {
         let mut open = self.names(kind)?;
@@ -2155,21 +2292,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         path.push(kind);
         let mut sequences: Vec<Vec<usize>> = Vec::new();
         for (_, given) in self.orders.iter().filter(|(of, _)| self.kind(*of) == kind) {
-            let mut sequence: Vec<usize> = Vec::new();
-            for part in given {
-                let names = match part {
-                    Given::Property(name) => vec![*name],
-                    // It has every property that comes before others.
-                    Given::Spread(from) if self.kind(*from) == kind => break,
-                    Given::Spread(from) => self.order(self.kind(*from), path)?,
-                };
-                for name in names {
-                    if !sequence.contains(&name) {
-                        sequence.push(name);
-                    }
-                }
-            }
-            sequences.push(sequence);
+            sequences.push(self.sequence(kind, given, path)?);
         }
         path.pop();
         let mut order = Vec::new();
@@ -2611,6 +2734,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_fixed: false,
                 is_nested: false,
                 range: None,
+                place: Place::Struct,
             }
         });
         let members = families.members(root);
@@ -2644,6 +2768,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             classes: classes.collect(),
             form: Form::Class,
             fields: fields.collect(),
+            shapes: Vec::new(),
+            variants: Vec::new(),
             is_cyclic: false,
             is_written: false,
             is_shown: false,
@@ -2669,8 +2795,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             },
             is_nested: false,
             range: None,
+            place: Place::Struct,
         };
-        let fields = if let Some(names) = self.names(kind) {
+        let fields: Vec<Field> = if let Some(names) = self.names(kind) {
             let property = |&name: &usize| {
                 let slot = Slot::Field(kind, name);
                 field(self.literals.names[name], slot, Type::Unknown)
@@ -2697,12 +2824,47 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_shared: false,
             classes: Vec::new(),
             form,
+            shapes: self.shapes(kind, &fields),
+            variants: Vec::new(),
             fields,
             is_cyclic: false,
             is_captured: false,
             is_written: self.written.contains(&kind),
             is_shown: self.shown.contains(&kind),
         }
+    }
+
+    /// What the literals of a kind of object give it, if nothing else makes such objects.
+    fn shapes(&self, kind: usize, fields: &[Field]) -> Vec<Shape> {
+        let is_kind = |of: &usize| self.kind(*of) == kind;
+        if self.form(kind) != Form::Object || self.parsed.iter().chain(&self.firsts).any(is_kind) {
+            return Vec::new();
+        }
+        let number = |name: usize| {
+            let name = self.literals.names[name];
+            fields.iter().position(|field| field.name == name)
+        };
+        let mut shapes: Vec<Shape> = Vec::new();
+        for made in self.objects.iter().filter(|it| is_kind(&it.kind)) {
+            // A callback can be gone through several times.
+            if shapes
+                .iter()
+                .any(|it| it.module == made.module && it.node == made.node)
+            {
+                continue;
+            }
+            let names = self.given(made);
+            let names = names.as_ref().unwrap_or(&made.names).iter();
+            let texts = made.texts.iter();
+            let texts = texts.filter_map(|(name, text)| Some((number(*name)?, text.clone())));
+            shapes.push(Shape {
+                module: made.module,
+                node: made.node,
+                fields: names.filter_map(|name| number(*name)).collect(),
+                texts: texts.collect(),
+            });
+        }
+        shapes
     }
 
     fn drop_class(&mut self, class: Option<usize>) {
@@ -4138,6 +4300,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.evaluated.push(self.kind(kind));
             let names = FIRST.map(|name| Given::Property(self.literals.by_name[name]));
             self.orders.push((self.kind(kind), names.to_vec()));
+            self.firsts.push(kind);
         }
     }
 
@@ -4203,10 +4366,15 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         // The properties it has by then, and whether that is certain.
         let mut given: Vec<(usize, bool)> = Vec::new();
         let mut order = Vec::new();
+        let mut texts: Vec<(usize, String)> = Vec::new();
         for part in parts {
             match part {
                 Part::Property(name, value) => {
                     let name = self.literals.by_name[name];
+                    texts.retain(|(other, _)| *other != name);
+                    if let Expression::StringLiteral(it) = value.get_inner_expression() {
+                        texts.extend(it.value.as_str().map(|text| (name, text.to_owned())));
+                    }
                     // What a value contains can make kinds the same.
                     self.flow(value, Slot::Field(self.kind(kind), name));
                     if given.contains(&(name, false)) {
@@ -4220,6 +4388,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Part::Computed(..) => {}
                 Part::Spread(from) => {
                     self.walk_spread_object(from, kind, &mut given);
+                    if let Some(from) = self.ty(from).class {
+                        let names = self.names(self.kind(from)).unwrap_or_default();
+                        texts.retain(|(name, _)| !names.contains(name));
+                    }
                     order.extend(self.ty(from).class.map(Given::Spread));
                 }
             }
@@ -4237,7 +4409,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
         if self.is_checking {
             self.evaluated.push(kind);
-            self.orders.push((kind, order));
+            self.orders.push((kind, order.clone()));
+            self.objects.push(Made {
+                order,
+                module: self.module,
+                node: it.node_id.get(),
+                kind,
+                names: given.iter().map(|(name, _)| *name).collect(),
+                is_certain: given.iter().all(|(_, is_certain)| *is_certain),
+                texts,
+            });
         }
     }
 

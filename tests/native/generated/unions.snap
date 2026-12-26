@@ -1,0 +1,186 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//- main.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+#![allow(warnings, clippy::all)]
+use trioxide_ecma as js;
+mod unions;
+fn main() -> ::std::process::ExitCode {
+    js::run(|coroutine| async move {
+        unions::instantiate();
+        unions::evaluate()?;
+        Ok(js::Value::Undefined)
+    })
+}
+static TAGS: [js::StaticText; 3] = [
+    js::StaticText::new("add"),
+    js::StaticText::new("lit"),
+    js::StaticText::new("neg"),
+];
+
+//- unions.rs
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    variant: ObjectKind,
+}
+enum ObjectKind {
+    Lit { value: js::OptionalNumber },
+    Neg { arg: js::Nested<js::Nullable<Object>> },
+    Add {
+        left: js::Nested<js::Nullable<Object>>,
+        right: js::Nested<js::Nullable<Object>>,
+    },
+}
+impl Object {
+    #[inline]
+    fn read_type_(&self) -> js::Tag {
+        match &self.variant {
+            ObjectKind::Lit { .. } => const { js::Tag::of(&crate::TAGS, "lit") }
+            ObjectKind::Neg { .. } => const { js::Tag::of(&crate::TAGS, "neg") }
+            ObjectKind::Add { .. } => const { js::Tag::of(&crate::TAGS, "add") }
+        }
+    }
+    #[inline]
+    fn read_arg(&self) -> &js::Nullable<Object> {
+        match &self.variant {
+            ObjectKind::Neg { arg: it, .. } => &**it,
+            _ => const { &<js::Nullable<Object>>::UNDEFINED }
+        }
+    }
+    #[inline]
+    fn read_value(&self) -> js::OptionalNumber {
+        match &self.variant {
+            ObjectKind::Lit { value: it, .. } => *it,
+            _ => ::std::default::Default::default(),
+        }
+    }
+    #[inline]
+    fn read_left(&self) -> &js::Nullable<Object> {
+        match &self.variant {
+            ObjectKind::Add { left: it, .. } => &**it,
+            _ => const { &<js::Nullable<Object>>::UNDEFINED }
+        }
+    }
+    #[inline]
+    fn read_right(&self) -> &js::Nullable<Object> {
+        match &self.variant {
+            ObjectKind::Add { right: it, .. } => &**it,
+            _ => const { &<js::Nullable<Object>>::UNDEFINED }
+        }
+    }
+}
+fn object_new_lit(argument_2: js::OptionalNumber) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        variant: ObjectKind::Lit {
+            value: argument_2,
+        },
+    })
+}
+fn object_new_neg(argument_1: js::Nullable<Object>) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        variant: ObjectKind::Neg {
+            arg: js::Nested::new(argument_1),
+        },
+    })
+}
+fn object_new_add(
+    argument_3: js::Nullable<Object>,
+    argument_4: js::Nullable<Object>,
+) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        variant: ObjectKind::Add {
+            left: js::Nested::new(argument_3),
+            right: js::Nested::new(argument_4),
+        },
+    })
+}
+impl js::ToJsonStruct for Object {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        let _depth = js::Depth::enter()?;
+        let start = out.open();
+        match &self.variant {
+            ObjectKind::Lit { .. } => {
+                out.property(
+                    start,
+                    "type",
+                    ",\"type\":",
+                    &self.read_type_().text(&crate::TAGS),
+                )?;
+                out.property(start, "value", ",\"value\":", &self.read_value())?;
+            }
+            ObjectKind::Neg { .. } => {
+                out.property(
+                    start,
+                    "type",
+                    ",\"type\":",
+                    &self.read_type_().text(&crate::TAGS),
+                )?;
+                out.property(start, "arg", ",\"arg\":", &(*self.read_arg()))?;
+            }
+            ObjectKind::Add { .. } => {
+                out.property(
+                    start,
+                    "type",
+                    ",\"type\":",
+                    &self.read_type_().text(&crate::TAGS),
+                )?;
+                out.property(start, "left", ",\"left\":", &(*self.read_left()))?;
+                out.property(start, "right", ",\"right\":", &(*self.read_right()))?;
+            }
+        }
+        out.close(start);
+        Ok(())
+    }
+}
+fn evaluate_direct(it: &js::Nullable<Object>) -> js::Completion<js::OptionalNumber> {
+    let _depth = js::Depth::enter()?;
+    {
+        let discriminant = it.reading("type")?.read_type_();
+        if discriminant == const { js::Tag::of(&crate::TAGS, "lit") } {
+            return Ok(it.reading("value")?.read_value());
+        } else if discriminant == const { js::Tag::of(&crate::TAGS, "neg") } {
+            return Ok(
+                js::OptionalNumber::from(
+                    -self::evaluate_direct((&*it.reading("arg")?.read_arg()))?.number(),
+                ),
+            );
+        } else if discriminant == const { js::Tag::of(&crate::TAGS, "add") } {
+            return Ok(
+                js::OptionalNumber::from(
+                    self::evaluate_direct((&*it.reading("left")?.read_left()))?.number()
+                        + self::evaluate_direct((&*it.reading("right")?.read_right()))?
+                            .number(),
+                ),
+            );
+        }
+    }
+    Ok(js::OptionalNumber::UNDEFINED)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    let one = self::object_new_lit(js::OptionalNumber::from(1.0));
+    let sum = self::object_new_add(
+        js::Nullable::of(one.clone()),
+        js::Nullable::of(self::object_new_neg(js::Nullable::of(one.clone()))),
+    );
+    js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
+        .call(
+            &[
+                self::evaluate_direct(sum.as_nullable())?.value(),
+                js::Value::String(
+                    js::json_stringify(&js::Nullable::of(sum.clone()), "")?
+                        .known_string(),
+                ),
+            ],
+            "console.log",
+        )?;
+    Ok(())
+}

@@ -7,6 +7,7 @@
 
 mod ranges;
 mod tags;
+mod variants;
 
 use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
 
@@ -1784,6 +1785,7 @@ pub fn analyse(
     infer_types(&mut analyses, structs, &parts);
     tags::find(&mut analyses, &parts);
     ranges::find(&mut analyses, &parts);
+    variants::find(&mut analyses);
     for (analysis, parts) in analyses.iter_mut().zip(parts) {
         analysis.finish(parts);
     }
