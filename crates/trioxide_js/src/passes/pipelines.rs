@@ -874,7 +874,7 @@ impl<'a> Visitor<'_> {
         local.0.extend(generated.0.iter().cloned());
         let mut before: Vec<Statement<'a>> = Vec::new();
         // The receiver: a binding nothing reassigns, or a new one.
-        let array = if let Some(binding) = stable_binding(&receiver, ctx) {
+        let array = if let Some(binding) = stable_binding(&receiver, self.query, ctx) {
             binding
         } else {
             let base = match receiver.get_inner_expression() {

@@ -248,11 +248,22 @@ impl Intrinsics {
     /// `Array.prototype[Symbol.iterator]` nor the array iterator's `next` was replaced.
     pub(crate) fn is_unpatched_array_iteration(&self, method: &Object) -> bool {
         self.array_values.get() == Some(method)
-            && matches!(
+            && (self.array_iterator_prototype.is_as_set_up() || self.has_original_array_next())
+    }
+
+    /// Whether nothing changed what arrays and their iterators inherit, so that an array that has
+    /// no iterator of its own gives its elements in order.
+    pub(crate) fn iterates_arrays_as_set_up(&self) -> bool {
+        self.array_prototype.is_as_set_up() && self.array_iterator_prototype.is_as_set_up()
+    }
+
+    #[cold]
+    fn has_original_array_next(&self) -> bool {
+        matches!(
                 self.array_iterator_prototype.get_own_property(&key!("next")),
                 Ok(Some(Property { value: PropertyValue::Data(Value::Object(next)), .. }))
-                    if builtins::iterator::is_original_next(&next)
-            )
+                    if builtins::iterator::Brand::Array.is_original_next(&next)
+        )
     }
 }
 

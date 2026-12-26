@@ -39,12 +39,12 @@ pub(crate) fn header_of(error: &Object, message: &str) -> String {
 /// Throws an `Error`.
 #[cold]
 pub(crate) fn error(message: &str) -> Throw {
-    Throw(create(&intrinsics().error_prototype, message).into())
+    Throw::new(create(&intrinsics().error_prototype, message).into())
 }
 
 /// Gives an error the `code` that Node's have.
 pub(crate) fn with_code(error: Throw, code: &str) -> Throw {
-    if let Value::Object(object) = &error.0 {
+    if let Value::Object(object) = error.value() {
         object.define("code", code.into(), Attributes::ALL);
     }
     error
@@ -53,25 +53,25 @@ pub(crate) fn with_code(error: Throw, code: &str) -> Throw {
 /// Throws a `TypeError`.
 #[cold]
 pub fn type_error(message: &str) -> Throw {
-    Throw(create(&intrinsics().type_error_prototype, message).into())
+    Throw::new(create(&intrinsics().type_error_prototype, message).into())
 }
 
 /// Throws a `RangeError`.
 #[cold]
 pub fn range_error(message: &str) -> Throw {
-    Throw(create(&intrinsics().range_error_prototype, message).into())
+    Throw::new(create(&intrinsics().range_error_prototype, message).into())
 }
 
 /// Throws a `ReferenceError`.
 #[cold]
 pub fn reference_error(message: &str) -> Throw {
-    Throw(create(&intrinsics().reference_error_prototype, message).into())
+    Throw::new(create(&intrinsics().reference_error_prototype, message).into())
 }
 
 /// Throws a `SyntaxError`.
 #[cold]
 pub fn syntax_error(message: &str) -> Throw {
-    Throw(create(&intrinsics().syntax_error_prototype, message).into())
+    Throw::new(create(&intrinsics().syntax_error_prototype, message).into())
 }
 
 /// A value as error messages show it.

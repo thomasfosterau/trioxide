@@ -100,7 +100,7 @@ impl Trace for Property {
 
 impl Trace for Throw {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        self.0.trace(tracer);
+        self.value().trace(tracer);
     }
 }
 
