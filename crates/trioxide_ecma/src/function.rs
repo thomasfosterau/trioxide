@@ -206,6 +206,47 @@ impl Deref for LentText<'_> {
     }
 }
 
+/// A value that code only looks at and then drops.
+///
+/// Code for dropping any value is too large to be part of all code that does, so that is a call,
+/// and the value has to be in memory for it. This asks first whether there is anything to do.
+#[derive(Debug)]
+pub struct Passing(ManuallyDrop<Value>);
+
+/// Keeps a value for as long as code looks at it.
+#[inline]
+pub fn passing(value: Value) -> Passing {
+    Passing(ManuallyDrop::new(value))
+}
+
+impl Deref for Passing {
+    type Target = Value;
+
+    #[inline]
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl Drop for Passing {
+    #[inline]
+    fn drop(&mut self) {
+        if matches!(
+            *self.0,
+            Value::Undefined | Value::Null | Value::Boolean(_) | Value::Number(_)
+        ) {
+            return;
+        }
+        // SAFETY: nothing uses the value after this.
+        drop_counted(unsafe { ManuallyDrop::take(&mut self.0) });
+    }
+}
+
+#[inline(never)]
+fn drop_counted(value: Value) {
+    drop(value);
+}
+
 /// A [`Call`] of a function whose body can suspend.
 #[derive(Debug, Clone)]
 pub struct OwnedCall {
@@ -844,19 +885,13 @@ pub fn function_create(
 
 /// [`function_create`] for a function that turned out to need its object.
 #[cold]
-pub(crate) fn function_for(visitor: &Visitor<'_>) -> Object {
+pub(crate) fn function_for(visitor: &Visitor<'_>, code: Code) -> Object {
     let captures = CopiedCaptures {
         bindings: visitor.captures.into(),
         values: visitor.values.into(),
         instances: visitor.instances.into(),
     };
-    function_create(
-        visitor.kind,
-        visitor.name,
-        visitor.length,
-        captures,
-        visitor.code,
-    )
+    function_create(visitor.kind, visitor.name, visitor.length, captures, code)
 }
 
 /// [`function_create`] in the realm that runs, for code that others than the program's can run in.

@@ -678,7 +678,17 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             self.entries_of(&it.right)
         };
-        let start = if let Some(object) = entries {
+        let coroutine = self.unique("channel");
+        let generator = self.unique("generator");
+        let generating = if it.r#await || entries.is_some() {
+            None
+        } else {
+            self.generating(&it.right, Some(&coroutine))
+        };
+        let start = if generating.is_some() {
+            let make = if suspends { "suspending" } else { "new" };
+            format!("js::Generation::{make}(&{coroutine}, {generator})")
+        } else if let Some(object) = entries {
             format!("js::iterate_entries({object})?")
         } else {
             let get = match (suspends, it.r#await) {
@@ -693,7 +703,14 @@ impl<'a> Lowerer<'_, 'a> {
             )
         };
         let iterator = self.unique("iterator");
-        let _ = write!(out, "{{ {head} let mut {iterator} = {start};");
+        let _ = write!(out, "{{ {head}");
+        if let Some(body) = generating {
+            let _ = write!(
+                out,
+                "let {coroutine} = js::Coroutine::default(); let {generator} = ::std::pin::pin!({body});"
+            );
+        }
+        let _ = write!(out, " let mut {iterator} = {start};");
         let using = match &it.left {
             ForStatementLeft::VariableDeclaration(it) if it.kind.is_using() => {
                 Some(it.kind.is_await_using())

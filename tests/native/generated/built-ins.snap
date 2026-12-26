@@ -113,8 +113,8 @@ fn described_direct(value: &js::Value) -> js::Completion<js::JsString> {
         );
     }
     let is_plain = js::is_strictly_equal(
-        &js::object_prototype_of(value)?,
-        &js::object_prototype(),
+        &*js::passing(js::object_prototype_of(value)?),
+        &*js::passing(js::object_prototype()),
     );
     let names = js::Value::Object(js::create_array_from_list([]));
     {
@@ -175,7 +175,7 @@ fn sum_direct(bytes: &js::Value) -> js::Completion<i64> {
         let mut index = 0_i64;
         while js::is_less_than_or_equal(
             (js::rounded_integer(index + 4_i64) as f64),
-            &js::get_v_at(bytes, js::site!("byteLength"))?,
+            &*js::passing(js::get_v_at(bytes, js::site!("byteLength"))?),
         )? {
             {
                 total = i64::from(

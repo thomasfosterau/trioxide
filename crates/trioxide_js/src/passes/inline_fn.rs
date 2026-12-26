@@ -16,7 +16,8 @@
 //! `break` when a `return` isn't the body's last statement.
 //!
 //! **Arguments** are evaluated once and in order. A literal, or a name that is never reassigned
-//! and whose read can't throw, is copied into each use; anything else gets a fresh local (or
+//! and whose read can't throw, is copied into each use, and a function that the callee only passes
+//! on once is made where it does; anything else gets a fresh local (or
 //! temporary). A default parameter takes its default when the argument is missing (evaluated
 //! after the earlier parameters, as in the callee) or a literal argument, and later arguments
 //! must then be literals or such names, since their evaluation could otherwise move past the
@@ -1299,6 +1300,17 @@ impl<'a> Visitor<'a, '_> {
             };
             parameters_plan.push((symbol, id.name.to_string(), mutable, how));
         }
+        // Making a function runs no code, so one that the body passes on once can be made there.
+        let body = template.body.as_ref().expect("callees have bodies");
+        for (symbol, _, mutable, how) in &mut parameters_plan {
+            if let How::LocalArgument(position) = *how
+                && !*mutable
+                && is_function(arguments[position])
+                && is_passed_once(body, *symbol, scoping)
+            {
+                *how = How::CopyArgument(position);
+            }
+        }
         // One computed argument whose parameter the body reads once, as the first thing it
         // evaluates, can go straight into that use: nothing moves past it.
         let callee_info = &self.index.callees[&callee];
@@ -1915,6 +1927,82 @@ fn reads_early(
     })
 }
 
+/// The function in `(function)` or `(0, function)`.
+fn function_in_parentheses<'e, 'a>(it: &'e mut Expression<'a>) -> Option<&'e mut Expression<'a>> {
+    let Expression::ParenthesizedExpression(it) = it else {
+        return None;
+    };
+    let value = match &mut it.expression {
+        Expression::SequenceExpression(it) => match it.expressions.as_mut_slice() {
+            [Expression::NumericLiteral(_), value] => value,
+            _ => return None,
+        },
+        value => value,
+    };
+    is_function(value).then_some(value)
+}
+
+/// Whether evaluating an expression only makes a function.
+fn is_function(it: &Expression<'_>) -> bool {
+    matches!(
+        it.without_parentheses(),
+        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+    )
+}
+
+/// Whether the only thing that `body` does with `symbol` is to give it to one call at most once, where a function
+/// doesn't get a name from what is around it.
+fn is_passed_once(
+    body: &oxc_ast::ast::FunctionBody<'_>,
+    symbol: SymbolId,
+    scoping: &Scoping,
+) -> bool {
+    struct Count<'s> {
+        scoping: &'s Scoping,
+        symbol: SymbolId,
+        loops: usize,
+        passed: usize,
+        all: usize,
+    }
+    impl Count<'_> {
+        fn is_symbol(&self, ident: &IdentifierReference<'_>) -> bool {
+            let reference = ident.reference_id.get();
+            reference.and_then(|it| self.scoping.get_reference(it).symbol_id()) == Some(self.symbol)
+        }
+    }
+    impl<'a> Visit<'a> for Count<'_> {
+        fn enter_node(&mut self, kind: AstKind<'a>) {
+            self.loops += usize::from(kind.is_iteration_statement());
+        }
+
+        fn leave_node(&mut self, kind: AstKind<'a>) {
+            self.loops -= usize::from(kind.is_iteration_statement());
+        }
+
+        fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
+            self.all += usize::from(self.is_symbol(ident));
+        }
+
+        fn visit_arguments(&mut self, arguments: &ArenaVec<'a, Argument<'a>>) {
+            for argument in arguments {
+                if let Argument::Identifier(ident) = argument {
+                    self.passed += usize::from(self.loops == 0 && self.is_symbol(ident));
+                }
+            }
+            walk::walk_arguments(self, arguments);
+        }
+    }
+    let mut count = Count {
+        scoping,
+        symbol,
+        loops: 0,
+        passed: 0,
+        all: 0,
+    };
+    count.visit_function_body(body);
+    (count.passed, count.all) == (1, 1)
+}
+
 fn uses(expression: &Expression<'_>, symbol: SymbolId, scoping: &Scoping) -> usize {
     struct Count<'s> {
         scoping: &'s Scoping,
@@ -2150,6 +2238,19 @@ impl<'a> Rename<'_, 'a> {
 }
 
 impl<'a> VisitMut<'a> for Rename<'_, 'a> {
+    fn visit_arguments(&mut self, arguments: &mut ArenaVec<'a, Argument<'a>>) {
+        walk_mut::walk_arguments(self, arguments);
+        for argument in arguments {
+            // A function gets no name there, whatever `unnamed` made of it.
+            if let Some(function) = argument
+                .as_expression_mut()
+                .and_then(function_in_parentheses)
+            {
+                *argument = Argument::from(function.take_in(&self.ast));
+            }
+        }
+    }
+
     fn visit_expression(&mut self, expression: &mut Expression<'a>) {
         if let (Expression::ThisExpression(_), Some(receiver)) = (&*expression, self.this) {
             *expression = receiver.clone_in(self.ast.allocator());

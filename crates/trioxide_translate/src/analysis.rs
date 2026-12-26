@@ -54,6 +54,7 @@ use crate::{
     integers::{Range, Source},
     intrinsics::Changes,
     module::{Graph, Links, Module},
+    named_callbacks,
     names::Names,
     slices, stack,
     statics::is_member,
@@ -574,6 +575,9 @@ pub struct Analysis {
     direct_calls: FxHashMap<NodeId, NodeId>,
     /// The calls that `await` gets the result of, with the frame that awaits it.
     pub awaited: FxHashMap<NodeId, FrameId>,
+    /// The calls whose generator a loop, `yield*`, `...` or `Array.from` goes through right away, or
+    /// would if they are of one, with the frame that does.
+    pub generating: FxHashMap<NodeId, FrameId>,
     /// Parameters of them that are passed as a `&js::Value`.
     pub by_reference: FxHashSet<SymbolId>,
     pub frames: Vec<Frame>,
@@ -721,6 +725,7 @@ pub(crate) struct Collector<'s, 'a> {
     argument_reads: FxHashMap<NodeId, FrameId>,
     suspending: FxHashSet<NodeId>,
     awaited: FxHashMap<NodeId, FrameId>,
+    generating: FxHashMap<NodeId, FrameId>,
     nodes_open: Vec<(NodeId, FrameId)>,
     hoisted_in_same_frame: Vec<SymbolId>,
     parameters: FxHashSet<SymbolId>,
@@ -1188,6 +1193,15 @@ impl<'a> Collector<'_, 'a> {
         is_before && function(declaration) == function(id.node_id.get()) && !is_in_case(declaration)
     }
 
+    /// Notes that something goes through what an iterator of `it` gives, right away.
+    fn goes_through(&mut self, it: &Expression<'a>) {
+        if let Expression::CallExpression(call) = it.get_inner_expression() {
+            self.generating.insert(call.node_id.get(), self.current);
+        }
+        self.generating
+            .insert(structs::implied_call(it), self.current);
+    }
+
     fn suspend(&mut self) {
         for (node, frame) in self.nodes_open.iter().rev() {
             if *frame != self.current {
@@ -1491,6 +1505,9 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         let kind = AstKind::ForOfStatement(self.alloc(it));
         self.enter_node(kind);
         self.enter_scope(ScopeFlags::empty(), &it.scope_id);
+        if !it.r#await {
+            self.goes_through(&it.right);
+        }
         self.visit_expression(&it.right);
         self.visit_for_statement_left(&it.left);
         self.for_left(&it.left);
@@ -1771,6 +1788,9 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
             }
             return;
         }
+        if let Some(iterable) = structs::array_from(it) {
+            self.goes_through(iterable);
+        }
         let callee = match &it.callee {
             Expression::Identifier(id) => self.symbol(id).map(Callee::Variable),
             Expression::StaticMemberExpression(member) if !member.optional => {
@@ -1831,8 +1851,16 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         walk::walk_await_expression(self, it);
     }
 
+    fn visit_spread_element(&mut self, it: &oxc_ast::ast::SpreadElement<'a>) {
+        self.goes_through(&it.argument);
+        walk::walk_spread_element(self, it);
+    }
+
     fn visit_yield_expression(&mut self, it: &YieldExpression<'a>) {
         self.suspend();
+        if let Some(argument) = it.argument.as_ref().filter(|_| it.delegate) {
+            self.goes_through(argument);
+        }
         walk::walk_yield_expression(self, it);
     }
 
@@ -2104,7 +2132,8 @@ impl<'a> Collector<'_, 'a> {
             return;
         };
         let most = method.callback().map_or(0, |(count, _)| count);
-        if params.items.len() > most {
+        let is_relay = named_callbacks::relayed(function, most).is_some();
+        if params.items.len() > most + usize::from(is_relay) {
             return;
         }
         let Some((frame, direct)) = self.describe(id, params, body) else {
@@ -2236,6 +2265,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
         argument_reads: FxHashMap::default(),
         suspending: FxHashSet::default(),
         awaited: FxHashMap::default(),
+        generating: FxHashMap::default(),
         nodes_open: Vec::new(),
         hoisted_in_same_frame: Vec::new(),
         parameters: FxHashSet::default(),
@@ -2893,6 +2923,7 @@ impl<'s, 'a> Draft<'s, 'a> {
             argument_reads: collector.lasting_argument_reads(),
             suspending: std::mem::take(&mut collector.suspending),
             awaited: std::mem::take(&mut collector.awaited),
+            generating: std::mem::take(&mut collector.generating),
             inside: bounds::find(
                 collector.nodes.program(),
                 collector.scoping,

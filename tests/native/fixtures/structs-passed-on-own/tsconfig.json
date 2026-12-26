@@ -1,0 +1,9 @@
+{
+  // A program of its own, whose classes have methods with the names of those of arrays.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "strict": true,
+    "noEmit": true
+  }
+}

@@ -535,7 +535,8 @@ parameters every caller passes the same literal, whether or not inlining is on.
   other bodies are inlined where the call is a statement, a declaration's initialiser, a
   `return` argument or an assignment to a name, `return`s becoming assignments and a
   labeled-block `break`. Arguments evaluate once, in order: literals and never-reassigned
-  names are copied, one computed argument read first and once by the body goes into that use,
+  names are copied, one computed argument read first and once by the body goes into that use, so does
+  a function that the body only gives to one call outside loops (making it runs no code),
   anything else gets a local. Callees using `this` (functions), `arguments`, `new.target`,
   `super`, `eval`, `with`, labels, `var` or private names, generators, async and recursive
   functions, and callees containing a function or class are not inlined. Every call of a
@@ -1084,6 +1085,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   Methods for `Symbol.dispose` and `Symbol.asyncDispose`, which `using` calls directly,
   `Symbol.toPrimitive` and a getter for `Symbol.toStringTag` are possible as well. An instance with
   the last two is still converted through its object.
+- Such a generator has no object at all where a direct call of its function, or an instance with
+  the method, is all that `for`-`of`, `yield*`, `...` in a list or a call, or `Array.from` goes
+  through. A loop holds the generator's future itself and polls it for each value
+  (`js::Generation`), and leaving the loop resumes it with a `return` completion, for its `finally`
+  blocks. The code of `yield* walk(node)` runs as part of the generator around it, with that one's
+  coroutine. Generators that go through others of themselves are boxed. A program that can reach
+  what generators inherit (`Changes::generators`) makes the objects.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
@@ -1142,6 +1150,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   captures nothing, as an object can then call the Rust function as it is.
 - `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
+  For a parameter `test`, `list.filter(test)` in TypeScript is
+  `list.filter((it, index, all) => test(it, index, all))`, and a closure without `all` if none of the
+  functions it can be takes that many. Not for `sort`, which can be given `undefined`, nor for names of
+  methods that the program's own classes and objects have, as those could keep the function.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
 - Code that runs before a class's declaration can use a class that is a struct: `new`, `instanceof`,
@@ -1150,7 +1162,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
-- `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
+- `Object.assign(target, source)` assigns fields if both are structs and every property of
   `source` is a field of `target` (`Walker::walk_assign`). A property that some sources lack only counts if it isn't
   `undefined`, so nothing may give it that. A setter, or any other use of `Object.assign`, keeps both objects.
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.

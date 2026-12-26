@@ -2407,6 +2407,31 @@ impl Object {
         unsafe { self.properties() }.shape().is_some()
     }
 
+    /// Lets `change` change the object's own property in place, if it is a plain one that can be
+    /// assigned. Returns whether that happened. The new value must not refer to objects.
+    pub(crate) fn change_at(&self, site: &Site, change: impl FnOnce(&mut Value) -> bool) -> bool {
+        if !matches!(self.slots(), Slots::Ordinary)
+            || !self.is_plain(site)
+            || self.has_to_note(site)
+        {
+            return false;
+        }
+        let place = {
+            let properties = self.0.properties.borrow();
+            let place = site.find(properties.layout(), || self.chain());
+            place.or_else(|| self.find_target_at(site, &properties))
+        };
+        let Some(Place::Own {
+            position,
+            is_writable: true,
+        }) = place
+        else {
+            return false;
+        };
+        let mut properties = self.0.properties.borrow_mut();
+        properties.value_at_mut(position).is_some_and(change)
+    }
+
     /// The object's own property where `site` first found one, if that is a Number.
     #[inline]
     pub(crate) fn number_at(&self, site: &Site) -> Option<f64> {

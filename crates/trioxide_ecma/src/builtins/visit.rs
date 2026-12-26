@@ -9,7 +9,7 @@ use crate::{
     array::{Array, create_array_from_literal},
     closure::Kept,
     error,
-    function::{Call, Code, Depth, Lent, function_for},
+    function::{Call, Code, Depth, Lent, function_for, passing},
     operations::{is_array, length_of_array_like, to_boolean},
     realm::intrinsics,
     site::Site,
@@ -32,11 +32,40 @@ pub struct Visitor<'f> {
     pub values: &'f [Value],
     /// The same for instances.
     pub instances: &'f [Kept],
-    /// What it does.
-    pub code: Code,
 }
 
-impl Visitor<'_> {
+/// What a [`Visitor`] does. This is the closure that compiled code has for it, and not a pointer to
+/// that, so that the compiler can put it into the loop that calls it.
+pub trait VisitorCode: Fn(&Call<'_>) -> Completion + Copy + 'static {
+    /// The same as a pointer.
+    fn pointer(self) -> Code;
+}
+
+impl<C: Fn(&Call<'_>) -> Completion + Copy + 'static> VisitorCode for C {
+    #[inline]
+    fn pointer(self) -> Code {
+        const {
+            assert!(
+                size_of::<C>() == 0,
+                "the code of functions captures nothing"
+            );
+        }
+        |call| {
+            // SAFETY: a value without a size is anywhere, and `self` shows that there is one, which
+            // can be copied.
+            let code = unsafe { std::ptr::NonNull::<C>::dangling().read() };
+            code(call)
+        }
+    }
+}
+
+/// A [`Visitor`] and what it does.
+struct Visiting<'f, C> {
+    visitor: &'f Visitor<'f>,
+    code: C,
+}
+
+impl<C: Fn(&Call<'_>) -> Completion> Visiting<'_, C> {
     #[inline]
     fn call(&self, arguments: &[Value]) -> Completion {
         let _depth = Depth::enter()?;
@@ -46,13 +75,8 @@ impl Visitor<'_> {
             this: &Value::Undefined,
             arguments,
             new_target: None,
-            visitor: Some(self),
+            visitor: Some(self.visitor),
         })
-    }
-
-    /// The object that anything but the language's own methods gets.
-    fn object(&self) -> Object {
-        function_for(self)
     }
 }
 
@@ -64,53 +88,101 @@ pub struct VisitedArray<'v> {
     array: &'v Array,
 }
 
+/// The arguments of a function that an array method calls: some that the method has, an element, its
+/// index and the array.
+///
+/// They stay where they are from one call to the next. What was just stored as two halves takes
+/// long to read as a whole, which moving a value to another place does.
+struct Arguments<const N: usize>([Value; N]);
+
+impl Arguments<3> {
+    fn new(array: &Value) -> Self {
+        Self([Value::Undefined, Value::Undefined, array.clone()])
+    }
+}
+
+impl<const N: usize> Arguments<N> {
+    #[inline]
+    fn set(&mut self, index: usize, value: Value) {
+        passing(std::mem::replace(&mut self.0[index], value));
+    }
+
+    #[inline]
+    fn set_element(&mut self, value: Value, index: usize) {
+        self.set(N - 3, value);
+        self.set(N - 2, index.into());
+    }
+
+    #[inline]
+    fn take(&mut self, index: usize) -> Value {
+        std::mem::take(&mut self.0[index])
+    }
+}
+
 impl VisitedArray<'_> {
     /// Whether the function's result for any element, as a boolean, is `wanted`.
-    fn any(&self, visitor: &Visitor<'_>, wanted: bool) -> Completion<bool> {
+    fn any<C: Fn(&Call<'_>) -> Completion>(
+        &self,
+        visitor: &Visiting<'_, C>,
+        wanted: bool,
+    ) -> Completion<bool> {
+        let mut arguments = Arguments::new(self.value);
         for index in 0..self.length() {
-            if let Some(value) = self.present(index)?
-                && to_boolean(&self.visit(visitor, &value, index)?) == wanted
-            {
-                return Ok(true);
+            if let Some(value) = self.present(index)? {
+                arguments.set_element(value, index);
+                if to_boolean(&passing(visitor.call(&arguments.0)?)) == wanted {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
     }
 
     /// The first of the elements at `indexes`, holes too, that the function returns `true` for.
-    fn first(
+    fn first<C: Fn(&Call<'_>) -> Completion>(
         &self,
-        visitor: &Visitor<'_>,
+        visitor: &Visiting<'_, C>,
         indexes: impl Iterator<Item = usize>,
     ) -> Completion<Option<(usize, Value)>> {
+        let mut arguments = Arguments::new(self.value);
         for index in indexes {
-            let value = self.present(index)?.unwrap_or_default();
-            if to_boolean(&self.visit(visitor, &value, index)?) {
-                return Ok(Some((index, value)));
+            arguments.set_element(self.present(index)?.unwrap_or_default(), index);
+            if to_boolean(&passing(visitor.call(&arguments.0)?)) {
+                return Ok(Some((index, arguments.take(0))));
             }
         }
         Ok(None)
     }
 
-    fn reduce(
+    fn reduce<C: Fn(&Call<'_>) -> Completion>(
         &self,
-        visitor: &Visitor<'_>,
+        visitor: &Visiting<'_, C>,
         initial: Option<Value>,
-        indexes: impl Iterator<Item = usize>,
+        mut indexes: impl Iterator<Item = usize>,
     ) -> Completion {
-        let mut accumulator = initial;
-        for index in indexes {
-            let Some(value) = self.present(index)? else {
-                continue;
-            };
-            accumulator = Some(match &accumulator {
-                None => value,
-                Some(before) => {
-                    visitor.call(&Lent::new([before, &value, &index.into(), self.value]))?
+        let first = match initial {
+            Some(initial) => initial,
+            None => loop {
+                let Some(index) = indexes.next() else {
+                    return Err(error::type_error(
+                        "Reduce of empty array with no initial value",
+                    ));
+                };
+                if let Some(value) = self.present(index)? {
+                    break value;
                 }
-            });
+            },
+        };
+        let array = self.value.clone();
+        let mut arguments = Arguments([first, Value::Undefined, Value::Undefined, array]);
+        for index in indexes {
+            if let Some(value) = self.present(index)? {
+                arguments.set_element(value, index);
+                let result = visitor.call(&arguments.0)?;
+                arguments.set(0, result);
+            }
         }
-        accumulator.ok_or_else(|| error::type_error("Reduce of empty array with no initial value"))
+        Ok(arguments.take(0))
     }
 
     #[inline]
@@ -125,11 +197,6 @@ impl VisitedArray<'_> {
             Some(value) => Ok(Some(value)),
             None => array::present(self.object, index),
         }
-    }
-
-    #[inline]
-    fn visit(&self, visitor: &Visitor<'_>, value: &Value, index: usize) -> Completion {
-        visitor.call(&Lent::new([value, &index.into(), self.value]))
     }
 }
 
@@ -168,23 +235,28 @@ impl<'v> Visited<'v> {
 
     /// Any other method, or that of any other object.
     #[cold]
-    fn method(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    fn method(&self, visitor: &Visitor<'_>, code: Code, source: &str) -> Completion {
         match self {
-            Self::Method(method) => method.call(&[visitor.object().into()], source),
+            Self::Method(method) => method.call(&[function_for(visitor, code).into()], source),
             Self::Array(..) => unreachable!("arrays have the method"),
         }
     }
 
     /// `value.map(visitor)`.
-    pub fn map(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn map<C: VisitorCode>(&self, visitor: &Visitor<'_>, code: C, source: &str) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         let length = array.length();
         let mut mapped = Vec::with_capacity(length);
+        let mut arguments = Arguments::new(array.value);
         for index in 0..length {
             mapped.push(match array.present(index)? {
-                Some(value) => Some(array.visit(visitor, &value, index)?),
+                Some(value) => {
+                    arguments.set_element(value, index);
+                    Some(visitor.call(&arguments.0)?)
+                }
                 None => None,
             });
         }
@@ -192,32 +264,51 @@ impl<'v> Visited<'v> {
     }
 
     /// `value.filter(visitor)`.
-    pub fn filter(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn filter<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         let mut left = Vec::new();
+        let mut arguments = Arguments::new(array.value);
         for index in 0..array.length() {
-            if let Some(value) = array.present(index)?
-                && to_boolean(&array.visit(visitor, &value, index)?)
-            {
-                left.push(Some(value));
+            if let Some(value) = array.present(index)? {
+                arguments.set_element(value, index);
+                if to_boolean(&passing(visitor.call(&arguments.0)?)) {
+                    left.push(Some(arguments.take(0)));
+                }
             }
         }
         Ok(create_array_from_literal(left).into())
     }
 
     /// `value.flatMap(visitor)`.
-    pub fn flat_map(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn flat_map<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
+        };
+        let visitor = &Visiting {
+            visitor,
+            code: code.pointer(),
         };
         let mut all = Vec::new();
+        let mut arguments = Arguments::new(array.value);
         for index in 0..array.length() {
             let Some(value) = array.present(index)? else {
                 continue;
             };
-            let mapped = array.visit(visitor, &value, index)?;
+            arguments.set_element(value, index);
+            let mapped = visitor.call(&arguments.0)?;
             if let Value::Object(inner) = &mapped
                 && is_array(&mapped)?
             {
@@ -234,33 +325,30 @@ impl<'v> Visited<'v> {
     }
 
     /// `value.forEach(visitor)`.
-    pub fn for_each(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn for_each<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         match self {
             Self::Array(array) => {
+                let visitor = &Visiting { visitor, code };
+                let mut arguments = Arguments::new(array.value);
                 for index in 0..array.length() {
                     if let Some(value) = array.present(index)? {
-                        array.visit(visitor, &value, index)?;
+                        arguments.set_element(value, index);
+                        passing(visitor.call(&arguments.0)?);
                     }
                 }
             }
             Self::Method(method) => {
-                let this = method.this();
-                let Value::Object(object) = this else {
-                    return self.method(visitor, source);
+                let visiting = &Visiting {
+                    visitor,
+                    code: code.pointer(),
                 };
-                let intrinsics = intrinsics();
-                let (table, is_set, prototype) = match object.slots() {
-                    Slots::Map(table) => (table, false, &intrinsics.map_prototype),
-                    Slots::Set(table) => (table, true, &intrinsics.set_prototype),
-                    _ => return self.method(visitor, source),
-                };
-                if !is_own(object, prototype) {
-                    return self.method(visitor, source);
-                }
-                let mut cursor = table.cursor();
-                while let Some((key, value)) = cursor.next() {
-                    let value = if is_set { &key } else { &value };
-                    visitor.call(&Lent::new([value, &key, this]))?;
+                if !visit_entries(method.this(), visiting)? {
+                    return self.method(visitor, code.pointer(), source);
                 }
             }
         }
@@ -268,59 +356,95 @@ impl<'v> Visited<'v> {
     }
 
     /// `value.some(visitor)`.
-    pub fn some(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn some<C: VisitorCode>(&self, visitor: &Visitor<'_>, code: C, source: &str) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         Ok(array.any(visitor, true)?.into())
     }
 
     /// `value.every(visitor)`.
-    pub fn every(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn every<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         Ok((!array.any(visitor, false)?).into())
     }
 
     /// `value.find(visitor)`.
-    pub fn find(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn find<C: VisitorCode>(&self, visitor: &Visitor<'_>, code: C, source: &str) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         let found = array.first(visitor, 0..array.length())?;
         Ok(found.map(|(_, value)| value).into())
     }
 
     /// `value.findIndex(visitor)`.
-    pub fn find_index(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn find_index<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
         };
+        let visitor = &Visiting { visitor, code };
         array::index_or_minus_one(array.first(visitor, 0..array.length())?)
     }
 
     /// `value.findLast(visitor)`.
-    pub fn find_last(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn find_last<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
+        };
+        let visitor = &Visiting {
+            visitor,
+            code: code.pointer(),
         };
         let found = array.first(visitor, (0..array.length()).rev())?;
         Ok(found.map(|(_, value)| value).into())
     }
 
     /// `value.findLastIndex(visitor)`.
-    pub fn find_last_index(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn find_last_index<C: VisitorCode>(
+        &self,
+        visitor: &Visitor<'_>,
+        code: C,
+        source: &str,
+    ) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
+        };
+        let visitor = &Visiting {
+            visitor,
+            code: code.pointer(),
         };
         array::index_or_minus_one(array.first(visitor, (0..array.length()).rev())?)
     }
 
     /// `value.sort(visitor)`.
-    pub fn sort(&self, visitor: &Visitor<'_>, source: &str) -> Completion {
+    pub fn sort<C: VisitorCode>(&self, visitor: &Visitor<'_>, code: C, source: &str) -> Completion {
         let Self::Array(array) = self else {
-            return self.method(visitor, source);
+            return self.method(visitor, code.pointer(), source);
+        };
+        let visitor = &Visiting {
+            visitor,
+            code: code.pointer(),
         };
         let length = array.length();
         if length > 1 {
@@ -332,40 +456,74 @@ impl<'v> Visited<'v> {
     }
 
     /// `value.reduce(visitor, initial)`.
-    pub fn reduce(
+    pub fn reduce<C: VisitorCode>(
         &self,
         visitor: &Visitor<'_>,
+        code: C,
         initial: Option<Value>,
         source: &str,
     ) -> Completion {
         match self {
-            Self::Array(array) => array.reduce(visitor, initial, 0..array.length()),
-            Self::Method(method) => reduce_with(method, visitor, initial, source),
+            Self::Array(array) => {
+                array.reduce(&Visiting { visitor, code }, initial, 0..array.length())
+            }
+            Self::Method(method) => reduce_with(method, visitor, code.pointer(), initial, source),
         }
     }
 
     /// `value.reduceRight(visitor, initial)`.
-    pub fn reduce_right(
+    pub fn reduce_right<C: VisitorCode>(
         &self,
         visitor: &Visitor<'_>,
+        code: C,
         initial: Option<Value>,
         source: &str,
     ) -> Completion {
         match self {
-            Self::Array(array) => array.reduce(visitor, initial, (0..array.length()).rev()),
-            Self::Method(method) => reduce_with(method, visitor, initial, source),
+            Self::Array(array) => array.reduce(
+                &Visiting {
+                    visitor,
+                    code: code.pointer(),
+                },
+                initial,
+                (0..array.length()).rev(),
+            ),
+            Self::Method(method) => reduce_with(method, visitor, code.pointer(), initial, source),
         }
     }
+}
+
+/// `forEach` of a map or set whose methods are the language's own. Whether it is one.
+fn visit_entries(this: &Value, visitor: &Visiting<'_, Code>) -> Completion<bool> {
+    let Value::Object(object) = this else {
+        return Ok(false);
+    };
+    let intrinsics = intrinsics();
+    let (table, is_set, prototype) = match object.slots() {
+        Slots::Map(table) => (table, false, &intrinsics.map_prototype),
+        Slots::Set(table) => (table, true, &intrinsics.set_prototype),
+        _ => return Ok(false),
+    };
+    if !is_own(object, prototype) {
+        return Ok(false);
+    }
+    let mut cursor = table.cursor();
+    while let Some((key, value)) = cursor.next() {
+        let value = if is_set { &key } else { &value };
+        visitor.call(&Lent::new([value, &key, this]))?;
+    }
+    Ok(true)
 }
 
 #[cold]
 fn reduce_with(
     method: &Method<'_>,
     visitor: &Visitor<'_>,
+    code: Code,
     initial: Option<Value>,
     source: &str,
 ) -> Completion {
-    let function = Value::from(visitor.object());
+    let function = Value::from(function_for(visitor, code));
     match initial {
         Some(initial) => method.call(&[function, initial], source),
         None => method.call(&[function], source),

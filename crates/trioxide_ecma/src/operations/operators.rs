@@ -2,10 +2,15 @@
 //! with Numbers handled first.
 
 use super::{
-    Hint, Operand, convert::NumberText, number_to_int32, number_to_uint32, operand::with_both,
-    to_bigint, to_numeric, to_primitive, to_string,
+    Hint, Operand, convert::NumberText, get_element, number_to_int32, number_to_uint32,
+    operand::with_both, put_element, to_bigint, to_numeric, to_primitive, to_string,
 };
-use crate::{BigInt, Completion, Value, error, html_dda::emulates_undefined};
+use crate::{
+    BigInt, Completion, Part, Value, append, error,
+    html_dda::emulates_undefined,
+    name,
+    site::{Site, get_v_at, put_value_at},
+};
 
 /// `x + y`.
 #[inline]
@@ -40,6 +45,64 @@ pub(crate) fn check_length(length: usize) -> Completion<()> {
         return Err(error::range_error("Invalid string length"));
     }
     Ok(())
+}
+
+/// `value.key += added`, where both sites are that key's.
+pub fn add_to_property(
+    value: &Value,
+    get: &'static Site,
+    set: &'static Site,
+    added: impl Operand,
+) -> Completion<()> {
+    if add_in_place(value, set, added) {
+        return Ok(());
+    }
+    let sum = add(&get_v_at(value, get)?, added)?;
+    put_value_at(value, set, sum)
+}
+
+/// `value[property] += added`, where `property` is no object.
+#[inline(never)]
+pub fn add_to_element(
+    value: &Value,
+    property: impl Operand,
+    added: impl Operand,
+) -> Completion<()> {
+    if let Some(sites) = name::sites_of(property)
+        && add_in_place(value, &sites.set, added)
+    {
+        return Ok(());
+    }
+    let sum = add(&get_element(value, property)?, added)?;
+    put_element(value, property, sum)
+}
+
+/// Adds to a property that holds a String or a Number where it is, so that a String that nothing
+/// else has can grow.
+fn add_in_place(value: &Value, site: &Site, added: impl Operand) -> bool {
+    let Value::Object(object) = value else {
+        return false;
+    };
+    if let Some(added) = added.number() {
+        return object.change_at(site, |held| {
+            let Value::Number(number) = held else {
+                return false;
+            };
+            *held = Value::number(number.get() + added);
+            true
+        });
+    }
+    let Some(added) = added.text() else {
+        return false;
+    };
+    // It may be what the property holds.
+    let added = added.clone();
+    object.change_at(site, |held| match held {
+        Value::String(text) if text.len() + added.len() <= MAX_LENGTH => {
+            append(text, &[Part::text(&added)]).is_ok()
+        }
+        _ => false,
+    })
 }
 
 #[inline(never)]

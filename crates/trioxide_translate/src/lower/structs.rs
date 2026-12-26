@@ -1959,8 +1959,23 @@ impl<'a> Lowerer<'_, 'a> {
         Some(Ex::instance(code, ty))
     }
 
-    /// `Object.assign(target, source)` as a statement, if that assigns fields.
-    pub(super) fn assign_fields(&mut self, it: &CallExpression<'a>) -> Option<String> {
+    /// `Object.assign(target, source)`, if that assigns fields.
+    pub(super) fn assigned(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let Type::Instance(ty) = self.type_of(object_assign(it)?.0) else {
+            return None;
+        };
+        let result = self.temporary("assigned");
+        let sets = self.assign_fields(it, Some(&result))?;
+        Some(Ex::instance(sets, ty))
+    }
+
+    /// The same as a statement, or as a block that has the target, for which it uses the variable
+    /// `result`.
+    pub(super) fn assign_fields(
+        &mut self,
+        it: &CallExpression<'a>,
+        result: Option<&str>,
+    ) -> Option<String> {
         let lacked = self.module.analysis.structs.assigns.get(&it.node_id.get());
         let lacked = lacked.cloned()?;
         let (target, source) = object_assign(it)?;
@@ -1972,11 +1987,14 @@ impl<'a> Lowerer<'_, 'a> {
         let (to_name, from_name) = (self.temporary("target"), self.temporary("source"));
         let target = self.expression(target);
         let source = self.expression(source);
-        let start = format!(
-            "let {to_name} = {}; let {from_name} = {};",
-            target.by_ref(),
-            source.by_ref()
-        );
+        let target = match result {
+            Some(result) => format!(
+                "let {result} = {}; let {to_name} = &{result};",
+                target.owned()
+            ),
+            None => format!("let {to_name} = {};", target.by_ref()),
+        };
+        let start = format!("{target} let {from_name} = {};", source.by_ref());
         let mut sets = String::new();
         let fields = self.field_names(to.of);
         for (index, name) in self.field_names(from.of).iter().enumerate() {
@@ -2011,7 +2029,10 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             sets
         };
-        Some(format!("{{ {start} {sets} }}\n"))
+        Some(match result {
+            Some(result) => format!("{{ {start} {sets} {result} }}"),
+            None => format!("{{ {start} {sets} }}\n"),
+        })
     }
 
     /// The function that makes objects of a kind, of one of its variants if there are any.

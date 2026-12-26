@@ -98,8 +98,8 @@ pub fn evaluate() -> js::Completion<()> {
                             call.this,
                             js::site!("count"),
                             js::add(
-                                &js::get_v_at(call.this, js::site!("count"))?,
-                                &js::get_v_at(call.this, js::site!("step"))?,
+                                &*js::passing(js::get_v_at(call.this, js::site!("count"))?),
+                                &*js::passing(js::get_v_at(call.this, js::site!("step"))?),
                             )?,
                         )?;
                         Ok(js::Value::Undefined)
