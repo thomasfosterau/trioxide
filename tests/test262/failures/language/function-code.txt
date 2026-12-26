@@ -7,10 +7,6 @@
 10.4.3-1-15gs.js | wrong
 10.4.3-1-16-s.js | wrong
 10.4.3-1-16gs.js | wrong
-10.4.3-1-19-s.js | wrong
-10.4.3-1-19gs.js | wrong
-10.4.3-1-20-s.js | wrong
-10.4.3-1-20gs.js | wrong
 10.4.3-1-64-s.js | wrong
 10.4.3-1-64gs.js | wrong
 10.4.3-1-65-s.js | wrong

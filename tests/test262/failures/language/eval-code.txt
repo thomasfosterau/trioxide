@@ -1,26 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-direct/new.target-arrow.js sloppy | wrong
-direct/new.target.js sloppy | wrong
-direct/non-definable-global-function.js | wrong
-direct/non-definable-global-generator.js | wrong
-direct/non-definable-global-var.js | wrong
-direct/var-env-func-init-global-new.js | wrong
-direct/var-env-func-init-global-update-configurable.js | wrong
-direct/var-env-var-init-global-exstng.js | wrong
-direct/var-env-var-init-global-new.js | wrong
-indirect/always-non-strict.js | wrong
-indirect/cptn-nrml-expr-obj.js | wrong
-indirect/global-env-rec-catch.js | wrong
-indirect/global-env-rec-eval.js | wrong
-indirect/global-env-rec-fun.js | wrong
-indirect/global-env-rec-with.js | wrong
-indirect/global-env-rec.js | wrong
 indirect/lex-env-heritage.js | wrong
 indirect/realm.js | wrong
-indirect/var-env-func-init-global-new.js | wrong
-indirect/var-env-func-init-global-update-configurable.js | wrong
-indirect/var-env-func-init-global-update-non-configurable.js | wrong
-indirect/var-env-func-init-multi.js | wrong
 indirect/var-env-global-lex-non-strict.js | wrong
-indirect/var-env-var-init-global-exstng.js | wrong
-indirect/var-env-var-init-global-new.js | wrong

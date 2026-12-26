@@ -19,28 +19,21 @@ class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wron
 class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
 class/elements/private-indirect-eval-contains-arguments.js | wrong
 class/elements/static-private-method-subclass-receiver.js strict | wrong
-class/private-getter-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-realm.js | wrong
-class/private-method-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-method-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
 class/private-method-brand-check-multiple-evaluations-of-class-realm.js | wrong
-class/private-setter-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-setter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-setter-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
 class/private-setter-brand-check-multiple-evaluations-of-class-realm.js | wrong
-class/private-static-field-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-static-field-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-field-multiple-evaluations-of-class-realm.js | wrong
-class/private-static-getter-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-static-getter-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-getter-multiple-evaluations-of-class-realm.js | wrong
-class/private-static-method-brand-check-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-static-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-method-brand-check-multiple-evaluations-of-class-realm.js | wrong
-class/private-static-setter-multiple-evaluations-of-class-eval-indirect.js | wrong
 class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-static-setter-multiple-evaluations-of-class-realm.js | wrong
 class/restricted-properties.js | wrong
@@ -294,10 +287,6 @@ logical-not/S9.2_A6_T2.js | wrong
 logical-or/tco-right.js | wrong
 new/non-ctor-err-realm.js | wrong
 optional-chaining/eval-optional-call.js | wrong
-postfix-decrement/eval-nostrict.js | wrong
-postfix-increment/eval-nostrict.js | wrong
-prefix-decrement/eval-nostrict.js | wrong
-prefix-increment/eval-nostrict.js | wrong
 super/realm.js | wrong
 tagged-template/cache-differing-expressions-new-function.js | wrong
 tagged-template/cache-identical-source-new-function.js | wrong
