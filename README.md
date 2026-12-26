@@ -88,7 +88,9 @@ A native server answers requests on one thread, as in Node. With `"serverThreads
 number, or `--server-threads`, it uses several. Each thread runs a copy of the program and gets some
 of the connections, as with `node:cluster` but in one process. So variables that requests share, such
 as a cache or a counter, are shared only by requests on the same thread. `TRIOXIDE_THREADS` changes
-the number when the server starts.
+the number when the server starts. When this is on, trioxide names variables that
+functions change; there can be other shared state that it doesn't find. For a server that is compiled
+with its types, it can prove that requests share nothing, and says so when this is off.
 
 `--target workers` compiles a Cloudflare Worker to a Rust project for
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry

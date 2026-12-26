@@ -1611,7 +1611,10 @@ lowering is the subset checker. Declared types are trusted for the numeric funct
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
 supported; its test compares the binaries with Node. `serverThreads` works here too
-(`trioxide_node`'s `replicas.rs`).
+(`trioxide_node`'s `replicas.rs`). Requests to such a server provably share nothing if no function
+assigns a module variable, since those only hold primitives, and no request prints
+(`NativeProgram::shared`). Translated programs only get a list of variables that functions change
+(`trioxide_translate`'s `shared.rs`), which isn't a proof.
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native
