@@ -61,7 +61,7 @@ export function extractBody(object, isKeptAlive = false, isReadOnce = false) {
 }
 
 function checkUnused(object) {
-  const stream = readableOf(object);
+  const stream: ReadableRecord = readableOf(object);
   if (stream.isDisturbed || stream.reader !== undefined) {
     throw new TypeError('Response body object should not be disturbed or locked');
   }
@@ -129,8 +129,17 @@ export function cloneBody(body: Body) {
   return new Body(second, body.source, body.length);
 }
 
+/** Whether something has read from a body. */
+export function isRead(body: Body | null) {
+  if (body === null) return false;
+  const stream: ReadableRecord = readableOf(body.stream);
+  return stream.isDisturbed;
+}
+
 export function isUnusable(body: Body | null) {
-  return body !== null && (body.stream.locked || readableOf(body.stream).isDisturbed);
+  if (body === null) return false;
+  const stream: ReadableRecord = readableOf(body.stream);
+  return stream.reader !== undefined || stream.isDisturbed;
 }
 
 /** The members that Request and Response share. `stateOf` returns an object's `body` and

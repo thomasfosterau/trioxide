@@ -60,14 +60,14 @@ export class ReadableStream {
   }
 
   cancel(reason = undefined) {
-    const stream = streamOf(this);
+    const stream: ReadableRecord | undefined = streamOf(this);
     if (stream === undefined) return Promise.reject(invalidThis('ReadableStream'));
     if (stream.reader !== undefined) return Promise.reject(invalidState('ReadableStream is locked'));
     return cancelStream(stream, reason);
   }
 
   getReader(options = undefined) {
-    const stream = check(this);
+    const stream: ReadableRecord = check(this);
     const { mode } = optionsObject(options);
     if (mode === undefined) return acquireReader(stream).object;
     if (`${mode}` !== 'byob') throw invalidValue(TypeError, 'property', 'options.mode', mode);
@@ -75,7 +75,7 @@ export class ReadableStream {
   }
 
   pipeThrough(transform, options = undefined) {
-    const stream = check(this);
+    const stream: ReadableRecord = check(this);
     const readable = transform?.readable;
     if (streamOf(readable) === undefined) {
       throw invalidArgumentType('transform.readable', 'an instance of ReadableStream', readable);
@@ -94,7 +94,7 @@ export class ReadableStream {
 
   pipeTo(destination, options = undefined) {
     try {
-      const stream = check(this);
+      const stream: ReadableRecord = check(this);
       const writable = writableOf(destination);
       if (writable === undefined) {
         throw invalidArgumentType('transform.writable', 'an instance of WritableStream', destination);
@@ -114,7 +114,7 @@ export class ReadableStream {
   }
 
   values(options = undefined) {
-    const stream = check(this);
+    const stream: ReadableRecord = check(this);
     return iterate(stream, !!optionsObject(options).preventCancel);
   }
 
@@ -139,7 +139,7 @@ defineTransfer(ReadableStream);
 export { streamOf as readableOf };
 
 function check(value) {
-  const stream = streamOf(value);
+  const stream: ReadableRecord | undefined = streamOf(value);
   if (stream === undefined) throw invalidThis('ReadableStream');
   return stream;
 }
@@ -503,7 +503,7 @@ export function errorStream(stream: ReadableRecord, error) {
 
 /** A promise that settles once a stream is closed or fails, whoever reads it. */
 export function whenClosed(object) {
-  const stream = streamOf(object);
+  const stream: ReadableRecord | undefined = streamOf(object);
   if (stream.state === 'closed') return Promise.resolve();
   if (stream.state === 'errored') return Promise.reject(stream.storedError);
   stream.closing ??= Promise.withResolvers();
@@ -546,7 +546,7 @@ export function read(reader: ReaderRecord, request) {
   else stream.controller.pull(request);
 }
 
-function cancelReader(reader, name, reason) {
+function cancelReader(reader: ReaderRecord | undefined, name, reason) {
   if (reader === undefined) return Promise.reject(invalidThis(name));
   if (reader.stream === undefined) return Promise.reject(invalidState('The reader is not attached to a stream'));
   return cancelStream(reader.stream, reason);
@@ -573,14 +573,14 @@ export class ReadableStreamDefaultReader {
   }
 
   constructor(stream) {
-    const own = streamOf(stream);
+    const own: ReadableRecord | undefined = streamOf(stream);
     if (own === undefined) throw invalidArgumentType('stream', 'an instance of ReadableStream', stream);
     if (own.reader !== undefined) throw invalidState('ReadableStream is locked');
     this.#own = initialize(this, own, false);
   }
 
   read() {
-    const reader = readerOf(this);
+    const reader: ReaderRecord | undefined = readerOf(this);
     if (reader === undefined) return Promise.reject(invalidThis('ReadableStreamDefaultReader'));
     if (reader.stream === undefined) return Promise.reject(invalidState('The reader is not attached to a stream'));
     const { promise, request } = resolvers();
@@ -589,13 +589,13 @@ export class ReadableStreamDefaultReader {
   }
 
   releaseLock() {
-    const reader = readerOf(this);
+    const reader: ReaderRecord | undefined = readerOf(this);
     if (reader === undefined) throw invalidThis('ReadableStreamDefaultReader');
     if (reader.stream !== undefined) release(reader);
   }
 
   get closed() {
-    const reader = readerOf(this);
+    const reader: ReaderRecord | undefined = readerOf(this);
     if (reader === undefined) return Promise.reject(invalidThis('ReadableStreamDefaultReader'));
     return reader.closed;
   }
@@ -622,7 +622,7 @@ export class ReadableStreamBYOBReader {
   }
 
   constructor(stream) {
-    const own = streamOf(stream);
+    const own: ReadableRecord | undefined = streamOf(stream);
     if (own === undefined) throw invalidArgumentType('stream', 'an instance of ReadableStream', stream);
     if (own.reader !== undefined) throw invalidState('ReadableStream is locked');
     if (!own.controller.isByteStream) {
@@ -632,7 +632,7 @@ export class ReadableStreamBYOBReader {
   }
 
   async read(view, options = undefined) {
-    const reader = byobReaderOf(this);
+    const reader: ReaderRecord | undefined = byobReaderOf(this);
     if (reader === undefined) throw invalidThis('ReadableStreamBYOBReader');
     if (!ArrayBuffer.isView(view)) {
       throw invalidArgumentType('view', 'an instance of Buffer, TypedArray, or DataView', view);
@@ -663,13 +663,13 @@ export class ReadableStreamBYOBReader {
   }
 
   releaseLock() {
-    const reader = byobReaderOf(this);
+    const reader: ReaderRecord | undefined = byobReaderOf(this);
     if (reader === undefined) throw invalidThis('ReadableStreamBYOBReader');
     if (reader.stream !== undefined) release(reader);
   }
 
   get closed() {
-    const reader = byobReaderOf(this);
+    const reader: ReaderRecord | undefined = byobReaderOf(this);
     if (reader === undefined) return Promise.reject(invalidThis('ReadableStreamBYOBReader'));
     return reader.closed;
   }

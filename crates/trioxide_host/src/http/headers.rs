@@ -26,8 +26,8 @@ struct Header {
 /// What a list's object holds.
 struct Shared {
     list: RefCell<HeaderList>,
-    /// What `sort_headers` returned, until the list changes.
-    sorted: RefCell<Option<Value>>,
+    /// The headers as iterators give them, sorted and combined, until the list changes.
+    sorted: RefCell<Option<Vec<[JsString; 2]>>>,
 }
 
 impl HeaderList {
@@ -85,20 +85,31 @@ impl HeaderList {
 
     /// The names and values, with each cookie on its own.
     fn separated<'h>(
-        &self,
+        &'h self,
         headers: impl Iterator<Item = &'h Header>,
         name: impl Fn(&'h Header) -> &'h JsString,
-    ) -> Vec<Value> {
-        let mut pairs = Vec::with_capacity(self.headers.len());
+    ) -> Vec<[JsString; 2]> {
+        let mut texts = Vec::with_capacity(self.headers.len());
         for header in headers {
             let name = name(header);
+            let mut add = |value: &JsString| texts.push([name.clone(), value.clone()]);
             if is(&header.lower, "set-cookie") {
-                pairs.extend(self.cookies.iter().map(|cookie| pair(name, cookie)));
+                self.cookies.iter().for_each(add);
             } else {
-                pairs.push(pair(name, &header.value));
+                add(&header.value);
             }
         }
-        pairs
+        texts
+    }
+
+    /// "Sort and combine".
+    fn sorted(&self) -> Vec<[JsString; 2]> {
+        let mut headers: Vec<&Header> = self.headers.iter().collect();
+        headers.sort_by(|a, b| match (a.lower.as_ascii(), b.lower.as_ascii()) {
+            (Some(a), Some(b)) => a.cmp(b),
+            _ => a.lower.to_units().cmp(&b.lower.to_units()),
+        });
+        self.separated(headers.into_iter(), |header| &header.lower)
     }
 }
 
@@ -245,8 +256,35 @@ pub fn list_cookies(call: &Call<'_>) -> Completion {
 /// `list_headers(list)`: pairs in the order they were given, with each cookie on its own.
 pub fn list_headers(call: &Call<'_>) -> Completion {
     let list = shared(call).list.borrow();
-    let pairs = list.separated(list.headers.iter(), |header| &header.name);
+    let texts = list.separated(list.headers.iter(), |header| &header.name);
+    let pairs = texts.iter().map(|[name, value]| pair(name, value));
     Ok(js::create_array_from_list(pairs).into())
+}
+
+/// `list_texts(list)`: the same without the pairs, as `append_pairs` takes them.
+pub fn list_texts(call: &Call<'_>) -> Completion {
+    let list = shared(call).list.borrow();
+    let texts = list.separated(list.headers.iter(), |header| &header.name);
+    let texts = texts.into_iter().flatten().map(Value::String);
+    Ok(js::create_array_from_list(texts).into())
+}
+
+/// `next_header(list, index, part)`: what an iterator over a list's sorted headers returns: the name
+/// (0), the value (1) or both (2).
+pub fn next_header(call: &Call<'_>) -> Completion {
+    let shared = shared(call);
+    let mut sorted = shared.sorted.borrow_mut();
+    let sorted = sorted.get_or_insert_with(|| shared.list.borrow().sorted());
+    let position = js::to_uint32(call.borrowed(1))? as usize;
+    let Some([name, value]) = sorted.get(position) else {
+        return Ok(js::create_iter_result_object(Value::Undefined, true));
+    };
+    let own = match js::to_uint32(call.borrowed(2))? {
+        0 => Value::String(name.clone()),
+        1 => Value::String(value.clone()),
+        _ => pair(name, value),
+    };
+    Ok(js::create_iter_result_object(own, false))
 }
 
 /// `combine_headers(list)`: pairs in the order they were given, with the cookies combined.
@@ -254,24 +292,6 @@ pub fn combine_headers(call: &Call<'_>) -> Completion {
     let list = shared(call).list.borrow();
     let pairs = list.headers.iter().map(|it| pair(&it.name, &it.value));
     Ok(js::create_array_from_list(pairs).into())
-}
-
-/// `sort_headers(list)`: "sort and combine". The library doesn't change what this returns.
-pub fn sort_headers(call: &Call<'_>) -> Completion {
-    let shared = shared(call);
-    if let Some(sorted) = &*shared.sorted.borrow() {
-        return Ok(sorted.clone());
-    }
-    let list = shared.list.borrow();
-    let mut headers: Vec<&Header> = list.headers.iter().collect();
-    headers.sort_by(|a, b| match (a.lower.as_ascii(), b.lower.as_ascii()) {
-        (Some(a), Some(b)) => a.cmp(b),
-        _ => a.lower.to_units().cmp(&b.lower.to_units()),
-    });
-    let pairs = list.separated(headers.into_iter(), |header| &header.lower);
-    let sorted: Value = js::create_array_from_list(pairs).into();
-    *shared.sorted.borrow_mut() = Some(sorted.clone());
-    Ok(sorted)
 }
 
 /// `header_pairs(init, iterator)`: the names and values, one after the other, of a list of pairs
