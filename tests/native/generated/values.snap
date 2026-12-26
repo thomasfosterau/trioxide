@@ -209,7 +209,7 @@ fn is_date_direct(value: &js::Value) -> js::Completion<bool> {
     return Ok(
         js::instanceof_at(
             value,
-            &js::global_at(js::site!("Date"))?,
+            &*js::passing(js::global_at(js::site!("Date"))?),
             js::instance_site!(),
         )?,
     );

@@ -604,6 +604,23 @@ impl Ex {
         }
     }
 
+    /// [`by_ref`](Self::by_ref) for an operation that only looks at the value, which often is a
+    /// Number: nothing has to be called to drop that then.
+    fn passing(&self) -> String {
+        let is_made = self.boxed.is_none()
+            && self.kind == Kind::Owned
+            && matches!(self.ty, Type::Any | Type::Unknown)
+            && self.code.ends_with([')', '?', '}'])
+            && !["js::Value::", "js::passed("]
+                .iter()
+                .any(|it| self.code.starts_with(it));
+        if is_made {
+            format!("&*js::passing({})", self.code)
+        } else {
+            self.by_ref()
+        }
+    }
+
     /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic
     /// over them.
     fn as_operand(&self) -> String {
@@ -613,7 +630,7 @@ impl Ex {
                 Kind::Reference => self.code.clone(),
                 _ => format!("&{}", self.operand()),
             },
-            _ => self.by_ref(),
+            _ => self.passing(),
         }
     }
 
@@ -648,7 +665,7 @@ impl Ex {
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
             _ => match self.stored_path() {
                 Some(path) => format!("{path}.is_true()"),
-                None => format!("js::to_boolean({})", self.by_ref()),
+                None => format!("js::to_boolean({})", self.passing()),
             },
         }
     }
@@ -728,13 +745,13 @@ impl Ex {
                 format!("js::OptionalNumber::from({})", self.code)
             }
             (Type::OptionalNumber, _) => {
-                format!("js::OptionalNumber::declared({})?", self.by_ref())
+                format!("js::OptionalNumber::declared({})?", self.passing())
             }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
             }
             (Type::OptionalBoolean, _) => {
-                format!("js::OptionalBoolean::declared({})?", self.by_ref())
+                format!("js::OptionalBoolean::declared({})?", self.passing())
             }
             (Type::OptionalString, Type::String) => {
                 format!("js::OptionalString::from({})", self.string_owned())
