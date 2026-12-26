@@ -204,14 +204,17 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
-                let is_length = it.property.name == "length"
-                    && !it.optional
-                    && self.elements(&it.object).is_some();
+                let items = (it.property.name == "length" && !it.optional)
+                    .then(|| self.items(&it.object))
+                    .flatten();
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
-                if is_length {
+                if let Some(items) = items {
                     let object = super::holder_of(&object);
-                    let length = format!("js::get_numbers_length({object}, {site})?");
+                    let length = match &items.view {
+                        Some(view) => format!("{view}.length({object})?"),
+                        None => format!("js::get_numbers_length({object}, {site})?"),
+                    };
                     return Ex::number(length).simple();
                 }
                 Ex::property(&object, &site, self.type_of(expression))
@@ -241,8 +244,20 @@ impl<'a> Lowerer<'_, 'a> {
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
                 let index = self.expression(&it.expression);
-                let elements = self.elements(&it.object);
-                Ex::element(&object.by_ref(), &index, elements, self.type_of(expression))
+                let items = self.items(&it.object);
+                let element = Ex::element(
+                    &object.by_ref(),
+                    &index,
+                    items.as_ref(),
+                    self.type_of(expression),
+                );
+                let analysis = &self.module.analysis;
+                if let Some(Integer::Optional(code)) = &element.integer
+                    && analysis.is_element_inside(&self.module.scoping, it)
+                {
+                    return Ex::integer(Integer::Wide(format!("{code}.present()?")));
+                }
+                element
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -1658,6 +1673,9 @@ impl<'a> Lowerer<'_, 'a> {
             return result;
         }
         if let Some(result) = self.bigint_binary(it) {
+            return result;
+        }
+        if let Some(result) = self.is_below_length(it) {
             return result;
         }
         let operands = self.operands(&[&it.left, &it.right]);

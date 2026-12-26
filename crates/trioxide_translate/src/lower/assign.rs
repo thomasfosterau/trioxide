@@ -19,11 +19,13 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer, Unit, quote,
+    Destructured, Ex, Kind, Lowerer, Unit,
+    array_views::Items,
+    quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
 };
 use crate::{
-    analysis::{Capture, Elements, Storage, Type, Variable},
+    analysis::{Capture, Storage, Type, Variable},
     statics::is_member,
     structs::{InstanceType, element_name},
 };
@@ -35,7 +37,7 @@ pub(super) enum Place {
     /// `object.key`, both as references.
     Property(String, String),
     /// `object[property]`, with the object as a reference, and the elements of a typed array.
-    Element(String, Ex, Option<Elements>),
+    Element(String, Ex, Option<Items>),
     /// The base object, key and `this`.
     Super(String, String, String),
     Private(String, String),
@@ -323,10 +325,14 @@ impl<'a> Lowerer<'_, 'a> {
                     self.keep(&mut index, later);
                     if !index.is_pure {
                         let name = self.temporary("index");
-                        let _ = write!(out, "let {name} = {};", index.code);
-                        index = Ex::number(name).simple().pure();
+                        let _ = write!(out, "let {name} = {};", index.index());
+                        index = if index.is_counted() {
+                            Ex::wide(name).pure()
+                        } else {
+                            Ex::number(name).simple().pure()
+                        };
                     }
-                    return Place::Element(object, index, self.elements(&it.object));
+                    return Place::Element(object, index, self.items(&it.object));
                 }
                 let mut property = self.part("property", &it.expression, later, out);
                 if is_read && self.type_of(&it.expression) != Type::Number {
@@ -369,6 +375,9 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> String {
         let mut value = self.expression(expression);
+        if self.items(expression).is_some_and(|it| it.view.is_some()) {
+            return value.by_ref();
+        }
         self.keep(&mut value, later);
         // Element accesses only look at an array where it is, if it stays there.
         let stays = matches!(expression, Expression::Identifier(id)
@@ -391,8 +400,8 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Variable(symbol) => self.read(*symbol),
             Place::Global(name) => self.get_global(name),
             Place::Property(object, site) => Ex::property(object, site, ty),
-            Place::Element(object, property, elements) => {
-                Ex::element(object, property, *elements, ty)
+            Place::Element(object, property, items) => {
+                Ex::element(object, property, items.as_ref(), ty)
             }
             Place::Super(base, key, this) => {
                 Ex::value(format!("js::get_super({base}, {key}, {this})?"))
@@ -432,13 +441,18 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Property(object, key) => {
                 format!("{js}::put_value_at({object}, {key}, {owned})?;")
             }
-            Place::Element(object, index, Some(elements))
-                if let Some(element) = elements.representation()
+            Place::Element(object, index, Some(items))
+                if let Some(element) = items.elements.representation()
                     && value.ty.defined() == Type::Number =>
             {
                 let (index, value) = (index.index(), value.index());
                 let holder = super::holder_of(object);
-                format!("js::put_typed_element::<{element}>({holder}, {index}, {value})?;")
+                match &items.view {
+                    Some(view) => format!("{view}.put({holder}, {index}, {value})?;"),
+                    None => {
+                        format!("js::put_typed_element::<{element}>({holder}, {index}, {value})?;")
+                    }
+                }
             }
             Place::Element(object, index, _)
                 if (index.ty, value.ty) == (Type::Number, Type::Number)

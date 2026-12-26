@@ -93,7 +93,7 @@ pub use self::{
             ViewMethod, from_bytes as create_uint8_array, uint8_array, view_bytes, view_number,
             with_bytes, with_bytes_mut,
         },
-        typed_element::{Clamped, Holder, get_typed_element, put_typed_element},
+        typed_element::{Clamped, Holder, TypedView, get_typed_element, put_typed_element},
     },
     class::{
         FieldDefinition, PrivateElement, PrivateName, class_create, construct_with,
