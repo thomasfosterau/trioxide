@@ -15,6 +15,7 @@ pub struct Features {
     names: bool,
     /// Running code from strings.
     interpret: bool,
+    temporal: bool,
 }
 
 impl Features {
@@ -55,6 +56,7 @@ impl Features {
                 "Function" => own.interpret |= can_make_functions(nodes, node),
                 // `AsyncFunction` and the like only have a name as this.
                 "constructor" => own.interpret |= is_constructor_of_functions(nodes, node),
+                "Temporal" | "toTemporalInstant" => own.temporal = true,
                 "Intl" => {
                     own.intl = true;
                     let is_whole = !is_member_access(nodes, node);
@@ -73,6 +75,7 @@ impl Features {
             dates: self.dates || other.dates,
             names: self.names || other.names,
             interpret: self.interpret || other.interpret,
+            temporal: self.temporal || other.temporal,
         }
     }
 
@@ -90,6 +93,9 @@ impl Features {
         }
         if self.interpret {
             list.push("interpret");
+        }
+        if self.temporal {
+            list.push("temporal");
         }
         list
     }
