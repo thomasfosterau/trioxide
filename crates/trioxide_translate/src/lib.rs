@@ -58,6 +58,7 @@ use crate::{
     facts::Known,
     features::Features,
     intrinsics::Changes,
+    keys::Constants,
     library::Library,
     module::{ExportEntry, Graph, Module, Parsed},
     rests::Rests,
@@ -242,11 +243,17 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     let mut links = graph.links(&cyclic);
     let statics = Statics::find(&graph, &links);
     let rests = Rests::find(&graph, &links);
+    let mut constants = Constants::find(&graph, &links);
     let mut changed = Vec::new();
-    let moved: BTreeSet<usize> = statics.modules().chain(rests.modules()).collect();
+    let moved: BTreeSet<usize> = statics
+        .modules()
+        .chain(rests.modules())
+        .chain(constants.modules())
+        .collect();
     for place in moved {
         let (program, imports) = statics.moved(&allocator, &graph, &links, place);
         rests.lower(&allocator, program, &graph.0[place], &links[place], place);
+        constants.lower(&allocator, program, place);
         let (source, syntax) = &sources[place];
         let syntax = module::Syntax {
             program,

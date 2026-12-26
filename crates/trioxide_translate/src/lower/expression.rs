@@ -26,6 +26,7 @@ use crate::analysis::{
     math_constant,
 };
 use crate::{
+    keys::is_name,
     module::constant_specifier,
     structs::{Form, InstanceType, array_test, print_console},
 };
@@ -1584,6 +1585,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(result) = self.list_has(it) {
             return result;
+        }
+        if it.operator == BinaryOperator::In
+            && let Expression::StringLiteral(name) = &it.left
+            && let Some(name) = name.value.as_str().filter(|it| is_name(it))
+        {
+            let object = self.expression(&it.right);
+            let site = super::site(name);
+            let object = object.by_ref();
+            return Ex::boolean(format!("js::has_property_at({object}, {site})?"));
         }
         if let Some(result) = self.nullish_comparison(it) {
             return result;

@@ -1314,6 +1314,24 @@ impl Object {
         self.get_at_place(site, receiver)
     }
 
+    /// Whether the object or one in its prototype chain has the property.
+    pub(crate) fn has_at(&self, site: &Site) -> Option<bool> {
+        if !self.is_plain(site) {
+            return None;
+        }
+        // SAFETY: looking for a property changes none.
+        let properties = unsafe { self.properties() };
+        let place = match site.find(properties.layout(), || self.chain()) {
+            Some(place) => place,
+            None => self.find_at(site, properties)?,
+        };
+        match place {
+            Place::Own { .. } | Place::Inherited { .. } => Some(true),
+            Place::Missing(_) => Some(false),
+            Place::Added { .. } => None,
+        }
+    }
+
     /// The rest of [`get_at`](Self::get_at).
     #[inline(never)]
     fn get_at_place(&self, site: &Site, receiver: &Value) -> Option<Completion> {

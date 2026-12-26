@@ -1619,7 +1619,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 format!("({})", parts.join(" , "))
             }
             Expression::StaticMemberExpression(it) => {
-                format!("{}.{}", self.describe(&it.object), it.property.name)
+                let object = self.describe(&it.object);
+                let written = self.text(it.property.span);
+                // See `keys`.
+                let is_variable = written != it.property.name
+                    && !written.starts_with(['"', '\'', '`'])
+                    && self.text(it.span).ends_with(']');
+                if is_variable {
+                    format!("{object}[{written}]")
+                } else {
+                    format!("{object}.{}", it.property.name)
+                }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(
