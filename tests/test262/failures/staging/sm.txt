@@ -19,8 +19,6 @@ Function/arguments-parameter-shadowing.js | wrong
 Function/function-bind.js | wrong
 Function/function-caller-restrictions.js | wrong
 Function/function-caller.js | wrong
-Function/function-toString-builtin-name.js | wrong
-Function/function-toString-builtin.js | wrong
 Function/throw-type-error.js | wrong
 Iterator/from/wrap-functions-on-other-global.js | wrong
 Iterator/from/wrap-new-global.js | wrong
@@ -174,7 +172,6 @@ global/eval-native-callback-is-indirect.js | wrong
 global/parenthesized-eval-is-direct.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/block-scoped-functions-annex-b-with.js | wrong
-lexical-environment/block-scoped-functions-deprecated-redecl.js | wrong
 lexical-environment/const-declaration-in-for-loop.js | wrong
 lexical-environment/for-loop.js | wrong
 misc/function-definition-eval.js | wrong

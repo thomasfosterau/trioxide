@@ -62,9 +62,4 @@ prototype/bind/get-fn-realm.js | wrong
 prototype/bind/proto-from-ctor-realm.js | wrong
 prototype/caller-arguments/accessor-properties.js | wrong
 prototype/caller/prop-desc.js | wrong
-prototype/toString/built-in-function-object.js | wrong
 prototype/toString/method-computed-property-name.js | wrong
-prototype/toString/private-method-class-expression.js | wrong
-prototype/toString/private-method-class-statement.js | wrong
-prototype/toString/private-static-method-class-expression.js | wrong
-prototype/toString/private-static-method-class-statement.js | wrong
