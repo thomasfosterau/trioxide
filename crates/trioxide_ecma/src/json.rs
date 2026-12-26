@@ -8,7 +8,7 @@ use crate::{
     builtins::json as dynamic,
     error,
     instance::{Instance, Nullable},
-    list::{Elements, List, OptionalBoolean, OptionalNumber, OptionalString},
+    list::{Elements, List, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString},
     operations::{is_array, number_to_string},
     string::{JsString, StringBuilder, Units},
 };
@@ -243,6 +243,19 @@ impl ToJson for OptionalNumber {
     }
 }
 
+impl ToJson for OptionalInteger {
+    #[inline]
+    fn is_omitted(&self) -> bool {
+        self.is_undefined()
+    }
+
+    #[inline]
+    fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
+        out.number(self.number());
+        Ok(())
+    }
+}
+
 impl ToJson for f64 {
     #[inline]
     fn write(&self, _: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
@@ -340,7 +353,7 @@ impl<L: List<Element: ToJson>> ToJsonStruct for L {
     fn write_instance(&self, out: &mut JsonWriter) -> Completion<()> {
         let elements = self.elements();
         // `toJSON` of an element can change the list.
-        out.array(elements.length(), |index| elements.get(index))
+        out.array(elements.length(), |index| elements.get(i64::from(index)))
     }
 }
 

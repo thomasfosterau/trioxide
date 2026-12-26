@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     Attributes, Object, PropertyKey, Value,
     instance::{Instance, Nullable},
-    list::{List, OptionalBoolean, OptionalNumber, OptionalString},
+    list::{List, OptionalBoolean, OptionalInteger, OptionalNumber, OptionalString},
     string::JsString,
 };
 
@@ -176,3 +176,9 @@ optional!(
     OptionalString,
     crate::tag::Tag
 );
+
+impl Copied for OptionalInteger {
+    fn copied(&self, _: &mut Copies) -> Value {
+        self.optional().value()
+    }
+}
