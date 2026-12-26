@@ -6219,9 +6219,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if self.kept(item).is_none()
-                && item
-                    .class
-                    .is_some_and(|it| it < self.context.candidates.len())
+                && item.class.is_some_and(|it| {
+                    it < self.context.candidates.len() || self.can_open_literal(it)
+                })
             {
                 // It holds any value, and the objects that stand for its instances.
                 self.hand_out(item);

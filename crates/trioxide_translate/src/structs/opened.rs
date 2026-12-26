@@ -91,7 +91,7 @@ impl<'a> Walker<'_, '_, 'a> {
         literals.any(|it| self.kind(*it) == self.kind(class)) && self.can_open_literal(class)
     }
 
-    fn can_open_literal(&self, literal: usize) -> bool {
+    pub(super) fn can_open_literal(&self, literal: usize) -> bool {
         matches!(self.form(literal), Form::Object | Form::Function)
     }
 

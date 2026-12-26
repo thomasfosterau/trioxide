@@ -175,6 +175,21 @@ fn states_of_streams() {
     }
 }
 
+/// Collections that hold objects of literals among any values know their own types, and the literals
+/// stay structs. No output shows that either.
+#[test]
+fn collections_of_opened_literals() {
+    let dir = repo().join("tests/native/fixtures/structs-opened-in-collections");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for expected in [
+        "struct Object {",
+        "table: js::Table<js::Value, js::OptionalNumber>,",
+        "table: js::Table<js::Value, ()>,",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+}
+
 #[test]
 fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");
