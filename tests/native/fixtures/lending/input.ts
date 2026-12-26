@@ -144,6 +144,9 @@ function cycles(): string {
     if (last && index % 5 === 0) node.options.last = last;
     last = node;
   }
+  // Itself, while it is being changed.
+  last.children.push(last.children);
+  last.children.pop();
   return show(last.index, last.children[0] === last, last.options.deep.children === last.children, Object.keys(last.options));
 }
 

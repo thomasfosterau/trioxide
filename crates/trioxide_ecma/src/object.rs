@@ -583,7 +583,11 @@ impl Object {
         }
         let elements = match self.slots() {
             Slots::Ordinary => None,
-            Slots::Array(array) => Some(array.elements.borrow()),
+            // Not if it is being changed, as in `list.push(list)`.
+            Slots::Array(array) => match array.elements.try_borrow() {
+                Ok(elements) => Some(elements),
+                Err(_) => return false,
+            },
             _ => return false,
         };
         let are_elements_older = match elements.as_deref() {
@@ -597,7 +601,9 @@ impl Object {
             Some(Elements::Sparse(_)) => false,
             None => true,
         };
-        let properties = self.0.properties.borrow();
+        let Ok(properties) = self.0.properties.try_borrow() else {
+            return false;
+        };
         are_elements_older
             && properties.len() <= FEW
             && (0..properties.len()).all(|position| match properties.slot_at(position) {
