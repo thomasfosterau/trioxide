@@ -1095,7 +1095,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>
             {
                 let key = quote(self.js_name(symbol));
-                if self.is_lasting_static(self.module, symbol) {
+                if self.is_lasting_binding(self.module, symbol) {
                     return Ex {
                         is_pure: false,
                         ..Ex::reference(format!("{name}.lasting_of({key})?"))
@@ -1111,7 +1111,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Shared | Storage::Static => {
                 let value = Ex::value(format!("{name}.value()"));
                 if variable.ty == Type::Any {
-                    if self.is_lasting_static(self.module, symbol) {
+                    if self.is_lasting_binding(self.module, symbol) {
                         return Ex::reference(format!("{name}.lasting()"));
                     }
                     return value.with_path(Some(format!("{name}.path()")));
@@ -1195,7 +1195,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         };
         let module = self.graph.module(id);
         let binding = format!("crate::{}::{binding}", module.name);
-        let is_lasting = matches!(resolved, Resolved::Variable(_, symbol) if self.is_lasting_static(module, symbol));
+        let is_lasting = matches!(resolved, Resolved::Variable(_, symbol) if self.is_lasting_binding(module, symbol));
         let key = quote(name);
         match (self.cyclic.contains(&id), is_lasting) {
             (true, true) => Ex {
@@ -1211,9 +1211,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
-    /// Whether a module's variable gets a value once, before which nothing reads it without an
-    /// error, so that code can refer to where that is stored for as long as it likes.
-    fn is_lasting_static(&self, module: &Module<'_>, symbol: SymbolId) -> bool {
+    /// Whether a variable in a binding gets a value once, before which nothing reads it without an
+    /// error, so that code can refer to where that is stored for as long as the binding exists.
+    fn is_lasting_binding(&self, module: &Module<'_>, symbol: SymbolId) -> bool {
         let flags = module.scoping.symbol_flags(symbol);
         let Some(variable) = module.analysis.variables.get(&symbol) else {
             return false;
@@ -1221,7 +1221,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         // A class that was a `var` can be `undefined` first.
         let is_early_class = flags.intersects(SymbolFlags::Class)
             && (variable.is_checked || self.cyclic.contains(&module.id));
-        variable.storage == Storage::Static
+        matches!(variable.storage, Storage::Shared | Storage::Static)
             && variable.ty == Type::Any
             && !is_early_class
             && !flags.intersects(SymbolFlags::FunctionScopedVariable)

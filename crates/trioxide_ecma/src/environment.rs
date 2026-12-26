@@ -199,13 +199,25 @@ impl Binding {
     /// initialised.
     #[inline]
     pub fn path(&self) -> Path<'_> {
-        Path::At(self.peek().unwrap_or(&Value::Undefined))
+        Path::At(self.lasting())
     }
 
     /// The same, but throws a `ReferenceError` before initialisation.
     #[inline]
     pub fn path_of(&self, name: &str) -> Completion<Path<'_>> {
-        self.peek().map(Path::At).ok_or_else(|| uninitialized(name))
+        self.lasting_of(name).map(Path::At)
+    }
+
+    /// The value of a binding that is initialised, and never changes after that.
+    #[inline]
+    pub fn lasting(&self) -> &Value {
+        self.peek().unwrap_or(&Value::Undefined)
+    }
+
+    /// The same, but throws a `ReferenceError` before initialisation.
+    #[inline]
+    pub fn lasting_of(&self, name: &str) -> Completion<&Value> {
+        self.peek().ok_or_else(|| uninitialized(name))
     }
 
     /// The value where it is stored, once it is initialised. Nothing may change the binding
@@ -313,9 +325,9 @@ pub trait ModuleBinding {
     fn path(&'static self) -> Path<'static>;
     /// See [`Binding::path_of`].
     fn path_of(&'static self, name: &str) -> Completion<Path<'static>>;
-    /// The value of a binding that is initialised, and never changes after that.
+    /// See [`Binding::lasting`].
     fn lasting(&'static self) -> &'static Value;
-    /// The same, but throws a `ReferenceError` before initialisation.
+    /// See [`Binding::lasting_of`].
     fn lasting_of(&'static self, name: &str) -> Completion<&'static Value>;
     /// See [`Binding::number`].
     fn number(&'static self) -> f64;
