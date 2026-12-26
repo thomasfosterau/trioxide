@@ -45,6 +45,8 @@ pub(super) enum Place {
     Accessor(String, Accessor),
     /// An element of a list, by a reference to that.
     ListElement(String, ElementAccess),
+    /// The `length` of a list, by a reference to that.
+    Length(String),
     Unsupported,
 }
 
@@ -296,6 +298,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(access) = self.named_access(it) {
                     return Place::ListElement(format!("({object})"), access);
                 }
+                if it.property.name == "length" && self.module.analysis.list(&it.object).is_some() {
+                    return Place::Length(format!("({object})"));
+                }
                 Place::Property(object, super::site(&it.property.name))
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => {
@@ -421,7 +426,8 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
-            Place::Unsupported => Ex::undefined(),
+            // Only assigned.
+            Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
         value.known(ty)
     }
@@ -436,6 +442,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Place::Accessor(object, accessor) = place {
             return self.set_accessor(accessor, object, value);
+        }
+        if let Place::Length(object) = place {
+            let length = value.represented_as(Type::Number);
+            return format!("{object}.set_length({length})?;");
         }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
@@ -476,6 +486,7 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(..)
             | Place::Accessor(..)
             | Place::ListElement(..)
+            | Place::Length(_)
             | Place::Unsupported => String::new(),
         }
     }

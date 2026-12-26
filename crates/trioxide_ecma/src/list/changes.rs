@@ -1,7 +1,8 @@
 //! `splice`, `unshift`, `concat` and spread of lists.
 
 use super::{
-    Contents, Elements, List, ListElement, OptionalInteger, OptionalNumber, relative_index,
+    Contents, Elements, List, ListElement, OptionalInteger, OptionalNumber, array_length,
+    relative_index,
 };
 use crate::{
     Completion, error,
@@ -118,6 +119,22 @@ impl<L: List> Instance<L> {
         drop(contents);
         L::added(self, is_newer);
         Ok(Self::new(L::holding(Elements::of(deleted))))
+    }
+
+    /// `list.length = length`.
+    pub fn set_length(&self, length: f64) -> Completion<()> {
+        let length = array_length(length)?;
+        if self.length() < length {
+            self.elements().change().lengthen(length);
+        } else if self.elements().borrow().sparse.is_some() {
+            self.splice(f64::from(length), f64::INFINITY, Vec::new())?;
+        } else {
+            while self.length() > length {
+                // Dropped once the list can be used again.
+                let _last = self.pop();
+            }
+        }
+        Ok(())
     }
 
     /// `list.unshift(…items)`.

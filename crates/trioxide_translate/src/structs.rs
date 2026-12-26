@@ -6040,6 +6040,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 {
                     self.assign_element(it, record, is_plain);
                 }
+                None if it.operator == AssignmentOperator::Assign
+                    && member.key == Key::Public("length")
+                    && let Some(list) = self.list(member.object) =>
+                {
+                    self.assign_length(&it.right, list);
+                }
                 None => {
                     self.assigns_other(member);
                     self.visit_expression(&it.right);
@@ -6091,6 +6097,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.element_value(list, Assigned::Compound(assignment));
         self.visit_expression(&it.right);
         if self.is_checking && !self.slot(slot).is_value() {
+            self.drop_class(Some(list));
+        }
+    }
+
+    /// An assignment gives a list a length.
+    fn assign_length(&mut self, length: &Expression<'a>, list: usize) {
+        self.changed.insert((list, ELEMENTS));
+        if !matches!(length, Expression::NumericLiteral(it) if it.value == 0.0) {
+            self.may_leave_holes(list);
+        }
+        self.visit_expression(length);
+        if self.is_checking && self.ty(length) != Ty::NUMBER {
             self.drop_class(Some(list));
         }
     }
