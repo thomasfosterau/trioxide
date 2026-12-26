@@ -22,7 +22,7 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use trioxide::{
     Diagnostic, Environment, EnvironmentPreset, ExplainQuery, IslandArtifact, IslandSource,
-    ModuleOutput, Options, Project, Severity, WASM_URL_PLACEHOLDER,
+    ModuleOutput, Options, Project, Severity, Target, WASM_URL_PLACEHOLDER,
 };
 use trioxide_wasm::toolchain::Toolchain;
 
@@ -69,15 +69,20 @@ enum Command {
     ///
     /// The binary has no JS engine, so what can't be compiled is an error. `node:http`
     /// servers run on Tokio, and only a subset of server code is supported.
+    /// `--target workers` writes a Rust project for Cloudflare Workers instead of a binary.
     /// `--emit=rust` prints the generated Rust instead.
     Native {
         /// The module to run.
         entry: PathBuf,
+        /// What runs the program.
+        #[arg(long, value_enum, default_value = "native")]
+        target: TargetArg,
         /// What the program can use besides the language: Node's globals and modules, only the
-        /// globals that web runtimes share, or nothing. Overrides `environment` in the config.
+        /// globals that web runtimes share, or nothing. Default: what fits the target. Overrides `environment` in the config.
         #[arg(long, value_enum)]
         environment: Option<EnvironmentArg>,
-        /// The binary to write. Default: the entry's name without its extension.
+        /// The binary to write, or the directory for a project. Default: the entry's name without
+        /// its extension, or `worker`.
         #[arg(long, short)]
         out: Option<PathBuf>,
         /// Optimise for how the program is used: a shell command that uses it, and finds its path
@@ -169,6 +174,23 @@ enum ModeArg {
     JsOnly,
     Auto,
     WasmPreferred,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TargetArg {
+    /// This machine.
+    Native,
+    /// Cloudflare Workers, through workers-rs.
+    Workers,
+}
+
+impl From<TargetArg> for Target {
+    fn from(target: TargetArg) -> Self {
+        match target {
+            TargetArg::Native => Self::Native,
+            TargetArg::Workers => Self::Workers,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -371,12 +393,14 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
         }
         Command::Native {
             entry,
+            target,
             environment,
             out,
             train,
         } => native(
             global,
             entry,
+            (*target).into(),
             *environment,
             train.as_deref(),
             out.as_deref(),
@@ -392,21 +416,31 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
     }
 }
 
-/// `trioxide native`: compiles a program to Rust, and unless `--emit=rust` to a binary.
+/// `trioxide native`: compiles a program to Rust, and unless `--emit=rust` to a binary or a
+/// project.
 fn native(
     global: &GlobalArgs,
     entry: &Path,
+    target: Target,
     environment: Option<EnvironmentArg>,
     training: Option<&str>,
     out: Option<&Path>,
     renderer: &Renderer,
 ) -> Result<(), Failure> {
+    if training.is_some() && target != Target::Native {
+        return Err(Failure::Usage(
+            "--train needs a program that runs on this machine".into(),
+        ));
+    }
     let entry = absolute(entry)?;
     let (root, mut options, _) = resolve_config(global, Some(&entry))?;
     if let Some(environment) = environment {
         options.environment = environment.into();
+    } else if options.environment == Environment::default() {
+        options.environment = target.environment();
     }
     let mut project = Project::new(root, options)?;
+    project.set_native_target(target);
     add_debug_islands(global, &mut project)?;
     let program = compiled(project.native_program(&entry)?, renderer)?;
     for warning in &program.warnings {
@@ -429,11 +463,19 @@ fn native(
     }
     if global.emit == Emit::Rust {
         print_rust(
-            "src/main.rs",
+            match target {
+                Target::Native => "src/main.rs",
+                Target::Workers => "src/lib.rs",
+            },
             &program.main,
             &program.modules,
             &program.islands,
         );
+        return Ok(());
+    }
+    if target == Target::Workers {
+        let out = absolute(out.unwrap_or(Path::new("worker")))?;
+        project.write_worker(&program, &out)?;
         return Ok(());
     }
     let out = match out {

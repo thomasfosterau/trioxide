@@ -48,6 +48,7 @@ mod stack;
 mod statics;
 mod strings;
 mod structs;
+mod target;
 mod with_statements;
 
 use std::{collections::BTreeSet, path::Path};
@@ -75,6 +76,7 @@ use crate::{
 pub use crate::{
     declared::{instance_name, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
+    target::Target,
 };
 
 pub(crate) const CODE: &str = "trioxide(native)";
@@ -109,6 +111,8 @@ pub struct Input<'s> {
     pub facts: Option<&'s Facts>,
     /// What there is besides the language where it runs.
     pub environment: &'s Environment,
+    /// What runs it.
+    pub target: Target,
 }
 
 /// A generated Rust program.
@@ -187,6 +191,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         has_workers,
         &mut parsed,
         &missing,
+        input.target,
         &mut diagnostics,
     );
     if diagnostics.iter().any(Diagnostic::is_error) {
@@ -331,10 +336,13 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         &mut graph,
         input.entry,
         threads.as_ref(),
-        &processes,
-        cluster,
+        &lower::Processes {
+            modules: &processes,
+            cluster,
+        },
         &cyclic,
         &missing.globals,
+        input.target,
     )?;
     Ok(Program {
         features: features.list(),

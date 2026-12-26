@@ -15,11 +15,12 @@ use std::{
     },
     task::Waker,
     thread::{JoinHandle, LocalKey, Thread},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use crate::{
     Abrupt, Completion, Coroutine, ModuleRecord, StatementCompletion, Throw, Value,
+    clock::Instant,
     evaluate_module, host,
     lasting::{self, Lasting},
 };

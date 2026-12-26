@@ -20,7 +20,7 @@ use crate::{
     value::length_to_number,
 };
 
-const MAX_LENGTH: usize = 9_007_199_254_740_991;
+const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 /// `Array.prototype.push`.
 pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
@@ -28,7 +28,7 @@ pub(crate) fn push(object: &Object, values: &[Value]) -> Completion {
         return Ok(length_of_array_like(object)?.into());
     }
     let length = length_of_array_like(object)?;
-    if length + values.len() > MAX_LENGTH {
+    if (length + values.len()) as u64 > MAX_LENGTH {
         return Err(error::type_error(
             "Pushing 1 elements on an array-like of length 9007199254740991 is disallowed by ECMA-262",
         ));
