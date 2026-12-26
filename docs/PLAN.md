@@ -1475,19 +1475,24 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
-  modules when an isolate starts and exports a function for each handler that the program names. The
-  program's graph starts with a module that isn't on disk and passes the entry's exports to
-  `lib/internal/workers/entry.js`. The engine around the module runs the event loop
+  modules when an isolate starts. The program's graph starts with a module that isn't on disk and
+  passes the entry's exports to `lib/internal/workers/entry.js`. `src/index.js`, which has their names,
+  waits for the evaluation and exports to workerd what that makes of them: an object with a function
+  for each handler, or a class. The engine around the module runs the event loop
   (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
   engine's promises are left, and each timer is one of the engine's, so that workerd knows which
   request it belongs to.
 - The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
   between them as `structuredClone` would, and makes requests, responses and streams anew, without
   their data passing through the program if it doesn't look at it. Everything else, such as bindings,
-  is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
-  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
-  Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
-  streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
+  is a proxy, the same one each time, so none needs code of its own. A class that the program
+  exports has a counterpart of the engine's, which extends workerd's own class (`DurableObject`,
+  `WorkerEntrypoint`, `WorkflowEntrypoint` or `RpcTarget`), as calls between Workers need that. Its
+  methods and accessors are those of the program's class and all that it extends, and call an
+  instance of the program's. `fetch`, `caches`, `crypto`, `HTMLRewriter`,
+  `WebSocket`, `FixedLengthStream` and `navigator` are the engine's too. Missing are imports from `cloudflare:` other
+  than those of `cloudflare:workers` in `lib/internal/workers/module.js`, BYOB readers of the
+  engine's streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
   processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
@@ -1557,7 +1562,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the whole-program analysis leave such files alone, so strict ones are faster. `with` becomes lookups in its
   object while the program runs (`with_statements.rs` in `trioxide_translate`), only for the names inside that mean
   something outside. No file is a script, but Test262's are, so code in a function that is passed to `$script` is
-  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). `eval` and a function's `caller` and `arguments` are missing. `node:module` lacks what loads or
+  compiled as one: its `var`s and functions become properties of the global object (`scripts.rs`). A function's `caller` and `arguments` are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
 - `node:async_hooks`: programs that name `createHook`, `executionAsyncId` and the like get ids and hooks
@@ -1612,8 +1617,19 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`,
-  Node's other modules, and npm packages without source.
+  to. Not supported yet: Node's
+  other modules, and npm packages without source.
+- Functions made of strings (`new Function`) and `eval` called indirectly run in an interpreter that
+  is part of the runtime (`trioxide_ecma/src/interpret`): oxc parses the text and checks it for early
+  errors, and a compiler turns it into instructions for a stack machine. Its functions, scopes and
+  classes are the ones that compiled code uses, and it calls the same abstract operations, so each side can
+  use what the other makes. It adds about 1.9 MB, so it is a feature, `interpret`, for programs that name
+  `eval`, or use `Function` for more than `instanceof` and its prototype (`features.rs`).
+- A direct call of `eval` also gets what is around it (`direct_evals.rs` in `trioxide_translate`): each
+  scope's names, with functions that read and assign them, so the analyses keep those variables where any
+  code can change them. If the code is a constant, it gets only the names that are in it. What sloppy
+  code declares goes to an object of the function around the call, and names in that function are looked up
+  there first, as in the object of a `with`. Other functions aren't slower.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's
@@ -1630,8 +1646,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   for are written as in the root locale.
 - `Temporal` is on `temporal_rs`, the crate V8 uses, behind the feature `temporal`, for programs that
   write its name. Versions from 1.0 need a newer ICU4X than tsrs allows. Time zones follow the
-  system's rules, through jiff as `Date` does. `toLocaleString` returns the text of `toString` so
-  far.
+  system's rules, through jiff as `Date` does. `Intl.DateTimeFormat`,
+  `Intl.DurationFormat` and `toLocaleString` write its values with the fields that each class has
+  (`intl/dates/temporal.rs`), the same as they write a `Date`, where V8 has other patterns for some
+  locales.
 - `Math` matches Node 22 bit for bit (`trioxide_rt::math`).
 - Known differences from Node: Chinese, Dangi and Hebrew dates of the far past and future can be
   a day off; `toString` of a function doesn't return its source; stack traces have no locations.
@@ -1649,7 +1667,10 @@ lowering is the subset checker. Declared types are trusted for the numeric funct
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
 supported; its test compares the binaries with Node. `serverThreads` works here too
-(`trioxide_node`'s `replicas.rs`).
+(`trioxide_node`'s `replicas.rs`). Requests to such a server provably share nothing if no function
+assigns a module variable, since those only hold primitives, and no request prints
+(`NativeProgram::shared`). Translated programs only get a list of variables that functions change
+(`trioxide_translate`'s `shared.rs`), which isn't a proof.
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native

@@ -49,7 +49,7 @@ worker = \"={VERSION}\"
 fn wrangler_config(name: &str) -> String {
     format!(
         "name = {name:?}
-main = \"build/index.js\"
+main = \"src/index.js\"
 compatibility_date = \"2026-12-01\"
 
 [build]
@@ -86,6 +86,9 @@ pub fn write_worker(
         island_runtime: Path::new("../trioxide_rt"),
     };
     stage(program, &layout)?;
+    if let Some(script) = &program.script {
+        write(&out.join("src/index.js"), script)?;
+    }
     write(&out.join(".gitignore"), "/build\n/target\n/.wrangler\n")?;
     let config = out.join("wrangler.toml");
     if !config.exists() {

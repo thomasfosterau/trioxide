@@ -429,7 +429,11 @@ impl Project {
             optimised.is_some(),
             "passes only write what can be compiled"
         );
-        Ok(ecma_program(optimised.unwrap_or(program)))
+        let shared = program.shared.clone();
+        Ok(NativeProgram {
+            shared,
+            ..ecma_program(optimised.unwrap_or(program))
+        })
     }
 
     /// The program after the JS passes: a project of its own, its entry, and the modules that
@@ -1172,8 +1176,10 @@ fn ecma_program(program: trioxide_translate::Program) -> NativeProgram {
         features: program.features,
         main: program.main,
         modules: program.modules,
+        script: program.script,
         host: program.host,
         warnings: program.warnings,
+        shared: program.shared,
         untyped_because: Vec::new(),
         islands: Vec::new(),
     }

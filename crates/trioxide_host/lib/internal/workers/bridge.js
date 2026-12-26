@@ -10,11 +10,13 @@ import { isUnusable } from 'internal/fetch/body';
 import { FormData, isFormData } from 'internal/fetch/formdata';
 import { HeaderList, Headers, createHeaders, fill, headersOf } from 'internal/fetch/headers';
 import { Request, createRequest, requestOf } from 'internal/fetch/request';
-import { Response, createResponse, createState, responseOf } from 'internal/fetch/response';
+import { Response, createResponse, createState, responseOf, setExtension } from 'internal/fetch/response';
 import { ReadableStream, readableOf } from 'internal/streams/readable';
+import { WritableStream } from 'internal/streams/writable';
+import { BASES, RpcTarget } from 'internal/workers/bases';
 import {
-  apply, construct, create_array, create_function, create_object, engine, entries, get, has, headers,
-  items, kind, listen, read_bytes, remove, set, write_bytes,
+  apply, construct, create_array, create_class, create_function, create_object, engine, entries, get, has,
+  headers, items, kind, listen, module, read_bytes, remove, set, write_bytes,
 } from 'native:workers';
 
 const engineGlobal = engine();
@@ -26,6 +28,10 @@ const make = (name, ...args) => construct(global(name), args);
 
 /** Calls a method of an object of the engine's with values and handles for it. */
 export const invoke = (object, name, ...args) => apply(get(object, name), object, args);
+
+let environment;
+/** The Worker's settings and bindings, the same object each time. */
+export const bindings = () => environment ??= toProgram(get(module(), 'env'));
 
 /** The handles of proxies, of streams that nothing has read from yet, and of functions. */
 const handles = new WeakMap();
@@ -61,7 +67,8 @@ export function toProgram(value, seen = undefined) {
     case 'Headers': return createHeaders(toHeaderList(value), 'none');
     case 'Request': return toRequest(value);
     case 'Response': return toResponse(value);
-    case 'ReadableStream': return toStream(value, undefined);
+    case 'ReadableStream': return remember(value, () => toStream(value, undefined));
+    case 'WritableStream': return remember(value, () => toWritableStream(value));
     case 'Blob': return toBlob(value);
     case 'File': {
       const options = { type: get(value, 'type'), lastModified: get(value, 'lastModified') };
@@ -170,7 +177,28 @@ function toResponse(response) {
     urls: url === undefined ? [] : get(response, 'redirected') ? [url, url] : [url],
     body: body === null ? null : { stream: toStream(body, 'bytes'), source: null, length: null },
   });
+  const socket = get(response, 'webSocket');
+  if (socket != null) state.webSocket = toProgram(socket);
   return createResponse(state, 'immutable');
+}
+
+setExtension(({ cf, encodeBody, webSocket }, status) => {
+  if (webSocket && status !== 101) {
+    throw new RangeError('Responses with a WebSocket must have status code 101.');
+  }
+  if (!webSocket && (status < 200 || status > 599)) {
+    throw new RangeError('Responses may only be constructed with status codes in the range 200 to 599, inclusive.');
+  }
+  return { cf, encodeBody, webSocket };
+});
+for (const [name, missing] of [['webSocket', null], ['cf', undefined]]) {
+  Object.defineProperty(Response.prototype, name, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return responseOf(this)[name] ?? missing;
+    },
+  });
 }
 
 /** A stream that reads from one of the engine's once something reads from it. */
@@ -192,6 +220,22 @@ function toStream(object, type) {
       await toPromise(invoke(reader ?? object, 'cancel', toEngine(reason)));
     },
   }, { highWaterMark: 0 });
+  handles.set(stream, object);
+  return stream;
+}
+
+/** A stream that writes to one of the engine's. */
+function toWritableStream(object) {
+  let writer;
+  const use = (name, ...args) => {
+    writer ??= invoke(object, 'getWriter');
+    return toPromise(invoke(writer, name, ...args.map((value) => toEngine(value))));
+  };
+  const stream = new WritableStream({
+    write: (chunk) => use('write', chunk),
+    close: () => use('close'),
+    abort: (reason) => use('abort', reason),
+  });
   handles.set(stream, object);
   return stream;
 }
@@ -234,7 +278,28 @@ function toFormData(object) {
   return form;
 }
 
-function toProxy(object, isCallable) {
+/** A number for each of the engine's objects that isn't copied, and the program's object by that. */
+const numbers = make('WeakMap');
+const objects = new Map();
+const unused = new FinalizationRegistry((number) => objects.delete(number));
+let last = 0;
+
+/** What `create` returns for one of the engine's objects, the same one as long as the program has
+ * it, so that it can be compared or a key. */
+function remember(object, create) {
+  const known = objects.get(invoke(numbers, 'get', object))?.deref();
+  if (known !== undefined) return known;
+  const own = create();
+  last += 1;
+  invoke(numbers, 'set', object, last);
+  objects.set(last, new WeakRef(own));
+  unused.register(own, last);
+  return own;
+}
+
+export const toProxy = (object, isCallable) => remember(object, () => createProxy(object, isCallable));
+
+function createProxy(object, isCallable) {
   // A proxy can be called if its target can.
   const target = isCallable ? function () {} : {};
   const proxy = new Proxy(target, {
@@ -297,6 +362,7 @@ export function toEngine(value, seen = undefined) {
   if (readableOf(value) !== undefined) return fromStream(value);
   if (blobOf(value) !== undefined) return fromBlob(value);
   if (isFormData(value)) return fromFormData(value);
+  if (value instanceof RpcTarget) return construct(fromClass(value.constructor, () => value), []);
   return fromParts(value, seen ?? new Map());
 }
 
@@ -352,6 +418,43 @@ function asFunction(callback, object) {
     try {
       const receiver = object ?? toProgram(self);
       return toEngine(Reflect.apply(callback, receiver, args.map((value) => toProgram(value))));
+    } catch (error) {
+      throw toEngine(error);
+    }
+  });
+}
+
+/** The engine's class for one of the program's. Each of its instances stands for what `create` returns
+ * for the arguments of its constructor. */
+export function fromClass(Class, create) {
+  const base = Object.keys(BASES).find((name) => Class.prototype instanceof BASES[name]);
+  const end = base === undefined ? Object.prototype : BASES[base].prototype;
+  const members = new Map();
+  for (let own = Class.prototype; own !== null && own !== end; own = Object.getPrototypeOf(own)) {
+    for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(own))) {
+      if (name !== 'constructor' && !members.has(name)) members.set(name, typeof value === 'function');
+    }
+  }
+  return create_class(
+    get(base === undefined ? engineGlobal : module(), base ?? 'Object'),
+    Class.name,
+    create_function((_, args) => {
+      try {
+        return access(create(...args));
+      } catch (error) {
+        throw toEngine(error);
+      }
+    }),
+    create_array([...members].flat()),
+  );
+}
+
+/** A function that calls a method of an object, or reads a property if there are no arguments. */
+function access(object) {
+  return create_function((_, [name, args]) => {
+    try {
+      if (args === undefined) return toEngine(object[name]);
+      return toEngine(Reflect.apply(object[name], object, items(args).map((value) => toProgram(value))));
     } catch (error) {
       throw toEngine(error);
     }
@@ -425,6 +528,9 @@ export function fromResponse(response) {
   const init = ['status', status, 'headers', fromHeaderList(state.headers)];
   // Otherwise it is the usual one for the status.
   if (statusText !== '') init.push('statusText', statusText);
+  for (const name of ['cf', 'encodeBody', 'webSocket']) {
+    if (state[name] != null) init.push(name, toEngine(state[name]));
+  }
   return make('Response', body, create_object(init));
 }
 

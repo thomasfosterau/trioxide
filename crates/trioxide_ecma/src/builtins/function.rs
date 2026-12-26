@@ -2,7 +2,7 @@
 //! (§27.3-27.7).
 
 use crate::{
-    Abrupt, Attributes, Completion, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, FunctionKind, Object, Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
@@ -29,7 +29,7 @@ pub(crate) fn is_has_instance(value: &Value) -> bool {
 
 pub(super) fn set_up(realm: &Intrinsics) {
     let prototype = &realm.function_prototype;
-    realm.constructor("Function", 1, prototype, |call| {
+    let function = realm.constructor("Function", 1, prototype, |call| {
         // How old libraries find the global object. It needs no compiler.
         let is_this = |body: &str| body.trim().trim_end_matches(';').trim_end() == "return this";
         if let [Value::String(body)] = call.arguments
@@ -43,17 +43,27 @@ pub(super) fn set_up(realm: &Intrinsics) {
             })
             .into());
         }
-        no_dynamic_functions(call)
+        create_function(call, FunctionKind::Normal)
     });
-    for (name, prototype) in [
-        ("AsyncFunction", &realm.async_function_prototype),
-        ("GeneratorFunction", &realm.generator_function_prototype),
+    let constructors: [(_, _, crate::Code); 3] = [
+        ("AsyncFunction", &realm.async_function_prototype, |call| {
+            create_function(call, FunctionKind::Async)
+        }),
+        (
+            "GeneratorFunction",
+            &realm.generator_function_prototype,
+            |call| create_function(call, FunctionKind::Generator),
+        ),
         (
             "AsyncGeneratorFunction",
             &realm.async_generator_function_prototype,
+            |call| create_function(call, FunctionKind::AsyncGenerator),
         ),
-    ] {
-        let constructor = builtin_constructor(name, 1, no_dynamic_functions);
+    ];
+    for (name, prototype, code) in constructors {
+        let constructor = builtin_constructor(name, 1, code);
+        let parent = constructor.set_prototype_of(Some(function.clone()));
+        parent.expect("the constructor is ordinary");
         constructor.define(key!("prototype"), prototype.into(), Attributes::NONE);
         prototype.define(
             key!("constructor"),
@@ -171,10 +181,14 @@ fn this_function<'v>(this: &'v Value, method: &str) -> Completion<&'v Object> {
     })
 }
 
-/// `CreateDynamicFunction`, which `HostEnsureCanCompileStrings` forbids.
-fn no_dynamic_functions(_: &crate::Call<'_>) -> Completion {
+#[cfg(feature = "interpret")]
+use crate::interpret::create_function;
+
+/// `CreateDynamicFunction`, for programs that seemed not to use it: they have no parser.
+#[cfg(not(feature = "interpret"))]
+fn create_function(_: &crate::Call<'_>, _: FunctionKind) -> Completion {
     Err(error::syntax_error(
-        "compiled programs can't create functions from strings",
+        "this program was compiled without support for functions from strings",
     ))
 }
 

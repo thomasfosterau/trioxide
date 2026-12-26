@@ -10,8 +10,6 @@
 //!
 //! Node's own modules are JavaScript too ([`library`]), and are translated with the program that
 //! imports them.
-//!
-//! What can't be compiled ahead of time (`eval`) is an error with its position.
 
 mod analysis;
 mod bigints;
@@ -24,6 +22,7 @@ mod commonjs;
 mod comparisons;
 mod declared;
 mod default_exports;
+mod direct_evals;
 mod environment;
 mod facts;
 mod features;
@@ -45,6 +44,7 @@ mod reads;
 mod regexps;
 mod rests;
 mod scripts;
+mod shared;
 mod slices;
 mod stack;
 mod statics;
@@ -128,6 +128,8 @@ pub struct Program {
     pub main: String,
     /// A file in `src` for each module: path and contents.
     pub modules: Vec<(String, String)>,
+    /// `src/index.js` for [`Target::Workers`], which gives the engine what the entry exports.
+    pub script: Option<String>,
     /// The features of the runtime it needs.
     pub features: Vec<&'static str>,
     /// The modules of `trioxide_host` it calls, which are also that crate's features.
@@ -136,6 +138,9 @@ pub struct Program {
     pub has_commonjs: bool,
     /// Uses of globals that its environment lacks.
     pub warnings: Vec<Diagnostic>,
+    /// Variables of its modules that functions change, so that copies of a server on several
+    /// threads would each have their own. There can be other state that this doesn't find.
+    pub shared: Vec<Diagnostic>,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -186,6 +191,9 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             warnings.extend(missing.warnings(parsed));
         }
     }
+    let shared = input.modules.iter();
+    let shared = shared.filter_map(|module| parsed.get(&module.id));
+    let shared = shared.flat_map(shared::find).collect();
     let mentions = |name: &str| {
         let mut modules = input.modules.iter();
         modules.any(|module| module.source.contains(name))
@@ -226,6 +234,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         });
         let requests = requests(&parsed, &library);
         let syntax = (parsed.required.clone(), parsed.has_export_assignment);
+        // With types in it, the text couldn't be run again.
+        let keeps_source = !parsed.is_library && !parsed.module.source_type.is_typescript();
         sources.push((parsed.module, syntax));
         features = features.union(Features::of(&parsed.nodes));
         has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
@@ -247,6 +257,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             nodes: parsed.nodes,
             name,
             is_library: parsed.is_library,
+            keeps_source,
             imports: parsed.imports,
             helpers: parsed.helpers,
             block_assignments: parsed.block_assignments,
@@ -257,6 +268,10 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    for module in &mut graph.0 {
+        // Only code that can make functions from texts is likely to use those of functions.
+        module.keeps_source &= features.interpret;
     }
     graph.resolve_required();
     let mut links = graph.links(&cyclic);
@@ -370,6 +385,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         features: features.list(),
         has_commonjs,
         warnings,
+        shared,
         ..program
     })
 }

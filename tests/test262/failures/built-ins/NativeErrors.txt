@@ -1,7 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-EvalError/proto-from-ctor-realm.js | wrong
-RangeError/proto-from-ctor-realm.js | wrong
-ReferenceError/proto-from-ctor-realm.js | wrong
-SyntaxError/proto-from-ctor-realm.js | wrong
-TypeError/proto-from-ctor-realm.js | wrong
-URIError/proto-from-ctor-realm.js | wrong

@@ -37,6 +37,10 @@ use crate::{
 
 #[cfg(feature = "intl-dates")]
 pub(super) use self::dates::{Fields as DateFields, date_to_locale_string};
+#[cfg(all(feature = "intl-dates", feature = "temporal"))]
+pub(super) use self::dates::{temporal_to_locale_string, zoned_to_locale_string};
+#[cfg(all(feature = "intl-dates", feature = "temporal"))]
+pub(super) use self::duration::to_locale_string as duration_to_locale_string;
 pub(super) use self::{
     case::special_case, collator::locale_compare, number_format::to_locale_string,
 };

@@ -46,6 +46,8 @@ macro_rules! intrinsics {
             /// The library's global object, if it has globals that the program doesn't.
             host_global: OnceCell<HostGlobal>,
             pub(crate) throw_type_error: Object,
+            #[cfg(feature = "interpret")]
+            pub(crate) script_scope: crate::interpret::ScriptScope,
             $($function: OnceCell<Object>,)*
         }
 
@@ -74,6 +76,8 @@ macro_rules! intrinsics {
                         Some($function_prototype.clone()),
                         function::throw_type_error(place),
                     ),
+                    #[cfg(feature = "interpret")]
+                    script_scope: crate::interpret::ScriptScope::default(),
                     $object_prototype,
                     $function_prototype,
                     array_prototype,
@@ -198,6 +202,7 @@ intrinsics! {
     functions {
         array_values,
         array,
+        eval,
         promise,
         regexp,
     }

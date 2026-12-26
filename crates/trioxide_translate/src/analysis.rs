@@ -47,6 +47,7 @@ use crate::{
     bigints::Width,
     bounds,
     declared::{declared_elements, declared_primitive, declared_result},
+    direct_evals,
     facts::Known,
     globals::{self, Pattern},
     integers::{Range, Source},
@@ -2864,6 +2865,8 @@ impl Analysis {
                 && !matches!(variable.ty, Type::Instance(_) | Type::Mixed(_))
                 && !mapped.contains(symbol)
                 && !collector.parameters.contains(symbol)
+                // Parameters use it, before the others exist.
+                && !collector.scoping.symbol_name(*symbol).starts_with(direct_evals::SCOPE)
                 && self.is_declared_once(
                     *symbol,
                     variable.frame,
