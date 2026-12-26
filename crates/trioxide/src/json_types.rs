@@ -5,6 +5,8 @@
 //! reviver that isn't a function has no effect. `trioxide_translate::declared` reads these
 //! descriptions.
 
+use std::sync::Arc;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression,
@@ -16,7 +18,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::scope::ScopeFlags;
 use trioxide_common::ModuleId;
-use trioxide_types::{Type, TypeOracle};
+use trioxide_types::{Shape, Type, TypeOracle};
 
 /// How deep the types go that are described. What is deeper can be anything.
 const MAX_DEPTH: usize = 12;
@@ -205,9 +207,14 @@ fn describe(ty: &Type, out: &mut String) {
             let mut others = members
                 .iter()
                 .filter(|it| !matches!(it, Type::Null | Type::Undefined));
-            let (Some(other), None) = (others.next(), others.next()) else {
-                out.push('*');
-                return;
+            let mut merged = None;
+            let other = match (others.next(), others.next()) {
+                (Some(other), None) => other,
+                (Some(_), Some(_)) => match merge_objects(members) {
+                    Some(all) => merged.insert(all),
+                    None => return out.push('*'),
+                },
+                (None, _) => return out.push('*'),
             };
             let start = out.len();
             describe(other, out);
@@ -223,6 +230,38 @@ fn describe(ty: &Type, out: &mut String) {
         }
         _ => out.push('*'),
     }
+}
+
+/// One type for all objects in a union, with the properties of all of them. Those that some of the
+/// objects don't have are optional. `None` if anything else is in the union.
+fn merge_objects(members: &[Type]) -> Option<Type> {
+    let mut shapes = Vec::new();
+    for member in members {
+        match member {
+            Type::Null | Type::Undefined => {}
+            Type::Object(shape) => shapes.push(shape),
+            _ => return None,
+        }
+    }
+    let mut names = Vec::new();
+    for (name, _) in shapes.iter().flat_map(|it| &it.properties) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let properties = names.into_iter().map(|name| {
+        let types = shapes.iter().map(|shape| {
+            let mut own = shape.properties.iter();
+            let own = own.find(|(own, _)| own == name);
+            own.map_or(Type::Undefined, |(_, ty)| ty.clone())
+        });
+        let ty = Type::union(types);
+        (name.clone(), ty)
+    });
+    Some(Type::Object(Arc::new(Shape {
+        properties: properties.collect(),
+        exact: false,
+    })))
 }
 
 /// Whether a property's name needs no quotes.

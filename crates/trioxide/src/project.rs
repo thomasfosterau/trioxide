@@ -21,6 +21,7 @@ use crate::{
     Options, OverrideTarget, Report, Result, World,
     analysis::{self, FactRefresher, analysis_inputs},
     declared_names, islands, json_types,
+    originals::Originals,
     pipeline::{ModuleCompiler, ModuleSource},
     report::ModuleReport,
 };
@@ -506,6 +507,24 @@ impl Project {
             has_any |= is_changed;
             if is_changed && index == 0 {
                 self.analyse();
+            }
+        }
+        if let Some(mut originals) = Originals::of(self.graph.modules(), &self.root) {
+            let modules = self.graph.modules().iter();
+            let described: Vec<_> = modules
+                .filter_map(|it| {
+                    let source = declared_names::describe_bundled(
+                        &mut originals,
+                        it.id,
+                        &it.source,
+                        it.source_type,
+                    )?;
+                    Some((it.path.clone(), source))
+                })
+                .collect();
+            for (path, source) in described {
+                self.graph.set_source(&path, Some(source));
+                has_any = true;
             }
         }
         has_any

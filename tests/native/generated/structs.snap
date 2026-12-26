@@ -8,11 +8,19 @@ use trioxide_ecma as js;
 mod structs;
 fn main() -> ::std::process::ExitCode {
     js::run(|coroutine| async move {
+        js::name_tags(&TAGS);
         structs::instantiate();
         structs::evaluate()?;
         Ok(js::Value::Undefined)
     })
 }
+static TAGS: [js::StaticText; 5] = [
+    js::StaticText::new("left"),
+    js::StaticText::new("none"),
+    js::StaticText::new("right"),
+    js::StaticText::new("three"),
+    js::StaticText::new("trunk"),
+];
 
 //- structs.rs
 //! Compiled from TypeScript by trioxide. Do not edit.
@@ -144,7 +152,7 @@ fn increment_direct() -> js::Completion<f64> {
 }
 fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
     let _depth = js::Depth::enter()?;
-    let mut all = branch.reading("name")?.name.get().known_string();
+    let mut all = branch.reading("name")?.name.get().text(&crate::TAGS).known_string();
     {
         let mut iterator = branch.reading("branches")?.branches.get().known().iterate();
         while let Some(value) = iterator.next() {
@@ -155,17 +163,14 @@ fn names_direct(branch: &js::Nullable<Branch>) -> js::Completion<js::JsString> {
     return Ok(all.clone());
 }
 struct Leaf {
-    name: js::Field<js::OptionalString>,
+    name: ::std::cell::Cell<js::Tag>,
     weight: ::std::cell::Cell<i64>,
 }
-fn leaf_constructor_direct(
-    this: &js::Instance<Leaf>,
-    name: &js::JsString,
-) -> js::Completion {
-    (this).name.set(js::OptionalString::from(name.clone()));
+fn leaf_constructor_direct(this: &js::Instance<Leaf>, name: js::Tag) -> js::Completion {
+    (this).name.set(name);
     Ok(js::Value::Undefined)
 }
-fn leaf_new_2(argument_0: &js::JsString) -> js::Completion<js::Instance<Leaf>> {
+fn leaf_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Leaf>> {
     let this = js::Instance::new(Leaf {
         name: ::std::default::Default::default(),
         weight: ::std::default::Default::default(),
@@ -227,24 +232,31 @@ fn tree_insert_direct(
         },
     );
 }
-fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion<js::JsString> {
-    return Ok({
-        let left = 'chain1: {
-            js::OptionalString::from(
-                ({
-                    let base = this.leaf.get();
-                    if base.is_nullish() {
-                        break 'chain1 js::OptionalString::UNDEFINED;
-                    }
-                    base.known()
-                })
-                    .name
-                    .get()
-                    .known_string(),
-            )
-        };
-        if left.is_undefined() { js::text!("none") } else { left.known_string() }
-    });
+fn tree_label_direct(this: &js::Instance<Tree>) -> js::Completion<js::Tag> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::Tag::of_string(
+            &crate::TAGS,
+            &js::OptionalString::from({
+                let left = 'chain1: {
+                    js::OptionalString::from(
+                        ({
+                            let base = this.leaf.get();
+                            if base.is_nullish() {
+                                break 'chain1 js::OptionalString::UNDEFINED;
+                            }
+                            base.known()
+                        })
+                            .name
+                            .get()
+                            .text(&crate::TAGS)
+                            .known_string(),
+                    )
+                };
+                if left.is_undefined() { js::text!("none") } else { left.known_string() }
+            }),
+        ),
+    );
 }
 fn tree_new_2(argument_0: i64) -> js::Completion<js::Instance<Tree>> {
     let this = js::Instance::new(Tree {
@@ -320,7 +332,7 @@ fn counter_new() -> js::Completion<js::Instance<Counter>> {
 }
 struct Branch {
     header: js::Header,
-    name: js::Field<js::OptionalString>,
+    name: ::std::cell::Cell<js::Tag>,
     branches: js::Link<List_2>,
 }
 impl js::Cyclic for Branch {
@@ -333,20 +345,17 @@ impl js::Cyclic for Branch {
 }
 fn branch_constructor_direct(
     this: &js::Instance<Branch>,
-    name: &js::JsString,
+    name: js::Tag,
 ) -> js::Completion {
-    (this).name.set(js::OptionalString::from(name.clone()));
+    (this).name.set(name);
     Ok(js::Value::Undefined)
 }
-fn branch_grow_direct(
-    this: &js::Instance<Branch>,
-    name: &js::JsString,
-) -> js::Completion {
+fn branch_grow_direct(this: &js::Instance<Branch>, name: js::Tag) -> js::Completion {
     let _depth = js::Depth::enter()?;
     this.branches.get().known().push(js::Nullable::of(self::branch_new_2(name)?))?;
     Ok(js::Value::Undefined)
 }
-fn branch_new_2(argument_0: &js::JsString) -> js::Completion<js::Instance<Branch>> {
+fn branch_new_2(argument_0: js::Tag) -> js::Completion<js::Instance<Branch>> {
     let this = js::Instance::new(Branch {
         header: js::Header::new(),
         name: ::std::default::Default::default(),
@@ -391,7 +400,13 @@ pub fn evaluate() -> js::Completion<()> {
     let root = self::tree_new_2(5_i64)?;
     {
         let object = self::tree_insert_direct(&root, 3_i64)?;
-        (&object).leaf.set(js::Nullable::of(self::leaf_new_2(&js::text!("three"))?));
+        (&object)
+            .leaf
+            .set(
+                js::Nullable::of(
+                    self::leaf_new_2(const { js::Tag::of(&crate::TAGS, "three") })?,
+                ),
+            );
     }
     let three = self::find_direct(&root, 3_i64)?;
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
@@ -403,14 +418,16 @@ pub fn evaluate() -> js::Completion<()> {
                     'chain1: {
                         js::OptionalString::from(
                             self::tree_label_direct(
-                                &{
-                                    let base = three.clone();
-                                    if base.is_nullish() {
-                                        break 'chain1 js::OptionalString::UNDEFINED;
-                                    }
-                                    base.known()
-                                },
-                            )?,
+                                    &{
+                                        let base = three.clone();
+                                        if base.is_nullish() {
+                                            break 'chain1 js::OptionalString::UNDEFINED;
+                                        }
+                                        base.known()
+                                    },
+                                )?
+                                .text(&crate::TAGS)
+                                .known_string(),
                         )
                     }
                         .value(),
@@ -428,18 +445,23 @@ pub fn evaluate() -> js::Completion<()> {
             },
             "console.log",
         )?;
-    let trunk = self::branch_new_2(&js::text!("trunk"))?;
-    self::branch_grow_direct(&trunk, &js::text!("left"))?;
+    let trunk = self::branch_new_2(const { js::Tag::of(&crate::TAGS, "trunk") })?;
+    self::branch_grow_direct(&trunk, const { js::Tag::of(&crate::TAGS, "left") })?;
     {
         let object = trunk.branches.get().known();
         let index = 1.0;
         (&object)
-            .set_at(index, js::Nullable::of(self::branch_new_2(&js::text!("right"))?));
+            .set_at(
+                index,
+                js::Nullable::of(
+                    self::branch_new_2(const { js::Tag::of(&crate::TAGS, "right") })?,
+                ),
+            );
     }
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
             &[
-                js::Value::String(self::names_direct(&js::Nullable::of(trunk.clone()))?),
+                js::Value::String(self::names_direct(trunk.as_nullable())?),
                 js::Value::number(
                     f64::from(trunk.branches.look(|it| Ok(it.known_ref().length()))?),
                 ),
@@ -451,7 +473,14 @@ pub fn evaluate() -> js::Completion<()> {
                                 .known_ref()
                                 .read_at(
                                     0.0,
-                                    |it| Ok(it.reading("name")?.name.get().known_string()),
+                                    |it| Ok(
+                                        it
+                                            .reading("name")?
+                                            .name
+                                            .get()
+                                            .text(&crate::TAGS)
+                                            .known_string(),
+                                    ),
                                 )?,
                         ))?,
                 ),

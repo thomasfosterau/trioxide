@@ -16,7 +16,7 @@ use super::{
     Chain, Ex, Integer, Kind, Lowerer, Unit,
     integers::compared,
     js_string, literal_to_uint32, quote,
-    structs::{self, FieldAccess},
+    structs::{self, FieldAccess, tag_as},
 };
 use crate::analysis::{
     Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, binary_type, math_constant,
@@ -1803,8 +1803,19 @@ impl<'a> Lowerer<'_, 'a> {
             is_simple: true,
             is_pure: true,
             boxed: None,
+            tag: None,
             ..bound
         };
+        let tag = left.tag.as_ref().zip(right.as_tag());
+        let tag = tag.map(|(left_tag, right)| {
+            let bound = tag_as(left.ty, name.clone());
+            let test = match it.operator {
+                LogicalOperator::And => bound.condition(),
+                LogicalOperator::Or => format!("!{}", bound.condition()),
+                LogicalOperator::Coalesce => format!("{name}.is_undefined()"),
+            };
+            format!("{{ let {name} = {left_tag}; if {test} {{ {right} }} else {{ {name} }} }}")
+        });
         let test = match it.operator {
             LogicalOperator::And => bound.condition(),
             LogicalOperator::Or => format!("!{}", bound.condition()),
@@ -1819,6 +1830,7 @@ impl<'a> Lowerer<'_, 'a> {
         });
         Ex {
             ty,
+            tag,
             unit: unit.map(|unit| Unit {
                 or_empty: true,
                 ..unit
@@ -1995,6 +2007,8 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Integer => Ex::wide(code),
+        Type::Tag => tag_as(Type::String, code),
+        Type::OptionalTag => tag_as(Type::OptionalString, code),
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::BigInt(width) => Ex::bigint(width, code),

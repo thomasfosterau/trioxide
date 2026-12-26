@@ -549,7 +549,7 @@ impl<'a> Lowerer<'_, 'a> {
         let name = self.unique("name");
         if let Some((start, names, exists)) = self.names_loop(it, &name) {
             let names_name = self.unique("names");
-            let bound = Ex::string(format!("{name}.known_string()")).pure();
+            let bound = self.name_bound(it, &name);
             let (body, is_labelled) = self.loop_body(id, labels, None, |this, out| {
                 if let ForStatementLeft::VariableDeclaration(declaration) = &it.left {
                     out.push_str(&this.uninitialized_head(&it.left));
@@ -788,6 +788,12 @@ impl<'a> Lowerer<'_, 'a> {
         } else if let Some(unit) = &discriminant.unit {
             let _ = write!(out, "{{ let {name} = {};", unit.code);
             unit_as(ty, name, unit.or_empty)
+        } else if self.is_lasting(&discriminant) {
+            let _ = write!(out, "{{ let {name} = {};", discriminant.code);
+            Ex {
+                code: name,
+                ..discriminant
+            }
         } else {
             let _ = write!(out, "{{ let {name} = {};", discriminant.represented_as(ty));
             Ex {

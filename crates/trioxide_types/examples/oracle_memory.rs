@@ -110,6 +110,7 @@ fn main() {
             tsconfig: None,
             modules: &modules,
             check: false,
+            check_js: false,
         });
         let built = started.elapsed();
         let started = Instant::now();

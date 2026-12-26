@@ -100,6 +100,12 @@ impl<T: CopyStruct> Copied for Nullable<T> {
     }
 }
 
+impl<T: CopyStruct> Copied for Instance<T> {
+    fn copied(&self, copies: &mut Copies) -> Value {
+        copies.instance(self)
+    }
+}
+
 impl<L: List<Element: Copied>> CopyStruct for L {
     fn empty() -> Object {
         crate::create_array_from_list([])
@@ -146,4 +152,9 @@ macro_rules! optional {
     };
 }
 
-optional!(OptionalNumber, OptionalBoolean, OptionalString);
+optional!(
+    OptionalNumber,
+    OptionalBoolean,
+    OptionalString,
+    crate::tag::Tag
+);

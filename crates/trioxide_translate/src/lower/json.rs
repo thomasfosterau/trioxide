@@ -14,20 +14,21 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     /// Has `JSON.stringify` write instances of a struct that object literals make.
     pub(super) fn write_json(&self, id: StructId) -> String {
-        let mut properties = String::new();
-        for (index, name) in self.field_names(id).into_iter().enumerate() {
-            let field = self.field_access(id, index).stored_value();
-            let (key, label) = (quote(&name), quote(&format!(",\"{name}\":")));
-            let _ = write!(
-                properties,
-                "out.property(start, {key}, {label}, &{field})?; "
-            );
-        }
+        let properties = self.each_field(id, |name, field| {
+            let (key, label) = (quote(name), quote(&format!(",\"{name}\":")));
+            format!("out.property(start, {key}, {label}, &{field})?; ")
+        });
         let name = self.type_name(id);
+        let mut fields = self.structure(id).0.fields.iter();
+        let depth = if fields.any(|field| field.is_nested) {
+            "let _depth = js::Depth::enter()?;"
+        } else {
+            ""
+        };
         format!(
             "\nimpl js::ToJsonStruct for {name} {{
                 fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {{
-                    let start = out.open(); {properties} out.close(start); Ok(())
+                    {depth} let start = out.open(); {properties} out.close(start); Ok(())
                 }}
             }}\n"
         )
@@ -35,15 +36,10 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Has instances of a struct that object literals make be copied to objects.
     pub(super) fn copy_object(&self, id: StructId) -> String {
-        let mut properties = String::new();
-        for (index, name) in self.field_names(id).into_iter().enumerate() {
-            let field = self.field_access(id, index).stored_value();
-            let _ = write!(
-                properties,
-                "object.literal_property(js::key!({}), copies.copy(&{field})); ",
-                quote(&name)
-            );
-        }
+        let properties = self.each_field(id, |name, field| {
+            let name = quote(name);
+            format!("object.literal_property(js::key!({name}), copies.copy(&{field})); ")
+        });
         let name = self.type_name(id);
         format!(
             "\nimpl js::CopyStruct for {name} {{

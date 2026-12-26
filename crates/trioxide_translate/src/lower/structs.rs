@@ -15,17 +15,20 @@ use oxc_syntax::{
     symbol::SymbolId,
 };
 
-use super::{Body, Ex, Integer, Lowerer, expression::returned, quote};
+use super::{Body, Ex, Integer, Kind, Lowerer, Stored, expression::returned, quote, tag_of};
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
     integers::Range,
     names::Names,
     patterns,
     structs::{
-        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Struct, StructClass,
-        StructId, Taken, element_name, parts, taken_apart,
+        Form, INDEXES, InstanceTest, InstanceType, ListMethod, Others, Part, Place, Struct,
+        StructClass, StructId, Taken, element_name, parts, taken_apart,
     },
 };
+
+/// The field with the enum.
+const VARIANT: &str = "variant";
 
 /// Names that generated code or Rust's prelude gives a meaning.
 const TAKEN: &[&str] = &["Self", "Box", "Option", "Result", "String", "Vec"];
@@ -39,6 +42,17 @@ pub(super) struct StructNames {
     pub new: String,
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
+    /// That of the enum with some of the fields.
+    kinds: String,
+    variants: Vec<VariantNames>,
+}
+
+/// The names for one of the variants of the enum in a struct.
+#[derive(Debug)]
+struct VariantNames {
+    name: String,
+    /// The function that makes an instance.
+    new: String,
 }
 
 /// The names of the functions of one of the classes that share a struct.
@@ -83,8 +97,33 @@ impl StructNames {
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
+        if !structure.variants.is_empty() {
+            fields.unique(VARIANT.to_owned());
+        }
         let names = structure.fields.iter();
+        let mut own = Names::default();
+        let mut variants = Vec::new();
+        let mut kinds = String::new();
+        if !structure.variants.is_empty() {
+            kinds = items.unique(format!("{name}Kind"));
+            for variant in &structure.variants {
+                let text = variant.tag.as_deref().unwrap_or("variant");
+                let snake = crate::names::snake_case(text);
+                let name: String = snake.split('_').map(capitalized).collect();
+                let name = if name.starts_with(char::is_alphabetic) && name != "Self" {
+                    name
+                } else {
+                    format!("Variant{name}")
+                };
+                variants.push(VariantNames {
+                    name: own.unique(name),
+                    new: items.variable(&format!("{}_new_{snake}", structure.name)),
+                });
+            }
+        }
         Self {
+            kinds,
+            variants,
             name: items.unique(name),
             fields: names.map(|field| fields.variable(&field.name)).collect(),
             new: if structure.is_family() {
@@ -97,6 +136,13 @@ impl StructNames {
     }
 }
 
+fn capitalized(word: &str) -> String {
+    let mut characters = word.chars();
+    let first = characters.next().into_iter();
+    let first = first.flat_map(char::to_uppercase);
+    first.chain(characters).collect()
+}
+
 /// How a member expression reads an instance's field.
 pub(super) struct FieldAccess {
     /// The Rust name.
@@ -107,7 +153,10 @@ pub(super) struct FieldAccess {
     pub ty: Type,
     pub is_link: bool,
     pub is_tag: bool,
+    pub is_fixed: bool,
+    pub is_nested: bool,
     pub range: Option<Range>,
+    pub place: Place,
 }
 
 /// The getter and setter of a property of an instance.
@@ -126,14 +175,45 @@ impl FieldAccess {
         self.ty == Type::Number && self.range.is_some()
     }
 
-    /// Reads the field of `object`, code that can be the receiver of a method.
-    pub fn get(&self, object: &str) -> Ex {
-        let receiver = if self.object.is_nullable {
+    /// The instance that code which can be the receiver of a method evaluates to.
+    fn receiver(&self, object: &str) -> String {
+        if self.object.is_nullable {
             format!("{object}.reading({})?", self.key)
         } else {
             object.to_owned()
+        }
+    }
+
+    /// The method that reads it if it isn't in the struct itself.
+    fn method(&self) -> String {
+        format!("read_{}", self.name)
+    }
+
+    /// Code for a Rust field that nothing changes.
+    fn fixed(&self, receiver: &str) -> String {
+        if self.place != Place::Struct {
+            return format!("*{receiver}.{}()", self.method());
+        }
+        let dereference = if self.is_nested { "*" } else { "" };
+        format!("{dereference}{receiver}.{}", self.name)
+    }
+
+    /// Reads the field of `object`, code that can be the receiver of a method.
+    pub fn get(&self, object: &str) -> Ex {
+        let receiver = self.receiver(object);
+        if self.is_fixed && !self.is_copied() {
+            // Which borrows from the object.
+            return Ex {
+                ty: self.ty,
+                is_pure: false,
+                ..Ex::reference(format!("(&{})", self.fixed(&receiver)))
+            };
+        }
+        let code = match self.place {
+            Place::Struct if self.is_fixed => format!("{receiver}.{}", self.name),
+            Place::Struct => format!("{receiver}.{}.get()", self.name),
+            _ => format!("{receiver}.{}()", self.method()),
         };
-        let code = format!("{receiver}.{}.get()", self.name);
         if self.is_tag {
             return tag_as(self.ty, code);
         }
@@ -156,7 +236,13 @@ impl FieldAccess {
 
     /// The value of the field of `self` in one of the types that fields have.
     pub fn stored_value(&self) -> String {
-        let code = format!("self.{}.get()", self.name);
+        let code = if self.place != Place::Struct && self.is_copied() {
+            format!("self.{}()", self.method())
+        } else if self.is_fixed {
+            format!("({})", self.fixed("self"))
+        } else {
+            format!("self.{}.get()", self.name)
+        };
         if self.is_tag {
             format!("{code}.text(&crate::TAGS)")
         } else if self.is_integer() {
@@ -175,6 +261,28 @@ impl FieldAccess {
         }
         let around = object.place();
         let value = self.get(&around.place);
+        if value.kind == Kind::Reference {
+            if !around.open.is_empty() {
+                // Nothing outside can borrow from it.
+                return Ex {
+                    kind: Kind::Owned,
+                    code: around.wrap(&format!("{}.clone()", value.code)),
+                    stored: Some(Stored {
+                        place: value.code.clone(),
+                        ..around
+                    }),
+                    ..value
+                };
+            }
+            return Ex {
+                is_pure: object.is_pure && !self.object.is_nullable,
+                borrows: match object.kind {
+                    Kind::Variable(symbol) => symbol,
+                    _ => object.borrows,
+                },
+                ..value
+            };
+        }
         let place = place_of(self.ty).filter(|_| !self.is_tag);
         let stored = place.map(|place| {
             let object = if self.object.is_nullable {
@@ -227,9 +335,28 @@ impl FieldAccess {
             Type::Tag
         } else if self.is_integer() {
             Type::Integer
+        } else if self.is_fixed {
+            self.ty
         } else {
             stored(self.ty)
         }
+    }
+
+    /// Whether reading it makes a copy without counting a reference.
+    fn is_copied(&self) -> bool {
+        self.is_tag || self.range.is_some() || self.ty.is_copied()
+    }
+
+    /// The function that makes the Rust field from what [`Self::stored`] says, if there is one.
+    fn maker(&self) -> Option<&'static str> {
+        Some(match self.ty {
+            _ if self.is_nested => "js::Nested::new",
+            _ if self.is_fixed => return None,
+            _ if self.is_copied() => "::std::cell::Cell::new",
+            Type::Instance(_) if self.is_link => "js::Link::new",
+            _ if self.is_link => "js::ValueLink::new",
+            _ => "js::Field::new",
+        })
     }
 }
 
@@ -275,6 +402,7 @@ pub(super) fn stored_element(ty: Type) -> Type {
     match ty {
         Type::Number => Type::OptionalNumber,
         Type::Boolean => Type::OptionalBoolean,
+        Type::Tag => Type::OptionalTag,
         ty => stored(ty),
     }
 }
@@ -648,7 +776,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut object = self.object_of(&it.object, it.optional);
         self.keep(&mut object, &[&it.expression]);
         let index = if is_record {
-            self.record_key(&it.expression)
+            self.record_key(list, &it.expression)
         } else {
             self.list_index(&it.expression)
         };
@@ -741,8 +869,8 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(element) = self.module.analysis.string_length(it) {
             let (object, access) = self.element_access(element)?;
-            let element = access.read(&object.operand());
-            let length = format!("{element}.length()?");
+            let element = access.get(&object.operand());
+            let length = format!("{}.length()?", element.code);
             return Some(Ex::integer(Integer::Unsigned(length)));
         }
         self.module.analysis.list(&it.object)?;
@@ -818,7 +946,12 @@ impl<'a> Lowerer<'_, 'a> {
             return Some(Ex::instance(code, list_type));
         }
         let values = if method.takes_elements() {
-            self.list_values(&arguments, element)
+            match (method, &arguments[..]) {
+                (ListMethod::IndexOf | ListMethod::Includes, [sought]) => {
+                    self.expression(sought).sought_as(element)
+                }
+                _ => self.list_values(&arguments, element),
+            }
         } else {
             String::new()
         };
@@ -995,7 +1128,7 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 format!("js::{wrapper}<{}>", self.type_name(ty.of))
             }
-            Type::Tag => "js::Tag".to_owned(),
+            Type::Tag | Type::OptionalTag => "js::Tag".to_owned(),
             Type::Any | Type::Unknown | Type::Undefined => "js::Value".to_owned(),
         }
     }
@@ -1019,7 +1152,10 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            is_fixed: field.is_fixed,
+            is_nested: field.is_nested && field.is_fixed,
             range: field.range,
+            place: field.place,
         })
     }
 
@@ -1038,8 +1174,12 @@ impl<'a> Lowerer<'_, 'a> {
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
         }
-        for (field, rust) in structure.fields.iter().zip(&names.fields) {
+        for (index, (field, rust)) in structure.fields.iter().zip(&names.fields).enumerate() {
+            if field.place != Place::Struct {
+                continue;
+            }
             let ty = match field.ty {
+                _ if field.is_fixed => self.fixed_type(&self.field_access(id, index)),
                 _ if field.is_tag => "::std::cell::Cell<js::Tag>".to_owned(),
                 Type::Number if field.range.is_some() => "::std::cell::Cell<i64>".to_owned(),
                 ty if ty.is_copied() => {
@@ -1058,7 +1198,12 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(fields, "{public}{rust}: {ty},");
             let _ = write!(initial, "{rust}: ::std::default::Default::default(),");
         }
-        let mut out = format!("\n{public}struct {name} {{ {fields} }}\n");
+        let mut enumeration = String::new();
+        if !structure.variants.is_empty() {
+            let _ = write!(fields, "{public}{VARIANT}: {},", names.kinds);
+            enumeration = self.enumeration(id);
+        }
+        let mut out = format!("\n{public}struct {name} {{ {fields} }}\n{enumeration}");
         if structure.is_cyclic {
             let _ = write!(
                 out,
@@ -1069,6 +1214,119 @@ impl<'a> Lowerer<'_, 'a> {
             );
         }
         (out, initial)
+    }
+
+    /// The Rust type of a field that nothing changes.
+    fn fixed_type(&self, access: &FieldAccess) -> String {
+        let ty = self.representation(access.stored());
+        if access.is_nested {
+            format!("js::Nested<{ty}>")
+        } else {
+            ty
+        }
+    }
+
+    /// Declares the enum with some of a struct's fields, and the methods that read them.
+    fn enumeration(&self, id: StructId) -> String {
+        let (structure, names) = self.structure(id);
+        let (kinds, public) = (&names.kinds, public(structure));
+        let mut variants = String::new();
+        for (variant, own) in structure.variants.iter().zip(&names.variants) {
+            variants.push_str(&own.name);
+            if !variant.fields.is_empty() {
+                let fields = variant.fields.iter().map(|&index| {
+                    let ty = self.fixed_type(&self.field_access(id, index));
+                    format!("{}: {ty}", names.fields[index])
+                });
+                let fields: Vec<_> = fields.collect();
+                let _ = write!(variants, " {{ {} }}", fields.join(", "));
+            }
+            variants.push_str(", ");
+        }
+        let mut methods = String::new();
+        for (index, rust) in names.fields.iter().enumerate() {
+            let access = self.field_access(id, index);
+            let mut arms = String::new();
+            let mut has_all = true;
+            for (variant, own) in structure.variants.iter().zip(&names.variants) {
+                let name = &own.name;
+                let _ = match access.place {
+                    Place::Struct => continue,
+                    Place::Discriminant => {
+                        let tag = tag_of(&quote(variant.tag.as_deref().unwrap_or_default()));
+                        write!(arms, "{kinds}::{name} {{ .. }} => {tag}, ")
+                    }
+                    Place::Variant if variant.fields.contains(&index) => {
+                        let value = match (access.is_copied(), access.is_nested) {
+                            (true, _) => "*it",
+                            (_, true) => "&**it",
+                            _ => "it",
+                        };
+                        write!(arms, "{kinds}::{name} {{ {rust}: it, .. }} => {value}, ")
+                    }
+                    Place::Variant => {
+                        has_all = false;
+                        continue;
+                    }
+                };
+            }
+            if arms.is_empty() {
+                continue;
+            }
+            let ty = self.representation(access.stored());
+            if !has_all {
+                let nothing = match access.stored() {
+                    _ if access.is_copied() => "::std::default::Default::default()".to_owned(),
+                    Type::Instance(_) | Type::OptionalString => {
+                        format!("const {{ &<{ty}>::UNDEFINED }}")
+                    }
+                    _ => "&js::Value::Undefined".to_owned(),
+                };
+                let _ = write!(arms, "_ => {nothing}, ");
+            }
+            let reference = if access.is_copied() { "" } else { "&" };
+            let _ = writeln!(
+                methods,
+                "#[inline] {public}fn {}(&self) -> {reference}{ty} {{ match &self.{VARIANT} {{ {arms} }} }}",
+                access.method()
+            );
+        }
+        format!(
+            "\n{public}enum {kinds} {{ {variants} }}\n\nimpl {} {{ {methods} }}\n",
+            names.name
+        )
+    }
+
+    /// Code that does something with each field that `self` has, given the name and the value.
+    pub(super) fn each_field(&self, id: StructId, code: impl Fn(&str, &str) -> String) -> String {
+        let (structure, names) = self.structure(id);
+        let each = |fields: &mut dyn Iterator<Item = usize>| {
+            let fields = fields.map(|index| {
+                let value = self.field_access(id, index).stored_value();
+                code(&structure.fields[index].name, &value)
+            });
+            fields.collect::<String>()
+        };
+        if structure.variants.is_empty() {
+            return each(&mut (0..structure.fields.len()));
+        }
+        let arms = structure.variants.iter().zip(&names.variants);
+        let arms = arms.map(|(variant, own)| {
+            let code = each(&mut variant.given.iter().copied());
+            format!("{}::{} {{ .. }} => {{ {code} }}", names.kinds, own.name)
+        });
+        let arms: String = arms.collect();
+        format!("match &self.{VARIANT} {{ {arms} }}")
+    }
+
+    /// The fields that the function which makes an object, of one of the variants if there are
+    /// any, takes the values of.
+    fn given_fields(&self, of: StructId, variant: Option<usize>) -> Vec<usize> {
+        let structure = self.structure(of).0;
+        let own = variant.map_or(&[][..], |it| &structure.variants[it].fields);
+        let is_given =
+            |index: &usize| structure.fields[*index].place == Place::Struct || own.contains(index);
+        (0..structure.fields.len()).filter(is_given).collect()
     }
 
     /// Declares the structs for objects that literals make.
@@ -1082,34 +1340,48 @@ impl<'a> Lowerer<'_, 'a> {
             let id = StructId(index);
             let (declaration, _) = self.declare_struct(id);
             let (names, public) = (&self.names.structs[index], public(structure));
-            let mut parameters = String::new();
-            let mut values = if structure.is_cyclic {
-                "header: js::Header::new(),".to_owned()
-            } else {
-                String::new()
-            };
-            // The object is newer than all it refers to, so the collector needs no note of that.
-            for (index, rust) in names.fields.iter().enumerate() {
-                let access = self.field_access(id, index);
-                let ty = self.representation(access.stored());
-                let _ = write!(parameters, "argument_{index}: {ty},");
-                let field = match access.ty {
-                    _ if access.is_tag => "::std::cell::Cell",
-                    ty if ty.is_copied() => "::std::cell::Cell",
-                    Type::Instance(_) if access.is_link => "js::Link",
-                    _ if access.is_link => "js::ValueLink",
-                    _ => "js::Field",
-                };
-                let _ = write!(values, "{rust}: {field}::new(argument_{index}),");
+            let _ = writeln!(out, "{declaration}");
+            let variants = names.variants.iter().enumerate();
+            let variants = variants.map(|(index, it)| (Some(index), &it.new));
+            let mut makers: Vec<_> = variants.collect();
+            if makers.is_empty() {
+                makers.push((None, &names.new));
             }
-            let (name, new) = (&names.name, &names.new);
-            let _ = write!(
-                out,
-                "{declaration}
-                {public}fn {new}({parameters}) -> js::Instance<{name}> {{
-                    js::Instance::new({name} {{ {values} }})
-                }}\n"
-            );
+            let name = &names.name;
+            for (variant, new) in makers {
+                let mut parameters = String::new();
+                let mut values = String::new();
+                let mut own = String::new();
+                if structure.is_cyclic {
+                    values.push_str("header: js::Header::new(),");
+                }
+                // The object is newer than all it refers to, so the collector needs no note of that.
+                for index in self.given_fields(id, variant) {
+                    let access = self.field_access(id, index);
+                    let ty = self.representation(access.stored());
+                    let _ = write!(parameters, "argument_{index}: {ty},");
+                    let values = if access.place == Place::Variant {
+                        &mut own
+                    } else {
+                        &mut values
+                    };
+                    let rust = &access.name;
+                    let _ = match access.maker() {
+                        Some(maker) => write!(values, "{rust}: {maker}(argument_{index}),"),
+                        None => write!(values, "{rust}: argument_{index},"),
+                    };
+                }
+                if let Some(variant) = variant {
+                    let (kinds, variant) = (&names.kinds, &names.variants[variant].name);
+                    let _ = write!(values, "{VARIANT}: {kinds}::{variant} {{ {own} }},");
+                }
+                let _ = write!(
+                    out,
+                    "{public}fn {new}({parameters}) -> js::Instance<{name}> {{
+                        js::Instance::new({name} {{ {values} }})
+                    }}\n"
+                );
+            }
             if structure.is_written {
                 out.push_str(&self.write_json(id));
             }
@@ -1134,7 +1406,10 @@ impl<'a> Lowerer<'_, 'a> {
             ty: field.ty,
             is_link: field.is_link,
             is_tag: field.is_tag,
+            is_fixed: field.is_fixed,
+            is_nested: field.is_nested && field.is_fixed,
             range: field.range,
+            place: field.place,
         }
     }
 
@@ -1266,7 +1541,13 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let parts = parts(it)?;
         let fields = self.field_names(ty.of);
-        let new = self.maker(ty.of);
+        let variants = &self.module.analysis.structs.variants;
+        let variant = variants.get(&it.node_id.get()).copied();
+        let new = self.object_maker(ty.of, variant);
+        let own = self.given_fields(ty.of, variant);
+        let mut told = self.structure(ty.of).0.fields.iter();
+        let told = told.position(|field| field.place == Place::Discriminant);
+        let is_told = |index: &usize| told == Some(*index);
         let places: Option<Vec<_>> = parts
             .iter()
             .map(|part| match part {
@@ -1274,10 +1555,16 @@ impl<'a> Lowerer<'_, 'a> {
                 Part::Computed(..) | Part::Spread(_) => None,
             })
             .collect();
-        if places.is_some_and(|places| places.into_iter().eq(0..fields.len())) {
+        if places.is_some_and(|places| {
+            let places = places.into_iter().filter(|it| !is_told(it));
+            places.eq(own.iter().copied())
+        }) {
             let mut values = Vec::new();
-            for (field, part) in parts.into_iter().enumerate() {
-                if let Part::Property(name, value) = part {
+            for part in parts {
+                if let Part::Property(name, value) = part
+                    && let Some(field) = fields.iter().position(|field| field == name)
+                    && !is_told(&field)
+                {
                     values.push(self.given_value(ty.of, field, name, value));
                 }
             }
@@ -1334,12 +1621,25 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
         }
-        let arguments: Vec<_> = given
-            .into_iter()
-            .map(|name| name.unwrap_or_else(|| "::std::default::Default::default()".to_owned()))
+        let arguments: Vec<_> = own
+            .iter()
+            .map(|index| {
+                given[*index]
+                    .take()
+                    .unwrap_or_else(|| "::std::default::Default::default()".to_owned())
+            })
             .collect();
         let _ = write!(code, "{new}({}) }}", arguments.join(", "));
         Some(Ex::instance(code, ty))
+    }
+
+    /// The function that makes objects of a kind, of one of its variants if there are any.
+    fn object_maker(&self, id: StructId, variant: Option<usize>) -> String {
+        let Some(variant) = variant else {
+            return self.maker(id);
+        };
+        let (structure, names) = self.structure(id);
+        self.item(structure.module, &names.variants[variant].new)
     }
 
     pub(super) fn field_names(&self, of: StructId) -> Vec<String> {

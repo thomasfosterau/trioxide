@@ -979,6 +979,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
+  field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
+  vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
+  variable that leads to it stays the same, so `const left = node.left` counts no reference
+  (`Lowerer::borrowed`). Objects can only lead back to themselves through a field that something
+  assigns later, so the collector leaves out kinds without one. A long chain of
+  them is freed by a loop (`js::Nested`), not by Rust's recursion.
 - A variable at the top of a module that only ever holds a class (`const C = class {}`, or `var` as
   bundlers write it) becomes the declaration of that class (`trioxide_translate::class_variables`),
   unless the class has another name. What was a `var` still gives `undefined` before it runs, and
@@ -1053,10 +1060,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that are async, take the array itself, or have patterns, default values or `var`s stay
   objects, and so does the array. The analysis first takes every such function for a closure,
   and starts again without those that anything else than a list turned out to call.
-- A property that tells the kinds of a union apart (`{ kind: 'num', … } | { kind: 'op', … }`), or
-  only ever holds a few literals, is a small number (`js::Tag`), found over the whole program by
-  `analysis/tags.rs`. Comparing it with a literal, or a `switch` on it, compares numbers, so rustc
-  makes a jump table; anything else reads its text from a table.
+- What only ever holds a few literals (`'asc' | 'desc'`), or tells the kinds of a union apart
+  (`{ kind: 'num', … } | { kind: 'op', … }`), is a small number (`js::Tag`): fields, variables,
+  parameters, results, elements of lists, and the keys and values of `Map`s, `Set`s and
+  dictionaries (`Record<Direction, number>`). That is found over the whole program from the
+  literals that go there, not from declared types, by `structs.rs`, and `analysis/tags.rs` picks
+  what the translation can store so. Comparing it with a literal, or a `switch` on it, compares
+  numbers, so rustc makes a jump table; anything else reads its text from a table. Looking for
+  any other String among them (`DIRECTIONS.includes(text)`) looks for its number first.
 - A loop that reads code units of a string that stays the same (`text[i]`, `text.charCodeAt(i)`)
   finds out before it starts how the string keeps them (`lower/views.rs`). `bounds.rs` finds the
   reads whose index the program compared with `length`, which can't be `undefined` or `NaN`, and a
@@ -1104,6 +1115,15 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   an object. Other patterns, computed keys, and passing it to a function that
   isn't called directly keep it an object. So does any way for the program to change
   `Object.prototype`.
+- Where the literals of one kind of object give it different properties, as those of a tagged union
+  do (`{ kind: 'num', value } | { kind: 'op', op }`), the struct has a Rust enum with a variant for
+  each (`trioxide_translate`'s `analysis/variants.rs`). A property that tells them apart by itself
+  isn't stored, as the variant says what it is. Fields that all objects have, and those that something
+  assigns later, stay in the struct. So does the tag if anything can change it. Reading a
+  property that the variant lacks gives `undefined`, as in JavaScript, so no proof of the variant is
+  needed. There is an enum only if it takes no more space than all fields next to each other.
+  `JSON.stringify` and `console.log` match on it, and know from the variant which properties
+  an object has, in which order.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1149,11 +1169,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `keys().next()`. A table keeps the entries in the order they were added, in one `Vec`, and has
   an index of 4 bytes an entry once there are more than 8. It can change while something goes
   through it. A program that can get hold of `Map.prototype` or `Set.prototype` has objects.
-- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if every
-  object of the kind has all of its properties, in one known order. The copies are made once all
+- `console.log` and the like print copies of structs as objects (`trioxide_ecma::copy`), if the
+  literal that made an object says which properties it has, in one known order. The copies are made once all
   arguments are evaluated, breadth first and no further in than Node prints.
 - `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
-  (`trioxide_ecma::json`), if every object of the kind has its properties in one known order and
+  (`trioxide_ecma::json`), if the properties of each object have one known order and
   the only other arguments are `null` and a literal for the indentation.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
@@ -1162,7 +1182,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
   with the wrong value. A property that the program tests itself (`typeof`, comparisons with
   `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
-  themselves, unions, and everything without `strictNullChecks`.
+  themselves, unions, and everything without `strictNullChecks`. A union of objects is one struct
+  with the properties of all of them, which are `undefined` where an object lacks them.
 - A variable that is declared to be a Number, String or Boolean, or gets that type from its context,
   has that Rust type even if its value comes from code that isn't typed, such as the parameters of
   a callback. What isn't of the type throws a `TypeError` where it would be stored; `undefined`
@@ -1172,6 +1193,13 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables that the program tests for other values (`typeof`, `null`, `??`, and `!`, `&&` and `||`
   for Numbers and Strings) or converts, what a `catch` caught or an `as` asserts, timers, which the types of
   browsers say are Numbers, and everything without `strictNullChecks`.
+- A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
+  which leads to the original files. The bundle stays what is compiled. A variable gets the type
+  that the map's place for its name has in the original file, if a trusted variable is declared
+  there and has the same name, or one like `name$1`. JavaScript files need types in comments
+  (`@param {string}`); those in which TypeScript finds a value of another type than declared, or a
+  `null`, aren't trusted, as nothing says that their authors use strict types. Files that a
+  framework compiles (`.svelte.ts`) aren't used.
 - Objects on the heap made by the same code share their keys and attributes as a shape
   (`trioxide_ecma::properties`), and hold only their values. Objects used as dictionaries, and
   those changed in uncommon ways, have keys of their own. Shapes are never freed, so there is a

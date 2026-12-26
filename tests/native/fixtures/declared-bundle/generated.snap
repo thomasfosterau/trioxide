@@ -1,0 +1,167 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+//! Compiled from TypeScript by trioxide. Do not edit.
+use trioxide_ecma as js;
+use js::ModuleBinding as _;
+js::module_environment! {
+    NAMESPACE
+}
+struct Object {
+    amount: f64,
+    digits: i64,
+}
+fn object_new(argument_0: f64, argument_1: i64) -> js::Instance<Object> {
+    js::Instance::new(Object {
+        amount: argument_0,
+        digits: argument_1,
+    })
+}
+impl js::ToJsonStruct for Object {
+    fn write_instance(&self, out: &mut js::JsonWriter) -> js::Completion<()> {
+        let start = out.open();
+        out.property(start, "amount", ",\"amount\":", &(self.amount))?;
+        out.property(start, "digits", ",\"digits\":", &((self.digits) as f64))?;
+        out.close(start);
+        Ok(())
+    }
+}
+pub fn format_direct(
+    parameter0: &js::Instance<crate::input::Object>,
+    default1: js::OptionalNumber,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let source = parameter0.clone();
+    let mut amount = source.amount;
+    let currency = source.read_currency();
+    let note = js::Tag::of_string(
+        &crate::TAGS,
+        &js::OptionalString::declared({
+            let value = source.read_note().text(&crate::TAGS).value();
+            if value.is_undefined() { js::string!("none") } else { value }
+        })?,
+    );
+    let digits = if default1.is_undefined() { 2.0 } else { default1.number() };
+    let parts = self::object_new(amount, js::known_integer(digits));
+    amount += 1.0;
+    return Ok(
+        self::join_1_direct(
+            &self::join_1_direct(
+                &js::to_fixed(amount, digits)?,
+                &currency.text(&crate::TAGS).known_string(),
+            )?,
+            &js::concat(
+                &[
+                    js::Part::text(&note.text(&crate::TAGS).known_string()),
+                    js::Part::text(
+                        &js::json_stringify(&js::Nullable::of(parts.clone()), "")?
+                            .known_string(),
+                    ),
+                ],
+            )?,
+        )?,
+    );
+}
+pub fn guessed_direct(value: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let text = value;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(&js::to_string(text)?),
+                js::Part::text(&js::to_text(&js::add(text, text)?)?),
+            ],
+        )?,
+    );
+}
+pub fn repeat_direct(
+    left: js::Tag,
+    count: i64,
+    loud: js::OptionalBoolean,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let mut text = js::text!("");
+    let mut right = js::OptionalNumber::UNDEFINED;
+    {
+        let mut index = 0_i64;
+        while index < count {
+            {
+                text = js::concat(
+                    &[
+                        js::Part::text(&text),
+                        js::Part::text(
+                            &({
+                                right = js::OptionalNumber::from((index as f64));
+                                js::concat(
+                                    &[
+                                        js::Part::text(&left.text(&crate::TAGS).known_string()),
+                                        js::Part::number(right.number()),
+                                        js::Part::ascii(";"),
+                                    ],
+                                )?
+                            }),
+                        ),
+                    ],
+                )?;
+            }
+            index = (index + 1_i64);
+        }
+    }
+    return Ok(if loud.is_true() { text.to_upper_case() } else { text.clone() });
+}
+pub fn cast_direct(value: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    let count = value;
+    let inner = js::get_v_at(value, js::site!("size"))?;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(&js::to_string(&js::add(count, count)?)?),
+                js::Part::ascii(" "),
+                js::Part::text(&js::to_string(&js::add(&inner, &inner)?)?),
+            ],
+        )?,
+    );
+}
+pub fn plus_direct(default0: &js::Value, default1: &js::Value) -> js::Completion {
+    let _depth = js::Depth::enter()?;
+    let left = if default0.is_undefined() {
+        js::Value::number(1.0)
+    } else {
+        default0.clone()
+    };
+    let right = if default1.is_undefined() { left.clone() } else { default1.clone() };
+    let mut sum = js::Value::number(0.0);
+    sum = js::add(&left, &right)?;
+    return Ok(js::add(&sum, &sum)?);
+}
+pub fn welcome_direct(
+    user: &js::Instance<crate::input::Object_2>,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    return Ok(
+        js::concat(
+            &[
+                js::Part::text(&self::greet_direct((&user.name))?),
+                js::Part::text(&self::greet_direct((&user.name))?),
+            ],
+        )?,
+    );
+}
+fn join_1_direct(
+    left: &js::JsString,
+    right: &js::JsString,
+) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    Ok(js::concat(&[js::Part::text(left), js::Part::ascii(" "), js::Part::text(right)])?)
+}
+fn greet_direct(name: &js::Value) -> js::Completion<js::JsString> {
+    let _depth = js::Depth::enter()?;
+    Ok(js::concat(&[js::Part::ascii("hello "), js::Part::text(&js::to_text(name)?)])?)
+}
+/// Creates the module's functions.
+pub fn instantiate() {}
+/// Runs the module.
+pub fn evaluate() -> js::Completion<()> {
+    Ok(())
+}

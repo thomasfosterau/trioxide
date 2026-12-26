@@ -209,13 +209,40 @@ impl<'a> Walker<'_, '_, 'a> {
             undefined: false,
             ..self.ty(it)
         };
-        ty == Ty::STRING || ty == Ty::NUMBER || ty == Ty::default()
+        ty.is_string() || ty == Ty::NUMBER || ty == Ty::default()
     }
 
     /// Whether this is `record.name`.
     pub(super) fn is_entry(&self, it: Property<'_, 'a>) -> bool {
-        matches!(it.key, Key::Public(name) if !is_inherited(name))
-            && self.record(it.object).is_some()
+        let Key::Public(name) = it.key else {
+            return false;
+        };
+        let Some(record) = self.record(it.object).filter(|_| !is_inherited(name)) else {
+            return false;
+        };
+        if self.text(name) != Ty::TEXT {
+            self.named.borrow_mut().insert(record);
+        }
+        true
+    }
+
+    /// Whether an expression can name a property of this dictionary. Notes names that aren't
+    /// literals of the program.
+    pub(super) fn names_entry(&self, record: usize, name: &Expression<'a>) -> bool {
+        let ty = self.ty(name);
+        if ty.is_text() && ty.undefined {
+            self.text("undefined");
+        } else if ty != Ty::default() && !ty.is_text() {
+            self.named.borrow_mut().insert(record);
+        }
+        self.is_name(name)
+    }
+
+    /// Gives the keys of dictionaries the type of the names that were noted.
+    pub(super) fn join_names(&mut self) {
+        for record in self.named.take() {
+            self.join(Slot::Key(self.kind(record)), Ty::STRING);
+        }
     }
 
     /// Something names a property of an object that isn't a dictionary yet.
@@ -394,13 +421,17 @@ impl<'a> Walker<'_, '_, 'a> {
 
     /// Goes through an object literal that makes a dictionary.
     pub(super) fn walk_record(&mut self, it: &ObjectExpression<'a>, kind: usize) {
-        self.join(Slot::Key(kind), Ty::STRING);
+        self.join(Slot::Key(kind), Ty::TEXT);
         for part in parts(it).unwrap_or_default() {
             let kind = self.kind(kind);
             match part {
-                Part::Property(_, value) => self.flow(value, Slot::Element(kind)),
+                Part::Property(name, value) => {
+                    let name = self.text(name);
+                    self.join(Slot::Key(kind), name);
+                    self.flow(value, Slot::Element(kind));
+                }
                 Part::Computed(name, value) => {
-                    if self.is_checking && !self.is_name(name) {
+                    if !self.names_entry(kind, name) && self.is_checking {
                         self.drop_class(Some(kind));
                     }
                     self.visit_expression(name);
@@ -431,10 +462,12 @@ impl<'a> Walker<'_, '_, 'a> {
         let Some(symbol) = name_variable(it) else {
             return false;
         };
+        let record = self.record(&it.right);
         if self.is_tracked((self.module, symbol)) {
-            self.join(Slot::Variable((self.module, symbol)), Ty::STRING);
+            let name = record.map_or(Ty::STRING, |record| self.slot(Slot::Key(record)));
+            self.join(Slot::Variable((self.module, symbol)), name);
         }
-        if self.record(&it.right).is_none() {
+        if record.is_none() {
             self.guarded(|this| walk::walk_for_in_statement(this, it));
             return true;
         }
@@ -456,7 +489,7 @@ impl<'a> Walker<'_, '_, 'a> {
         let (text, separator) = split_call(it)?;
         let list = self.made(it.node_id.get())?;
         let changes = self.context.changes;
-        let is_text = |it: &Expression<'a>| self.ty(it) == Ty::STRING;
+        let is_text = |it: &Expression<'a>| self.ty(it).is_string();
         let is_known = match &separator {
             Separator::Text(it) => is_text(it),
             Separator::Pattern(_) => !changes.patterns,

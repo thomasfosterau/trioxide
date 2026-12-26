@@ -62,8 +62,17 @@ impl<'a> Lowerer<'_, 'a> {
         out.push_str("{ ");
         for symbol in &found {
             let name = self.unique("units");
-            let text = self.read(*symbol).operand();
-            let _ = write!(out, "let {name} = {text}.units(); ");
+            let text = self.read(*symbol);
+            let is_temporary = text.tag.is_some();
+            let text = text.operand();
+            let _ = if is_temporary {
+                write!(
+                    out,
+                    "let {name}_of = {text}; let {name} = {name}_of.units(); "
+                )
+            } else {
+                write!(out, "let {name} = {text}.units(); ")
+            };
             self.views.push(View {
                 symbol: *symbol,
                 frame: self.frame,

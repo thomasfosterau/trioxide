@@ -1,9 +1,23 @@
 //! The values of properties such as `kind` in `{ kind: 'circle' } | { kind: 'square' }`.
 
+use std::sync::OnceLock;
+
 use crate::{
-    list::OptionalString,
+    Completion,
+    json::{JsonWriter, ToJson},
+    list::{ListElement, OptionalString},
     string::{JsString, StaticText},
+    table::{TableKey, mix},
+    value::Value,
 };
+
+/// The program's list of texts, for what isn't given it.
+static ALL: OnceLock<&'static [StaticText]> = OnceLock::new();
+
+/// Tells the runtime the program's list of texts, before the program starts.
+pub fn name_tags(all: &'static [StaticText]) {
+    let _ = ALL.set(all);
+}
 
 /// One of the texts that the program gives such properties, by its number, or `undefined`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,12 +46,38 @@ impl Tag {
     /// The tag of a String that the compiler knows to be in the program's list, or `undefined`.
     #[must_use]
     pub fn of_string(all: &'static [StaticText], text: &OptionalString) -> Self {
+        match Self::sought(all, text) {
+            Self::NONE => crate::operations::disproved(),
+            tag => tag,
+        }
+    }
+
+    /// The name of a property that this names, given the tag of `"undefined"`.
+    #[inline]
+    #[must_use]
+    pub fn or_name(self, undefined: Self) -> Self {
+        if self.is_undefined() { undefined } else { self }
+    }
+
+    /// The tag of any String, which is one that nothing has if it isn't in the program's list.
+    #[must_use]
+    pub fn sought(all: &'static [StaticText], text: &OptionalString) -> Self {
         let Some(text) = text.text() else {
             return Self::UNDEFINED;
         };
         let index = all.iter().position(|it| *text == JsString::literal(it));
         let index = index.and_then(|index| u32::try_from(index + 1).ok());
-        Self(index.unwrap_or_else(|| crate::operations::disproved()))
+        index.map_or(Self::NONE, Self)
+    }
+
+    /// The String that this is.
+    pub(crate) fn named(self) -> OptionalString {
+        self.text(ALL.get().copied().unwrap_or_default())
+    }
+
+    /// The same as a value.
+    pub(crate) fn value(self) -> Value {
+        self.named().value()
     }
 
     /// Whether it is `undefined`.
@@ -55,5 +95,41 @@ impl Tag {
             Some(index) => JsString::literal(&all[index as usize]).into(),
             None => OptionalString::UNDEFINED,
         }
+    }
+}
+
+impl ListElement for Tag {
+    fn is_same(&self, other: &Self) -> bool {
+        self == other
+    }
+
+    fn text(&self) -> Completion<JsString> {
+        ListElement::text(&self.named())
+    }
+
+    fn is_nullish(&self) -> bool {
+        self.is_undefined()
+    }
+}
+
+impl TableKey for Tag {
+    #[inline]
+    fn hash(&self) -> u32 {
+        mix(self.0.into())
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+impl ToJson for Tag {
+    fn is_omitted(&self) -> bool {
+        self.is_undefined()
+    }
+
+    fn write(&self, key: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
+        self.named().write(key, out)
     }
 }

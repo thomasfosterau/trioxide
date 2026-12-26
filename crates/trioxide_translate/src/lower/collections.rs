@@ -310,7 +310,10 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let map = method_receiver(&object, name);
         let values = self.operands(&arguments);
-        let given = values.first().map(|it| it.represented_as(key));
+        let given = values.first().map(|it| match method {
+            MapMethod::Set | MapMethod::Add => it.represented_as(key),
+            _ => it.sought_as(key),
+        });
         let given = given.unwrap_or_default();
         Some(match method {
             MapMethod::Get => returned(value, format!("{map}.look_up(&{given})")),

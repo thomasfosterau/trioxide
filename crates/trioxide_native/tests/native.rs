@@ -106,6 +106,7 @@ fn translated_programs() {
         "nested",
         "spread",
         "values",
+        "unions",
     ] {
         let program = compile_with(&dir.join(format!("{name}.ts")), options.clone()).unwrap();
         snapshot(&dir, name, &program_text(&program));
@@ -129,6 +130,16 @@ fn objects_that_do_not_escape() {
     let dir = repo().join("tests/native/generated");
     let program = compile(&dir.join("scalars.ts")).unwrap();
     snapshot(&dir, "scalars", &program_text(&program));
+}
+
+/// The types of a bundle's variables come from the files that its source map leads to.
+#[test]
+fn bundles_with_source_maps() {
+    let dir = repo().join("tests/native/fixtures/declared-bundle");
+    let program = compile(&dir.join("input.ts")).unwrap();
+    let modules = &program.modules;
+    let (_, source) = modules.iter().find(|it| it.0.contains("bundle")).unwrap();
+    snapshot(&dir, "generated", source);
 }
 
 #[test]

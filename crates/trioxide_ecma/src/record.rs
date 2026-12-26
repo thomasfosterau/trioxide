@@ -13,7 +13,8 @@ use crate::{
     key::array_index,
     list::{ListElement, OptionalString},
     string::JsString,
-    table::{Collection, Table},
+    table::{Collection, Table, TableKey},
+    tag::Tag,
     to_object,
 };
 
@@ -65,17 +66,105 @@ impl OptionalString {
     }
 }
 
-impl<V: ListElement> Table<OptionalString, V> {
+/// What tables can use for the names of an object's properties.
+pub trait Name: TableKey {
+    /// How code gives a name.
+    type Given: Clone;
+
+    /// The name as a String, for errors.
+    fn describe(given: &Self::Given) -> JsString;
+
+    /// Whether the name is this.
+    fn is(given: &Self::Given, text: &'static str) -> bool;
+
+    /// [`TableKey::hash`] of the key for a name.
+    fn hash_of(given: &Self::Given) -> u32;
+
+    /// Whether this is the key for a name.
+    fn is_for(&self, given: &Self::Given) -> bool;
+
+    /// The key for a name.
+    fn of(given: &Self::Given) -> Self;
+
+    /// The name that this is the key of.
+    fn text_of(&self) -> JsString;
+}
+
+impl Name for OptionalString {
+    type Given = JsString;
+
+    fn describe(given: &JsString) -> JsString {
+        given.clone()
+    }
+
+    #[inline]
+    fn is(given: &JsString, text: &'static str) -> bool {
+        given.is(text)
+    }
+
+    #[inline]
+    fn hash_of(given: &JsString) -> u32 {
+        given.content_hash()
+    }
+
+    #[inline]
+    fn is_for(&self, given: &JsString) -> bool {
+        self == given
+    }
+
+    #[inline]
+    fn of(given: &JsString) -> Self {
+        given.clone().into()
+    }
+
+    #[inline]
+    fn text_of(&self) -> JsString {
+        self.known_text().clone()
+    }
+}
+
+impl Name for Tag {
+    type Given = Self;
+
+    fn describe(given: &Self) -> JsString {
+        given.named().known_string()
+    }
+
+    fn is(given: &Self, text: &'static str) -> bool {
+        given.named().is(text)
+    }
+
+    #[inline]
+    fn hash_of(given: &Self) -> u32 {
+        TableKey::hash(given)
+    }
+
+    #[inline]
+    fn is_for(&self, given: &Self) -> bool {
+        self == given
+    }
+
+    #[inline]
+    fn of(given: &Self) -> Self {
+        *given
+    }
+
+    fn text_of(&self) -> JsString {
+        self.named().known_string()
+    }
+}
+
+impl<K: Name, V: ListElement> Table<K, V> {
     /// The properties in the order of an object's: first those with an index for a name.
-    fn properties<T>(&self, read: impl Fn(&OptionalString, &V) -> T) -> Vec<T> {
+    fn properties<T>(&self, read: impl Fn(&K, &V) -> T) -> Vec<T> {
         let entries = self.entries.borrow();
         let all = || {
             entries
                 .iter()
-                .map(|(key, value)| (key.known_text(), key, value))
+                .map(|(key, value)| (key.text_of(), key, value))
         };
         let mut indexed: Vec<_> = all()
-            .filter_map(|(name, key, value)| Some((array_index(name)?, read(key, value))))
+            .filter_map(|(name, key, value)| Some((array_index(&name)?, read(key, value))))
             .collect();
         if indexed.is_empty() {
             return all().map(|(_, key, value)| read(key, value)).collect();
@@ -96,7 +185,7 @@ impl<V: ListElement> Table<OptionalString, V> {
         V: Copied,
     {
         for (key, value) in self.properties(|key, value| (key.clone(), value.clone())) {
-            let key = PropertyKey::from(key.known_text());
+            let key = PropertyKey::from(&key.text_of());
             object.literal_property(key, value.copied(copies));
         }
     }
@@ -108,7 +197,7 @@ impl<V: ListElement> Table<OptionalString, V> {
     {
         let start = out.open();
         for (key, value) in self.properties(|key, value| (key.clone(), value.clone())) {
-            out.named_property(start, key.known_text(), &value)?;
+            out.named_property(start, &key.text_of(), &value)?;
         }
         out.close(start);
         Ok(())
@@ -116,14 +205,15 @@ impl<V: ListElement> Table<OptionalString, V> {
 }
 
 /// What the module does with an object that is a dictionary.
-impl<V, C> Instance<C>
+impl<K, V, C> Instance<C>
 where
+    K: Name,
     V: ListElement,
-    C: Collection<Key = OptionalString, Value = V>,
+    C: Collection<Key = K, Value = V>,
 {
     /// One with these properties, of which the last with a name counts.
     pub fn with_properties(
-        properties: impl IntoIterator<Item = (JsString, V)>,
+        properties: impl IntoIterator<Item = (K::Given, V)>,
     ) -> Completion<Self> {
         let record = Self::new(C::holding(Table::default()));
         for (name, value) in properties {
@@ -134,7 +224,7 @@ where
 
     /// `record[name]`.
     #[inline]
-    pub fn property(&self, name: &JsString) -> Completion<V> {
+    pub fn property(&self, name: &K::Given) -> Completion<V> {
         self.look_property(name, |value| Ok(value.clone()))
     }
 
@@ -142,23 +232,23 @@ where
     #[inline]
     pub fn look_property<T>(
         &self,
-        name: &JsString,
+        name: &K::Given,
         look: impl FnOnce(&V) -> Completion<T>,
     ) -> Completion<T> {
         let entries = self.table().entries.borrow();
         if let Some(value) = entries.named(name) {
             return look(value);
         }
-        missing(name)?;
+        missing(&K::describe(name))?;
         look(&V::default())
     }
 
     /// `record[name] = value`.
     #[inline]
-    pub fn set_property(&self, name: &JsString, value: V) -> Completion<()> {
+    pub fn set_property(&self, name: &K::Given, value: V) -> Completion<()> {
         let mut entries = self.table().entries.borrow_mut();
         if let Some(place) = entries.named_mut(name) {
-            let is_newer = self.is_older_than(&OptionalString::UNDEFINED, &value);
+            let is_newer = self.is_older_than(&K::default(), &value);
             let old = std::mem::replace(place, value);
             // Dropped once the table can be used again.
             drop(entries);
@@ -167,47 +257,48 @@ where
             return Ok(());
         }
         drop(entries);
-        if name.is("__proto__") {
-            return missing(name);
+        if K::is(name, "__proto__") {
+            return missing(&K::describe(name));
         }
-        self.store(name.clone().into(), value);
+        self.store(K::of(name), value);
         Ok(())
     }
 
     /// `name in record`.
-    pub fn has_property(&self, name: &JsString) -> bool {
-        self.has_own(name) || is_inherited(name)
+    pub fn has_property(&self, name: &K::Given) -> bool {
+        self.has_own(name) || is_inherited(&K::describe(name))
     }
 
     /// `Object.hasOwn(record, name)`.
     #[inline]
-    pub fn has_own(&self, name: &JsString) -> bool {
+    pub fn has_own(&self, name: &K::Given) -> bool {
         self.table().entries.borrow().named(name).is_some()
     }
 
     /// `delete record[name]`.
     #[inline]
-    pub fn delete_property(&self, name: &JsString) -> bool {
-        self.remove(&name.clone().into());
+    pub fn delete_property(&self, name: &K::Given) -> bool {
+        self.remove(&K::of(name));
         true
     }
 
     /// The properties as they are now, for `Object.entries` and the like. `read` takes what is
     /// needed of each.
-    pub fn properties<T>(&self, read: impl Fn(&OptionalString, &V) -> T) -> std::vec::IntoIter<T> {
+    pub fn properties<T>(&self, read: impl Fn(&K, &V) -> T) -> std::vec::IntoIter<T> {
         self.table().properties(read).into_iter()
     }
 }
 
 /// What the module does with such an object that can be `null` or `undefined`.
-impl<V, C> Nullable<C>
+impl<K, V, C> Nullable<C>
 where
+    K: Name,
     V: ListElement,
-    C: Collection<Key = OptionalString, Value = V>,
+    C: Collection<Key = K, Value = V>,
 {
     /// `record[name]`.
     #[inline]
-    pub fn property(&self, name: &JsString) -> Completion<V> {
+    pub fn property(&self, name: &K::Given) -> Completion<V> {
         self.look_property(name, |value| Ok(value.clone()))
     }
 
@@ -215,34 +306,34 @@ where
     #[inline]
     pub fn look_property<T>(
         &self,
-        name: &JsString,
+        name: &K::Given,
         look: impl FnOnce(&V) -> Completion<T>,
     ) -> Completion<T> {
         match self.object() {
             Some(record) => record.look_property(name, look),
-            None => Err(self.no_property(&name.to_string(), false)),
+            None => Err(self.no_property(&K::describe(name).to_string(), false)),
         }
     }
 
     /// `record[name] = value`.
     #[inline]
-    pub fn set_property(&self, name: &JsString, value: V) -> Completion<()> {
+    pub fn set_property(&self, name: &K::Given, value: V) -> Completion<()> {
         match self.object() {
             Some(record) => record.set_property(name, value),
-            None => Err(self.no_property(&name.to_string(), true)),
+            None => Err(self.no_property(&K::describe(name).to_string(), true)),
         }
     }
 
     /// `name in record`.
-    pub fn has_property(&self, name: &JsString) -> Completion<bool> {
+    pub fn has_property(&self, name: &K::Given) -> Completion<bool> {
         match self.object() {
             Some(record) => Ok(record.has_property(name)),
-            None => has_property(&self.nullish(), &Value::from(name.clone())),
+            None => has_property(&self.nullish(), &Value::from(K::describe(name))),
         }
     }
 
     /// `Object.hasOwn(record, name)`.
-    pub fn has_own(&self, name: &JsString) -> Completion<bool> {
+    pub fn has_own(&self, name: &K::Given) -> Completion<bool> {
         match self.object() {
             Some(record) => Ok(record.has_own(name)),
             None => to_object(&self.nullish()).map(|_| false),
@@ -250,7 +341,7 @@ where
     }
 
     /// `delete record[name]`.
-    pub fn delete_property(&self, name: &JsString) -> Completion<bool> {
+    pub fn delete_property(&self, name: &K::Given) -> Completion<bool> {
         match self.object() {
             Some(record) => Ok(record.delete_property(name)),
             None => to_object(&self.nullish()).map(|_| false),

@@ -151,6 +151,7 @@ fn load_opts(
         tsconfig: tsconfig.as_deref(),
         modules: &sources,
         check: false,
+        check_js: false,
     });
     let analysis = analyze(
         &inputs(&graph),

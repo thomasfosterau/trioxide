@@ -9,12 +9,12 @@ use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier, BinaryExpression,
     BindingIdentifier, BindingProperty, CallExpression, Expression, ForOfStatement,
     ForStatementLeft, FormalParameter, IdentifierReference, LogicalExpression, ObjectProperty,
-    TSNamespaceDeclaration, TSTypePredicateName, UnaryExpression, VariableDeclarator,
+    Program, TSNamespaceDeclaration, TSTypePredicateName, UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder};
-use oxc_span::{GetSpan as _, SourceType};
+use oxc_span::{GetSpan as _, SourceType, Span};
 use oxc_syntax::{
     operator::{LogicalOperator, UnaryOperator},
     symbol::{SymbolFlags, SymbolId},
@@ -23,6 +23,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_translate::typed_name;
 use trioxide_types::{Type, TypeOracle};
+
+use crate::originals::Originals;
 
 /// The source of a module with the types of its variables in their names, if it has any.
 pub(crate) fn describe_variables(
@@ -34,20 +36,36 @@ pub(crate) fn describe_variables(
     if !source_type.is_typescript() {
         return None;
     }
+    describe(source, source_type, &mut |span| {
+        oracle.symbol_type_at(module, span)
+    })
+}
+
+/// The same for a module that a bundler made.
+pub(crate) fn describe_bundled(
+    originals: &mut Originals,
+    module: ModuleId,
+    source: &str,
+    source_type: SourceType,
+) -> Option<String> {
+    if !originals.has(module) {
+        return None;
+    }
+    describe(source, source_type, &mut |span| {
+        originals.symbol_type_at(module, span)
+    })
+}
+
+fn describe(
+    source: &str,
+    source_type: SourceType,
+    type_at: &mut dyn FnMut(Span) -> Option<Type>,
+) -> Option<String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
     let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
     let scoping = semantic.scoping();
-    let mut finder = Finder {
-        scoping,
-        places: Vec::new(),
-        shorthands: FxHashSet::default(),
-        doubted: FxHashSet::default(),
-        tested: FxHashSet::default(),
-        named: FxHashSet::default(),
-        has_namespaces: false,
-    };
-    finder.visit_program(&parsed.program);
+    let mut finder = Finder::of(&parsed.program, scoping);
     if finder.has_namespaces {
         return None;
     }
@@ -63,7 +81,7 @@ pub(crate) fn describe_variables(
             && !finder.doubted.contains(&symbol)
             && !finder.named.contains(name);
         if is_known
-            && let Some(ty) = oracle.symbol_type_at(module, scoping.symbol_span(symbol))
+            && let Some(ty) = type_at(scoping.symbol_span(symbol))
             && let Some(letter) = letter(&ty)
             && (letter == 'b' || !finder.tested.contains(&symbol))
         {
@@ -91,6 +109,21 @@ pub(crate) fn describe_variables(
         out.push_str(typed);
     }
     (done > 0).then(|| out + &source[done..])
+}
+
+/// Where the variables of a program are named first, of those whose declared types can be trusted.
+pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let scoping = semantic.scoping();
+    let finder = Finder::of(program, scoping);
+    scoping
+        .symbol_ids()
+        .filter(|&it| {
+            let flags = scoping.symbol_flags(it);
+            flags.intersects(SymbolFlags::Variable) && !finder.doubted.contains(&it)
+        })
+        .map(|it| scoping.symbol_span(it))
+        .collect()
 }
 
 /// How a name says that its variable is of this type, or `undefined`.
@@ -123,7 +156,35 @@ struct Finder<'s> {
     tested: FxHashSet<SymbolId>,
     /// Names that mean something else as well.
     named: FxHashSet<String>,
+    /// The parentheses that a comment before them gives another type, as `as` does.
+    casts: FxHashSet<u32>,
     has_namespaces: bool,
+}
+
+impl<'s> Finder<'s> {
+    fn of(program: &Program<'_>, scoping: &'s Scoping) -> Self {
+        let casts = program
+            .comments
+            .iter()
+            .filter(|it| {
+                let text = it.content_span().source_text(program.source_text);
+                it.is_jsdoc() && text.contains("@type")
+            })
+            .map(|it| it.attached_to)
+            .collect();
+        let mut finder = Self {
+            scoping,
+            places: Vec::new(),
+            shorthands: FxHashSet::default(),
+            doubted: FxHashSet::default(),
+            tested: FxHashSet::default(),
+            named: FxHashSet::default(),
+            casts,
+            has_namespaces: false,
+        };
+        finder.visit_program(program);
+        finder
+    }
 }
 
 impl Finder<'_> {
@@ -155,7 +216,9 @@ impl Finder<'_> {
                 let flags = self.scoping.symbol_flags(symbol);
                 flags.contains(SymbolFlags::CatchVariable)
             }),
-            Expression::ParenthesizedExpression(it) => self.is_guessed(&it.expression),
+            Expression::ParenthesizedExpression(it) => {
+                self.casts.contains(&it.span.start) || self.is_guessed(&it.expression)
+            }
             Expression::TSNonNullExpression(it) => self.is_guessed(&it.expression),
             Expression::TSSatisfiesExpression(it) => self.is_guessed(&it.expression),
             Expression::ChainExpression(it) => {
