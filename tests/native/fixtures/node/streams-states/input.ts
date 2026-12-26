@@ -97,7 +97,7 @@ function foreign(): void {
   } catch (error) {
     console.log((error as Error).message);
   }
-  console.log(target._writableState.errorEmitted, (target._writableState.errored as Error | null)?.message);
+  console.log((target._writableState.errored as Error | null)?.message);
 }
 
 function marks(): void {
