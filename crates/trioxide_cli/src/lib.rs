@@ -427,6 +427,19 @@ fn execute(cli: &Cli, renderer: &Renderer) -> Result<(), Failure> {
     }
 }
 
+/// Names the variables that `found` is about, as far as there is room.
+fn also_shared(found: &[Diagnostic]) -> Option<String> {
+    const MOST: usize = 20;
+    let names = found.iter().filter_map(|it| it.message.split('`').nth(1));
+    let names: Vec<String> = names.map(|name| format!("`{name}`")).collect();
+    let shown = names[..names.len().min(MOST)].join(", ");
+    match names.len().saturating_sub(MOST) {
+        _ if names.is_empty() => None,
+        0 => Some(format!("these change too: {shown}")),
+        more => Some(format!("these change too: {shown} and {more} more")),
+    }
+}
+
 /// What a native program runs on, as the arguments say.
 struct Platform {
     target: Target,
@@ -461,6 +474,7 @@ fn native(
         options.environment = target.environment();
     }
     options.server_threads = server_threads.or(options.server_threads);
+    let has_threads = options.server_threads.is_some();
     let mut project = Project::new(root, options)?;
     project.set_native_target(target);
     add_debug_islands(global, &mut project)?;
@@ -482,6 +496,28 @@ fn native(
             ),
             ..reason.clone()
         });
+    }
+    if has_threads {
+        if let Some(shared) = program.shared.first() {
+            renderer.project_diagnostic(&Diagnostic {
+                message: format!(
+                    "several threads can change what this server does, because of {}: {}",
+                    match program.shared.len() {
+                        1 => "one place".to_owned(),
+                        count => format!("{count} places, such as this one"),
+                    },
+                    shared.message
+                ),
+                help: also_shared(&program.shared[1..]),
+                ..shared.clone()
+            });
+        }
+    } else if program.is_independent() {
+        renderer.project_diagnostic(&Diagnostic::new(
+            Severity::Advice,
+            "requests share nothing, so `--server-threads cores` would let this server use every \
+             core without changing what it does",
+        ));
     }
     if global.emit == Emit::Rust {
         print_rust(

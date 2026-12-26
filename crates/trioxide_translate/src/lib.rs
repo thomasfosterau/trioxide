@@ -45,6 +45,7 @@ mod reads;
 mod regexps;
 mod rests;
 mod scripts;
+mod shared;
 mod slices;
 mod stack;
 mod statics;
@@ -136,6 +137,9 @@ pub struct Program {
     pub has_commonjs: bool,
     /// Uses of globals that its environment lacks.
     pub warnings: Vec<Diagnostic>,
+    /// Variables of its modules that functions change, so that copies of a server on several
+    /// threads would each have their own. There can be other state that this doesn't find.
+    pub shared: Vec<Diagnostic>,
 }
 
 /// Translates `input` to Rust, or says why it can't be.
@@ -186,6 +190,9 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             warnings.extend(missing.warnings(parsed));
         }
     }
+    let shared = input.modules.iter();
+    let shared = shared.filter_map(|module| parsed.get(&module.id));
+    let shared = shared.flat_map(shared::find).collect();
     let mentions = |name: &str| {
         let mut modules = input.modules.iter();
         modules.any(|module| module.source.contains(name))
@@ -370,6 +377,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         features: features.list(),
         has_commonjs,
         warnings,
+        shared,
         ..program
     })
 }
