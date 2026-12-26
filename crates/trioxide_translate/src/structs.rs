@@ -26,6 +26,7 @@
 mod awaiting;
 mod borrowed;
 mod boxing;
+mod called_fields;
 mod claims;
 mod class_values;
 mod dictionaries;
@@ -153,6 +154,8 @@ pub struct Struct {
     pub is_shown: bool,
     /// Whether `in` looks for one of its fields by name, so that a variant says which it has.
     pub is_searched: bool,
+    /// Whether this stands for the only function of a [`Place::Called`], which no value is.
+    pub is_called: bool,
     /// How instances are put in objects, if they are.
     pub boxing: Option<Boxing>,
     /// Whether code that doesn't know its class can get its instances, as objects that stand for
@@ -216,6 +219,8 @@ pub enum Place {
     Discriminant,
     /// Nowhere, as it is a method that the instance binds to itself.
     Bound,
+    /// Nowhere, as calls pass the instance to the code of its function.
+    Called,
 }
 
 /// A class whose instances are of a struct.
@@ -1002,6 +1007,9 @@ pub struct ModuleContext<'c, 'a> {
     pub is_shared: Box<dyn Fn(SymbolId) -> bool + 'c>,
     /// Whether they share the `this` of a function or field definition.
     pub shares_this: Box<dyn Fn(NodeId) -> bool + 'c>,
+    /// Whether a function captures nothing besides the `this` of a field definition or of the
+    /// constructor of a class that extends nothing.
+    pub takes_only_this: Box<dyn Fn(NodeId) -> bool + 'c>,
     pub private_id: Box<dyn Fn(NodeId) -> Option<usize> + 'c>,
     /// The first of these numbers in the module.
     pub first_private: usize,
@@ -2755,6 +2763,8 @@ struct Walker<'w, 'c, 'a> {
     calls: Vec<(usize, NodeId, FunctionPlace)>,
     /// The functions that only lists' methods call.
     callbacks: Vec<FunctionPlace>,
+    /// The callees of calls of functions in fields.
+    callees: FxHashSet<(usize, NodeId)>,
     /// Those that are values without objects.
     functions: Vec<FunctionPlace>,
     /// Those that use `this`, with the kind of literal that it is.
@@ -2893,6 +2903,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             types: FxHashMap::default(),
             calls: Vec::new(),
             callbacks: Vec::new(),
+            callees: FxHashSet::default(),
             functions: Vec::new(),
             receivers: Vec::new(),
             values: Vec::new(),
@@ -3990,6 +4001,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         for &class in roots.iter().chain(&self.evaluated) {
             ids.insert(class, StructId(all.len() + ids.len()));
         }
+        let called = self.called_fields(&roots);
         // One that is never constructed has no instances.
         let instance = |ty: Ty| {
             Some(InstanceType {
@@ -4028,6 +4040,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
             all.push(self.class_struct(root, kept));
+            if let Some(it) = all.last_mut() {
+                for called in called.iter().filter(|it| it.root == root) {
+                    it.fields[called.field].place = Place::Called;
+                }
+            }
             if self.opened.contains(&root) {
                 for (class, function) in self.public_methods(root) {
                     let module = self.context.candidates[class].module;
@@ -4151,7 +4168,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.dispatches.insert(node, targets.collect());
         }
         for &kind in &self.evaluated {
-            all.push(self.literal_struct(kind, kept));
+            let mut it = self.literal_struct(kind, kept);
+            if let Some(called) = called.iter().find(|it| it.kind == kind) {
+                it.is_called = true;
+                let class = self.context.candidates[called.root].name();
+                let (key, _) = families.fields(called.root)[called.field];
+                let name = match key {
+                    Key::Public(name) => name.to_owned(),
+                    _ => families.private_field(called.root, called.field),
+                };
+                it.name = format!("{class}_{name}");
+            }
+            all.push(it);
         }
         for &class in self.by_symbol.values() {
             if !ids.contains_key(&families.root(class)) {
@@ -4385,6 +4413,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 .get(&root)
                 .map(|it| (*it, self.may_omit(root))),
             is_shown: self.shown.contains(&root),
+            is_called: false,
             is_searched: false,
             boxing: self.boxable.contains(&root).then(|| Boxing {
                 is_fixed: self.is_fixed(root),
@@ -4469,6 +4498,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             is_written: self.written.contains(&kind),
             json_call: None,
             is_shown: self.shown.contains(&kind),
+            is_called: false,
             boxing: None,
             is_searched: self.searched.iter().any(|(_, _, of, _)| *of == kind),
             given: Vec::new(),
@@ -8369,6 +8399,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
     // Values can lead to closures, and those to what they hold.
     let values = structs.len();
     let target = |field: &Field| match field.ty {
+        _ if field.place == Place::Called => None,
         Type::Instance(InstanceType { of, .. }) | Type::Mixed(of) => Some(of.0),
         Type::Any | Type::Numbers(_) | Type::Unknown | Type::Undefined => Some(values),
         Type::Number

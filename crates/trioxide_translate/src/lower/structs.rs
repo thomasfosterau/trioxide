@@ -181,7 +181,9 @@ impl StructNames {
             variants,
             name: items.unique(name),
             fields: names.map(|field| fields.variable(&field.name)).collect(),
-            new: if structure.is_family() {
+            new: if structure.is_called {
+                items.variable(&structure.name)
+            } else if structure.is_family() {
                 String::new()
             } else {
                 items.variable(&format!("{}_new", structure.name))
@@ -1519,7 +1521,7 @@ impl<'a> Lowerer<'_, 'a> {
             for (variant, own) in structure.variants.iter().zip(&names.variants) {
                 let name = &own.name;
                 let _ = match access.place {
-                    Place::Struct | Place::Bound => continue,
+                    Place::Struct | Place::Bound | Place::Called => continue,
                     Place::Discriminant => {
                         let tag = tag_of(&quote(variant.tag.as_deref().unwrap_or_default()));
                         write!(arms, "{kinds}::{name} {{ .. }} => {tag}, ")
@@ -2345,6 +2347,10 @@ impl<'a> Lowerer<'_, 'a> {
                 };
                 let key = function_name(property).unwrap_or(&key);
                 let key = format!("js::key!({})", quote(key));
+                if self.is_called(initializer) {
+                    self.in_function(frame, body, |this| this.typed_function(initializer, &key));
+                    continue;
+                }
                 let value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 let _ = writeln!(out, "{}", access.set("this", &value));
             }
