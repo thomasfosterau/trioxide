@@ -511,6 +511,11 @@ impl TypedArray {
     /// `TypedArrayLength`, or `None` when it is out of bounds or detached.
     #[inline]
     pub(crate) fn length(&self) -> Option<usize> {
+        // SAFETY: as in `place`.
+        let room = unsafe { self.buffer.as_ref() }.count.get();
+        if self.end <= room && self.end != 0 {
+            return Some(self.count);
+        }
         self.view
             .byte_length()
             .map(|bytes| bytes / self.element.size())

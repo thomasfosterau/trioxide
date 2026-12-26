@@ -330,6 +330,14 @@ impl FieldAccess {
         }
     }
 
+    /// The `js::Field` of `object` that this is, if it holds a String.
+    pub fn text_cell(&self, object: &str) -> Option<String> {
+        let is_plain = self.place == Place::Struct
+            && self.ty == Type::String
+            && !(self.is_tag || self.is_fixed || self.is_link || self.object.is_nullable);
+        is_plain.then(|| format!("&{object}.{}", self.name))
+    }
+
     /// Assigns the field of `object`, code that can be used twice, as a statement.
     pub fn set(&self, object: &str, value: &Ex) -> String {
         let code = value.represented_as(self.stored());
@@ -1128,6 +1136,38 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         out
+    }
+
+    /// The module's variables that are in static `Cell`s, which hold what a `var` starts with.
+    pub(super) fn cell_variables(&self) -> String {
+        let analysis = &self.module.analysis;
+        let mut all: Vec<_> = analysis
+            .variables
+            .iter()
+            .filter(|(_, variable)| variable.storage == Storage::StaticCell)
+            .map(|(symbol, variable)| {
+                let ty = variable.stored();
+                (self.name(Capture::Symbol(*symbol)), ty)
+            })
+            .collect();
+        all.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        all.iter().fold(String::new(), |mut out, (name, ty)| {
+            let initial = match ty {
+                Type::Number => "f64::NAN",
+                Type::Integer | Type::BigInt(_) => "0",
+                Type::Boolean => "false",
+                Type::Tag => "js::Tag::UNDEFINED",
+                ty => undefined(*ty),
+            };
+            let ty = self.representation(*ty);
+            let _ = write!(
+                out,
+                "\n::std::thread_local! {{
+                    static {name}: ::std::cell::Cell<{ty}> = const {{ ::std::cell::Cell::new({initial}) }};
+                }}\n",
+            );
+            out
+        })
     }
 
     /// The method of a binding that is called `name` for instances that can't be in a cycle.
@@ -2460,14 +2500,14 @@ impl<'a> Lowerer<'_, 'a> {
         }))
     }
 
-    /// `it.constructor.name` of an instance.
+    /// `it.constructor.name` of an instance, or `new.target.name` in its constructor.
     pub(super) fn class_name(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
         let names = &self.module.analysis.structs.class_names;
         let names = names.get(&it.node_id.get())?;
-        let Expression::StaticMemberExpression(constructor) = &it.object else {
-            return None;
+        let object = match &it.object {
+            Expression::StaticMemberExpression(constructor) => self.expression(&constructor.object),
+            _ => self.this(),
         };
-        let object = self.expression(&constructor.object);
         let mut instance = object.operand();
         if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
             instance = format!("{instance}.reading(\"constructor\")?");

@@ -80,6 +80,22 @@ const router = new Router()
     const names = [response.getHeaderNames(), response.hasHeader('x-number'), response.getHeader('SET-COOKIE')];
     response.end(JSON.stringify([names, response.getHeaders(), response.headersSent]));
   })
+  .route('/framing', (request, response) => {
+    // What a program says about the message itself, each beside headers that say nothing of it.
+    const own: Record<string, string | number | string[]>[] = [
+      { 'Content-Length': 2 },
+      { 'content-length': '2', Date: 'today' },
+      { Connection: 'close' },
+      { 'Transfer-Encoding': 'chunked' },
+      { 'Keep-Alive': 'timeout=9' },
+      { 'X-Latin': 'caf\xe9', 'x-tab': 'a\tb', 'X-Empty': '' },
+      { Cookie: ['a', 'b'], 7: 'seven' },
+    ];
+    response.setHeader('X-First', 'one');
+    const chosen = own[Number(request.headers['x-choice'])]!;
+    for (const name of Object.keys(chosen)) response.setHeader(name, chosen[name]!);
+    response.end('ok');
+  })
   .route('/wrong', (_, response) => {
     const problems: unknown[] = [];
     for (const wrong of [

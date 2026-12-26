@@ -169,6 +169,45 @@ pub fn get_header(call: &Call<'_>) -> Completion {
     }))
 }
 
+/// `find_header(list, name)`: its value or `null`, and `undefined` if `name` isn't a name.
+pub fn find_header(call: &Call<'_>) -> Completion {
+    match call.borrowed(1) {
+        Value::String(name) if is_token_text(name) => get_header(call),
+        _ => Ok(Value::Undefined),
+    }
+}
+
+/// The name and the value of a call, if those are strings that a header can have.
+fn valid_header(call: &Call<'_>) -> Option<(JsString, JsString)> {
+    let (Value::String(name), Value::String(value)) = (call.borrowed(1), call.borrowed(2)) else {
+        return None;
+    };
+    let is_valid = is_token_text(name) && value.as_ascii().is_some();
+    let value = is_valid.then(|| normalized(value))?;
+    (!has_line_end_in(&value)).then(|| (name.clone(), value))
+}
+
+/// `append_valid(list, name, value)`: returns whether it did, which it doesn't for a header that
+/// needs conversions or errors.
+pub fn append_valid(call: &Call<'_>) -> Completion {
+    let header = valid_header(call);
+    let is_valid = header.is_some();
+    if let Some((name, value)) = header {
+        change(call, |list| list.append(name, value));
+    }
+    Ok(is_valid.into())
+}
+
+/// `set_valid(list, name, value)`, which returns what `append_valid` does.
+pub fn set_valid(call: &Call<'_>) -> Completion {
+    let header = valid_header(call);
+    let is_valid = header.is_some();
+    if let Some((name, value)) = header {
+        change(call, |list| list.set(name, value));
+    }
+    Ok(is_valid.into())
+}
+
 /// `append_header(list, name, value)`, of a valid header.
 pub fn append_header(call: &Call<'_>) -> Completion {
     let (name, value) = (crate::text(call, 1)?, crate::text(call, 2)?);

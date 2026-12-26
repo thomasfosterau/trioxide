@@ -7,7 +7,7 @@ use oxc_ast::ast::{
 };
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator, UpdateOperator};
 
-use super::{Ex, Integer, Lowerer, assign::Place};
+use super::{Ex, Integer, Lowerer, assign::Place, integers::unsigned};
 use crate::{
     analysis::Type,
     bigints::{BigIntCall, Width, is_modular, is_modular_unary},
@@ -119,6 +119,14 @@ fn calculated(
         width = Width::Wide;
     }
     let (x, y) = (left.in_width(width), right.in_width(width));
+    if is_quotient
+        && width == Width::Signed
+        && right_range.min > 0
+        && let Some(ty) = unsigned(left_range, right_range)
+    {
+        let code = format!("(({x} as {ty} {symbol} {y} as {ty}) as i64)");
+        return Some(of(width, code).pure_if(is_pure));
+    }
     if is_quotient && right_range.min <= 0 && right_range.max >= 0 {
         return Some(of(width, format!("({x} {symbol} js::divisor({y})?)")));
     }
@@ -157,6 +165,7 @@ impl<'a> Lowerer<'_, 'a> {
                 (variable.ty, variable.range)
             }
             Place::Field(_, field) => (field.ty, field.range),
+            Place::Element(_, _, items) => return items.as_ref()?.elements.bigint_range(),
             Place::ListElement(_, element) => {
                 let list = &self.module.analysis.structs.all[element.list.of.0];
                 (element.element, list.fields.first()?.range)
@@ -411,6 +420,7 @@ impl<'a> Lowerer<'_, 'a> {
         all: Range,
         left: &Ex,
         right_value: &Ex,
+        is_limited: bool,
     ) -> Option<Ex> {
         let range = self.bigint_range(right)?;
         let result = match (Range::of_bigints(operator, all, range), operator) {
@@ -419,7 +429,12 @@ impl<'a> Lowerer<'_, 'a> {
             (None, BinaryOperator::Addition | BinaryOperator::Subtraction) => all,
             (None, _) => return None,
         };
-        let result = result.within(Some(all));
+        // Elements of typed arrays hold what is left of it, but it can be used too.
+        let result = if is_limited {
+            result.within(Some(all))
+        } else {
+            result
+        };
         calculated(operator, (left, all), (right_value, range), result)
     }
 
@@ -437,7 +452,10 @@ impl<'a> Lowerer<'_, 'a> {
             UpdateOperator::Increment => "+",
             UpdateOperator::Decrement => "-",
         };
-        let width = Width::of(all);
+        let width = match place {
+            Place::Element(..) => Width::Wide,
+            _ => Width::of(all),
+        };
         let updated = |old: &str| Ex::bigint(width, format!("({old} {operator} 1)"));
         let current = current.in_width(width);
         if !is_used {

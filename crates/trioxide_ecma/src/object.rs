@@ -1001,26 +1001,38 @@ impl Object {
         }
         // SAFETY: looking for properties and at prototypes changes none.
         let properties = unsafe { self.properties() };
-        let find = |site: &Site| {
-            let known = site.find(properties.layout(), || self.chain());
-            known.or_else(|| self.find_at(site, properties))
+        let layout = properties.layout();
+        let first = site.test.first_inherited(layout, || self.chain());
+        let (holder, position) = match (first, site.prototype.first_own(layout)) {
+            (Some((holder, _)), Some(position)) => (holder, position),
+            _ => self.find_instance_parts(properties, site)?,
         };
         // `Function.prototype` can't lose or change its method.
-        let Place::Inherited { holder, .. } = find(site.test)? else {
-            return None;
-        };
         if holder != Rc::as_ptr(&crate::realm::intrinsics().function_prototype.0) {
             return None;
         }
-        let Place::Own { position, .. } = find(site.prototype)? else {
-            return None;
-        };
         let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
             return None;
         };
         match value {
             Value::Object(object) => object.inherits(prototype, 32),
             _ => Some(false),
+        }
+    }
+
+    /// Which object this function inherits `Symbol.hasInstance` from, and the position of its own
+    /// `prototype`.
+    fn find_instance_parts(
+        &self,
+        properties: &Properties,
+        site: &InstanceSite,
+    ) -> Option<(*const Data, usize)> {
+        let find = |site: &Site| self.find_known(site, properties);
+        match (find(site.test)?, find(site.prototype)?) {
+            (Place::Inherited { holder, .. }, Place::Own { position, .. }) => {
+                Some((holder, position))
+            }
+            _ => None,
         }
     }
 
@@ -1105,7 +1117,7 @@ impl Object {
                     if let Some(value) = array.get(*index) {
                         return Ok(Some(Property::data(value, Attributes::ALL)));
                     }
-                } else if *key == key!("length") {
+                } else if key.is_length() {
                     return Ok(Some(Property::data(
                         array.length().into(),
                         Attributes {
@@ -1185,7 +1197,7 @@ impl Object {
                     if *index >= array.length() && !array.length_writable.get() {
                         return Ok(false);
                     }
-                } else if *key == key!("length") {
+                } else if key.is_length() {
                     return self.array_set_length(array, descriptor);
                 }
             }
@@ -1306,7 +1318,26 @@ impl Object {
 
     /// `[[HasProperty]]`.
     pub fn has_property(&self, key: &PropertyKey) -> Completion<bool> {
-        let mut object = self.clone();
+        let mut object = self;
+        // Nothing runs or changes until an object needs more than a look at its properties.
+        while object.has_plain(key) {
+            // SAFETY: as above.
+            let (properties, prototype) = unsafe { (object.properties(), object.prototype()) };
+            if properties.position(key).is_some() {
+                return Ok(true);
+            }
+            match prototype {
+                Some(parent) => object = parent,
+                None => return Ok(false),
+            }
+        }
+        object.clone().has_other_property(key)
+    }
+
+    /// [`has_property`](Self::has_property) that may run code.
+    #[inline(never)]
+    fn has_other_property(self, key: &PropertyKey) -> Completion<bool> {
+        let mut object = self;
         loop {
             match object.slots() {
                 Slots::Proxy(proxy) => return proxy::has_property(proxy, key),
@@ -1320,7 +1351,7 @@ impl Object {
                 }
                 _ => {}
             }
-            if object.get_own_property(key)?.is_some() {
+            if object.has_own(key)? {
                 return Ok(true);
             }
             let Some(parent) = object.0.prototype.borrow().clone() else {
@@ -1336,7 +1367,7 @@ impl Object {
         match self.slots() {
             Slots::Ordinary => true,
             // Arrays inherit their methods from an array.
-            Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && *key != key!("length"),
+            Slots::Array(_) => !matches!(key, PropertyKey::Index(_)) && !key.is_length(),
             _ => false,
         }
     }
@@ -1441,6 +1472,20 @@ impl Object {
         // SAFETY: nothing is changing them now, or this would panic, and nothing will.
         let properties = unsafe { self.0.properties.try_borrow_unguarded() };
         properties.expect("nothing reads properties while they change")
+    }
+
+    /// The object's prototype, as it is stored.
+    ///
+    /// # Safety
+    ///
+    /// As for [`properties`](Self::properties).
+    #[inline]
+    unsafe fn prototype(&self) -> Option<&Self> {
+        // SAFETY: as there.
+        let prototype = unsafe { self.0.prototype.try_borrow_unguarded() };
+        prototype
+            .expect("nothing reads the prototype while it changes")
+            .as_ref()
     }
 
     /// What the object's prototype chain is like now.
@@ -1592,36 +1637,59 @@ impl Object {
             .or_else(|| self.find_at(site, properties))
     }
 
+    /// What `length` or `byteLength` of a typed array returns, if that is what `site` reads and
+    /// the getter is the one that all typed arrays start with.
+    #[inline]
+    pub(crate) fn find_size(&self, site: &Site) -> Option<usize> {
+        if !(site.is_length || site.is_byte_length) {
+            return None;
+        }
+        let Slots::TypedArray(array) = self.slots() else {
+            return None;
+        };
+        // SAFETY: as in `peek_method`.
+        let properties = unsafe { self.properties() };
+        let holder = match site.first_inherited(properties.layout(), || self.chain()) {
+            Some((holder, _)) => holder,
+            None => match self.find_known(site, properties)? {
+                Place::Inherited { holder, .. } => holder,
+                _ => return None,
+            },
+        };
+        let base = &crate::realm::intrinsics().typed_array_prototype;
+        if Rc::as_ptr(&base.0) != holder || !base.is_as_set_up() {
+            return None;
+        }
+        let size = if site.is_length {
+            1
+        } else {
+            array.element_size()
+        };
+        Some(array.length().unwrap_or(0) * size)
+    }
+
+    /// Where `site` expects the property, or finds it now.
+    fn find_known(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let known = site.find(properties.layout(), || self.chain());
+        known.or_else(|| self.find_at(site, properties))
+    }
+
     /// What is where `site` expects the property, or finds it now.
     #[inline(never)]
     fn find_value(&self, site: &Site) -> Option<Found<'_>> {
+        if let Some(size) = self.find_size(site) {
+            return Some(Found::Size(size));
+        }
         if !self.is_plain(site) {
             return None;
         }
         // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
-        let place = match site.find(properties.layout(), || self.chain()) {
-            Some(place) => place,
-            None => self.find_at(site, properties)?,
-        };
-        let slot = match place {
+        let slot = match self.find_known(site, properties)? {
             Place::Own { position, .. } => properties.slot_at(position)?,
             Place::Inherited {
                 holder, position, ..
             } => {
-                if (site.is_length || site.is_byte_length)
-                    && let Slots::TypedArray(array) = self.slots()
-                {
-                    let base = &crate::realm::intrinsics().typed_array_prototype;
-                    if Rc::as_ptr(&base.0) == holder && base.is_as_set_up() {
-                        let size = if site.is_length {
-                            1
-                        } else {
-                            array.element_size()
-                        };
-                        return Some(Found::Size(array.length().unwrap_or(0) * size));
-                    }
-                }
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 // SAFETY: as above.
@@ -1639,6 +1707,10 @@ impl Object {
 
     /// Looks for the property itself, and notes where it is.
     fn find_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let is_crowded = site.is_crowded();
+        if is_crowded && let Some(place) = site.find_shared(properties.layout(), || self.chain()) {
+            return Some(place);
+        }
         let place = match properties.position(&site.key) {
             Some(position) => Place::Own {
                 position,
@@ -1646,7 +1718,11 @@ impl Object {
             },
             None => self.find_inherited(site)?,
         };
-        site.note(properties.layout(), place);
+        if is_crowded {
+            site.note_shared(properties.layout(), place);
+        } else {
+            site.note(properties.layout(), place);
+        }
         Some(place)
     }
 
@@ -1933,7 +2009,28 @@ impl Object {
 
     /// `[[Get]]`.
     pub fn get(&self, key: &PropertyKey, receiver: &Value) -> Completion {
-        let mut parent;
+        let mut object = self;
+        // Nothing runs or changes until there is a getter, or an object that needs more than a look
+        // at its properties.
+        while object.has_plain(key) {
+            // SAFETY: as above.
+            let (properties, prototype) = unsafe { (object.properties(), object.prototype()) };
+            match properties.slot(key) {
+                Some(Slot::Data(value)) => return Ok(value.clone()),
+                Some(Slot::Accessor(_)) => break,
+                None => {}
+            }
+            match prototype {
+                Some(parent) => object = parent,
+                None => return Ok(Value::Undefined),
+            }
+        }
+        object.clone().get_other(key, receiver)
+    }
+
+    /// [`get`](Self::get) that may run code.
+    #[inline(never)]
+    fn get_other(self, key: &PropertyKey, receiver: &Value) -> Completion {
         let mut object = self;
         loop {
             match object.slots() {
@@ -1951,12 +2048,10 @@ impl Object {
                 Own::Getter(getter) => return crate::call(&getter, receiver, &[]),
                 Own::Missing => {}
             }
-            let next = object.0.prototype.borrow().clone();
-            let Some(next) = next else {
+            let Some(parent) = object.0.prototype.borrow().clone() else {
                 return Ok(Value::Undefined);
             };
-            parent = next;
-            object = &parent;
+            object = parent;
         }
     }
 
@@ -2125,7 +2220,7 @@ impl Object {
             Slots::TypedArray(array) => (0..array.length().unwrap_or(0))
                 .map(PropertyKey::from_index)
                 .collect(),
-            _ => Vec::new(),
+            _ => return Ok(self.0.properties.borrow().keys()),
         };
         keys.extend(self.0.properties.borrow().keys());
         Ok(keys)
@@ -2202,7 +2297,7 @@ fn string_own_property(text: &JsString, key: &PropertyKey) -> Option<Property> {
                 },
             )
         }),
-        _ if *key == key!("length") => Some(Property::data(
+        _ if key.is_length() => Some(Property::data(
             length_to_number(text.len()).into(),
             Attributes::NONE,
         )),

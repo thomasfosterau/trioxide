@@ -30,7 +30,7 @@ use crate::{
     analysis::Analysis,
     block_functions, block_variables,
     bound_methods::{self, Methods},
-    class_variables, commonjs, comparisons, default_exports, keys,
+    class_variables, commonjs, comparisons, default_exports, keys, methods,
     names::Names,
     parameter_scopes, patterns,
     statics::is_hidden_export,
@@ -235,6 +235,7 @@ pub fn parse<'a>(
     }
     keys::unquote(allocator, program);
     comparisons::turn(program);
+    methods::lower(allocator, program);
     class_variables::declare(allocator, program);
     let methods = assigned.map_or_else(Methods::default, |assigned| {
         bound_methods::lower(allocator, program, assigned)

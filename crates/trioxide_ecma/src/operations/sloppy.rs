@@ -3,7 +3,7 @@
 use super::{Operand, object::put_value as put_strictly};
 use crate::{
     Attributes, Completion, Object, Property, PropertyKey, PropertyValue, Site, Value,
-    environment::Binding, object::create_arguments_object, realm::intrinsics, to_object,
+    environment::Binding, name, object::create_arguments_object, realm::intrinsics, to_object,
 };
 
 /// The `this` of a sloppy function (`OrdinaryCallBindThis`): always an object.
@@ -53,7 +53,15 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     }
     match super::object::replace_element(value, property, new) {
         Ok(()) => Ok(()),
-        Err(new) => put_value(value, &property.to_key()?, new),
+        Err(new) => {
+            if let (Value::Object(object), Some(text)) = (value, property.text())
+                && object.has_shape()
+                && let Some(sites) = name::sites_of(text)
+            {
+                return put_value_at(value, &sites.set, new);
+            }
+            property.with_key(|key| put_value(value, key, new))
+        }
     }
 }
 

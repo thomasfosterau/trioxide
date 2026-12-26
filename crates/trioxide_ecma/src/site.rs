@@ -18,6 +18,10 @@ use crate::{
 
 /// How many more kinds of objects than one an access remembers.
 const MORE: usize = 3;
+/// How often an access can replace what still holds before it uses the memory that all share.
+const CROWDED: u8 = 8;
+/// How many places accesses remember together. A power of two.
+const SHARED: usize = 512;
 
 /// One place in the program that reads or writes the property under a fixed key.
 #[derive(Debug)]
@@ -34,6 +38,21 @@ pub struct Site {
     more: OnceCell<Box<[Entry; MORE]>>,
     /// Which of `more` is the next to go.
     next: Cell<usize>,
+    /// How often it replaced what still held, up to `CROWDED`.
+    replaced: Cell<u8>,
+}
+
+/// What accesses that see many kinds of objects found.
+#[derive(Default)]
+struct Shared {
+    /// The address of the key, which its accesses, that are never freed, keep alive.
+    key: Cell<usize>,
+    entry: Entry,
+}
+
+thread_local! {
+    static FOUND: &'static [Shared; SHARED] =
+        crate::lasting::keep(std::array::from_fn(|_| Shared::default()));
 }
 
 /// The layout of an object's own properties, and where an access found its property then: a
@@ -224,6 +243,7 @@ impl Site {
             first: Entry::default(),
             more: OnceCell::new(),
             next: Cell::new(0),
+            replaced: Cell::new(0),
         }
     }
 
@@ -272,6 +292,35 @@ impl Site {
         more.iter().find(|it| it.is_of(layout, &chain))?.place()
     }
 
+    /// Whether the access sees so many kinds of objects that it would only forget one for another.
+    ///
+    /// Those with a computed key never are: they don't live as long as the memory that is shared.
+    #[inline]
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.replaced.get() >= CROWDED && !self.is_computed
+    }
+
+    fn shared(&self, layout: Layout) -> Option<(&'static Shared, usize)> {
+        let key = self.key.address()?;
+        let place = layout.number().wrapping_mul(31).wrapping_add(key) / 16 % SHARED;
+        Some((&FOUND.with(|found| *found)[place], key))
+    }
+
+    /// The same as [`find`](Self::find), of what any crowded access to this key found.
+    pub(crate) fn find_shared(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Place> {
+        let (shared, key) = self.shared(layout)?;
+        let is_it = shared.key.get() == key && shared.entry.is_of(layout, &chain);
+        is_it.then(|| shared.entry.place())?
+    }
+
+    /// Remembers what a crowded access found.
+    pub(crate) fn note_shared(&self, layout: Layout, place: Place) {
+        if let Some((shared, key)) = self.shared(layout) {
+            shared.key.set(key);
+            shared.entry.set(layout, place);
+        }
+    }
+
     /// Remembers what the access found, in place of what is out of date.
     pub(crate) fn note(&self, layout: Layout, place: Place) {
         let entry = if self.first.is_replaced_by(layout, &place) {
@@ -282,6 +331,7 @@ impl Site {
             entry.unwrap_or_else(|| {
                 let next = self.next.get();
                 self.next.set((next + 1) % MORE);
+                self.replaced.set(self.replaced.get().saturating_add(1));
                 &more[next]
             })
         };
@@ -359,6 +409,9 @@ fn get_other_length(value: &Value) -> Completion {
 #[inline(never)]
 fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
+        if let Some(size) = object.find_size(site) {
+            return Ok(size.into());
+        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }
@@ -515,6 +568,36 @@ mod tests {
             }
             assert_eq!(read(site, &without), "undefined");
         }
+    }
+
+    #[test]
+    fn finds_the_property_among_many_shapes() {
+        crate::heap::start();
+        let site = Site::new("many");
+        let names: Vec<String> = (0..12).map(|index| format!("k{index}")).collect();
+        let parent = object(None, &["many"]);
+        let read_all = |inherited: &str| {
+            for (index, name) in names.iter().enumerate() {
+                let own = object(None, &[name, "many"]);
+                let child = object(parent.as_object().cloned(), &[name]);
+                let without = object(None, &[name, "x"]);
+                assert_eq!(read(site, &own), "many", "{index}");
+                assert_eq!(read(site, &child), inherited, "{index}");
+                assert_eq!(read(site, &without), "undefined", "{index}");
+            }
+        };
+        for _ in 0..3 {
+            read_all("many");
+        }
+        assert!(site.is_crowded());
+        put_value(&parent, &"many".into(), 1.0.into()).unwrap();
+        read_all("1");
+        parent.as_object().unwrap().delete(&"many".into()).unwrap();
+        read_all("undefined");
+        read_all("undefined");
+        put_value(&parent, &"other".into(), 1.0.into()).unwrap();
+        put_value(&parent, &"many".into(), 2.0.into()).unwrap();
+        read_all("2");
     }
 
     #[test]

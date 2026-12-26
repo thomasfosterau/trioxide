@@ -45,11 +45,11 @@ use oxc_ast::ast::{
     ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
     ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
     ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression,
-    MethodDefinition, NewExpression, ObjectExpression, ObjectPropertyKind, PrivateFieldExpression,
-    Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget, SpreadElement, Statement,
-    StaticMemberExpression, Super, TaggedTemplateExpression, TemplateLiteral, ThisExpression,
-    ThrowStatement, TryStatement, UnaryExpression, UpdateExpression, VariableDeclaration,
-    VariableDeclarator, WhileStatement, YieldExpression,
+    MethodDefinition, NewExpression, NewTarget, ObjectExpression, ObjectPropertyKind,
+    PrivateFieldExpression, Program, PropertyKey, ReturnStatement, SimpleAssignmentTarget,
+    SpreadElement, Statement, StaticMemberExpression, Super, TaggedTemplateExpression,
+    TemplateLiteral, ThisExpression, ThrowStatement, TryStatement, UnaryExpression,
+    UpdateExpression, VariableDeclaration, VariableDeclarator, WhileStatement, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::Scoping;
@@ -731,7 +731,7 @@ pub struct Structs {
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
     /// instance's class makes a difference.
     pub tests: FxHashMap<NodeId, InstanceTest>,
-    /// The `it.constructor.name`s of instances, with the numbers of the classes that `it` can be
+    /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
     /// The calls of `Object.assign` that assign fields, with the names of those that are only
@@ -1452,7 +1452,7 @@ impl<'a> Candidate<'a> {
             let others = others.by_ref();
             for it in others.filter_map(|it| ErrorStatement::of(scoping, it)) {
                 match it {
-                    ErrorStatement::Capture => {}
+                    ErrorStatement::Capture | ErrorStatement::OwnPrototype => {}
                     ErrorStatement::Prototype(symbol) if symbol == self.symbol => {
                         self.sets_prototype = true;
                     }
@@ -4829,7 +4829,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                         let node = it.node_id.get();
                         self.class_names.push((self.module, node, class));
                     }
-                    self.walk(object);
+                    if let Some(object) = object {
+                        self.walk(object);
+                    }
                 } else if !self.walk_read(it.node_id.get(), Self::public(it)) {
                     self.note_read(it);
                     walk::walk_static_member_expression(self, it);
@@ -5065,11 +5067,16 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// The object and class of `it` in `it.constructor.name`, if all classes it can be of have a
-    /// name.
+    /// name. In a constructor, `new.target.name` is that of `this`, without an object.
     fn constructor_name<'e>(
         &self,
         it: &'e StaticMemberExpression<'a>,
-    ) -> Option<(&'e Expression<'a>, usize)> {
+    ) -> Option<(Option<&'e Expression<'a>>, usize)> {
+        if let Expression::NewTarget(_) = &it.object {
+            let class = self.this.filter(|_| self.constructor.is_some())?;
+            let is_name = it.property.name == "name" && !it.optional;
+            return (is_name && self.has_names(class)).then_some((None, class));
+        }
         let Expression::StaticMemberExpression(constructor) = &it.object else {
             return None;
         };
@@ -5083,15 +5090,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let candidates = &self.context.candidates;
         let class = self.ty(&constructor.object).only();
         let class = class.filter(|class| *class < candidates.len())?;
-        let mut classes = self.context.families.below(class);
+        self.has_names(class)
+            .then_some((Some(&constructor.object), class))
+    }
+
+    /// Whether `class` and all that extend it have a name.
+    fn has_names(&self, class: usize) -> bool {
         // The name of a default export is another than that of its variable.
-        let has_name = |it: usize| {
-            let name = candidates[it].name();
+        self.context.families.below(class).all(|it| {
+            let name = self.context.candidates[it].name();
             !name.is_empty() && !name.contains('.')
-        };
-        classes
-            .all(has_name)
-            .then_some((&constructor.object, class))
+        })
     }
 
     /// The classes whose instances have the property that an `in` with a constant name is for.
@@ -6706,6 +6715,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         self.this = this;
         self.function = function;
         self.results = results;
+    }
+
+    /// Of a struct, only a constructor knows it, by the class of `this`.
+    fn visit_new_target(&mut self, _: &NewTarget) {
+        self.drop_class(self.this);
     }
 
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {

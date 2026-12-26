@@ -15,7 +15,10 @@ use oxc_syntax::{
 };
 
 use super::{Ex, Lowerer, holder_of};
-use crate::analysis::{Elements, FrameId, Type};
+use crate::{
+    analysis::{Elements, FrameId, Type},
+    bigints::Width,
+};
 
 /// What holds a typed array.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub(super) struct ArrayView {
     name: String,
 }
 
-/// The elements of a typed array of Numbers.
+/// The elements of a typed array.
 #[derive(Debug, Clone)]
 pub(super) struct Items {
     pub(super) elements: Elements,
@@ -52,7 +55,7 @@ struct Uses<'e, 'a> {
 }
 
 impl<'a> Lowerer<'_, 'a> {
-    /// The elements of a typed array of Numbers that an expression evaluates to.
+    /// The elements of a typed array that an expression evaluates to.
     pub(super) fn items(&self, array: &Expression<'a>) -> Option<Items> {
         let elements = self.elements(array)?;
         let view = self.home(array).and_then(|home| {
@@ -269,7 +272,8 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Whether an expression runs no code of the program and changes no typed array's length.
     fn calculates<'e>(&self, it: &'e Expression<'a>, uses: &mut Uses<'e, 'a>) -> bool {
-        match it.get_inner_expression() {
+        let expression = it.get_inner_expression();
+        match expression {
             Expression::NumericLiteral(_)
             | Expression::BooleanLiteral(_)
             | Expression::NullLiteral(_)
@@ -335,7 +339,10 @@ impl<'a> Lowerer<'_, 'a> {
                             && self.type_of(&member.object) == Type::String
                             && self.calculates(&member.object, uses)
                 );
-                (is_math || is_unit)
+                let (analysis, scoping) = (&self.module.analysis, &self.module.scoping);
+                let is_bigint = analysis.bigint_call(scoping, it).is_some()
+                    && matches!(analysis.type_of(scoping, expression), Type::BigInt(_));
+                (is_math || is_unit || is_bigint)
                     && it.arguments.iter().all(|it| {
                         !matches!(it, Argument::SpreadElement(_))
                             && it.as_expression().is_some_and(|it| {
@@ -376,7 +383,13 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let is_plain = it.operator == AssignmentOperator::Assign || it.operator.is_logical();
         (is_plain || (is_primitive(before) && is_primitive(new)))
-            && (!is_item || new.defined() == Type::Number)
+            && (!is_item
+                || match before {
+                    Type::BigInt(_) => {
+                        matches!(new.defined(), Type::BigInt(width) if width != Width::Unknown)
+                    }
+                    _ => new.defined() == Type::Number,
+                })
     }
 
     /// The type of a property or an element that can be read, or assigned, without running code.
@@ -397,7 +410,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return None;
                 }
                 if self.elements(object).is_some() {
-                    return self.uses_array(object, uses);
+                    return self.uses_array(object, uses, false);
                 }
                 let item = match self.type_of(object) {
                     Type::String if !is_assigned => Type::OptionalString,
@@ -412,7 +425,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if name == "length" && !is_assigned {
             if self.elements(object).is_some() {
-                return self.uses_array(object, uses);
+                return self.uses_array(object, uses, true);
             }
             let has_length =
                 self.type_of(object) == Type::String || self.module.analysis.list(object).is_some();
@@ -427,15 +440,24 @@ impl<'a> Lowerer<'_, 'a> {
         self.calculates(object, uses).then_some(field.ty)
     }
 
-    /// Notes that a loop uses the elements or the length of a typed array, which are Numbers.
-    fn uses_array<'e>(&self, it: &'e Expression<'a>, uses: &mut Uses<'e, 'a>) -> Option<Type> {
+    /// Notes that a loop uses the elements or the length of a typed array, and returns their type.
+    fn uses_array<'e>(
+        &self,
+        it: &'e Expression<'a>,
+        uses: &mut Uses<'e, 'a>,
+        is_length: bool,
+    ) -> Option<Type> {
         let elements = self.elements(it)?;
         elements.representation()?;
         let home = self.home(it)?;
         if uses.arrays.iter().all(|(other, ..)| *other != home) {
             uses.arrays.push((home, it, elements));
         }
-        Some(Type::Number)
+        Some(if is_length || !elements.are_bigints() {
+            Type::Number
+        } else {
+            Type::BigInt(Width::Wide)
+        })
     }
 }
 
