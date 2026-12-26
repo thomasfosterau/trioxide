@@ -17,6 +17,8 @@ function show(...values: unknown[]): void {
   console.log(...values);
 }
 
+const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 40));
+
 const described = (error: unknown): string => {
   const { name, code, message } = error as Failure;
   // OpenSSL's messages have the number of a thread and places in its source.
@@ -28,18 +30,29 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-/** A server that says back what it gets, with one connection at a time. */
-async function serve(options: TlsOptions, onSecure?: (socket: TLSSocket) => void): Promise<[Server, number, unknown[]]> {
+/** A server that says back what it gets, with one connection at a time. The last function waits until
+ * so many connections are over for the server too. */
+async function serve(
+  options: TlsOptions, onSecure?: (socket: TLSSocket) => void,
+): Promise<[Server, number, unknown[], (count: number) => Promise<void>]> {
   const log: unknown[] = [];
+  let ended = 0;
   const server = createServer(options, (socket) => {
     onSecure?.(socket);
     log.push(['secure', socket.authorized, socket.authorizationError, socket.servername, socket.alpnProtocol]);
     socket.on('data', (data) => log.push(String(data)));
     socket.on('error', (error) => log.push(described(error)));
+    socket.on('close', () => ended++);
     socket.pipe(socket);
   });
-  server.on('tlsClientError', (error) => log.push(`refused ${described(error)}`));
-  return [server, await listen(server), log];
+  server.on('tlsClientError', (error) => {
+    log.push(`refused ${described(error)}`);
+    ended++;
+  });
+  const isOver = async (count: number) => {
+    while (ended < count) await pause();
+  };
+  return [server, await listen(server), log, isOver];
 }
 
 /** Connects, says something and returns what comes back. */
@@ -63,16 +76,14 @@ async function talk(options: ConnectionOptions, onSecure?: (socket: TLSSocket) =
   return `${answer} ${socket.authorized} ${socket.authorizationError} ${socket.alpnProtocol}`;
 }
 
-const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 40));
-
 async function attempt(
   name: string, serverOptions: TlsOptions, clients: ConnectionOptions[],
   onClient?: (socket: TLSSocket) => void, onServer?: (socket: TLSSocket) => void,
 ): Promise<void> {
-  const [server, port, log] = await serve(serverOptions, onServer);
-  for (const client of clients) {
+  const [server, port, log, isOver] = await serve(serverOptions, onServer);
+  for (const [index, client] of clients.entries()) {
     show(name, await talk({ port, ...client }, onClient));
-    await pause();
+    await isOver(index + 1);
     show(...log.splice(0));
   }
   await new Promise((resolve) => server.close(resolve));
@@ -161,7 +172,7 @@ await attempt('own order', { ...identity, ALPNProtocols: ['one', 'two'] }, [
   let own = '';
   const material = (socket: TLSSocket) => socket.exportKeyingMaterial(20, 'label', Buffer.from('context')).toString('hex');
   await attempt('material', identity, [{}, { maxVersion: 'TLSv1.2' }],
-    (socket) => setTimeout(() => show(material(socket) === own, own.length), 10), (socket) => (own = material(socket)));
+    (socket) => socket.once('data', () => show(material(socket) === own, own.length)), (socket) => (own = material(socket)));
 }
 
 // A connection that becomes secure once both sides agree, as in SMTP
