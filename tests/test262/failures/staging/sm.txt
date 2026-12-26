@@ -1,55 +1,25 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Array/change-array-by-copy-cross-compartment-create.js | wrong
-Array/change-array-by-copy-errors-from-correct-realm.js | wrong
-Array/from_realms.js | wrong
-Array/isArray.js | wrong
 Array/set-with-indexed-property-on-prototype-chain.js | wrong
 Array/sort-delete-ascending-order.js | wrong
 Array/sort-typedarray-with-own-length.js | wrong
-Array/species.js | wrong
-ArrayBuffer/slice-species.js | wrong
-Atomics/cross-compartment.js | wrong
-Date/constructor-one-Date-argument.js | wrong
-Date/defaultvalue.js | wrong
 Date/non-iso.js | wrong
-Error/AggregateError.js | wrong
 Function/Function-prototype.js | wrong
-Function/arguments-iterator.js | wrong
 Function/arguments-parameter-shadowing.js | wrong
 Function/function-bind.js | wrong
 Function/function-caller-restrictions.js | wrong
 Function/function-caller.js | wrong
 Function/throw-type-error.js | wrong
-Iterator/from/wrap-functions-on-other-global.js | wrong
-Iterator/from/wrap-new-global.js | wrong
-Iterator/prototype/every/error-from-correct-realm.js | wrong
-Iterator/prototype/find/error-from-correct-realm.js | wrong
-Iterator/prototype/forEach/error-from-correct-realm.js | wrong
-Iterator/prototype/iterator-helpers-from-other-global.js | wrong
-Iterator/prototype/lazy-methods-from-other-global.js | wrong
-Iterator/prototype/reduce/error-from-correct-realm.js | wrong
-Iterator/prototype/some/error-from-correct-realm.js | wrong
-Iterator/prototype/toArray/create-in-current-realm.js | wrong
 JSON/cyclic-stringify.js | wrong
 JSON/parse-with-source.js | wrong
 Math/f16round.js | wrong
 PrivateName/modify-non-extensible.js | wrong
 PrivateName/unicode-names.js | wrong
-Promise/bug-1289040.js | wrong
-Proxy/proxy-with-revoked-arguments.js | wrong
 Proxy/revoked-get-function-realm-typeerror.js | wrong
 Reflect/apply.js | wrong
-Reflect/construct.js | wrong
-Reflect/ownKeys.js | wrong
-Reflect/set.js | wrong
-RegExp/constructor-constructor.js | wrong
 RegExp/constructor-ordering-2.js | wrong
-RegExp/constructor-regexp.js | wrong
-RegExp/cross-compartment-getter.js | wrong
 RegExp/flags-param-handling.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
 RegExp/match-local-tolength-recompilation.js | wrong
-RegExp/prototype-different-global.js | wrong
 RegExp/replace-local-tolength-recompilation.js | wrong
 RegExp/split-trace.js | wrong
 RegExp/unicode-back-reference.js | wrong
@@ -59,68 +29,21 @@ RegExp/unicode-ignoreCase-escape.js | wrong
 RegExp/unicode-lead-trail.js | wrong
 RegExp/unicode-raw.js | wrong
 Set/difference.js | wrong
-String/iterator_edge_cases.js | wrong
-String/matchAll.js | wrong
 String/replace-math.js | crash
-String/replaceAll.js | wrong
 String/string-upper-lower-mapping.js | rust
 Symbol/comparisons.js | wrong
-Symbol/realms.js | wrong
-Symbol/toPrimitive.js | wrong
-Symbol/well-known.js | wrong
-TypedArray/Tconstructor-fromTypedArray-byteLength.js | wrong
-TypedArray/at.js | wrong
-TypedArray/constructor-ArrayBuffer-species-wrap.js | wrong
-TypedArray/constructor-buffer-sequence.js | wrong
-TypedArray/constructor-typedarray-species-other-global.js | wrong
-TypedArray/entries.js | wrong
-TypedArray/every-and-some.js | wrong
-TypedArray/fill.js | wrong
-TypedArray/forEach.js | wrong
 TypedArray/from_errors.js | wrong
-TypedArray/from_realms.js | wrong
-TypedArray/includes.js | wrong
 TypedArray/indexOf-and-lastIndexOf.js | wrong
-TypedArray/iterator-next-with-detached.js | wrong
-TypedArray/iterator.js | wrong
-TypedArray/join.js | wrong
-TypedArray/keys.js | wrong
-TypedArray/map-and-filter.js | wrong
-TypedArray/of.js | wrong
 TypedArray/prototype-constructor-identity.js | wrong
-TypedArray/reduce-and-reduceRight.js | wrong
-TypedArray/reverse.js | wrong
-TypedArray/set-wrapped.js | wrong
-TypedArray/slice-bitwise-same.js | wrong
-TypedArray/slice-memcpy.js | wrong
-TypedArray/slice.js | wrong
-TypedArray/sort-negative-nan.js | wrong
-TypedArray/sort_byteoffset.js | wrong
-TypedArray/sort_errors.js | wrong
-TypedArray/sort_globals.js | wrong
-TypedArray/toLocaleString.js | wrong
-TypedArray/toStringTag-cross-compartment.js | wrong
-TypedArray/values.js | wrong
 async-functions/constructor.js | wrong
 async-functions/inner-caller.js | wrong
 async-functions/toString.js | wrong
-class/boundFunctionSubclassing.js | wrong
-class/derivedConstructorArrowEvalClosed.js strict | wrong
-class/derivedConstructorArrowEvalEscapeUninitialized.js strict | wrong
 class/derivedConstructorTDZExplicitThis.js strict | wrong
-class/extendBuiltinConstructors.js | wrong
-class/fields-instance-class-name-binding.js | wrong
-class/fields-static-class-name-binding.js | wrong
-class/methodOverwrites.js | wrong
-class/newTargetCCW.js | wrong
-class/newTargetDirectInvoke.js | wrong
+class/methodOverwrites.js strict | wrong
 class/parenExprToString.js | wrong
 class/strictExecution.js sloppy | wrong
 class/superCallOrder.js | wrong
-class/superElemDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropOrdering.js | wrong
-class/superPropProxies.js | wrong
+class/superCallProperBase.js strict | wrong
 eval/exhaustive-global-strictcaller-indirect-normalcode.js | wrong
 expressions/destructuring-array-default-call.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-class.js | unsupported: eval can't be compiled ahead of time
@@ -133,32 +56,19 @@ expressions/nullish-coalescing.js | wrong
 expressions/object-literal-__proto__.js | wrong
 expressions/short-circuit-compound-assignment-anon-fns.js | wrong
 expressions/tagged-template-constant-folding.js | wrong
-extensions/ArrayBuffer-slice-arguments-detaching.js | wrong
-extensions/DataView-construct-arguments-detaching.js | wrong
-extensions/DataView-set-arguments-detaching.js | wrong
 extensions/TypedArray-set-object-funky-length-detaches.js | wrong
 extensions/arguments-property-access-in-function.js | wrong
 extensions/builtin-function-arguments-caller.js | wrong
 extensions/censor-strict-caller.js | wrong
-extensions/cross-global-eval-is-indirect.js | wrong
-extensions/dataview.js | wrong
 extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
-extensions/new-cross-compartment.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
-extensions/recursion.js | wrong
-extensions/regress-650753.js | wrong
 extensions/typedarray-copyWithin-arguments-detaching.js | wrong
-extensions/typedarray-set-detach.js | wrong
-extensions/weakmap.js | wrong
-generators/gen-with-call-obj.js | wrong
 generators/iteration.js | wrong
 generators/runtime.js | wrong
 generators/yield-star-throw-htmldda.js | wrong
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
-object/clear-dictionary-accessor-getset.js | wrong
-object/setPrototypeOf-cross-realm-cycle.js | wrong
 regress/regress-1507322-deep-weakmap.js | crash
 regress/regress-569306.js | wrong
 regress/regress-577648-1.js | wrong
@@ -168,10 +78,6 @@ regress/regress-586482-1.js | wrong
 regress/regress-586482-2.js | wrong
 regress/regress-586482-3.js | wrong
 regress/regress-586482-4.js | wrong
-regress/regress-592556-c35.js | wrong
-regress/regress-596103.js | wrong
-regress/regress-636364.js | wrong
-statements/for-in-with-gc-and-unvisited-deletion.js | wrong
 strict/10.6.js | unsupported: eval can't be compiled ahead of time
 strict/11.1.5.js | unsupported: eval can't be compiled ahead of time
 strict/11.4.1.js | unsupported: eval can't be compiled ahead of time
@@ -195,4 +101,3 @@ strict/B.1.2.js | unsupported: eval can't be compiled ahead of time
 strict/strict-function-statements.js | unsupported: eval can't be compiled ahead of time
 syntax/declaration-forbidden-in-label.js | wrong
 syntax/escaped-let-static-identifier.js | wrong
-syntax/yield-as-identifier.js | wrong

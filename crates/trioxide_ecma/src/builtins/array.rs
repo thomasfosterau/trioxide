@@ -1,6 +1,6 @@
 //! `Array` (ECMA-262 §23.1).
 
-use std::{cell::RefCell, ops::Range};
+use std::{borrow::Cow, cell::RefCell, ops::Range};
 
 use crate::{
     Attributes, Call, Completion, JsString, Object, PropertyKey, StringBuilder, Symbol, Value,
@@ -8,10 +8,10 @@ use crate::{
     builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
-    function::{Code, Lent, get_prototype_from_constructor},
+    function::{Code, Lent, function_realm, get_prototype_from_constructor},
     get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
     length_of_array_like,
-    operations::get_method_at,
+    operations::{get_method_at, object_for},
     push_dense,
     realm::{IntrinsicFunction, Intrinsics, intrinsics},
     relative_index, same_value_zero, set, site,
@@ -98,7 +98,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             for index in start..end {
                 set(&object, &PropertyKey::from_index(index), call.argument(0))?;
             }
-            Ok(object.into())
+            Ok(object.into_owned().into())
         }),
         ("filter", 1, |call| {
             let (object, length) = this_array_like(call)?;
@@ -170,7 +170,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(value)
         }),
         ("push", 1, |call| {
-            push(&to_object(call.this)?, call.arguments)
+            push(&*object_for(call.this)?, call.arguments)
         }),
         ("shift", 0, |call| {
             let (object, length) = this_array_like(call)?;
@@ -227,23 +227,30 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     delete_property_or_throw(&object, &PropertyKey::from_index(index))?;
                 }
             }
-            Ok(object.into())
+            Ok(object.into_owned().into())
         }),
         ("splice", 2, splice),
         ("toReversed", 0, |call| {
             let (object, length) = this_array_like(call)?;
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).rev().map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(values?).into())
         }),
         ("toSorted", 1, |call| {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(sort(values?, &comparator)?).into())
         }),
         ("toSpliced", 2, |call| {
             let (object, length) = this_array_like(call)?;
             let (start, skip) = splice_range(call, length)?;
+            let new_length = length + call.arguments.len().saturating_sub(2) - skip;
+            if new_length as u64 > MAX_LENGTH {
+                return Err(error::type_error("Invalid array length"));
+            }
+            check_length(new_length)?;
             let mut values = Vec::new();
             for index in 0..start {
                 values.push(at(&object, index)?);
@@ -297,6 +304,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     crate::number_to_string(relative)
                 )));
             }
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
             let mut values = values?;
             values[crate::number_to_index(index)] = call.argument(1);
@@ -536,7 +544,8 @@ struct ArrayLike;
 
 impl Receiver for ArrayLike {
     fn receiver(call: &Call<'_>) -> Completion<(Object, usize)> {
-        this_array_like(call)
+        let (object, length) = this_array_like(call)?;
+        Ok((object.into_owned(), length))
     }
 
     fn element(object: &Object, index: usize) -> Completion<Option<Value>> {
@@ -558,8 +567,8 @@ fn for_each<R: Receiver>(
     Ok(())
 }
 
-fn this_array_like(call: &Call<'_>) -> Completion<(Object, usize)> {
-    let object = to_object(call.this)?;
+fn this_array_like<'c>(call: &'c Call<'_>) -> Completion<(Cow<'c, Object>, usize)> {
+    let object = object_for(call.this)?;
     let length = length_of_array_like(&object)?;
     Ok((object, length))
 }
@@ -683,6 +692,12 @@ fn array_species_create(original: &Object, length: usize) -> Completion<Object> 
     let mut constructor = original.read(site!("constructor"))?;
     if constructor == intrinsics.array() {
         return array_create(length_to_number(length), None);
+    }
+    if let Some(object) = constructor.as_constructor() {
+        let realm = function_realm(object)?;
+        if !std::ptr::eq(realm, intrinsics) && *object == realm.array() {
+            return array_create(length_to_number(length), None);
+        }
     }
     if matches!(constructor, Value::Object(_)) {
         constructor = get_v_at(&constructor, symbol_site!(species))?;
@@ -846,7 +861,7 @@ fn copy_within(call: &Call<'_>) -> Completion {
     } else {
         (0..count).try_for_each(&mut copy)?;
     }
-    Ok(object.into())
+    Ok(object.into_owned().into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

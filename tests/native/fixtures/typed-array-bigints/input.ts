@@ -151,7 +151,24 @@ class Counters extends BigUint64Array {
   }
 }
 
+/** Elements that are compared right after they are changed. */
+function compared(count: number): void {
+  const signed = new BigInt64Array([5n, -1n]);
+  const unsigned = new BigUint64Array([1n, 7n]);
+  let large = 2n ** 64n - 2n;
+  let isOther = false;
+  const seen: boolean[] = [];
+  for (let i = 0; i < count; i++) {
+    const other = signed.length - 1;
+    isOther = (unsigned[other]! += signed[other]!) !== (isOther ? signed[i]! : large);
+    seen.push(isOther);
+    large = BigInt.asIntN(64, unsigned[i % 2]!) + BigInt(i);
+  }
+  console.log(seen, unsigned, large);
+}
+
 export function main(): void {
+  compared(3);
   wrapping();
   dividing();
   outside(6);

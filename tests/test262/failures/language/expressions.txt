@@ -4,8 +4,6 @@ assignment/dstr/array-elem-init-simple-no-strict.js | wrong
 assignment/dstr/array-elem-target-simple-no-strict.js | wrong
 assignment/fn-name-lhs-cover.js strict | wrong
 async-arrow-function/prototype.js | wrong
-async-generator/eval-body-proto-realm.js | wrong
-call/eval-realm-indirect.js | wrong
 call/tco-call-args.js | wrong
 call/tco-member-args.js | wrong
 call/tco-non-eval-function-dynamic.js | wrong
@@ -20,22 +18,12 @@ class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wro
 class/elements/private-indirect-eval-contains-arguments.js | wrong
 class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-getter-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
-class/private-getter-brand-check-multiple-evaluations-of-class-realm.js | wrong
 class/private-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-method-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
-class/private-method-brand-check-multiple-evaluations-of-class-realm.js | wrong
 class/private-setter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-setter-brand-check-multiple-evaluations-of-class-realm-function-ctor.js | wrong
-class/private-setter-brand-check-multiple-evaluations-of-class-realm.js | wrong
 class/private-static-field-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-field-multiple-evaluations-of-class-realm.js | wrong
 class/private-static-getter-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-getter-multiple-evaluations-of-class-realm.js | wrong
 class/private-static-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-method-brand-check-multiple-evaluations-of-class-realm.js | wrong
 class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
-class/private-static-setter-multiple-evaluations-of-class-realm.js | wrong
 class/restricted-properties.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
 coalesce/chainable.js sloppy | wrong
@@ -267,7 +255,6 @@ dynamic-import/usage/nested-if-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/nested-while-import-then-specifier-tostring.js | wrong
 dynamic-import/usage/syntax-nested-block-labeled-specifier-tostring.js | wrong
 dynamic-import/usage/top-level-import-then-specifier-tostring.js | wrong
-generators/eval-body-proto-realm.js | wrong
 instanceof/S11.8.6_A7_T3.js | wrong
 instanceof/S15.3.5.3_A1_T1.js | wrong
 instanceof/S15.3.5.3_A1_T2.js | wrong
@@ -285,12 +272,9 @@ instanceof/S15.3.5.3_A3_T2.js | wrong
 logical-and/tco-right.js | wrong
 logical-not/S9.2_A6_T2.js | wrong
 logical-or/tco-right.js | wrong
-new/non-ctor-err-realm.js | wrong
 optional-chaining/eval-optional-call.js | wrong
-super/realm.js | wrong
 tagged-template/cache-differing-expressions-new-function.js | wrong
 tagged-template/cache-identical-source-new-function.js | wrong
-tagged-template/cache-realm.js | wrong
 tagged-template/tco-call.js | wrong
 tagged-template/tco-member.js | wrong
 tco-pos.js | wrong

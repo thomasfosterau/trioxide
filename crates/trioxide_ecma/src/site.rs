@@ -434,6 +434,83 @@ fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     get_v(value, &site.key)
 }
 
+/// Assignments in a row to properties of one object, whose values are known before the first.
+///
+/// They usually give a new object its properties, all at once then.
+#[derive(Debug)]
+pub struct Run<const N: usize> {
+    sites: [&'static Site; N],
+    /// Where they are [`Place::Added`]: the layout before the first and the shape after the last.
+    entries: [Entry; MORE + 1],
+    /// Which of `entries` is the next to go.
+    next: Cell<usize>,
+    /// How often in a row they didn't only add properties.
+    failures: Cell<u8>,
+}
+
+impl<const N: usize> Run<N> {
+    /// The assignments to the properties `names`. For [`run!`](crate::run!).
+    pub fn new(names: [&str; N]) -> &'static Self {
+        crate::lasting::keep(Self {
+            sites: names.map(Site::new),
+            entries: Default::default(),
+            next: Cell::new(0),
+            failures: Cell::new(0),
+        })
+    }
+
+    /// The assignments one by one.
+    pub(crate) fn sites(&self) -> &[&'static Site; N] {
+        &self.sites
+    }
+
+    /// The shape of an object of this layout, with this prototype chain, once they have added
+    /// all properties, if that is all that they do.
+    #[inline]
+    pub(crate) fn find(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<&'static Shape> {
+        match self.entries.iter().find(|it| it.is_of(layout, &chain)) {
+            Some(entry) => entry.shape.get(),
+            None => self.look(layout, chain()),
+        }
+    }
+
+    /// Puts together what the single assignments found, as they last did.
+    #[inline(never)]
+    fn look(&self, layout: Layout, chain: Chain) -> Option<&'static Shape> {
+        let failures = self.failures.get();
+        self.failures.set(failures.wrapping_add(1));
+        if failures >= CROWDED && !failures.is_multiple_of(64) {
+            return None;
+        }
+        let mut before = layout;
+        let mut last = None;
+        for site in &self.sites {
+            let Some(Place::Added { shape, .. }) = site.find(before, || chain) else {
+                return None;
+            };
+            before = Layout::of(shape);
+            last = Some(shape);
+        }
+        let shape = last?;
+        self.failures.set(0);
+        let next = self.next.get();
+        self.next.set((next + 1) % self.entries.len());
+        self.entries[next].set(layout, Place::Added { chain, shape });
+        last
+    }
+}
+
+/// The [`Run`] of assignments in a row.
+#[macro_export]
+macro_rules! run {
+    ($($name:literal),+) => {{
+        ::std::thread_local!(
+            static RUN: &'static $crate::Run<{ [$($name),+].len() }> = $crate::Run::new([$($name),+])
+        );
+        RUN.with(|run| *run)
+    }};
+}
+
 /// One `instanceof` in the program: how it reads the function on its right.
 #[derive(Debug)]
 pub struct InstanceSite {
@@ -484,6 +561,37 @@ pub fn put_value_at(value: &Value, site: &'static Site, new: Value) -> Completio
         _ => new,
     };
     put_value(value, &site.key, new)
+}
+
+/// [`put_value_at`] of several properties in a row.
+#[inline]
+pub fn put_values_at<const N: usize>(
+    value: &Value,
+    run: &'static Run<N>,
+    new: [Value; N],
+) -> Completion<()> {
+    put_all(value, run, new, put_value_at)
+}
+
+/// Gives an object all its properties at once if it can, and else assigns one after the other.
+#[inline]
+pub(crate) fn put_all<const N: usize>(
+    value: &Value,
+    run: &'static Run<N>,
+    new: [Value; N],
+    put: impl Fn(&Value, &'static Site, Value) -> Completion<()>,
+) -> Completion<()> {
+    let new = match value {
+        Value::Object(object) => match object.add_all(run, new) {
+            Ok(()) => return Ok(()),
+            Err(new) => new,
+        },
+        _ => new,
+    };
+    for (site, new) in run.sites().iter().zip(new) {
+        put(value, site, new)?;
+    }
+    Ok(())
 }
 
 /// [`get_v_at`] of a property that the compiler proved to be a Number.

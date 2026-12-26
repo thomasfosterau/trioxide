@@ -1010,7 +1010,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
   calls its methods directly: classes that are values are objects if the program has a class that
   extends something it calculates (`Base => class extends Base`), or uses a `prototype` for more
-  than a property of it. So are those with static members.
+  than a property of it. So are those with static members. An assignment to a property with a
+  calculated name is fine if no member's name starts as that one does, as in
+  `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the
@@ -1028,6 +1030,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `new Map`, `new Set`, `Array.from`, `Object.fromEntries` and `Promise.all` call them directly,
   and go through what they return as JavaScript does, except that no object is made for each
   result of a generator whose `next` is the original one. That holds for all generators.
+  Methods for `Symbol.dispose` and `Symbol.asyncDispose`, which `using` calls directly,
+  `Symbol.toPrimitive` and a getter for `Symbol.toStringTag` are possible as well. An instance with
+  the last two is still converted through its object.
 - What makes text or a number of an instance (`${point}`, `"" + point`, `a < b`, `String(point)`,
   `-money`) calls its `toString()` or `valueOf()` directly, after both operands are evaluated, if
   the class has that and it returns a String, Number or Boolean.
@@ -1332,6 +1337,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   anything else throws a `TypeError`. That needs a class with private members, as TypeScript lets
   any object with the same members stand in for others, a name that no other class of the program
   has, and a program whose proxies are never for instances. Bundled modules don't have this yet.
+  A function that is declared to return such instances says so in a directive
+  (`"trioxide:returns Cache"`), which the JS passes keep and otherwise ignore.
 - A module that a bundler made gets these types from its source map (`originals.rs` in `trioxide`),
   which leads to the original files. The bundle stays what is compiled. A variable gets the type
   that the map's place for its name has in the original file, if a trusted variable is declared
@@ -1371,6 +1378,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   variables of suspended functions, what built-in closures capture) keep things alive, so a
   collection is safe at any time, and a cycle through one of those isn't freed.
   `TRIOXIDE_COLLECT_EVERY=1` collects at almost every chance, for tests.
+- Threads share the rounds of a `for` loop over numbers and typed arrays when nothing can tell
+  (`lower/shared_rounds.rs`, `trioxide_ecma::parallel`). The compiler picks loops that run none
+  of the program's other code, touch nothing that is reference counted, can't end early and only
+  assign variables of their own. Before such a loop runs, it checks that no round uses an element
+  that another one changes, and that arrays don't overlap. The thread waits for the others, so no
+  other JavaScript runs meanwhile. Helpers start with the first loop that is large enough
+  (0.1 to 0.25 ms), so smaller loops and other programs stay on one thread.
+  `TRIOXIDE_SHARE_LOOPS_FROM=1` shares every such loop, for tests.
 - Generators and async functions are Rust coroutines (`async` blocks polled by the runtime). The
   event loop, timers, `console` and `process` are the runtime's own; it doesn't use Tokio, but
   anything can be its `EventSource`.
@@ -1405,9 +1420,24 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   FTS5, R*Tree, stored generated columns, sessions and changesets, extensions that are C, and
   aggregates of the program in windows or with any number of arguments. A name has one function,
   whatever its number of arguments. Unlike Node this doesn't warn that the module is experimental.
+- With `serverThreads` (or `--server-threads`) a server runs on several threads: a number, or
+  `"cores"`. Each has a copy of the program with a realm and an event loop of its own
+  (`trioxide_ecma`'s `replicas.rs`), so reference counts need no atomic operations. Without the
+  option there is one thread, since requests can share variables.
+  - The other copies start once the first one listens, and run the program again. They write nothing
+    to the standard streams until they get a connection, so what the program says when it starts is
+    there once. Whatever else its start does happens once in each copy.
+  - Copies that listen on the same address share one socket (`tcp/shared.rs`). A thread of its own
+    accepts the connections and gives each to the copy with the fewest open. A connection stays with
+    its copy.
+  - `process.exit` and an error that nothing catches end the process. After `SIGINT`, `SIGQUIT` or
+    `SIGTERM`, which every copy hears of, `process.exit` ends one copy, and the process ends with
+    the last, so that no copy cuts off what others still answer.
+  - `node:cluster` turns the option off, and workers of `node:worker_threads` have no part in it.
 - What there is besides the language is `environment` in `trioxide.json`, or `--environment`:
   `"node"` (everything above, the default), `"web"` (those of ECMA-429's globals that trioxide
-  has, and no modules), `"ecmascript"` (ECMA-262 and `Intl` only), or
+  has, and no modules), `"workers"` (those, `Buffer`, `process` and the modules of Node's that
+  Cloudflare Workers have too and that compile to WebAssembly), `"ecmascript"` (ECMA-262 and `Intl` only), or
   `{ "extends", "globals", "modules" }`, which adds to one of them or takes away by name
   (`trioxide_translate`'s `environment.rs` has the list). An import of a module the environment
   lacks is an error. A global it lacks isn't on `globalThis`, so `typeof` and `in` see what they
@@ -1417,7 +1447,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - What runs the program is another question than what it can use there: `--target`
   (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
   A target decides how the program starts, who runs its event loop, which globals come from
-  outside, and the environment, unless the options have one (`web` for Workers).
+  outside, and the environment, unless the options have one (`workers` for Workers).
+  It can also put a module in JavaScript in the place of one of `trioxide_host`'s, so that Workers have
+  the same `node:process` and `node:util`, and only what those ask the system differs.
 - For Workers the output isn't a binary but a cargo project for `workers-rs`
   (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
   modules when an isolate starts and exports a function for each handler that the program names. The
@@ -1432,8 +1464,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
   `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
   Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
-  streams, aborting `request.signal`, and Node's modules, except for those that compile to
-  WebAssembly when `environment` adds them.
+  streams, aborting `request.signal`, and those of Node's modules that need files, sockets,
+  processes or threads. `process.env` has the Worker's settings from the start, as in workerd.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
@@ -1604,7 +1636,8 @@ entry module (handlers, helpers, module state) to calls of `trioxide_node`. As w
 lowering is the subset checker. Declared types are trusted for the numeric functions only, because
 the lowering checks every argument passed to them. Handlers run on one thread, so they
 interleave only at `await`, as in Node. `examples/http-server/README.md` lists what is
-supported; its test compares the binaries with Node.
+supported; its test compares the binaries with Node. `serverThreads` works here too
+(`trioxide_node`'s `replicas.rs`).
 
 **SvelteKit apps (experimental):** `trioxide svelte [app] [-o <dir>]` compiles a small SvelteKit
 app to one WASM module and a static site around it; `--emit=rust` prints the Rust. Like native
@@ -1675,7 +1708,9 @@ Parallel sessions rely on this to stay safe.
   Node prints. `UNSUPPORTED` in `native.test.js` lists those that can't be compiled yet. The Rust
   of the programs in `tests/native/generated` is snapshotted, without the passes except for
   `scalars.ts`. `tests/native/http` sends the same requests, malformed ones included, over raw
-  sockets to a server in Node and to its binary, and expects the same bytes back. CI splits them
+  sockets to a server in Node and to its binary, and expects the same bytes back.
+  `tests/native/server-threads` checks how servers on several threads share connections, write and
+  end. CI splits them
   over several jobs. `tests/native/.cargo/config.toml` makes these programs quicker to build; on
   `main`, CI builds them as users' are.
 - **WASM lowering fixtures**: `tests/wasm/<rule>/` (one per lowering rule, run by the

@@ -37,17 +37,6 @@ S15.3_A3_T4.js | wrong
 S15.3_A3_T5.js | wrong
 S15.3_A3_T6.js | wrong
 StrictFunction_restricted-properties.js | wrong
-call-bind-this-realm-undef.js | wrong
-call-bind-this-realm-value.js | wrong
-internals/Call/class-ctor-realm.js | wrong
-internals/Construct/base-ctor-revoked-proxy-realm.js | wrong
-internals/Construct/base-ctor-revoked-proxy.js | wrong
-internals/Construct/derived-return-val-realm.js | wrong
-internals/Construct/derived-this-uninitialized-realm.js | wrong
-proto-from-ctor-realm-prototype.js | wrong
-proto-from-ctor-realm.js | wrong
-prototype/apply/argarray-not-object-realm.js | wrong
-prototype/apply/this-not-callable-realm.js | wrong
 prototype/arguments/prop-desc.js | wrong
 prototype/bind/15.3.4.5-20-2.js | wrong
 prototype/bind/15.3.4.5-20-3.js | wrong
@@ -56,9 +45,6 @@ prototype/bind/15.3.4.5-21-3.js | wrong
 prototype/bind/BoundFunction_restricted-properties.js | wrong
 prototype/bind/S15.3.4.5_A1.js | wrong
 prototype/bind/S15.3.4.5_A2.js | wrong
-prototype/bind/get-fn-realm-recursive.js | wrong
-prototype/bind/get-fn-realm.js | wrong
-prototype/bind/proto-from-ctor-realm.js | wrong
 prototype/caller-arguments/accessor-properties.js | wrong
 prototype/caller/prop-desc.js | wrong
 prototype/toString/method-computed-property-name.js | wrong

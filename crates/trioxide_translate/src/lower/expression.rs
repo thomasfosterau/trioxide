@@ -177,6 +177,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let consequent = self.expression(&it.consequent);
                 let alternate = self.expression(&it.alternate);
+                if ty == Type::Number
+                    && let Some(choice) = self.whole_choice(it, &test, &consequent, &alternate)
+                {
+                    return choice;
+                }
                 let parts = match (&consequent.text, &alternate.text) {
                     (Some(one), Some(other)) => Some(vec![format!(
                         "if {test} {{ js::Part::ascii({one}) }} else {{ js::Part::ascii({other}) }}"
@@ -279,15 +284,12 @@ impl<'a> Lowerer<'_, 'a> {
                     return element;
                 }
                 if self.reads_arguments(it.node_id.get()) {
-                    let index = self.expression(&it.expression);
                     let object = self.arguments_object();
-                    return Ex::value(if index.ty == Type::Number {
-                        let index = index.to_number();
-                        format!("js::argument_at(call.arguments, {index}, || {object})?")
-                    } else {
-                        let index = index.by_ref();
-                        format!("js::argument_element(call.arguments, {index}, || {object})?")
-                    });
+                    return self.argument_at("call.arguments", &it.expression, &object);
+                }
+                if let Some(slice) = self.slice(&it.object) {
+                    let array = super::slice_array(&slice);
+                    return self.argument_at(&slice, &it.expression, &array);
                 }
                 let element = self.element(it, self.type_of(expression));
                 let analysis = &self.module.analysis;
@@ -309,14 +311,14 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
             Expression::PrivateInExpression(it) => {
                 let name = self.private_name(it.left.node_id.get());
                 let object = self.expression(&it.right).by_ref();
-                Ex::boolean(format!("js::private_in(&{name}, {object})?")).simple()
+                Ex::boolean(format!("js::private_in({name}, {object})?")).simple()
             }
             Expression::CallExpression(it) => self.call(it),
             Expression::NewExpression(it) => self.new_expression(it),
@@ -458,6 +460,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Ends a block that evaluates to an expression. `code` starts with `{`.
     fn block_value(&mut self, mut code: String, last: &Expression<'a>) -> Ex {
         let value = self.expression(last);
+        if value.is_whole() {
+            return Ex::wide(format!("({code}{} }})", value.to_whole()));
+        }
         let ty = value.ty;
         code.push_str(&value.represented_as(ty));
         code.push_str(" }");
@@ -718,9 +723,9 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     return self.field_of(it.node_id.get(), &it.object, it.optional, field);
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let name = self.private_name(it.field.node_id.get());
-                Ex::value(format!("js::private_get({object}, &{name})?"))
+                Ex::private_member(&object, &name)
             }
         }
     }
@@ -815,7 +820,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let name = self.private_name(it.field.node_id.get());
                 let base = self.temporary("object");
                 format!(
-                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, &{name})?, this: {base} }} }}"
+                    "{{ let {base} = {object}; js::Callee {{ function: js::private_get(&{base}, {name})?, this: {base} }} }}"
                 )
             }
             // `(a?.b)()` keeps `a` as `this`.
@@ -867,20 +872,41 @@ impl<'a> Lowerer<'_, 'a> {
         self.module.analysis.argument_reads.contains(&node)
     }
 
-    /// `f.apply(…, arguments)` in a function that has no object for `arguments`.
+    /// An element of a reference to arguments. `object` is code that makes their object.
+    fn argument_at(&mut self, arguments: &str, index: &Expression<'a>, object: &str) -> Ex {
+        let index = self.expression(index);
+        Ex::value(if index.ty == Type::Number {
+            let index = index.to_number();
+            format!("js::argument_at({arguments}, {index}, || {object})?")
+        } else {
+            let index = index.by_ref();
+            format!("js::argument_element({arguments}, {index}, || {object})?")
+        })
+    }
+
+    /// `f.apply(…, arguments)` in a function that has no object for `arguments`, or the same with
+    /// a rest parameter that has no array.
     fn apply_arguments(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
-        let (method, [this, _]) = applied(it).filter(|_| self.reads_arguments(it.node_id.get()))?;
+        let (method, [this, list]) = applied(it)?;
+        let slice = self.slice(list);
+        let (arguments, object) = if let Some(slice) = slice {
+            let array = super::slice_array(&slice);
+            (slice, array)
+        } else if self.reads_arguments(it.node_id.get()) {
+            ("call.arguments".to_owned(), self.arguments_object())
+        } else {
+            return None;
+        };
         let source = quote(&self.describe(&it.callee));
         let function = self.expression(&method.object).owned();
         let this = self.expression(this).owned();
-        let object = self.arguments_object();
         let [function_name, method_name, this_name] =
             ["function", "method", "this_value"].map(|name| self.temporary(name));
         Some(Ex::value(format!(
             "{{ let {function_name} = {function};
                 let {method_name} = js::Method::member(&{function_name}, js::site!(\"apply\"))?;
                 let {this_name} = {this};
-                {method_name}.apply(&{this_name}, call.arguments, || {object}, {source})? }}"
+                {method_name}.apply(&{this_name}, {arguments}, || {object}, {source})? }}"
         )))
     }
 
@@ -1110,8 +1136,10 @@ impl<'a> Lowerer<'_, 'a> {
                 ("u", bits) => format!("u{}", bits.trim_start_matches(char::is_alphabetic)),
                 (_, bits) => format!("f{}", bits.trim_start_matches(char::is_alphabetic)),
             };
+            let bytes = self.view_bytes(&member.object);
+            let bytes = bytes.map(|it| format!("{it} of ")).unwrap_or_default();
             format!(
-                "js::view_read!({view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
+                "js::view_read!({bytes}{view}, {index}, {little_endian}, {number}, {}, {}, {source})?",
                 read.method,
                 quote(&member.property.name)
             )
@@ -1426,6 +1454,11 @@ impl<'a> Lowerer<'_, 'a> {
                 })
                 .collect()
         };
+        if code.is_empty()
+            && let Some(result) = self.whole_math(function, it, &numbers)
+        {
+            return result;
+        }
         let arguments: Vec<&str> = numbers.iter().map(|it| it.code.as_str()).collect();
         let result = match function {
             MathFunction::Function("clz32") => {
@@ -1529,16 +1562,12 @@ impl<'a> Lowerer<'_, 'a> {
             return new;
         }
         let source = quote(&self.describe(&it.callee));
-        let constructor = self.expression(&it.callee);
-        // The value could be reassigned by an argument.
-        let constructor = if it.arguments.is_empty() {
-            constructor.by_ref()
-        } else {
-            format!("&{}", constructor.owned())
-        };
-        let arguments = self.list(&it.arguments);
+        let mut constructor = self.expression(&it.callee);
+        self.keep(&mut constructor, &argument_expressions(&it.arguments));
+        let constructor = constructor.by_ref();
+        let arguments = self.arguments(&it.arguments);
         Ex::value(format!(
-            "js::evaluate_new({constructor}, &{arguments}, {source})?"
+            "js::evaluate_new({constructor}, {arguments}, {source})?"
         ))
     }
 
@@ -1575,6 +1604,12 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
         for element in &it.elements {
             let _ = match element {
+                ArrayExpressionElement::SpreadElement(spread)
+                    if let Some(slice) = self.slice(&spread.argument) =>
+                {
+                    let map = if has_hole { ".map(Some)" } else { "" };
+                    write!(code, "{list}.extend({slice}.iter().cloned(){map});")
+                }
                 ArrayExpressionElement::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();
                     let name = quote(&self.describe(&spread.argument));
@@ -2327,7 +2362,13 @@ impl<'a> Lowerer<'_, 'a> {
                         return Some(Ex::boolean(format!("{left} {symbol} {right}")));
                     }
                 }
-                let (left, right) = (left.string_place(), right.string_place());
+                let (left, right) = (
+                    left.string_place(),
+                    match right.ty {
+                        Type::BigInt(_) => format!("js::OptionalBigInt::of({})", right.code),
+                        _ => right.string_place(),
+                    },
+                );
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
             Op::StrictEquality
@@ -2390,6 +2431,7 @@ impl<'a> Lowerer<'_, 'a> {
             tag: None,
             path: None,
             is_spread: false,
+            is_slice: false,
             ..bound
         };
         let tag = left.tag.as_ref().zip(right.as_tag());

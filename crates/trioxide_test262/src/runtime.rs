@@ -52,6 +52,9 @@ trioxide_ecma = { path = "<crates>/trioxide_ecma" }
 codegen-units = 16
 "#;
 
+/// Defines `$262`.
+const HOST: &str = include_str!("../runtime/host.rs");
+
 const COMPILE_TIMEOUT: Duration = Duration::from_mins(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How much memory `rustc` can ask for, in kilobytes. More than one runs at once.
@@ -70,8 +73,9 @@ impl Runtime {
         )?;
         write(
             &directory.join("src/lib.rs"),
-            "//! The runtime as a shared library.\npub use trioxide_ecma;\n",
+            "//! The runtime as a shared library.\npub use trioxide_ecma;\npub mod host;\n",
         )?;
+        write(&directory.join("src/host.rs"), HOST)?;
         // The versions that trioxide is tested with.
         fs::copy(repository.join("Cargo.lock"), directory.join("Cargo.lock"))?;
         let output = Command::new("cargo")
@@ -163,10 +167,7 @@ impl Runtime {
             write(&source.join(path), text)?;
         }
         let main = source.join("main.rs");
-        write(
-            &main,
-            &format!("{}\nextern crate test262_runtime as _;\n", program.main),
-        )?;
+        write(&main, &with_host(&program.main))?;
         let binary = directory.join("test");
         let mut command = limited(COMPILER_MEMORY);
         command
@@ -197,6 +198,16 @@ fn limited(memory: u32) -> Command {
     let script = format!("ulimit -v {memory}; ulimit -c 0; exec \"$0\" \"$@\"");
     command.args(["-c", &script]);
     command
+}
+
+/// The main module of a program, whose global object gets `$262` before its code runs.
+fn with_host(main: &str) -> String {
+    let install = "\ntest262_runtime::host::install();";
+    let hidden = main.find("js::hide_globals(");
+    let after = hidden.and_then(|start| Some(start + main[start..].find(");")? + 2));
+    let mut main = main.to_owned();
+    main.insert_str(after.expect("the environment lacks globals"), install);
+    main
 }
 
 /// Runs a command to its end, or stops it after a time. Its output goes through files, which

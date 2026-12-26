@@ -112,6 +112,19 @@ impl Module<'_> {
         flags.is_function() || !flags.intersects(SymbolFlags::FunctionScopedVariable)
     }
 
+    /// Whether this is a `var` whose declaration runs once for each of its bindings.
+    pub fn is_declared_once(&self, symbol: SymbolId) -> bool {
+        let declaration = self.scoping.symbol_declaration(symbol);
+        matches!(self.nodes.kind(declaration), AstKind::VariableDeclarator(_))
+            && self.scoping.symbol_redeclarations(symbol).is_empty()
+            && !self.block_assignments.values().any(|it| *it == symbol)
+            && !self
+                .nodes
+                .ancestor_kinds(declaration)
+                .take_while(|kind| !kind.is_function_like())
+                .any(AstKind::is_iteration_statement)
+    }
+
     /// Whether it loads modules while it runs.
     pub fn has_dynamic_import(&self) -> bool {
         self.nodes

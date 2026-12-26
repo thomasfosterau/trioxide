@@ -1,5 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-proto-from-ctor-realm.js | wrong
 prototype/format/temporal-objects-format-weekday-long.js | wrong
 prototype/format/temporal-objects-format-with-era.js | wrong
 prototype/format/temporal-objects-ignore-timezone.js | wrong

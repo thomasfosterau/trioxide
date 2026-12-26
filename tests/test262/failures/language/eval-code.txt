@@ -1,4 +1,3 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 indirect/lex-env-heritage.js | wrong
-indirect/realm.js | wrong
 indirect/var-env-global-lex-non-strict.js | wrong

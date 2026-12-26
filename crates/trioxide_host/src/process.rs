@@ -55,6 +55,15 @@ pub fn watch(call: &Call<'_>) -> Completion {
                 js::flush_output();
                 std::process::exit(128 + kind.as_raw_value());
             }
+            if [
+                SignalKind::interrupt(),
+                SignalKind::quit(),
+                SignalKind::terminate(),
+            ]
+            .contains(&kind)
+            {
+                js::end_replicas();
+            }
             self::reactor().emit(&received, Vec::new);
         }
     });
@@ -83,6 +92,7 @@ pub fn watch(call: &Call<'_>) -> Completion {
                 js::flush_output();
                 std::process::exit(130);
             }
+            js::end_replicas();
             self::reactor().emit(&received, Vec::new);
         }
     });
