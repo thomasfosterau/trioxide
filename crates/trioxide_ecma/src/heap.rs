@@ -848,6 +848,16 @@ mod tests {
     }
 
     #[test]
+    fn new_objects_that_refer_to_themselves_are_freed() {
+        let object = Object::new();
+        set(&object, "itself", &object);
+        let weak = object.downgrade();
+        drop(object);
+        collect(true);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
     fn objects_that_refer_to_older_ones_are_not_candidates() {
         let leaf = Object::new();
         let node = Object::new();

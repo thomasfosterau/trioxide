@@ -1,0 +1,251 @@
+en-US {}
+  instant | 2/9/2024, 8:04:05 PM | 2/10/2024, 5:04:05 AM
+  dateTime | 2/9/2024, 3:04:05 PM | 2/9/2024, 3:04:05 PM
+  date | 2/9/2024 | 2/9/2024
+  yearMonth | 2/2024 | 2/2024
+  monthDay | 2/9 | 2/9
+  time | 3:04:05 PM | 3:04:05 PM
+  zoned | 2/9/2024, 3:04:05 PM EST | TypeError
+en-US {"dateStyle":"full"}
+  instant | Friday, February 9, 2024 | Saturday, February 10, 2024
+  dateTime | Friday, February 9, 2024 | Friday, February 9, 2024
+  date | Friday, February 9, 2024 | Friday, February 9, 2024
+  yearMonth | February 2024 | February 2024
+  monthDay | February 9 | February 9
+  time | TypeError | TypeError
+  zoned | Friday, February 9, 2024 | TypeError
+en-US {"timeStyle":"long"}
+  instant | 8:04:05 PM UTC | 5:04:05 AM GMT+9
+  dateTime | 3:04:05 PM | 3:04:05 PM
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 3:04:05 PM | 3:04:05 PM
+  zoned | 3:04:05 PM EST | TypeError
+en-US {"dateStyle":"medium","timeStyle":"short"}
+  instant | Feb 9, 2024, 8:04 PM | Feb 10, 2024, 5:04 AM
+  dateTime | Feb 9, 2024, 3:04 PM | Feb 9, 2024, 3:04 PM
+  date | TypeError | Feb 9, 2024
+  yearMonth | TypeError | Feb 2024
+  monthDay | TypeError | Feb 9
+  time | TypeError | 3:04 PM
+  zoned | Feb 9, 2024, 3:04 PM | TypeError
+en-US {"year":"numeric","month":"long"}
+  instant | February 2024 | February 2024
+  dateTime | February 2024 | February 2024
+  date | February 2024 | February 2024
+  yearMonth | February 2024 | February 2024
+  monthDay | February | February
+  time | TypeError | TypeError
+  zoned | February 2024 | TypeError
+en-US {"weekday":"short","day":"numeric"}
+  instant | 9 Fri | 10 Sat
+  dateTime | 9 Fri | 9 Fri
+  date | 9 Fri | 9 Fri
+  yearMonth | TypeError | TypeError
+  monthDay | 9 | 9
+  time | TypeError | TypeError
+  zoned | 9 Fri | TypeError
+en-US {"hour":"numeric","minute":"2-digit","hour12":false}
+  instant | 20:04 | 05:04
+  dateTime | 15:04 | 15:04
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 15:04 | 15:04
+  zoned | 15:04 | TypeError
+en-US {"hour":"numeric","timeZoneName":"short"}
+  instant | 8 PM UTC | 5 AM GMT+9
+  dateTime | 3 PM | 3 PM
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 3 PM | 3 PM
+  zoned | 3 PM EST | TypeError
+en-US {"month":"short","hour":"numeric"}
+  instant | Feb, 8 PM | Feb, 5 AM
+  dateTime | Feb, 3 PM | Feb, 3 PM
+  date | Feb | Feb
+  yearMonth | Feb | Feb
+  monthDay | Feb | Feb
+  time | 3 PM | 3 PM
+  zoned | Feb, 3 PM | TypeError
+es {}
+  instant | 9/2/2024, 20:04:05 | 10/2/2024, 5:04:05
+  dateTime | 9/2/2024, 15:04:05 | 9/2/2024, 15:04:05
+  date | 9/2/2024 | 9/2/2024
+  yearMonth | 2/2024 | 2/2024
+  monthDay | 9/2 | 9/2
+  time | 15:04:05 | 15:04:05
+  zoned | 9/2/2024, 15:04:05 GMT-5 | TypeError
+es {"dateStyle":"full"}
+  instant | viernes, 9 de febrero de 2024 | sábado, 10 de febrero de 2024
+  dateTime | viernes, 9 de febrero de 2024 | viernes, 9 de febrero de 2024
+  date | viernes, 9 de febrero de 2024 | viernes, 9 de febrero de 2024
+  yearMonth | febrero de 2024 | febrero de 2024
+  monthDay | 9 de febrero | 9 de febrero
+  time | TypeError | TypeError
+  zoned | viernes, 9 de febrero de 2024 | TypeError
+es {"timeStyle":"long"}
+  instant | 20:04:05 UTC | 5:04:05 GMT+9
+  dateTime | 15:04:05 | 15:04:05
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 15:04:05 | 15:04:05
+  zoned | 15:04:05 GMT-5 | TypeError
+es {"dateStyle":"medium","timeStyle":"short"}
+  instant | 9 feb 2024, 20:04 | 10 feb 2024, 5:04
+  dateTime | 9 feb 2024, 15:04 | 9 feb 2024, 15:04
+  date | TypeError | 9 feb 2024
+  yearMonth | TypeError | feb 2024
+  monthDay | TypeError | 9 feb
+  time | TypeError | 15:04
+  zoned | 9 feb 2024, 15:04 | TypeError
+es {"year":"numeric","month":"long"}
+  instant | febrero de 2024 | febrero de 2024
+  dateTime | febrero de 2024 | febrero de 2024
+  date | febrero de 2024 | febrero de 2024
+  yearMonth | febrero de 2024 | febrero de 2024
+  monthDay | febrero | febrero
+  time | TypeError | TypeError
+  zoned | febrero de 2024 | TypeError
+es {"weekday":"short","day":"numeric"}
+  instant | vie 9 | sáb 10
+  dateTime | vie 9 | vie 9
+  date | vie 9 | vie 9
+  yearMonth | TypeError | TypeError
+  monthDay | 9 | 9
+  time | TypeError | TypeError
+  zoned | vie 9 | TypeError
+es {"hour":"numeric","minute":"2-digit","hour12":false}
+  instant | 20:04 | 5:04
+  dateTime | 15:04 | 15:04
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 15:04 | 15:04
+  zoned | 15:04 | TypeError
+es {"hour":"numeric","timeZoneName":"short"}
+  instant | 20 UTC | 5 GMT+9
+  dateTime | 15 | 15
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 15 | 15
+  zoned | 15 GMT-5 | TypeError
+es {"month":"short","hour":"numeric"}
+  instant | feb, 20 | feb, 5
+  dateTime | feb, 15 | feb, 15
+  date | feb | feb
+  yearMonth | feb | feb
+  monthDay | feb | feb
+  time | 15 | 15
+  zoned | feb, 15 | TypeError
+ko {}
+  instant | 2024. 2. 9. 오후 8:04:05 | 2024. 2. 10. 오전 5:04:05
+  dateTime | 2024. 2. 9. 오후 3:04:05 | 2024. 2. 9. 오후 3:04:05
+  date | 2024. 2. 9. | 2024. 2. 9.
+  yearMonth | 2024. 2. | 2024. 2.
+  monthDay | 2. 9. | 2. 9.
+  time | 오후 3:04:05 | 오후 3:04:05
+  zoned | 2024. 2. 9. 오후 3시 4분 5초 GMT-5 | TypeError
+ko {"dateStyle":"full"}
+  instant | 2024년 2월 9일 금요일 | 2024년 2월 10일 토요일
+  dateTime | 2024년 2월 9일 금요일 | 2024년 2월 9일 금요일
+  date | 2024년 2월 9일 금요일 | 2024년 2월 9일 금요일
+  yearMonth | 2024년 2월 | 2024년 2월
+  monthDay | 2월 9일 | 2월 9일
+  time | TypeError | TypeError
+  zoned | 2024년 2월 9일 금요일 | TypeError
+ko {"timeStyle":"long"}
+  instant | 오후 8시 4분 5초 UTC | 오전 5시 4분 5초 GMT+9
+  dateTime | 오후 3:04:05 | 오후 3:04:05
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 오후 3:04:05 | 오후 3:04:05
+  zoned | 오후 3시 4분 5초 GMT-5 | TypeError
+ko {"dateStyle":"medium","timeStyle":"short"}
+  instant | 2024. 2. 9. 오후 8:04 | 2024. 2. 10. 오전 5:04
+  dateTime | 2024. 2. 9. 오후 3:04 | 2024. 2. 9. 오후 3:04
+  date | TypeError | 2024. 2. 9.
+  yearMonth | TypeError | 2024. 2.
+  monthDay | TypeError | 2. 9.
+  time | TypeError | 오후 3:04
+  zoned | 2024. 2. 9. 오후 3:04 | TypeError
+ko {"year":"numeric","month":"long"}
+  instant | 2024년 2월 | 2024년 2월
+  dateTime | 2024년 2월 | 2024년 2월
+  date | 2024년 2월 | 2024년 2월
+  yearMonth | 2024년 2월 | 2024년 2월
+  monthDay | 2월 | 2월
+  time | TypeError | TypeError
+  zoned | 2024년 2월 | TypeError
+ko {"weekday":"short","day":"numeric"}
+  instant | 9일 (금) | 10일 (토)
+  dateTime | 9일 (금) | 9일 (금)
+  date | 9일 (금) | 9일 (금)
+  yearMonth | TypeError | TypeError
+  monthDay | 9일 | 9일
+  time | TypeError | TypeError
+  zoned | 9일 (금) | TypeError
+ko {"hour":"numeric","minute":"2-digit","hour12":false}
+  instant | 20:04 | 05:04
+  dateTime | 15:04 | 15:04
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 15:04 | 15:04
+  zoned | 15:04 | TypeError
+ko {"hour":"numeric","timeZoneName":"short"}
+  instant | 오후 8시 UTC | 오전 5시 GMT+9
+  dateTime | 오후 3시 | 오후 3시
+  date | TypeError | TypeError
+  yearMonth | TypeError | TypeError
+  monthDay | TypeError | TypeError
+  time | 오후 3시 | 오후 3시
+  zoned | 오후 3시 GMT-5 | TypeError
+ko {"month":"short","hour":"numeric"}
+  instant | 2월 오후 8시 | 2월 오전 5시
+  dateTime | 2월 오후 3시 | 2월 오후 3시
+  date | 2월 | 2월
+  yearMonth | 2월 | 2월
+  monthDay | 2월 | 2월
+  time | 오후 3시 | 오후 3시
+  zoned | 2월 오후 3시 | TypeError
+parts
+month=Feb;literal= ;year=2024
+hour=3;literal=:;minute=04;literal=:;second=05;literal= ;dayPeriod=PM
+ranges
+instant | Feb 9, 2024, 8:04:05 PM – 11:04:05 PM | Feb 9, 2024, 8:04:05 PM
+dateTime | Feb 9, 2024, 3:04:05 PM – 6:04:05 PM | Feb 9, 2024, 3:04:05 PM
+date | Feb 9 – Mar 20, 2024 | Feb 9, 2024
+yearMonth | Feb – Apr 2024 | Feb 2024
+time | 3:04:05 PM – 6:04:05 PM | 3:04:05 PM
+startRange=Feb;startRange= ;startRange=9;shared= – ;endRange=Mar;endRange= ;endRange=20
+errors
+TypeError
+TypeError
+RangeError
+RangeError
+2/9/2024
+TypeError
+TypeError
+calendars, zones and far dates
+hebrew | 30 Shevat 5784 | 30 Shevat 5784 | Shevat 5784 | 30 Shevat
+coptic | Amshir 1, 1740 AM | Amshir 1, 1740 AM | Amshir 1740 AM | Amshir 1
+japanese | February 9, 6 Reiwa | February 9, 6 Reiwa | February 6 Reiwa | February 9
+islamic-umalqura | Rajab 28, 1445 AH | Rajab 28, 1445 AH | Rajab 1445 AH | Rajab 28
++05:30 | 2/10/2024, 1:34:05 AM GMT+5:30 | 1:34:05 AM GMT+05:30
+-01:00 | 2/9/2024, 7:04:05 PM GMT-1 | 7:04:05 PM GMT-01:00
++00:00 | 2/9/2024, 8:04:05 PM GMT | 8:04:05 PM Greenwich Mean Time
+Asia/Calcutta | 2/10/2024, 1:34:05 AM GMT+5:30 | 1:34:05 AM India Standard Time
+UTC | 2/9/2024, 8:04:05 PM UTC | 8:04:05 PM Coordinated Universal Time
+September 13, 275760 | April 19, 271822
+durations
+1 year, 2 months, 3 weeks, 4 days, 5 hours, 6 minutes, 7 seconds, 8 milliseconds, 9 microseconds | -1 year, 2 months, 3 weeks, 4 days, 5 hours, 6 minutes, 7 seconds, 8 milliseconds, 9 microseconds
+1 J, 2 Mon., 3 Wo., 4 Tg., 5 Std., 6 Min., 7 Sek., 8 ms und 9 μs | -1 J, 2 Mon., 3 Wo., 4 Tg., 5 Std., 6 Min., 7 Sek., 8 ms und 9 μs
+1y2m3w4d5h6m7s8ms9μs | -1y2m3w4d5h6m7s8ms9μs
+1 yr, 2 mths, 3 wks, 4 days, 5:06:07.008009 | -1 yr, 2 mths, 3 wks, 4 days, 5:06:07.008009
+true

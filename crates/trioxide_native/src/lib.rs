@@ -73,10 +73,21 @@ pub struct NativeProgram {
     pub host: Vec<String>,
     /// Why a server doesn't fit [`Runtime::Node`]'s subset, which is faster.
     pub untyped_because: Vec<Diagnostic>,
+    /// What copies of a server on several threads would each have their own of, or do at the same
+    /// time, though the program has one of it. With [`Runtime::Ecma`] there can be more.
+    pub shared: Vec<Diagnostic>,
     /// Problems that don't keep it from being compiled.
     pub warnings: Vec<Diagnostic>,
     /// The numeric functions, one library crate per module.
     pub islands: Vec<IslandSource>,
+}
+
+impl NativeProgram {
+    /// Whether it is a server that provably does the same on several threads.
+    #[must_use]
+    pub fn is_independent(&self) -> bool {
+        self.runtime == Runtime::Node && self.shared.is_empty()
+    }
 }
 
 /// Compiles `input` to Rust, or says why it can't be.

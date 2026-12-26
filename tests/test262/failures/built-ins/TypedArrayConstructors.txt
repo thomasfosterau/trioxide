@@ -1,16 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-ctors-bigint/buffer-arg/proto-from-ctor-realm-sab.js | wrong
-ctors-bigint/buffer-arg/proto-from-ctor-realm.js | wrong
-ctors-bigint/length-arg/proto-from-ctor-realm.js | wrong
-ctors-bigint/no-args/proto-from-ctor-realm.js | wrong
-ctors-bigint/object-arg/proto-from-ctor-realm.js | wrong
-ctors-bigint/typedarray-arg/proto-from-ctor-realm.js | wrong
-ctors/buffer-arg/proto-from-ctor-realm-sab.js | wrong
-ctors/buffer-arg/proto-from-ctor-realm.js | wrong
-ctors/length-arg/proto-from-ctor-realm.js | wrong
-ctors/no-args/proto-from-ctor-realm.js | wrong
-ctors/object-arg/proto-from-ctor-realm.js | wrong
-ctors/typedarray-arg/proto-from-ctor-realm.js | wrong
 ctors/typedarray-arg/throw-type-error-before-custom-proto-access.js | wrong
 from/custom-ctor-returns-immutable-arraybuffer.js | wrong
 internals/DefineOwnProperty/immutable-buffer.js | wrong

@@ -98,7 +98,7 @@ fn difference(
     options::difference_settings(options)
 }
 
-fn time_zone_id(it: &ZonedDateTime) -> Completion<String> {
+pub fn time_zone_id(it: &ZonedDateTime) -> Completion<String> {
     check(it.time_zone().identifier_with_provider(provider::zones()))
 }
 

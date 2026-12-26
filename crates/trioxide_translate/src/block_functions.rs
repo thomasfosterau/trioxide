@@ -69,6 +69,7 @@ fn split(
 ) -> FxHashSet<SymbolId> {
     let mut only_functions = FxHashSet::default();
     let own: FxHashSet<NodeId> = functions.iter().map(|it| it.node).collect();
+    let mut own_symbols: FxHashMap<(ScopeId, SymbolId), SymbolId> = FxHashMap::default();
     for it in functions {
         let variable = it.symbol;
         if !scoping
@@ -81,6 +82,15 @@ fn split(
             continue;
         };
         let flags = SymbolFlags::Function;
+        // Of several in one block, the last is the value of a variable they share.
+        if let Some(&symbol) = own_symbols.get(&(it.scope, variable))
+            && !it.is_alone
+        {
+            scoping.add_symbol_redeclaration(symbol, flags, it.node, id.span);
+            id.symbol_id.set(Some(symbol));
+            it.symbol = symbol;
+            continue;
+        }
         it.symbol = scoping.create_symbol(id.span, id.name, flags, it.scope, it.node);
         id.symbol_id.set(Some(it.symbol));
         // What only the function itself can see, for `if (…) function f() {}`.
@@ -88,6 +98,7 @@ fn split(
             it.function.scope_id.get().unwrap_or(it.scope)
         } else {
             scoping.add_binding(it.scope, id.name, it.symbol);
+            own_symbols.insert((it.scope, variable), it.symbol);
             it.scope
         };
         // With the function out of its block, its uses there may mean what is between, too.

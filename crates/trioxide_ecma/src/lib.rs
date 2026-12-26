@@ -42,6 +42,8 @@ mod hooks;
 mod host;
 mod inspect;
 mod instance;
+#[cfg(feature = "interpret")]
+mod interpret;
 mod items;
 mod json;
 mod key;
@@ -76,6 +78,10 @@ static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub use allocator::{MemoryUsage, memory_usage};
+#[cfg(feature = "interpret")]
+pub use function::with_source;
+#[cfg(feature = "interpret")]
+pub use interpret::{evaluate_in_scopes, evaluate_script};
 pub use trioxide_rt::math;
 
 pub use self::{
@@ -113,7 +119,7 @@ pub use self::{
         define_method, define_setter, evaluate_super_call, field_accessor,
         initialize_instance_elements, instance_with, nullable_with, private_get, private_in,
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
-        set_literal_prototype, super_base, super_call, template_object,
+        set_literal_prototype, show_static, super_base, super_call, template_object,
     },
     closure::{Captures, Kept},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
