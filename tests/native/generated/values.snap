@@ -130,7 +130,7 @@ fn cyclic_direct() -> js::Completion<f64> {
                     js::FunctionKind::Method,
                     &js::key!(""),
                     0,
-                    js::captured([], [&list]),
+                    js::captured([], [&list], []),
                     |call| {
                         let [list] = call.values();
                         Ok(js::get_length(list)?)

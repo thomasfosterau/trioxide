@@ -59,7 +59,7 @@ fn kept_direct(label: &js::Value) -> js::Completion {
             js::FunctionKind::Method,
             &js::key!("passed"),
             0,
-            js::captured([], [label]),
+            js::captured([], [label], []),
             |call| {
                 let [label] = call.values();
                 Ok(label.clone())

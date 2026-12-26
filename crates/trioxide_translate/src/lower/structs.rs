@@ -2205,19 +2205,7 @@ impl<'a> Lowerer<'_, 'a> {
                     ..Body::PLAIN
                 };
                 let key = format!("js::key!({})", quote(&key));
-                let shares_this = analysis.frames[frame.0].shared.contains(&Capture::This);
-                let mut value = self.in_function(frame, body, |this| this.named(initializer, &key));
-                if shares_this {
-                    let binding = self.holding(this.of, "holding");
-                    let ty = value.ty;
-                    value = Ex {
-                        ty,
-                        ..Ex::value(format!(
-                            "{{ let this = js::Binding::{binding}(js::Nullable::of(this.clone())); {} }}",
-                            value.represented_as(ty)
-                        ))
-                    };
-                }
+                let value = self.in_function(frame, body, |this| this.named(initializer, &key));
                 let _ = writeln!(out, "{}", access.set("this", &value));
             }
         }

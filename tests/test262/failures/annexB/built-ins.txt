@@ -1,4 +1,1 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-invalid.js | wrong
-Date/prototype/setYear/date-value-read-before-tonumber-time-part-correct-when-set-to-valid.js | wrong
-RegExp/prototype/compile/pattern-regexp-flags-defined.js | wrong

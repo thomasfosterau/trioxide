@@ -2,7 +2,9 @@
 
 use std::cell::Cell;
 
-use crate::{Attributes, Object, Throw, Value, builtins::Slots, key, realm::intrinsics};
+use crate::{
+    Attributes, Object, PropertyValue, Throw, Value, builtins::Slots, key, realm::intrinsics,
+};
 
 /// A new error object with a message.
 pub(crate) fn create(prototype: &Object, message: &str) -> Object {
@@ -119,6 +121,20 @@ pub(crate) fn describe_object(object: &Object) -> String {
     if crate::builtins::regexp::literal(object).is_some() {
         return "[object RegExp]".into();
     }
-    let name = crate::inspect::constructor_name(object).unwrap_or_else(|| "Object".into());
-    format!("#<{name}>")
+    let mut current = Some(object.clone());
+    while let Some(own) = current {
+        if let Ok(Some(property)) = own.get_own_property(&key!("constructor")) {
+            // One without a name isn't like the one that it extends.
+            return match property.value {
+                PropertyValue::Data(Value::Object(function)) if function.is_callable() => {
+                    Some(crate::function::function_name(&function))
+                }
+                _ => None,
+            }
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| "[object Object]".into(), |name| format!("#<{name}>"));
+        }
+        current = own.get_prototype_of().ok().flatten();
+    }
+    "[object Object]".into()
 }

@@ -171,6 +171,11 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
     if value.is_nullish() {
         return Err(not_async_iterable(value, name));
     }
+    get_async_iterator_if_any(value)?.ok_or_else(|| not_async_iterable(value, name))
+}
+
+/// The same, or `None` for a value without the methods that iterable ones have.
+pub(crate) fn get_async_iterator_if_any(value: &Value) -> Completion<Option<Iterator>> {
     let method = get_method_at(value, symbol_site!(async_iterator))?;
     if !method.is_undefined() {
         let iterator = call(&method, value, &[])?;
@@ -179,14 +184,15 @@ pub fn get_async_iterator(value: &Value, name: &str) -> Completion<Iterator> {
                 "Result of the Symbol.asyncIterator method is not an object",
             ));
         }
-        return get_iterator_direct(iterator);
+        return get_iterator_direct(iterator).map(Some);
     }
     let method = get_method_at(value, symbol_site!(iterator))?;
     if method.is_undefined() {
-        return Err(not_async_iterable(value, name));
+        return Ok(None);
     }
     let sync = get_iterator_from_method(value, &method)?;
-    get_iterator_direct(crate::builtins::async_iterator::create_async_from_sync_iterator(&sync))
+    let sync = crate::builtins::async_iterator::create_async_from_sync_iterator(&sync);
+    get_iterator_direct(sync).map(Some)
 }
 
 fn not_async_iterable(value: &Value, name: &str) -> Throw {

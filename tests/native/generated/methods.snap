@@ -80,7 +80,7 @@ fn vector_scaled_direct(this: &js::Value, factors: &js::Value) -> js::Completion
                             js::FunctionKind::Method,
                             &js::key!(""),
                             1,
-                            js::captured([], [this]),
+                            js::captured([], [this], []),
                             |call| {
                                 let [this] = call.values();
                                 let factor = js::to_number(&call.argument(0))?;

@@ -121,7 +121,7 @@ pub use self::{
         private_method_or_accessor_add, private_set, set_class_elements, set_decorated_elements,
         set_literal_prototype, show_static, super_base, super_call, template_object,
     },
-    closure::Captures,
+    closure::{Captures, Kept, Lending},
     completion::{Abrupt, Completion, StatementCompletion, Throw, function_result},
     console::{format_duration, format_table, set_console_streams},
     context::{async_context, bind_async_context, set_async_context},
@@ -144,7 +144,7 @@ pub use self::{
         instance_behind, known_instance,
     },
     function::{
-        BindingsAndValues, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
+        AllCaptured, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
         bindings, captured, derived_constructor_result, function_create, lent, make_method,
         native_closure, native_function, shared_closure,
     },

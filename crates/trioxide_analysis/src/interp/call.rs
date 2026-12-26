@@ -1,6 +1,8 @@
 //! Calls: to units of the program, to modelled builtins, and to unknown code.
 
-use oxc_ast::ast::{Argument, CallExpression, Expression, MemberExpression, NewExpression};
+use oxc_ast::ast::{
+    Argument, CallExpression, Expression, MemberExpression, NewExpression, PrivateFieldExpression,
+};
 use oxc_syntax::node::NodeId;
 use trioxide_common::NodeRef;
 use trioxide_types::{NumberType, Type, TypedArrayKind};
@@ -119,7 +121,7 @@ impl<'a> Cx<'_, '_, 'a> {
             if member.optional() {
                 self.may_stop();
             }
-            let key = self.member_key(member);
+            let key = self.member_key(&receiver, member);
             // Modelled methods of primitive and builtin receivers.
             if let Some(name) = key_name(&key)
                 && let Some((kind, trust)) = self.receiver_kind(&receiver)
@@ -547,6 +549,7 @@ impl<'a> Cx<'_, '_, 'a> {
             // what this constructor gives back.
             self.this = self.this.join(&replaced);
             self.returned = self.returned.join(&replaced);
+            self.note_private_additions(class);
         }
         if let Some(info) = self.an.world.classes.get(&class) {
             let init = info.init;
@@ -612,6 +615,9 @@ impl<'a> Cx<'_, '_, 'a> {
                     replaced = replaced.join(&value);
                 }
             }
+            if !is_nothing(&replaced) {
+                self.note_private_additions(class);
+            }
         }
         self.run_init(init, this);
         self.record.edges.push(Edge {
@@ -620,6 +626,66 @@ impl<'a> Cx<'_, '_, 'a> {
             trust: Trust::Proven,
         });
         replaced
+    }
+
+    /// Notes that adding `class`'s private members to an object that wasn't made for it throws if
+    /// that has them or can't be extended.
+    fn note_private_additions(&mut self, class: NodeRef) {
+        let info = self.an.world.classes.get(&class);
+        let mut members = info.into_iter().flat_map(|info| &info.members);
+        if members.any(|member| !member.is_static && member.name.starts_with('#')) {
+            self.always(EffectKind::Throws);
+        }
+    }
+
+    /// Notes that using the private member of `member` throws for objects of other classes than
+    /// the one that declares it.
+    pub fn require_private(&mut self, object: &Val, member: &PrivateFieldExpression<'a>) {
+        let nodes = self.module.semantic.nodes();
+        let declares = |class: &oxc_ast::ast::Class<'a>| {
+            class.body.body.iter().find_map(|element| {
+                let key = element.property_key()?;
+                (key.private_name()? == member.field.name).then(|| element.r#static())
+            })
+        };
+        let mut classes = nodes.ancestor_kinds(member.node_id.get());
+        let declared = classes.find_map(|kind| {
+            let oxc_ast::AstKind::Class(class) = kind else {
+                return None;
+            };
+            Some((self.node(class.node_id.get()), declares(class)?))
+        });
+        let has = |class: NodeRef| {
+            let mut class = Some(class);
+            for _ in 0..16 {
+                if class.is_none() || class == declared.map(|(declared, _)| declared) {
+                    break;
+                }
+                class = class.and_then(|it| self.superclass(it));
+            }
+            class.is_some() && class == declared.map(|(declared, _)| declared)
+        };
+        let is_static = declared.is_some_and(|(_, is_static)| is_static);
+        let sites = object.pts.sites().unwrap_or_default();
+        let is_proven = !sites.is_empty()
+            && object.trust == Trust::Proven
+            && sites.iter().all(|&site| match self.an.heap(site) {
+                Some(it) => match it.kind {
+                    ObjKind::Instance(class) => !is_static && has(class),
+                    // Only the class itself has them: its subclasses don't.
+                    ObjKind::Class(class) => {
+                        is_static && declared.is_some_and(|(declared, _)| declared == class)
+                    }
+                    _ => false,
+                },
+                None => false,
+            });
+        let is_declared = matches!(object.ty, Type::Instance(class) if !is_static && has(class));
+        self.effect(
+            EffectKind::Throws,
+            is_proven,
+            is_proven || is_declared && object.trust >= Trust::Declared,
+        );
     }
 
     /// Passes `this` to the class's field initialisers. When unknown code may run them too,

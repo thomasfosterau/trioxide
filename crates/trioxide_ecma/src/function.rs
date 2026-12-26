@@ -14,6 +14,7 @@ use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
     builtins::Slots,
     class::ClassFields,
+    closure::Kept,
     environment::DerivedThis,
     error, heap, key,
     promise::{reject_promise, resolve_promise},
@@ -79,6 +80,16 @@ impl Call<'_> {
     pub fn values<const N: usize>(&self) -> &[Value; N] {
         match self.function.slots() {
             Slots::Function(function) => function.captured.values().try_into().ok(),
+            _ => None,
+        }
+        .expect("compiled code knows what it captured")
+    }
+
+    /// The instances the function captured, in the order that [`captured`] got them.
+    #[inline]
+    pub fn instances<const N: usize>(&self) -> &[Kept; N] {
+        match self.function.slots() {
+            Slots::Function(function) => function.captured.instances().try_into().ok(),
             _ => None,
         }
         .expect("compiled code knows what it captured")
@@ -284,10 +295,11 @@ impl fmt::Debug for SharedCode {
 }
 
 /// What a function captures: the bindings of variables, and the values of those that keep the one
-/// they have when the function is made.
-struct Captured<const N: usize, const M: usize> {
+/// they have when the function is made, of which instances are apart.
+struct Captured<const N: usize, const M: usize, const K: usize> {
     bindings: [Binding; N],
     values: [Value; M],
+    instances: [Kept; K],
 }
 
 /// What [`function_create`] can take as what a function captures.
@@ -304,7 +316,7 @@ pub struct FunctionSlots(Box<Function>);
 
 /// Those that all functions have.
 #[doc(hidden)]
-pub struct Rest(Function<Captured<0, 0>>);
+pub struct Rest(Function<Captured<0, 0, 0>>);
 
 impl fmt::Debug for Rest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -315,7 +327,7 @@ impl fmt::Debug for Rest {
 impl<const N: usize> Capturing for [&Binding; N] {
     #[inline]
     fn put_into(self, rest: Rest) -> FunctionSlots {
-        captured(self, []).put_into(rest)
+        captured(self, [], []).put_into(rest)
     }
 }
 
@@ -326,20 +338,29 @@ pub fn bindings<const N: usize>(bindings: [&Binding; N]) -> [&Binding; N] {
     bindings
 }
 
-/// Captured bindings and values.
+/// What [`captured`] returns.
 #[derive(Debug)]
-pub struct BindingsAndValues<'a, const N: usize, const M: usize>([&'a Binding; N], [&'a Value; M]);
-
-/// What a function captures, if that includes values.
-#[inline]
-pub fn captured<'a, const N: usize, const M: usize>(
+pub struct AllCaptured<'a, const N: usize, const M: usize, const K: usize> {
     bindings: [&'a Binding; N],
     values: [&'a Value; M],
-) -> BindingsAndValues<'a, N, M> {
-    BindingsAndValues(bindings, values)
+    instances: [Kept; K],
 }
 
-impl<const N: usize, const M: usize> Capturing for BindingsAndValues<'_, N, M> {
+/// What a function captures, if that includes values or instances.
+#[inline]
+pub fn captured<'a, const N: usize, const M: usize, const K: usize>(
+    bindings: [&'a Binding; N],
+    values: [&'a Value; M],
+    instances: [Kept; K],
+) -> AllCaptured<'a, N, M, K> {
+    AllCaptured {
+        bindings,
+        values,
+        instances,
+    }
+}
+
+impl<const N: usize, const M: usize, const K: usize> Capturing for AllCaptured<'_, N, M, K> {
     fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
         FunctionSlots(Box::new(Function {
             behaviour: rest.behaviour,
@@ -349,8 +370,9 @@ impl<const N: usize, const M: usize> Capturing for BindingsAndValues<'_, N, M> {
             #[cfg(feature = "interpret")]
             source: rest.source,
             captured: Captured {
-                bindings: self.0.map(Binding::clone),
-                values: self.1.map(Value::clone),
+                bindings: self.bindings.map(Binding::clone),
+                values: self.values.map(Value::clone),
+                instances: self.instances,
             },
         }))
     }
@@ -380,6 +402,10 @@ impl AnyCaptured for Box<[Binding]> {
     fn values(&self) -> &[Value] {
         &[]
     }
+
+    fn instances(&self) -> &[Kept] {
+        &[]
+    }
 }
 
 /// [`Captured`] of any size.
@@ -387,9 +413,11 @@ pub(crate) trait AnyCaptured {
     fn bindings(&self) -> &[Binding];
 
     fn values(&self) -> &[Value];
+
+    fn instances(&self) -> &[Kept];
 }
 
-impl<const N: usize, const M: usize> AnyCaptured for Captured<N, M> {
+impl<const N: usize, const M: usize, const K: usize> AnyCaptured for Captured<N, M, K> {
     #[inline]
     fn bindings(&self) -> &[Binding] {
         &self.bindings
@@ -398,6 +426,11 @@ impl<const N: usize, const M: usize> AnyCaptured for Captured<N, M> {
     #[inline]
     fn values(&self) -> &[Value] {
         &self.values
+    }
+
+    #[inline]
+    fn instances(&self) -> &[Kept] {
+        &self.instances
     }
 }
 
@@ -430,6 +463,9 @@ impl Trace for Function {
         }
         self.captured.bindings().trace(tracer);
         self.captured.values().trace(tracer);
+        for instance in self.captured.instances() {
+            instance.trace(tracer);
+        }
         tracer.cell(&self.home_object);
         tracer.cell(&self.class);
     }
@@ -466,7 +502,7 @@ fn initial_name(key: &PropertyKey) -> JsString {
     }
 }
 
-impl Function<Captured<0, 0>> {
+impl Function<Captured<0, 0, 0>> {
     /// One that captures nothing.
     const fn new(behaviour: Behaviour, name: PropertyKey, length: u32) -> Self {
         Self {
@@ -479,6 +515,7 @@ impl Function<Captured<0, 0>> {
             captured: Captured {
                 bindings: [],
                 values: [],
+                instances: [],
             },
         }
     }

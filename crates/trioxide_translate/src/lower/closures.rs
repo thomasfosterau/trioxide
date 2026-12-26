@@ -142,10 +142,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let code = format!(
             "js::Instance::new({name} {{ {header}
-                captures: js::Captures::new({}, [{}]),
+                captures: js::Captures::new({}, [{}], [{}]),
                 code: |call, {}| {{ let _depth = js::Depth::enter()?; {code} }} }})",
             self.captured_bindings(captures),
             self.captured_values(captures).join(", "),
+            self.captured_instances(captures).join(", "),
             signature.join(", ")
         );
         Some(Ex::instance(code, ty))

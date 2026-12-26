@@ -156,7 +156,7 @@ pub fn once_wrapper(call: &Call<'_>) -> Completion {
         FunctionKind::Method,
         &js::key!("wrapped"),
         0,
-        js::captured([&is_fired], [emitter, kind, listener]),
+        js::captured([&is_fired], [emitter, kind, listener], []),
         |call| {
             let [is_fired] = call.captures();
             let [emitter, kind, listener] = call.values();

@@ -838,6 +838,49 @@ impl Object {
         self.0.prototype.is(prototype)
     }
 
+    /// Whether nothing that an array inherits from has elements, which setting a new one would
+    /// find: an accessor, or one that can't be written.
+    #[inline]
+    pub(crate) fn inherits_no_elements(&self) -> bool {
+        let crate::realm::Intrinsics {
+            array_prototype,
+            object_prototype,
+            ..
+        } = intrinsics();
+        self.inherits_from(array_prototype)
+            && array_prototype.inherits_from(object_prototype)
+            && array_prototype.has_no_elements()
+            && (object_prototype.is_as_set_up() || object_prototype.has_no_elements())
+            || self.inherits_no_elements_from_others()
+    }
+
+    fn has_no_elements(&self) -> bool {
+        match self.slots() {
+            Slots::Array(array) => {
+                array.length() == 0 && (self.is_as_set_up() || self.has_no_index())
+            }
+            Slots::Ordinary => self.has_no_index(),
+            _ => false,
+        }
+    }
+
+    fn has_no_index(&self) -> bool {
+        let keys = self.0.properties.borrow().keys();
+        !keys.iter().any(|key| matches!(key, PropertyKey::Index(_)))
+    }
+
+    #[cold]
+    fn inherits_no_elements_from_others(&self) -> bool {
+        let mut next = self.parent();
+        while let Some(object) = next {
+            if !object.has_no_elements() {
+                return false;
+            }
+            next = object.parent();
+        }
+        true
+    }
+
     /// Whether the own property `key` is enumerable, if there is one.
     pub(crate) fn is_own_enumerable(&self, key: &PropertyKey) -> Completion<Option<bool>> {
         if matches!(self.slots(), Slots::Ordinary) {
@@ -1366,6 +1409,11 @@ impl Object {
         if let Slots::Proxy(proxy) = self.slots() {
             return proxy::prevent_extensions(proxy);
         }
+        if let Slots::TypedArray(array) = self.slots()
+            && !array.has_fixed_length()
+        {
+            return Ok(false);
+        }
         self.materialize();
         if let Slots::Instance(instance) = self.slots() {
             let late = instance.late_keys().into_iter();
@@ -1429,9 +1477,17 @@ impl Object {
             }
             Slots::TypedArray(array) => {
                 if let Some(index) = typed_array::numeric_index(key) {
+                    let attributes = if array.is_immutable() {
+                        Attributes {
+                            enumerable: true,
+                            ..Attributes::NONE
+                        }
+                    } else {
+                        Attributes::ALL
+                    };
                     return Ok(array
                         .get(index)
-                        .map(|value| Property::data(value, Attributes::ALL)));
+                        .map(|value| Property::data(value, attributes)));
                 }
             }
             Slots::Arguments(_) => {
@@ -1508,13 +1564,20 @@ impl Object {
             }
             Slots::TypedArray(array) => {
                 if let Some(index) = typed_array::numeric_index(key) {
-                    if array.get(index).is_none()
-                        || descriptor.configurable == Some(false)
+                    let can_change = !array.is_immutable();
+                    let Some(current) = array.get(index) else {
+                        return Ok(false);
+                    };
+                    if descriptor.configurable == Some(!can_change)
                         || descriptor.enumerable == Some(false)
                         || descriptor.is_accessor()
-                        || descriptor.writable == Some(false)
+                        || descriptor.writable == Some(!can_change)
                     {
                         return Ok(false);
+                    }
+                    if !can_change {
+                        let value = descriptor.value.as_ref();
+                        return Ok(value.is_none_or(|new| crate::same_value(new, &current)));
                     }
                     if let Some(value) = descriptor.value {
                         array.set(index, &value)?;
@@ -1581,16 +1644,18 @@ impl Object {
 
     /// `ArraySetLength`.
     fn array_set_length(&self, array: &Array, descriptor: PropertyDescriptor) -> Completion<bool> {
-        let current = Property::data(
-            array.length().into(),
-            Attributes {
-                writable: array.length_writable.get(),
-                ..Attributes::NONE
-            },
-        );
+        let current = || {
+            Property::data(
+                array.length().into(),
+                Attributes {
+                    writable: array.length_writable.get(),
+                    ..Attributes::NONE
+                },
+            )
+        };
         let writable = descriptor.writable;
         let Some(value) = &descriptor.value else {
-            let allowed = validate_descriptor(true, descriptor, Some(&current)).is_some();
+            let allowed = validate_descriptor(true, descriptor, Some(&current())).is_some();
             if allowed && writable == Some(false) {
                 array.length_writable.set(false);
             }
@@ -1605,7 +1670,8 @@ impl Object {
             value: Some(length.into()),
             ..descriptor
         };
-        if validate_descriptor(true, descriptor, Some(&current)).is_none() {
+        // Those conversions can have changed the array.
+        if validate_descriptor(true, descriptor, Some(&current())).is_none() {
             return Ok(false);
         }
         let mut deleted_all = true;
@@ -2537,6 +2603,9 @@ impl Object {
                 Slots::Namespace(_) => return Ok(false),
                 Slots::TypedArray(array) => {
                     if let Some(index) = typed_array::numeric_index(key) {
+                        if array.is_immutable() {
+                            return Ok(false);
+                        }
                         if matches!(receiver, Value::Object(r) if *r == object) {
                             array.set(index, &value)?;
                             return Ok(true);
