@@ -2958,9 +2958,16 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         draft
             .direct_calls
             .retain(|_, function| !calls_of.contains_key(function));
+        // Code that doesn't know them calls those too, with any arguments.
+        let exposed = &structs.exposed;
         for function in &draft.collector.only_for_structs {
-            if !calls_of.contains_key(function) {
+            if !calls_of.contains_key(function) && !exposed.contains(function) {
                 draft.direct.remove(function);
+            }
+        }
+        for function in exposed {
+            if let Some(direct) = draft.direct.get_mut(function) {
+                direct.needs_object = false;
             }
         }
         for (function, calls) in calls_of {
@@ -2968,7 +2975,9 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
             draft.direct_calls.extend(direct_calls);
             if let Some(direct) = draft.direct.get_mut(&function) {
                 direct.needs_object = false;
-                direct.note_arguments(&mut draft.collector.assigned, &calls);
+                if !exposed.contains(&function) {
+                    direct.note_arguments(&mut draft.collector.assigned, &calls);
+                }
             }
         }
         for (function, direct) in &draft.direct {
@@ -4016,6 +4025,9 @@ impl Analysis {
         }
         if let Some(ty) = self.structs.types.get(&expression.node_id()) {
             return Type::Instance(*ty);
+        }
+        if self.structs.faced.contains_key(&expression.node_id()) {
+            return Type::Any;
         }
         if self.structs.class_names.contains_key(&expression.node_id()) {
             return Type::String;

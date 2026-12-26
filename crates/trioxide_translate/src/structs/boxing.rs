@@ -50,6 +50,7 @@ impl<'a> Walker<'_, '_, 'a> {
                     let candidate = &candidates[*it];
                     let mut methods = candidate.methods.iter();
                     !self.dropped[*it]
+                        && !self.opened.contains(it)
                         && methods.all(|(key, _)| {
                             key.property() == *key
                                 && !matches!(key, Key::Public(name) if is_special(name))
@@ -61,6 +62,7 @@ impl<'a> Walker<'_, '_, 'a> {
 
     pub(super) fn is_boxable(&self, class: usize) -> bool {
         class < self.context.candidates.len()
+            && !self.opened.contains(&class)
             && self.boxable.contains(&self.context.families.root(class))
     }
 
@@ -107,7 +109,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 }
                 // It is in an object already otherwise.
             }
-            class => self.drop_class(class),
+            _ => self.escape(expression, ty),
         }
     }
 
@@ -171,7 +173,8 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.boxes.assigned.contains(name) || is_copy && self.boxes.read.contains(name)
             });
             if is_called || is_used || self.property_slots(root).is_none() {
-                self.drop_class(Some(root));
+                // One that such code can use in more ways takes its place.
+                self.hand_out(Ty::instance(root));
             } else if self.constructed.iter().any(|it| families.root(*it) == root) {
                 self.shown.push(root);
             }

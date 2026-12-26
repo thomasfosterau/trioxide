@@ -117,7 +117,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The captured variables of a function are only in its frame, so this comes last.
-    fn create(
+    pub(super) fn create(
         &self,
         frame: FrameId,
         kind: &str,
@@ -175,7 +175,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let code = if let Some(function) = direct.filter(|it| it.needs_object) {
             // A constant of the module holds it.
             self.direct_code(id, code, function, Type::Any);
-            format!("|call| {}", self.direct_object_code(id, function))
+            format!(
+                "|call| {}",
+                self.direct_object_code(id, function, "call.this")
+            )
         } else {
             let code =
                 self.in_function(frame, body, |this| this.code(None, Some(&it.params), code));
@@ -994,11 +997,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 
     /// The body of the object of a function that direct calls call too.
-    pub(super) fn direct_object_code(&self, id: NodeId, function: &Direct) -> String {
+    /// `this` is code for the argument that a method gets for that.
+    pub(super) fn direct_object_code(&self, id: NodeId, function: &Direct, this: &str) -> String {
         let name = &self.names.direct[self.place][&id];
         let mut arguments = Vec::new();
         if function.is_method() {
-            arguments.push("call.this".to_owned());
+            arguments.push(this.to_owned());
         }
         for index in 0..function.count() {
             let argument = Ex::reference(format!("call.borrowed({index})"));
@@ -1011,14 +1015,14 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let call = format!("self::{name}({arguments})");
         match function.result() {
             Type::Any | Type::Unknown => call,
-            ty => format!("Ok({})", returned(ty, format!("{call}?")).owned()),
+            ty => format!("Ok({})", returned(ty, format!("{call}?")).handed().owned()),
         }
     }
 
     /// Code for the object of a function that direct calls call too. `key` is code for its name.
     fn direct_object(&mut self, it: &Function<'a>, function: &Direct, key: &str) -> String {
         let id = it.node_id.get();
-        let call = self.direct_object_code(id, function);
+        let call = self.direct_object_code(id, function, "call.this");
         self.create(
             self.module.analysis.frame_of[&id],
             function_kind(it, function.is_method()),

@@ -35,6 +35,16 @@ use crate::{
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression to a Rust one.
     pub(super) fn expression(&mut self, expression: &Expression<'a>) -> Ex {
+        if let Some(value) = self.faced(expression) {
+            return value;
+        }
+        let outer = self.own.take();
+        let value = self.plain_expression(expression);
+        self.own = outer;
+        value
+    }
+
+    fn plain_expression(&mut self, expression: &Expression<'a>) -> Ex {
         let ty = self.type_of(expression);
         if let Type::BigInt(width) = ty
             && let Some(value) = self.constant_bigint(expression)
@@ -44,7 +54,7 @@ impl<'a> Lowerer<'_, 'a> {
         self.evaluated(expression).known(ty)
     }
 
-    fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+    pub(super) fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
         let node = expression.node_id();
         let types = &self.module.analysis.structs.types;
         if types.is_boxed(node) {
@@ -1410,8 +1420,7 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
-        if let Some(ty) = self.module.analysis.structs.types.get(&it.node_id.get()) {
-            let ty = *ty;
+        if let Some(ty) = self.module.analysis.structs.own(it.node_id.get()) {
             if let Some(list) = self.new_list(it) {
                 return list;
             }

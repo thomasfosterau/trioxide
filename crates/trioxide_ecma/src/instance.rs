@@ -607,10 +607,14 @@ impl std::fmt::Debug for dyn Cyclic {
 /// Goes through an instance's [`Link`]s for the collector.
 pub struct Links<'a, 't>(&'a mut Tracer<'t>);
 
-impl Links<'_, '_> {
+impl<'t> Links<'_, 't> {
     /// Whether this reports what the instance refers to, and doesn't clear it.
     pub(crate) fn is_visiting(&self) -> bool {
         matches!(self.0, Tracer::Visit(_))
+    }
+
+    pub(crate) fn tracer(&mut self) -> &mut Tracer<'t> {
+        self.0
     }
 
     /// Reports an instance that a table refers to.

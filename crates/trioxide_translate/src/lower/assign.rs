@@ -701,10 +701,10 @@ impl<'a> Lowerer<'_, 'a> {
             ty,
             ..Ex::value(code)
         };
-        let known = self.module.analysis.structs.types.get(&it.node_id.get());
+        let known = self.module.analysis.structs.own(it.node_id.get());
         match known {
             Some(known) if mixed.is_some() && is_used => {
-                let ty = Type::Instance(*known);
+                let ty = Type::Instance(known);
                 let known = whole.found(ty).owned();
                 Ex {
                     ty,
@@ -729,8 +729,8 @@ impl<'a> Lowerer<'_, 'a> {
             is_nullable: true,
             ..holds
         };
-        let whole = self.module.analysis.structs.types.get(&it.node_id.get());
-        let whole = whole.map_or(Type::Any, |ty| Type::Instance(*ty));
+        let whole = self.module.analysis.structs.own(it.node_id.get());
+        let whole = whole.map_or(Type::Any, Type::Instance);
         let current = self.get(place, Type::Any);
         let name = self.temporary("current");
         let _ = write!(code, "let {name} = {};", current.as_instance(nullable));

@@ -106,6 +106,9 @@ impl StructNames {
         let mut fields = Names::default();
         // The collector's.
         fields.unique("header".to_owned());
+        if structure.is_opened {
+            fields.unique("face".to_owned());
+        }
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
@@ -1257,6 +1260,11 @@ impl<'a> Lowerer<'_, 'a> {
             fields.push_str("header: js::Header,");
             initial.push_str("header: js::Header::new(),");
         }
+        if structure.is_opened {
+            fields.push_str("face: js::Face,");
+            initial.push_str("face: ::std::default::Default::default(),");
+            links.push_str("links.face(&self.face);");
+        }
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
         }
@@ -1888,6 +1896,7 @@ impl<'a> Lowerer<'_, 'a> {
             start = format!("{{ let this = &this; {start} }}\n");
         }
         self.struct_methods(it, id, class);
+        self.faced_class(it, id, class);
         let (signature, arguments) = self.passed_on(class);
         if let Some(constructor) = &class.constructor {
             let _ = writeln!(
@@ -2289,8 +2298,8 @@ impl<'a> Lowerer<'_, 'a> {
                 target.returns
             }
         });
-        let ty = match analysis.structs.types.get(&call) {
-            Some(ty) => Type::Instance(*ty),
+        let ty = match analysis.structs.own(call) {
+            Some(ty) => Type::Instance(ty),
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
         // An optional call only evaluates arguments if there is a method.
@@ -2362,6 +2371,11 @@ impl<'a> Lowerer<'_, 'a> {
             Type::Instance(ty) => ty.is_nullable,
             ty => matches!(ty, Type::Mixed(_)),
         };
+        if let InstanceTest::Faced(of) = test {
+            let name = self.type_name(*of);
+            let test = format!("js::instance_behind::<{name}>({}).is_some()", left.by_ref());
+            return Some(Ex::boolean(test));
+        }
         let left = left.operand();
         Some(Ex::boolean(match (test, is_nullable) {
             (InstanceTest::Never, _) => format!("{{ let _ = {left}; false }}"),
@@ -2386,7 +2400,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             // Only `in` is for that.
-            (InstanceTest::Property(_) | InstanceTest::Defined(_), _) => return None,
+            (InstanceTest::Property(_) | InstanceTest::Defined(_) | InstanceTest::Faced(_), _) => {
+                return None;
+            }
         }))
     }
 
@@ -2429,6 +2445,7 @@ impl<'a> Lowerer<'_, 'a> {
             InstanceTest::Never | InstanceTest::Boxed(..) => {
                 format!("{{ let _ = {instance}; false }}")
             }
+            InstanceTest::Faced(_) => return None,
             InstanceTest::Always => format!("{{ let _ = {instance}; true }}"),
             InstanceTest::Classes(classes) => {
                 format!("matches!({instance}.class, {})", numbers(classes))
