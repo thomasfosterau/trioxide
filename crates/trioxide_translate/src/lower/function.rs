@@ -514,7 +514,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
-                    writeln!(out, "let mut {name} = {};", super::undefined(ty))
+                    writeln!(
+                        out,
+                        "let mut {name} = {};",
+                        super::undefined(variable.stored())
+                    )
                 }
                 (Storage::Local, Type::String) => {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
@@ -827,7 +831,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     Ex::value(name.clone())
                 };
                 let value = match ty {
-                    Type::Integer | Type::Tag | Type::OptionalTag => returned(ty, name.clone()),
+                    Type::Integer | Type::OptionalInteger | Type::Tag | Type::OptionalTag => {
+                        returned(ty, name.clone())
+                    }
                     _ => Ex { ty, ..value },
                 };
                 this.declare_early(symbol, &mut out);

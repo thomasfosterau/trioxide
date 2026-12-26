@@ -1052,6 +1052,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   it that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
+- `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
+  `source` is a field of `target` (`Walker::walk_assign`). A property that some sources lack only counts if it isn't
+  `undefined`, so nothing may give it that. A setter, or any other use of `Object.assign`, keeps both objects.
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.
 - A function with a rest parameter that the program does nothing with but call takes a list, which
   its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
@@ -1132,6 +1135,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   like are direct calls, and so is `test` of a regular expression without the `g` and `y` flags
   that is a literal or a constant (`trioxide_translate`'s `globals.rs`), if the program can't
   replace them. It only remembers the match if the program could read `RegExp.$1`.
+- A list without holes also notes where its elements are and how many there are, next to the borrow
+  count and not behind it (`list/view.rs`). So reading or assigning an element that exists takes
+  one comparison. Anything that can move elements notes that again when it is done.
 - `text.replace(/pattern/, …)` and `replaceAll` with a literal make no object for the pattern. The
   receiver can have any type: one that turns out not to be a String gets its own method called.
 - `Object.keys`, `values`, `entries`, `getPrototypeOf`, `getOwnPropertyNames`, `getOwnPropertySymbols` and
@@ -1139,8 +1145,22 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   direct calls for values of any type (`trioxide_ecma::builtins::direct`), unless the program can
   replace them. What `Object.keys` returns is a list of Strings, like that of `split`.
 - `view.getInt32(…)` and the like give a Rust integer where `view` only ever holds a new `DataView`.
+- The element type of a typed array is known where the program creates it, or where TypeScript
+  declares a variable, parameter or field to hold one. The array stays a JavaScript object, but
+  `a[i]` and `a[i] = x` look at its bytes directly (`trioxide_ecma::builtins::typed_element`),
+  after one check that it is such an array whose elements are all there. Anything else, such as
+  a detached or resized buffer, takes the usual way. `a[i]` is an `OptionalInteger` for elements
+  of 8 and 16 bits, with a range of its own, and an `OptionalNumber` for others. `a.length` is
+  direct too, while nothing on the way to the prototypes' own `length` replaces it.
+- `Math.fround(x)` is `f64::from(x as f32)`, so rustc calculates with `f32`s where it can prove
+  the result the same. A constant that holds a function of `Math`
+  (`const fround = Math.fround`, `const { sqrt } = Math`) is called like the function itself
+  (`analysis/math_names.rs`).
 - An element of a list of Numbers takes 8 bytes, and reading one gives an `OptionalNumber`: an
-  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Only Booleans take 1 byte
+  `f64` with a NaN of its own for `undefined`, so that `ToNumber` is free. Where every value that
+  the program puts in a list is an integer of 32 bits above -2^31, an element takes 4 bytes, and
+  -2^31 stands for `undefined` (`OptionalInteger`, whose range `analysis/ranges.rs` finds like
+  those of variables). Only Booleans take 1 byte
   each (`OptionalBoolean`), and only Strings 8 (`OptionalString`). One of a list of other
   values is a `Value`, of 16 bytes. Variables, parameters, results and fields that are always a
   Number, Boolean or String, or `undefined`, have those types too, so `T | undefined` from
@@ -1168,6 +1188,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   needed. There is an enum only if it takes no more space than all fields next to each other.
   `JSON.stringify` and `console.log` match on it, and know from the variant which properties
   an object has, in which order.
+  So does `'error' in result`, for unions that only their properties tell apart. If a literal
+  doesn't say for good which properties its objects have, as when a missing one is assigned later,
+  an object that `in` searches is a dictionary.
 - What holds objects of one kind besides Strings, Numbers, Booleans, `null` or `undefined`
   (`string | Element`) is a Rust enum (`js::Mixed<T>`, 16 bytes) with a variant for each: variables,
   parameters, results, fields, elements of lists, and what is in a `Map` or `Set`. Which places
@@ -1177,8 +1200,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   and about properties such as `this.next` or `node.left`. It forgets that when something assigns
   the variable or a property of that name, and what it knows of properties at every call.
   TypeScript doesn't do the latter, so a program that relies on a property staying the same
-  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, default
-  values, and `??=`, `||=` and `&&=`.
+  over a call keeps these objects dynamic. So do a union that closures share, `JSON.parse`, and
+  `??=`, `||=` and `&&=` of what a getter returns.
 - An object literal that is used with names that aren't known, as in `counts[word] += 1`, is a
   dictionary with a Rust type for its values (`trioxide_ecma::record`, keys in JavaScript's
   order), if the program only reads, assigns, tests and deletes entries, and goes through it with
@@ -1387,7 +1410,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   JSON (`ModuleGraph::include_packages`). A `CommonJS` file becomes two ES modules
   (`trioxide_project/src/commonjs.rs`): one gives its code to the runtime, in the function that Node
   wraps it in, and one with the file's own path runs it and exports `module.exports` and the names that
-  Node's scanner finds in the source. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
+  Node's scanner finds in the source. The strict file that the program starts with runs at once, so its
+  code is at the top of the second one, unless it has something there that only a function can (`return`,
+  `arguments`, `new.target`): its functions and classes are then analysed like those of an ES module, and its classes can be
+  structs. `require` is `lib/internal/commonjs.js`, with Node's cache, cycles
   and errors. A specifier that isn't constant finds the files that are in the program anyway. An ES module that is
   required runs then, not before. A file without `'use strict'` is sloppy
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in

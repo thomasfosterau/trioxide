@@ -63,7 +63,7 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::typed_name,
+    declared::{letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
 };
 

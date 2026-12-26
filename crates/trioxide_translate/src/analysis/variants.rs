@@ -58,9 +58,10 @@ fn variants(
     let is_ordered = shapes.iter().all(|it| it.fields.is_sorted());
     let mut fields = 0..structure.fields.len();
     let has_all = fields.all(|index| shapes.iter().all(|it| it.fields.contains(&index)));
-    // `console` shows which properties an object has, and both in what order.
-    let is_exact =
-        structure.is_shown && !(is_ordered && has_all) || structure.is_written && !is_ordered;
+    // `console` shows which properties an object has, and `in` finds out. The order matters to
+    // `console` and `JSON.stringify`.
+    let is_exact = (structure.is_shown || structure.is_searched) && !has_all
+        || (structure.is_shown || structure.is_written) && !is_ordered;
     if varied.is_empty() && !is_exact {
         return None;
     }
