@@ -433,6 +433,16 @@ impl Ex {
         Self::value(code).with_path(path)
     }
 
+    /// The private element of `object` with this name.
+    fn private_member(object: &Self, name: &str) -> Self {
+        let code = match object.stored_path() {
+            Some(path) => format!("{path}.get_private({name})?"),
+            None => format!("js::private_get({}, {name})?", object.by_ref()),
+        };
+        let path = object.as_path();
+        Self::value(code).with_path(path.map(|path| format!("{path}.private({name})?")))
+    }
+
     /// The property of `object` under the key that `property` is, a reference to which can be
     /// evaluated without changing any value but Numbers if `is_quiet`.
     fn plain_element(object: &Self, property: &Self, is_quiet: bool) -> Self {
@@ -562,6 +572,8 @@ impl Ex {
             (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), _) => {
                 format!("&{}", self.code)
             }
+            (Type::String, Kind::Variable(_)) => format!("&*js::lent(&{})", self.operand()),
+            (Type::OptionalString, Kind::Variable(_)) => format!("&*{}.lent()", self.operand()),
             _ => format!("&{}", self.owned()),
         }
     }
@@ -1370,9 +1382,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 if variable.ty == Type::String && self.is_lasting_binding(self.module, symbol) =>
             {
                 Ex {
-                    ty: Type::String,
                     borrows: (storage == Storage::Static).then_some(Lender::Scope),
-                    ..Ex::reference(format!("js::known_string({name}.lasting())"))
+                    ..Ex::reference(format!("{name}.lasting()")).known(Type::String)
                 }
             }
             Storage::Shared | Storage::Static => {
@@ -1491,8 +1502,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         matches!(variable.storage, Storage::Shared | Storage::Static)
             && matches!(variable.ty, Type::Any | Type::String)
             && !is_early_class
-            && !flags.intersects(SymbolFlags::FunctionScopedVariable)
             && !module.scoping.symbol_is_mutated(symbol)
+            && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
+                // Its declaration can run while code here waits.
+                || !self.body.suspends() && module.is_declared_once(symbol))
     }
 
     /// Whether functions capture the value of a variable or of `this`, and not its binding.
@@ -1733,6 +1746,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
     }
 
+    /// A private name, as a `&js::PrivateName`.
     fn private_name(&self, node: NodeId) -> String {
         match self.module.analysis.private_references.get(&node) {
             Some(&id) => {
