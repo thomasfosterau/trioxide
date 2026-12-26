@@ -32,7 +32,7 @@ pub fn evaluate() -> js::Completion<()> {
             2,
             [],
             |call| {
-                let value = call.argument(0);
+                let value = call.borrowed(0);
                 Ok(value.clone())
             },
         ),

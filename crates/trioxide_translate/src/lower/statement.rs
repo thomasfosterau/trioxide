@@ -215,7 +215,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Statement::ThrowStatement(it) => {
                 let value = self.expression(&it.argument).owned();
-                let _ = writeln!(out, "return Err(js::Throw({value}).into());");
+                let _ = writeln!(out, "return Err(js::Throw::new({value}).into());");
             }
             Statement::BreakStatement(it) => {
                 let label = it.label.as_ref().map(|label| label.name.as_str());
@@ -633,10 +633,28 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
-        let iterable = self.iterable(&it.right, it.r#await).by_ref();
-        let name = quote(&self.describe(&it.right));
-        let iterator = self.unique("iterator");
         let suspends = self.module.analysis.suspending.contains(&it.node_id.get());
+        let entries = if suspends {
+            None
+        } else {
+            self.entries_of(&it.right)
+        };
+        let start = if let Some(object) = entries {
+            format!("js::iterate_entries({object})?")
+        } else {
+            let get = match (suspends, it.r#await) {
+                (false, _) => "iterate",
+                (true, false) => "get_iterator",
+                (true, true) => "get_async_iterator",
+            };
+            let iterable = self.iterable(&it.right, it.r#await).by_ref();
+            format!(
+                "js::{get}({iterable}, {})?",
+                quote(&self.describe(&it.right))
+            )
+        };
+        let iterator = self.unique("iterator");
+        let _ = write!(out, "{{ {head} let mut {iterator} = {start};");
         let using = match &it.left {
             ForStatementLeft::VariableDeclaration(it) if it.kind.is_using() => {
                 Some(it.kind.is_await_using())
@@ -644,9 +662,21 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         };
         let mut pattern = String::new();
+        let elements = if suspends {
+            None
+        } else {
+            plain_elements(&it.left)
+        };
+        let step = match &elements {
+            Some(elements) => format!("step_elements::<{}>()?", elements.len()),
+            None => "step_value()?".to_owned(),
+        };
         let mut body = |this: &mut Self, out: &mut String| {
             let body = |this: &mut Self, out: &mut String| {
-                let left = this.for_left(&it.left, out);
+                let left = match &elements {
+                    Some(elements) => this.for_elements(&it.left, elements, out),
+                    None => this.for_left(&it.left, out),
+                };
                 this.nested(&it.body, out);
                 left
             };
@@ -659,10 +689,6 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if !suspends {
             // The iterator closes itself if an error leaves the loop.
-            let _ = write!(
-                out,
-                "{{ {head} let mut {iterator} = js::iterate({iterable}, {name})?;"
-            );
             self.jumps.push(Jump::Target {
                 id,
                 labels,
@@ -679,19 +705,10 @@ impl<'a> Lowerer<'_, 'a> {
             let label = label(id, is_broken || is_continued);
             let _ = writeln!(
                 out,
-                "{label}while let Some({pattern}) = {iterator}.step_value()? {{ {code} }} }}"
+                "{label}while let Some({pattern}) = {iterator}.{step} {{ {code} }} }}"
             );
             return;
         }
-        let get = if it.r#await {
-            "get_async_iterator"
-        } else {
-            "get_iterator"
-        };
-        let _ = write!(
-            out,
-            "{{ {head} let mut {iterator} = js::{get}({iterable}, {name})?;"
-        );
         self.jumps.push(Jump::Target {
             id,
             labels,
@@ -723,6 +740,32 @@ impl<'a> Lowerer<'_, 'a> {
             out,
             "{label}while let Some({pattern}) = {step} {{ {code} }} }}"
         );
+    }
+
+    /// Declares the variables of a pattern with [`plain_elements`], and returns the Rust pattern
+    /// for the elements.
+    fn for_elements(
+        &mut self,
+        left: &ForStatementLeft<'a>,
+        elements: &[Option<&BindingPattern<'a>>],
+        out: &mut String,
+    ) -> String {
+        out.push_str(&self.uninitialized_head(left));
+        let mut names = Vec::new();
+        for element in elements {
+            let Some(element) = element else {
+                names.push("_".to_owned());
+                continue;
+            };
+            let value = self.unique("value");
+            let bound = Ex {
+                kind: Kind::Variable(None),
+                ..Ex::value(value.clone())
+            };
+            self.bind(element, &bound, out);
+            names.push(value);
+        }
+        format!("[{}]", names.join(", "))
     }
 
     /// A `for`-`of` loop over a list or collection, which has no iterator to close.
@@ -1159,7 +1202,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = match catch {
                 Some((error, code)) => writeln!(
                     out,
-                    "if let Err(js::Throw({error})) = {completion} {{ {code} }}"
+                    "if let Err(throw) = {completion} {{ let {error} = throw.into_value(); {code} }}"
                 ),
                 None => writeln!(out, "{completion}?;"),
             };
@@ -1172,7 +1215,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             None => write!(
                 out,
-                "Err(js::Abrupt::Throw(error)) => return Err(js::Throw(error).into()),"
+                "Err(js::Abrupt::Throw(error)) => return Err(js::Throw::new(error).into()),"
             ),
         };
         if exits.returns || self.body.is_generator {
@@ -1346,4 +1389,25 @@ fn last_statement<'s, 'a>(statements: &'s [Statement<'a>]) -> Option<&'s Stateme
         [Statement::BlockStatement(block)] => block.body.last(),
         statements => statements.last(),
     }
+}
+
+/// The one or two elements of the pattern that a loop declares, if it only names them. Nothing can
+/// tell then if they are taken at once.
+fn plain_elements<'e, 'a>(
+    left: &'e ForStatementLeft<'a>,
+) -> Option<Vec<Option<&'e BindingPattern<'a>>>> {
+    let ForStatementLeft::VariableDeclaration(declaration) = left else {
+        return None;
+    };
+    let BindingPattern::ArrayPattern(pattern) = &declaration.declarations.first()?.id else {
+        return None;
+    };
+    let is_plain = pattern.rest.is_none()
+        && (1..=2).contains(&pattern.elements.len())
+        && pattern.elements.iter().all(|it| {
+            it.as_binding_pattern()
+                .is_none_or(|it| matches!(it, BindingPattern::BindingIdentifier(_)))
+        });
+    let elements = pattern.elements.iter().map(|it| it.as_binding_pattern());
+    is_plain.then(|| elements.collect())
 }

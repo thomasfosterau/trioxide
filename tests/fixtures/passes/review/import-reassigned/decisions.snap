@@ -1,0 +1,19 @@
+---
+source: crates/trioxide_js/tests/decisions.rs
+description: tests/fixtures/passes/review/import-reassigned
+input_file: tests/fixtures/passes/review/import-reassigned/input.ts
+---
+//- input.ts
+25:59 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+25:59 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+6:3 for-of applied
+7:3 for-of applied
+24:9 closure-hoist applied
+25:9 closure-hoist applied
+26:17 inline-fn applied
+27:16 inline-fn applied
+28:24 inline-fn skipped: the body isn't a single `return`, and the call isn't a statement, declaration, `return` or assignment of its own
+28:32 inline-fn skipped: the body isn't a single `return`, and the call isn't a statement, declaration, `return` or assignment of its own
+25:16 inline-fn applied
+24:17 inline-fn applied
+//- state.ts

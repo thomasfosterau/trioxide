@@ -73,7 +73,7 @@ fn box_new(
     )
 }
 fn pick_direct(first: bool) -> js::Completion {
-    Ok(if first { POINT.value() } else { BOX.value() })
+    Ok(if first { POINT.lasting().clone() } else { BOX.lasting().clone() })
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -87,8 +87,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| self::point_constructor_direct(
                 call.this,
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             ),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -106,8 +106,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| self::box_constructor_direct(
                 call.this,
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             ),
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
@@ -124,8 +124,8 @@ pub fn evaluate() -> js::Completion<()> {
             1,
             [],
             |call| {
-                let other = call.argument(0);
-                if js::to_boolean(&other) {
+                let other = call.borrowed(0);
+                if js::to_boolean(other) {
                     return Ok(other.clone());
                 }
                 Ok(js::Value::Undefined)
@@ -136,7 +136,7 @@ pub fn evaluate() -> js::Completion<()> {
     let child = {
         let (constructor_4, prototype_4) = js::class_create(
             &js::key!("Child"),
-            Some(POINT.value()),
+            Some(POINT.lasting().clone()),
             0,
             [],
             |call| {
@@ -173,7 +173,7 @@ pub fn evaluate() -> js::Completion<()> {
     let shapes = js::Value::Object(
         js::create_array_from_list([
             self::point_new(
-                &POINT.value(),
+                POINT.lasting(),
                 &js::Value::number((x as f64)),
                 &js::Value::number(
                     (({
@@ -184,26 +184,26 @@ pub fn evaluate() -> js::Completion<()> {
                 ),
             )?,
             self::box_new(
-                &BOX.value(),
+                BOX.lasting(),
                 &js::Value::number((x as f64)),
                 &js::string!("a"),
             )?,
-            self::box_new(&BOX.value(), &js::Value::Null, &js::Value::Undefined)?,
+            self::box_new(BOX.lasting(), &js::Value::Null, &js::Value::Undefined)?,
         ]),
     );
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                shapes.clone(),
-                js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
-                js::evaluate_new(&child, &[], "Child")?,
-                js::evaluate_new(&counts, &[], "Counts")?,
-                js::evaluate_new(
+            &js::Lent::new([
+                &shapes,
+                &js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
+                &js::evaluate_new(&child, &[], "Child")?,
+                &js::evaluate_new(&counts, &[], "Counts")?,
+                &js::evaluate_new(
                     &self::pick_direct(x > 1_i64)?,
                     &[js::Value::number(1.0), js::Value::number(2.0)],
                     "pick(...)",
                 )?,
-            ],
+            ]),
             "console.log",
         )?;
     Ok(())

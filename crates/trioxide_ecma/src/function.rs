@@ -3,6 +3,9 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     fmt,
+    marker::PhantomData,
+    mem::ManuallyDrop,
+    ops::Deref,
     rc::Rc,
     sync::Arc,
 };
@@ -38,6 +41,7 @@ impl Call<'_> {
     }
 
     /// The argument at `index`, or `undefined`.
+    #[inline]
     pub fn argument(&self, index: usize) -> Value {
         self.arguments.get(index).cloned().unwrap_or_default()
     }
@@ -102,6 +106,37 @@ impl Call<'_> {
             Slots::Function(function) => function.home_object.borrow().as_ref().into(),
             _ => Value::Undefined,
         }
+    }
+}
+
+/// Arguments that stay the caller's: values where they are stored, side by side as a function
+/// takes them, without counting other references to them.
+#[derive(Debug)]
+pub struct Lent<'v, const N: usize> {
+    values: [ManuallyDrop<Value>; N],
+    lender: PhantomData<&'v Value>,
+}
+
+impl<'v, const N: usize> Lent<'v, N> {
+    /// Lends these values.
+    #[inline]
+    pub fn new(values: [&'v Value; N]) -> Self {
+        Self {
+            // SAFETY: nothing drops or changes the copies, and for as long as they are lent, the
+            // originals stay where they are.
+            values: values.map(|value| ManuallyDrop::new(unsafe { std::ptr::read(value) })),
+            lender: PhantomData,
+        }
+    }
+}
+
+impl<const N: usize> Deref for Lent<'_, N> {
+    type Target = [Value];
+
+    #[inline]
+    fn deref(&self) -> &[Value] {
+        // SAFETY: `ManuallyDrop<Value>` has the layout of `Value`.
+        unsafe { std::slice::from_raw_parts(self.values.as_ptr().cast(), N) }
     }
 }
 

@@ -304,7 +304,7 @@ fn clear_queues() {
 /// Reports an error nothing caught, and stops the program as Node does. In a worker, its event
 /// loop has nothing left to do then, so this is only for code that the loop calls.
 pub(crate) fn report_uncaught(throw: &Throw) {
-    let Throw(value) = throw;
+    let value = throw.value();
     context::enter_thrower();
     if tell_process("uncaughtException", std::slice::from_ref(value)) {
         hooks::tell_thrown();
@@ -394,12 +394,12 @@ fn run_microtasks() {
     }
     if let Some((promise, throw, context)) = take_unhandled_rejection() {
         drop(crate::set_async_context(context));
-        let arguments = [throw.0.clone(), promise.into()];
+        let arguments = [throw.value().clone(), promise.into()];
         if tell_process("unhandledRejection", &arguments) {
             context::clear();
             return run_microtasks();
         }
-        report_uncaught(&match &throw.0 {
+        report_uncaught(&match throw.value() {
             Value::Object(reason) if matches!(reason.slots(), crate::builtins::Slots::Error) => {
                 throw
             }
@@ -419,7 +419,7 @@ fn rejection_error(reason: &Value) -> Throw {
         inspect(reason)
     );
     let throw = crate::builtins::dom_exception::plain_error("ERR_UNHANDLED_REJECTION", &message);
-    if let Value::Object(error) = &throw.0 {
+    if let Value::Object(error) = throw.value() {
         let name = "UnhandledPromiseRejection";
         error.define("name", name.into(), Attributes::HIDDEN);
     }
@@ -709,7 +709,7 @@ fn function_argument(call: &Call<'_>, kind: &str, once: bool, object: Value) -> 
             "The \"callback\" argument must be of type function. Received {}",
             inspect(&callback)
         ));
-        if let Throw(Value::Object(error)) = &error {
+        if let Value::Object(error) = error.value() {
             error.define("code", "ERR_INVALID_ARG_TYPE".into(), Attributes::ALL);
         }
         return Err(error);

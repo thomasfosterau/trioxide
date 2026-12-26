@@ -109,8 +109,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| self::vector_constructor_direct(
                 call.this,
-                js::to_number(&call.argument(0))?,
-                js::to_number(&call.argument(1))?,
+                js::to_number(call.borrowed(0))?,
+                js::to_number(call.borrowed(1))?,
             ),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -128,7 +128,7 @@ pub fn evaluate() -> js::Completion<()> {
                     [],
                     |call| Ok(
                         js::Value::number(
-                            self::vector_dot_direct(call.this, &call.argument(0))?,
+                            self::vector_dot_direct(call.this, call.borrowed(0))?,
                         ),
                     ),
                 ),
@@ -160,7 +160,7 @@ pub fn evaluate() -> js::Completion<()> {
                     &key,
                     1,
                     [],
-                    |call| self::vector_scaled_direct(call.this, &call.argument(0)),
+                    |call| self::vector_scaled_direct(call.this, call.borrowed(0)),
                 ),
                 false,
             )?;
@@ -200,7 +200,7 @@ pub fn evaluate() -> js::Completion<()> {
         let mut iterator = vectors.clone().iterate();
         while let Some(value) = iterator.next() {
             let vector_2 = value;
-            if let Err(js::Throw(error_2)) = (|| -> js::Completion<()> {
+            if let Err(throw) = (|| -> js::Completion<()> {
                 js::Method::member(
                         &js::global_at(js::site!("console"))?,
                         js::site!("log"),
@@ -228,6 +228,7 @@ pub fn evaluate() -> js::Completion<()> {
                     )?;
                 Ok(())
             })() {
+                let error_2 = throw.into_value();
                 let error = error_2;
                 js::Method::member(
                         &js::global_at(js::site!("console"))?,

@@ -410,6 +410,8 @@ pub struct Facts {
     class_shapes: FxHashMap<ClassId, Fact<ClassShape>>,
     functions: FxHashMap<FunctionId, FunctionInfo>,
     imports: FxHashMap<SymbolRef, SymbolRef>,
+    /// Imports of what no module here assigns after its declaration.
+    fixed_imports: FxHashSet<SymbolRef>,
     call_graph: CallGraph,
     /// Call sites where unknown code may run as well.
     open_sites: FxHashSet<NodeRef>,
@@ -634,6 +636,12 @@ impl Facts {
     /// The exported binding an import binding refers to (the linker's answer).
     pub fn resolve_import(&self, symbol: SymbolRef) -> Option<SymbolRef> {
         self.imports.get(&symbol).copied()
+    }
+
+    /// Whether an import always reads the same value once it is initialised: nothing assigns
+    /// the exported binding. False for what isn't known, such as a package's export.
+    pub fn is_import_fixed(&self, symbol: SymbolRef) -> bool {
+        self.fixed_imports.contains(&symbol)
     }
 
     /// What the call (or `new`, or implicit-call) site `site` may call: the call graph's
@@ -865,6 +873,7 @@ impl Facts {
             .retain(|symbol, _| symbol.module != module);
         self.imports
             .retain(|import, target| import.module != module && target.module != module);
+        self.fixed_imports.retain(|import| import.module != module);
         self.constants.retain(|symbol, _| symbol.module != module);
         self.enum_members
             .retain(|(symbol, _), _| symbol.module != module);
@@ -1126,6 +1135,10 @@ impl Facts {
 
     pub(crate) fn set_import(&mut self, import: SymbolRef, target: SymbolRef) {
         self.imports.insert(import, target);
+    }
+
+    pub(crate) fn set_import_fixed(&mut self, import: SymbolRef) {
+        self.fixed_imports.insert(import);
     }
 
     pub(crate) fn set_symbol_constant(&mut self, symbol: SymbolRef, constant: Constant) {

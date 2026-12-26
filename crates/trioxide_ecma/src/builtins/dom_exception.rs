@@ -90,7 +90,7 @@ pub(crate) fn copy(error: &Object) -> Option<Object> {
 
 /// Throws a `DOMException`.
 pub(crate) fn throw(name: &str, message: &str) -> Throw {
-    Throw(create(name, message))
+    Throw::new(create(name, message))
 }
 
 fn slot(
@@ -168,12 +168,12 @@ pub(super) fn set_up(realm: &Intrinsics) {
 }
 
 /// Gives an error the `code` Node gives it, which its stack shows too.
-fn with_code(Throw(error): Throw, name: &str, code: &str, message: &str) -> Throw {
-    if let Value::Object(error) = &error {
+fn with_code(throw: Throw, name: &str, code: &str, message: &str) -> Throw {
+    if let Value::Object(error) = throw.value() {
         error::install_stack(error, &format!("{name} [{code}]: {message}"));
         error.define(key!("code"), code.into(), Attributes::ALL);
     }
-    Throw(error)
+    throw
 }
 
 /// A `TypeError` with a `code`.
