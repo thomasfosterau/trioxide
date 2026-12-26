@@ -121,6 +121,9 @@ pub(crate) enum Slots {
     WeakSet(collections::WeakTable),
 }
 
+/// The elements and `callee` that `arguments` starts with.
+type FirstArguments = (Box<[Value]>, Option<Object>);
+
 /// The internal slots of a function's `arguments`.
 #[derive(Debug)]
 pub(crate) struct Arguments {
@@ -128,7 +131,7 @@ pub(crate) struct Arguments {
     pub(crate) mapped: RefCell<Vec<Option<Binding>>>,
     /// The elements and `callee`, whose getter throws if there is none, until they become
     /// properties.
-    pub(crate) initial: RefCell<Option<(Box<[Value]>, Option<Object>)>>,
+    pub(crate) initial: RefCell<Option<FirstArguments>>,
 }
 
 impl Trace for Arguments {
