@@ -979,6 +979,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   other structs where all that is assigned to them is. The collector looks only at classes that
   can lead back to themselves (`trioxide_ecma::instance`), which is through a field that isn't a
   Number or Boolean where a closure holds their instances.
+- A variable at the top of a module that only ever holds a class (`const C = class {}`, or `var` as
+  bundlers write it) becomes the declaration of that class (`trioxide_translate::class_variables`),
+  unless the class has another name. What was a `var` still gives `undefined` before it runs, and
+  such a class has objects if anything could see that.
 - A class and those that extend it are one struct (`trioxide_translate::structs::families`). It
   has the fields of all of them, and a number that says which class an instance is of, so a
   variable for instances of the parent can hold those of its children as they are. A call of a
@@ -1001,6 +1005,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A parameter's default value moves into the body (`x = 1` becomes `x = .default === undefined ? 1
   : .default`), if no later parameter is mentioned in it, and the function can then
   be called directly. Its `length` still leaves the parameter out.
+- A constant that holds a function is called directly if the program does nothing but call it and
+  no call can come before it is there, by other modules too if it is exported.
 - `list.map(parse)` is `list.map((text) => parse(text))` where the program shows which function
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
@@ -1120,7 +1126,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - A reference to an instance that can be `null` or `undefined` (`js::Nullable`) is as large as a pointer,
   with two addresses for those that no instance has.
 - Reading a property that is a getter of such a class is a direct call, or a `match` on the class
-  as for methods. A class of which something assigns a property with a setter has objects.
+  as for methods. So is assigning one with a setter, and `a.b += 1` calls the getter and then the
+  setter. The class has objects if some of the instances have no setter there.
 - What `new Map` and `new Set` make is a table with Rust types for its keys and values
   (`trioxide_ecma::table`), if the program only calls `get`, `has`, `set`, `add`, `delete`, `clear`
   and `forEach`, reads `size`, goes through it, its `keys()`, `values()` or `entries()` with

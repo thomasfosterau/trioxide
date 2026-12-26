@@ -110,6 +110,16 @@ pub(super) struct FieldAccess {
     pub range: Option<Range>,
 }
 
+/// The getter and setter of a property of an instance.
+pub(super) struct Accessor {
+    /// The assignment or update.
+    call: NodeId,
+    /// The member expression.
+    member: NodeId,
+    of: InstanceType,
+    name: String,
+}
+
 impl FieldAccess {
     /// Reads the field of `object`, code that can be the receiver of a method.
     pub fn get(&self, object: &str) -> Ex {
@@ -1610,6 +1620,83 @@ impl<'a> Lowerer<'_, 'a> {
         Some(returned(function.result(), format!("{path}({receiver})?")))
     }
 
+    /// The accessors that an assignment or update `call` of `object.name` calls, if the object is
+    /// an instance with some. `member` is the member expression.
+    pub(super) fn accessor(
+        &self,
+        call: NodeId,
+        member: NodeId,
+        object: &Expression<'a>,
+        name: &str,
+    ) -> Option<Accessor> {
+        let is_dispatched = self.module.analysis.dispatches.contains_key(&call);
+        if !is_dispatched && self.called(call).is_none() {
+            return None;
+        }
+        let Type::Instance(of) = self.type_of(object) else {
+            return None;
+        };
+        Some(Accessor {
+            call,
+            member,
+            of,
+            name: name.to_owned(),
+        })
+    }
+
+    /// Calls the getter for `object`, a reference to the instance.
+    pub(super) fn get_accessor(&mut self, it: &Accessor, object: &str) -> Ex {
+        let receiver = if it.of.is_nullable {
+            format!("{object}.reading({})?", quote(&it.name))
+        } else {
+            object.to_owned()
+        };
+        if let Some(value) = self.dispatch(it.member, it.of.of, &receiver, &[], "") {
+            return value;
+        }
+        let Some((place, function)) = self.called(it.member) else {
+            return Ex::undefined();
+        };
+        let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
+        returned(function.result(), format!("{path}({receiver})?"))
+    }
+
+    /// Calls the setter for `object`, a reference to the instance, as a statement.
+    pub(super) fn set_accessor(&mut self, it: &Accessor, object: &str, value: &Ex) -> String {
+        let receiver = if it.of.is_nullable {
+            format!("{object}.assigning({})?", quote(&it.name))
+        } else {
+            object.to_owned()
+        };
+        // The value is evaluated before the object is checked.
+        let name = self.temporary("value");
+        let held = value.represented_as(value.ty);
+        let bound = Ex {
+            ty: value.ty,
+            ..Ex::value(name.clone())
+        };
+        if let Some(code) = self.dispatch(
+            it.call,
+            it.of.of,
+            &receiver,
+            std::slice::from_ref(&bound),
+            "",
+        ) {
+            return format!("{{ let {name} = {held}; let _ = {}; }}", code.code);
+        }
+        let Some((place, function)) = self.called(it.call) else {
+            return String::new();
+        };
+        let path = self.item(place.0, &self.names.direct[place.0][&place.1]);
+        let is_kept = !it.of.is_nullable;
+        let argument = self.passed_to(place.0, function, 0, if is_kept { value } else { &bound });
+        if is_kept {
+            format!("{path}({receiver}, {argument})?;")
+        } else {
+            format!("{{ let {name} = {held}; {path}({receiver}, {argument})?; }}")
+        }
+    }
+
     /// Calls the method of an instance's class. `error` is thrown if it has none, unless
     /// something else is known of what it has.
     fn dispatched(
@@ -1621,21 +1708,36 @@ impl<'a> Lowerer<'_, 'a> {
         expressions: &[&Expression<'a>],
         error: &str,
     ) -> Option<Ex> {
-        let analysis = &self.module.analysis;
-        let targets = analysis.dispatches.get(&call)?;
+        self.module.analysis.dispatches.get(&call)?;
         let Type::Instance(of) = self.type_of(object) else {
             return None;
         };
-        let error = quote(error);
-        let others = analysis.structs.others.get(&call).copied();
         let mut object = self.object_of(object, is_optional);
         self.keep(&mut object, expressions);
         // Temporary values live as long as what is matched.
         let instance = receiver(&object, name);
+        let operands = self.operands(expressions);
+        self.dispatch(call, of.of, &instance, &operands, error)
+    }
+
+    /// Calls the method of the class of `instance`, which is a reference to that, with the values
+    /// of the arguments. The rest is as for [`dispatched`](Self::dispatched).
+    fn dispatch(
+        &mut self,
+        call: NodeId,
+        of: StructId,
+        instance: &str,
+        arguments: &[Ex],
+        error: &str,
+    ) -> Option<Ex> {
+        let analysis = &self.module.analysis;
+        let targets = analysis.dispatches.get(&call)?;
+        let error = quote(error);
+        let others = analysis.structs.others.get(&call).copied();
         let receiver = self.temporary("receiver");
         let (mut values, mut names) = (receiver.clone(), receiver.clone());
         let mut operands = Vec::new();
-        for (index, operand) in self.operands(expressions).iter().enumerate() {
+        for (index, operand) in arguments.iter().enumerate() {
             let argument = self.temporary(&format!("argument_{index}"));
             let _ = write!(values, ", {}", operand.represented_as(operand.ty));
             let _ = write!(names, ", {argument}");
@@ -1691,7 +1793,7 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = write!(code, "{} => {result},", numbers(classes));
         }
         // Those without the method, and those that nothing makes instances of.
-        let mut classes = self.structure(of.of).0.classes.iter().enumerate();
+        let mut classes = self.structure(of).0.classes.iter().enumerate();
         let may_lack_method = classes.any(|(class, it)| {
             it.is_constructed && !targets.iter().any(|(classes, _)| classes.contains(&class))
         });

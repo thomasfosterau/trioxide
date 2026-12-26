@@ -105,7 +105,8 @@ impl<'a> Families<'a> {
             has_own_fields
                 && methods.all(|(key, _)| {
                     let property = key.property();
-                    ancestor.field(property).is_none() && inherits_kind(ancestor, *key)
+                    ancestor.field(property).is_none()
+                        && inherits_kind(ancestor, candidate, property)
                 })
         })
     }
@@ -248,14 +249,12 @@ impl<'a> Families<'a> {
     }
 }
 
-/// Whether what a class calls `key` replaces the same in a class it extends, or nothing. A getter
-/// hides an inherited setter too, and a method both.
-fn inherits_kind(ancestor: &Candidate<'_>, key: Key<'_>) -> bool {
-    let mut methods = ancestor.methods.iter();
-    methods.all(|(other, _)| {
-        other.property() != key.property()
-            || *other == key && !ancestor.has_accessors(key.property())
-    })
+/// Whether what `candidate` calls `property` replaces the same in a class it extends, or nothing.
+/// A getter hides an inherited setter too, and a method both.
+fn inherits_kind(ancestor: &Candidate<'_>, candidate: &Candidate<'_>, property: Key<'_>) -> bool {
+    let methods = ancestor.methods.iter().map(|(key, _)| *key);
+    let mut replaced = methods.filter(|key| key.property() == property);
+    replaced.all(|key| candidate.method(key).is_some())
 }
 
 /// The first `super(…)` among the statements of a constructor and where it is, with its arguments.
