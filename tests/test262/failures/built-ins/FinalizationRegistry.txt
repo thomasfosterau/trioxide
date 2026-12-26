@@ -1,14 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 proto-from-ctor-realm.js | wrong
-prototype/register/heldValue-same-as-target.js | wrong
-prototype/register/this-does-not-have-internal-target-throws.js | wrong
-prototype/register/this-not-object-throws.js | wrong
-prototype/register/throws-when-target-cannot-be-held-weakly.js | wrong
-prototype/register/throws-when-unregisterToken-not-undefined-and-cannot-be-held-weakly.js | wrong
-prototype/register/unregisterToken-same-as-holdings-and-target.js | wrong
-prototype/unregister/custom-this.js | wrong
-prototype/unregister/this-does-not-have-internal-cells-throws.js | wrong
-prototype/unregister/this-not-object-throws.js | wrong
-prototype/unregister/throws-when-unregisterToken-cannot-be-held-weakly.js | wrong
-prototype/unregister/unregister-object-token.js | wrong
-prototype/unregister/unregister-symbol-token.js | wrong

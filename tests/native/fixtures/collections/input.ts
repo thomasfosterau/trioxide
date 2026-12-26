@@ -38,4 +38,11 @@ export function main() {
   console.error("to stderr"); console.info("info"); console.debug("debug"); console.group("G"); console.log("indented\nlines"); console.groupEnd(); console.log("back");
   console.table([{ a: 1, b: "x" }, { a: 2, c: true }]); console.table([[1, 2], [3, 4]]); console.table(new Map([["k", 1]])); console.table([1, "a"]); console.table([{ a: 1, b: 2 }], ["b"]);
   console.dir({ a: { b: { c: { d: 1 } } } }, { depth: 0 }); console.assert(1 === 1, "no"); console.count(); console.count("x"); console.count(); console.countReset(); console.count();
+  const registry = new FinalizationRegistry(() => {}), token = {}, target = {};
+  registry.register(target, 1, token);
+  const attempt = (run: () => unknown) => { try { return run(); } catch (e) { return String(e); } };
+  console.log(registry.unregister(token), registry.unregister(token), attempt(() => registry.register(target, target)),
+    attempt(() => registry.register(1 as any, 2)), attempt(() => registry.register(target, 1, 1 as any)), attempt(() => registry.unregister(Symbol.for("x"))));
+  for (const constructor of [null, 1, undefined, { [Symbol.species]: null }]) console.log(attempt(() => Object.assign([1], { constructor }).slice()));
+  const early = new Date(0); early.setUTCFullYear(-1); console.log(early.toUTCString(), early.toISOString());
 }

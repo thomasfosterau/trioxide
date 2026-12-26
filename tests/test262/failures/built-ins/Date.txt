@@ -3,7 +3,4 @@ parse/year-zero.js | wrong
 proto-from-ctor-realm-one.js | wrong
 proto-from-ctor-realm-two.js | wrong
 proto-from-ctor-realm-zero.js | wrong
-prototype/toDateString/negative-year.js | wrong
-prototype/toString/negative-year.js | wrong
-prototype/toUTCString/negative-year.js | wrong
 year-zero.js | wrong
