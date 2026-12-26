@@ -17,6 +17,8 @@ const NOT_WORD: &str = r"\0-\/:-@\[-\^`\{-\u017e\u0180-\u2129\u212b-\u{10ffff}";
 /// `u` and `v`. The error is what is wrong with the pattern.
 pub(super) fn rewrite(points: &[u32], flags: &str) -> Result<Option<Points>, &'static str> {
     let is_unicode = flags.contains(['u', 'v']);
+    let plain = plain_escapes(points, is_unicode);
+    let points = plain.as_deref().unwrap_or(points);
     let has_sets = flags.contains('v');
     let folds = has_sets && flags.contains('i');
     let has = |text: &str| {
@@ -27,7 +29,7 @@ pub(super) fn rewrite(points: &[u32], flags: &str) -> Result<Option<Points>, &'s
     let has_ends = is_unicode && (has("\\A") || has("\\z") || has("\\Z"));
     let has_words = is_unicode && !has_sets && flags.contains('i') && (has("\\w") || has("\\W"));
     if !has_names && !has_ends && !has_words && !(folds && (has("\\P") || has("["))) {
-        return Ok(None);
+        return Ok(plain);
     }
     let mut reader = Reader {
         points,
@@ -45,6 +47,79 @@ pub(super) fn rewrite(points: &[u32], flags: &str) -> Result<Option<Points>, &'s
     }
     reader.pattern()?;
     Ok(Some(reader.out))
+}
+
+/// The pattern with the escapes `\u` as `regress` reads them right, if it has others.
+///
+/// Without the flags `u` and `v`, `\u{2}` is two times `u`. With them, `regress` takes any escape
+/// after that of a pair's first half for its second.
+fn plain_escapes(points: &[u32], is_unicode: bool) -> Option<Points> {
+    let escape = |at: usize| {
+        let digits = points.get(at..at + 6)?;
+        let digits = digits.strip_prefix(&[BACKSLASH, u32::from(b'u')])?;
+        let mut digits = digits.iter().map(|it| char::from_u32(*it)?.to_digit(16));
+        digits.try_fold(0, |all, digit| Some(all * 16 + digit?))
+    };
+    let mut out = Points::new();
+    let mut is_changed = false;
+    let mut at = 0;
+    while let Some(point) = points.get(at) {
+        let rest = &points[at..];
+        let mut width = 1;
+        if rest.starts_with(&b"(?<".map(u32::from)) || rest.starts_with(&b"\\k<".map(u32::from)) {
+            // What is in a name has the same meaning everywhere.
+            let end = rest.iter().position(|it| *it == u32::from(b'>'));
+            let is_name = !matches!(rest.get(3), Some(it) if b"=!".map(u32::from).contains(it));
+            width = end.filter(|_| is_name).unwrap_or(2) + 1;
+        } else if *point == BACKSLASH {
+            width = 2;
+            if !is_unicode && rest.starts_with(&b"\\u{".map(u32::from)) {
+                is_changed = true;
+                at += 1;
+                width = 1;
+            } else if is_unicode && let Some(first @ 0xd800..0xdc00) = escape(at) {
+                if matches!(escape(at + 6), Some(0xdc00..0xe000)) {
+                    width = 12;
+                } else {
+                    is_changed = true;
+                    out.extend(format!("\\u{{{first:x}}}").chars().map(u32::from));
+                    at += 6;
+                    continue;
+                }
+            }
+        }
+        let end = (at + width).min(points.len());
+        out.extend(&points[at..end]);
+        at = end;
+    }
+    is_changed.then_some(out)
+}
+
+/// Whether a pattern has a character outside ASCII, or an escape that may be one, not in a class.
+/// `regress` doesn't match those zero times in text that it reads as ASCII.
+pub(super) fn has_wide(points: &[u32]) -> bool {
+    let mut is_in_class = false;
+    let mut at = 0;
+    while let Some(point) = points.get(at) {
+        match u8::try_from(*point) {
+            Ok(b'\\') => {
+                at += 1;
+                let escaped = points.get(at).copied();
+                if !is_in_class
+                    && (escaped == Some(u32::from(b'u')) || escaped == Some(u32::from(b'x')))
+                {
+                    return true;
+                }
+            }
+            Ok(b'[') => is_in_class = true,
+            Ok(b']') => is_in_class = false,
+            Ok(point) if point.is_ascii() => {}
+            _ if !is_in_class => return true,
+            _ => {}
+        }
+        at += 1;
+    }
+    false
 }
 
 struct Reader<'p> {
@@ -482,6 +557,19 @@ mod tests {
             rewritten(r"(?-i:\w(?:\W))[\w]", "iu"),
             Ok(Some(r"(?-i:\w(?:\W))[0-9A-Z_a-z\u017f\u212a]".into()))
         );
+    }
+
+    #[test]
+    fn escapes_of_code_units_are_read_one_by_one() {
+        assert_eq!(
+            rewritten(r"\\u{2}\u{3}[\u{2}]", ""),
+            Ok(Some(r"\\u{2}u{3}[u{2}]".into()))
+        );
+        assert_eq!(
+            rewritten(r"\ud83d\u3042*\ud83d\udc38", "u"),
+            Ok(Some(r"\u{d83d}\u3042*\ud83d\udc38".into()))
+        );
+        assert_eq!(rewritten(r"\u{2}\ud83d\udc38", "u"), Ok(None));
     }
 
     #[test]

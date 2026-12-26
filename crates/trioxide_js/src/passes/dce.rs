@@ -314,7 +314,11 @@ impl Visitor<'_> {
                 continue;
             };
             let symbol = id.symbol_id();
-            if self.referenced(symbol, declarator.span) {
+            // In a `catch` whose variable has the same name, it also declares one outside.
+            let outer = scoping.catch_var_binding(symbol);
+            if self.referenced(symbol, declarator.span)
+                || outer.is_some_and(|it| self.referenced(it, declarator.span))
+            {
                 continue;
             }
             match &declarator.init {

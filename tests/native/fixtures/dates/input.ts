@@ -9,6 +9,12 @@ export function main() {
   for (const text of ["2024-02-29", "2024-02-29T01:02", "2024-02-29T01:02:03Z", "2024-02-29T01:02:03.4567+05:30", "2024", "2024-13-01", "2024-02-30", "+012024-01-01", "-000001-01-01", "Feb 3, 2021 4:05 PM", "3 Feb 2021 GMT+2", "2021/02/03", "02/03/2021 10:00", "Thu, 01 Jan 1970 00:00:00 GMT", "Tue Mar 01 2022 10:00:00 GMT+0100 (CET)", "nonsense", ""]) {
     console.log(text, "=>", Date.parse(text));
   }
+  // Like ISO's, but not: V8 reads them otherwise, or not at all.
+  for (const date of ["1997-3-8", "+001997-3-8", "-001997-3-8", "97-3-8", "1997-03-08"]) {
+    for (const time of [" 1:1", " 1:1:1.5", "T1:1", " 11", "T", " 11:19:10-07", "T11:19:10-07", " +07:00", " ", " 11:19:20pm", "T11:19:20 ", " 1:1 GMT+2", ")"]) {
+      console.log(date + time, Date.parse(date + time));
+    }
+  }
   const s = new Date(0);
   s.setFullYear(2023, 0, 31); s.setMonth(1); console.log(s.toISOString());
   s.setDate(0); console.log(s.toISOString());

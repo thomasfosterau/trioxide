@@ -32,8 +32,8 @@ use crate::{
     analysis::Analysis,
     annotations, arguments, block_functions, block_variables,
     bound_methods::{self, Methods},
-    called_values, class_variables, commonjs, comparisons, declared, default_exports, keys,
-    methods,
+    called_values, catch_variables, class_variables, commonjs, comparisons, declared,
+    default_exports, keys, methods,
     names::Names,
     older_fields, parameter_scopes, patterns, scripts,
     statics::is_hidden_export,
@@ -97,6 +97,8 @@ pub struct Module<'a> {
     /// Whether it may have an object that is loosely equal to `undefined`, as `document.all` is. Of all
     /// hosts that programs are compiled for, only Test262's has one.
     pub has_html_dda: bool,
+    /// How functions of the program were written, by how passes print them.
+    pub texts: &'a FxHashMap<String, String>,
     /// The module each specifier stands for.
     pub requests: FxHashMap<String, ModuleId>,
     /// The specifiers in the order they are evaluated.
@@ -290,6 +292,9 @@ pub fn parse<'a>(
         return None;
     }
     declared::name_properties(allocator, program);
+    if module.source.contains("catch") || is_sloppy(module.source) {
+        catch_variables::lower(allocator, program);
+    }
     if is_script(module.source) {
         scripts::lower(allocator, program, module.source);
     }

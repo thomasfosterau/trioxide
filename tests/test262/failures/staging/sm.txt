@@ -1,7 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Date/non-iso.js | wrong
-RegExp/unicode-braced.js | wrong
-RegExp/unicode-class-lead-trail.js | wrong
-RegExp/unicode-lead-trail.js | wrong
-RegExp/unicode-raw.js | wrong
-async-functions/toString.js strict | wrong
