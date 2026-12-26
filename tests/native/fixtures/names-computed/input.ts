@@ -2,7 +2,8 @@
 
 type Bag = Record<string, any>;
 
-const names = ['id', 'price', 'length', '7', '-0', '1.5', 'toString', '__proto__', 'a name that is much longer than those of most properties'];
+const mine = Symbol('mine');
+const names: any[] = ['id', 'price', 'length', '7', '-0', '1.5', 'toString', '__proto__', 'a name that is much longer than those of most properties', mine, Symbol('other'), Symbol.iterator, Symbol.toStringTag, Symbol.hasInstance];
 
 function read(bag: any, name: any): any {
   return bag[name];
@@ -16,7 +17,7 @@ function shapes(): void {
   const bags: any[] = [
     { id: 1, price: 2 },
     { price: 3, id: 4 },
-    { length: 5, 7: 'seven' },
+    { length: 5, 7: 'seven', [mine]: 'under a symbol' },
     [1, 2, 3],
     'text',
     new Float64Array(2),
@@ -46,16 +47,16 @@ function assigning(): void {
     const bags: Bag[] = [{}, Object.create(parent), Object.create(null), Object.freeze({ id: 0 }), Object.preventExtensions({}), []];
     const results = bags.map((bag) => {
       const written: string[] = [];
-      for (const name of ['id', 'price', 'length']) {
+      for (const name of ['id', 'price', 'length', mine] as any[]) {
         try {
           bag[name] = round;
           bag[name] += 1;
-          written.push(`${name}=${bag[name]}`);
+          written.push(`${String(name)}=${bag[name]}`);
         } catch (error) {
           written.push((error as Error).message);
         }
       }
-      return `${written.join()} [${Object.keys(bag)}]`;
+      return `${written.join()} [${Reflect.ownKeys(bag).map(String)}]`;
     });
     if (round > 3) console.log(round, results.join(' | '));
   }

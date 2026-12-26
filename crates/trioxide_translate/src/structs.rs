@@ -945,6 +945,10 @@ pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
     /// Whether it is one of the modules that come with the compiler.
     pub is_library: bool,
+    /// Whether it is one of those that declares variables to be of a class. Then code that assigns
+    /// properties of objects that nothing is known of, in any module, is taken to give the fields
+    /// of its classes only what fits. The field itself finds what doesn't, and throws.
+    pub vouches: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -3786,6 +3790,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[module].0.mixed.insert(node, ty.unwrap_or(Type::Any));
             }
         }
+        // A call names the types of the arguments that it leaves out too.
+        for (module, here) in self.context.modules.iter().enumerate() {
+            for &place in here.imported_calls.values() {
+                let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+                for symbol in parameters {
+                    let ty = self.slots.get(&Slot::Variable((place.0, *symbol)));
+                    if let Some(of) = ty.and_then(|ty| kept(*ty)?.structure()) {
+                        use_in(module, of, all);
+                    }
+                }
+            }
+        }
         for &(module, call, function) in &self.calls {
             found[module].0.calls.push((call, function));
         }
@@ -4310,14 +4326,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// The class that a module means by this name, if its instances are structs. Only classes of
-    /// the same module can have the name of another.
+    /// the same module can have the name of another, and those of a program that of one of ours.
     fn class_named(&self, module: usize, name: &str) -> Option<usize> {
         let candidates = self.context.candidates.iter().enumerate();
         let named = candidates.filter(|(_, it)| {
             let id = it.class.and_then(|it| it.id.as_ref());
             id.is_some_and(|it| it.name == name)
         });
-        let (class, _) = named.max_by_key(|(_, it)| it.module == module)?;
+        let is_library = |module: usize| self.context.modules[module].is_library;
+        let (class, _) = named.max_by_key(|(_, it)| {
+            let is_near = is_library(it.module) == is_library(module);
+            (it.module == module, is_near)
+        })?;
         let is_struct = !self.dropped[class] && !self.is_boxable(class);
         is_struct.then_some(class)
     }

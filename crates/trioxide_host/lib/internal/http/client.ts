@@ -19,7 +19,6 @@ import {
   connectionReset,
   headersSent,
   inherit,
-  kHeadersOut,
   onDrain,
   storeHead,
 } from 'internal/http/messages';
@@ -119,9 +118,9 @@ export function ClientRequest(input, options, callback) {
   given.port = own.port || defaultPort || 80;
   given.host = checkHost(own.hostname, 'hostname') || checkHost(own.host, 'host') || 'localhost';
   const hasDefaults = own.setDefaultHeaders !== false;
-  this._isConnectionRemoved = !hasDefaults;
-  this._isLengthRemoved = !hasDefaults;
-  this._isCodingRemoved = !hasDefaults;
+  this._state.isConnectionRemoved = !hasDefaults;
+  this._state.isLengthRemoved = !hasDefaults;
+  this._state.isCodingRemoved = !hasDefaults;
   this.socketPath = own.socketPath;
   if (own.timeout !== undefined) this.timeout = checkTimeout(own.timeout, 'timeout');
   if (signal) listenForAbort(this, signal);
@@ -153,7 +152,7 @@ export function ClientRequest(input, options, callback) {
   if (this.agent) {
     // A connection that the agent won't use again needn't stay open.
     this.shouldKeepAlive = Boolean(this.agent.keepAlive) || Number.isFinite(this.agent.maxSockets);
-    this._isLast = !this.shouldKeepAlive;
+    this._state.isLast = !this.shouldKeepAlive;
   }
   this._setHeaders(own, given, defaultPort);
   if (this.agent) this.agent.addRequest(this, given);
@@ -173,7 +172,7 @@ inherit(ClientRequest, OutgoingMessage, {
     if (auth && !this.getHeader('Authorization')) {
       this.setHeader('Authorization', `Basic ${Buffer.from(auth).toString('base64')}`);
     }
-    if (this.getHeader('expect')) this._writeHead(this[kHeadersOut]);
+    if (this.getHeader('expect')) this._writeHead(this._state.headers);
   },
   _writeHead(headers) {
     storeHead(this, `${this.method} ${this.path} HTTP/1.1\r\n`, headers);
@@ -187,11 +186,11 @@ inherit(ClientRequest, OutgoingMessage, {
   },
   _implicitHeader() {
     if (this._header) throw headersSent('render');
-    this._writeHead(this[kHeadersOut]);
+    this._writeHead(this._state.headers);
   },
   /** Connects without an agent. */
   _connect(given) {
-    this._isLast = true;
+    this._state.isLast = true;
     this.shouldKeepAlive = false;
     const options = { ...given, path: given.socketPath };
     if (typeof options.createConnection !== 'function') {
@@ -223,7 +222,7 @@ inherit(ClientRequest, OutgoingMessage, {
     this.destroyed = true;
     this.res?._dump();
     this[kError] = error;
-    this._errored = error;
+    this._state.errored = error;
     this.socket?.destroy(error);
     return this;
   },
@@ -291,7 +290,7 @@ function onSocket(request, socket, error) {
   const fail = (reason) => {
     const own = reason || (request.aborted ? undefined : connectionReset('socket hang up'));
     if (own) request.emit('error', own);
-    request._closed = true;
+    request._state.isClosed = true;
     request.emit('close');
   };
   if (!socket) fail(error || request[kError]);
@@ -335,7 +334,7 @@ function onClose() {
   request.destroyed = true;
   if (res) {
     if (!res.complete) res.destroy(connectionReset('aborted'));
-    request._closed = true;
+    request._state.isClosed = true;
     request.emit('close');
     if (!res.aborted && res.readable) res.push(null);
   } else {
@@ -343,10 +342,10 @@ function onClose() {
       this._hadError = true;
       request.emit('error', connectionReset('socket hang up'));
     }
-    request._closed = true;
+    request._state.isClosed = true;
     request.emit('close');
   }
-  request._outputData.length = 0;
+  request._state.waiting.length = 0;
   finishParsing(this, request);
 }
 
@@ -474,7 +473,7 @@ function onUpgrade(socket, request, response, head) {
   socket._readableState.flowing = null;
   request.emit(event, response, socket, head);
   request.destroyed = true;
-  request._closed = true;
+  request._state.isClosed = true;
   request.emit('close');
 }
 
@@ -526,7 +525,7 @@ function release(request) {
   socket.removeListener('error', onError);
   // The program's own listeners come first.
   process.nextTick(() => {
-    request._closed = true;
+    request._state.isClosed = true;
     request.emit('close');
     request.socket?.emit('free');
   });

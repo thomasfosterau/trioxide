@@ -13,13 +13,13 @@ import {
 import {
   IncomingMessage,
   OutgoingMessage,
+  OutgoingState,
   connectionReset,
   emitClose,
   hasChunked,
   hasContinue,
   headersSent,
   inherit,
-  kHeadersOut,
   nop,
   onDrain,
   storeHead,
@@ -111,11 +111,9 @@ export const STATUS_CODES = {
 
 export function ServerResponse(req, options) {
   OutgoingMessage.call(this, options);
-  if (req.method === 'HEAD') this._hasBody = false;
+  if (req.method === 'HEAD') this._state.hasBody = false;
   this.req = req;
   this.sendDate = true;
-  this._isContinueSent = false;
-  this._expectsContinue = false;
   if (req.httpVersionMajor < 1 || req.httpVersionMinor < 1) {
     this.useChunkedEncodingByDefault = hasChunked(req.headers.te ?? '');
     this.shouldKeepAlive = false;
@@ -145,7 +143,7 @@ inherit(ServerResponse, OutgoingMessage, {
   },
   writeContinue(callback) {
     this._writeRaw('HTTP/1.1 100 Continue\r\n\r\n', 'latin1', callback);
-    this._isContinueSent = true;
+    this._state.isContinueSent = true;
   },
   writeProcessing(callback) {
     this._writeRaw('HTTP/1.1 102 Processing\r\n\r\n', 'latin1', callback);
@@ -179,6 +177,7 @@ inherit(ServerResponse, OutgoingMessage, {
     OutgoingMessage.prototype._finish.call(this);
   },
   writeHead(statusCode, reason, headers) {
+    const state: OutgoingState = this._state;
     if (this._header) throw headersSent('write');
     const code = statusCode | 0;
     if (code < 100 || code > 999) {
@@ -196,7 +195,7 @@ inherit(ServerResponse, OutgoingMessage, {
     }
     this.statusCode = code;
     let all = own;
-    if (this[kHeadersOut] !== null) {
+    if (state.headers !== null) {
       // Headers set before give way to the ones here.
       if (Array.isArray(own)) {
         const pairs = Array.isArray(own[0]) ? own : null;
@@ -209,13 +208,13 @@ inherit(ServerResponse, OutgoingMessage, {
       } else if (own) {
         for (const name of Object.keys(own)) if (name) this.setHeader(name, own[name]);
       }
-      all = this[kHeadersOut];
+      all = state.headers;
     }
     if (!is_header_value(this.statusMessage)) {
       throw codedError(TypeError, 'ERR_INVALID_CHAR', 'Invalid character in statusMessage');
     }
-    if (code === 204 || code === 304 || (code >= 100 && code <= 199)) this._hasBody = false;
-    if (this._expectsContinue && !this._isContinueSent) this.shouldKeepAlive = false;
+    if (code === 204 || code === 304 || (code >= 100 && code <= 199)) state.hasBody = false;
+    if (state.expectsContinue && !state.isContinueSent) this.shouldKeepAlive = false;
     storeHead(this, `HTTP/1.1 ${code} ${this.statusMessage}\r\n`, all);
     return this;
   },
@@ -246,7 +245,7 @@ class Connection {
     this.server = server;
     this.socket = socket;
     this.parse = createParser(server.maxHeaderSize);
-    this.startedAt = performance.now();
+    this.startedAt = Number(performance.now());
     server._sockets.add(this);
     if (server.timeout) socket.setTimeout(server.timeout);
     socket.on('timeout', this.onTimeout);
@@ -288,7 +287,7 @@ class Connection {
       switch (events[i]) {
         case HEAD:
           this.onHead(events, i);
-          i += 7;
+          i += 9;
           break;
         case BODY:
           if (this.incoming !== null && !this.incoming._isDumped && !this.incoming.push(events[i + 1])) {
@@ -316,9 +315,15 @@ class Connection {
     }
   }
 
-  onHead(events, at) {
+  onHead(events, at: number) {
     const { server, socket } = this;
-    const [method, url, minor, rawHeaders, keepsAlive, isUpgrade] = events.slice(at + 1, at + 7);
+    const method = events[at + 1];
+    const url = events[at + 2];
+    const minor = events[at + 3];
+    const rawHeaders = events[at + 4];
+    const keepsAlive = events[at + 5];
+    const isUpgrade = events[at + 6];
+    let hasHost = events[at + 7];
     this.isHeadComplete = true;
     if (this.isKeepAliveTimeoutSet) {
       this.isKeepAliveTimeoutSet = false;
@@ -332,26 +337,30 @@ class Connection {
     req.url = url;
     req.method = method;
     req.rawHeaders = rawHeaders;
-    if (server.maxHeadersCount > 0) req.rawHeaders = rawHeaders.slice(0, server.maxHeadersCount * 2);
+    if (server.maxHeadersCount > 0) {
+      req.rawHeaders = rawHeaders.slice(0, server.maxHeadersCount * 2);
+      hasHost = req.rawHeaders.some((it, i) => i % 2 === 0 && it.toLowerCase() === 'host');
+    }
     req.upgrade = isUpgrade || method === 'CONNECT';
     this.incoming = req;
     if (req.upgrade) return;
     this.requests.push(req);
 
     const res = new server._ServerResponse(req, { highWaterMark: socket.writableHighWaterMark });
-    res._keepAliveTimeout = server.keepAliveTimeout;
-    res._maxRequestsPerSocket = server.maxRequestsPerSocket;
+    const state: OutgoingState = res._state;
+    state.keepAliveTimeout = Number(server.keepAliveTimeout) || 0;
+    state.maxRequestsPerSocket = Number(server.maxRequestsPerSocket) || 0;
     res.shouldKeepAlive = res.shouldKeepAlive ? keepsAlive : keepsAlive && minor === 0;
     if (socket._httpMessage) this.waiting.push(res);
     else res.assignSocket(socket);
     res.on('finish', () => this.onResponseEnd(req, res));
-    this.dispatch(req, res, minor);
+    this.dispatch(req, res, minor, hasHost, events[at + 8]);
   }
 
-  dispatch(req, res, minor) {
+  dispatch(req, res, minor, hasHost, hasExpect) {
     const { server } = this;
     if (minor === 1) {
-      if (server.requireHostHeader && !req.rawHeaders.some((it, i) => i % 2 === 0 && it.toLowerCase() === 'host')) {
+      if (server.requireHostHeader && !hasHost) {
         res.writeHead(400, ['Connection', 'close']);
         res.end();
         return;
@@ -367,10 +376,11 @@ class Connection {
           return;
         }
       }
-      const expect = req.headers.expect;
+      // Reading `headers` makes them, which most requests don't need.
+      const expect = hasExpect ? req.headers.expect : undefined;
       if (expect !== undefined) {
         if (hasContinue(expect)) {
-          res._expectsContinue = true;
+          res._state.expectsContinue = true;
           if (server.listenerCount('checkContinue') > 0) {
             server.emit('checkContinue', req, res);
             return;
@@ -423,7 +433,8 @@ class Connection {
     if (!req._isConsumed) req._dump();
     res.detachSocket(socket);
     process.nextTick(emitClose, res);
-    if (res._isLast) {
+    const state: OutgoingState = res._state;
+    if (state.isLast) {
       socket.destroySoon();
       return;
     }
@@ -459,7 +470,7 @@ class Connection {
     socket.removeListener('error', this.onSocketError);
     if (socket.listenerCount('error') === 0) socket.on('error', nop);
     if (server.emit('clientError', error, socket)) return;
-    if (socket.writable && !socket._httpMessage?._isHeadSent) {
+    if (socket.writable && !socket._httpMessage?._state.isHeadSent) {
       const status = { HPE_HEADER_OVERFLOW: 431, HPE_CHUNK_EXTENSIONS_OVERFLOW: 413, ERR_HTTP_REQUEST_TIMEOUT: 408 };
       const code = status[error.code] ?? 400;
       socket.write(`HTTP/1.1 ${code} ${STATUS_CODES[code]}\r\nConnection: close\r\n\r\n`, 'latin1');
@@ -475,8 +486,8 @@ class Connection {
       return;
     }
     if (!this.server.httpAllowHalfOpen) this.socket.end();
-    else if (this.waiting.length > 0) this.waiting.at(-1)._isLast = true;
-    else if (this.socket._httpMessage) this.socket._httpMessage._isLast = true;
+    else if (this.waiting.length > 0) this.waiting.at(-1)._state.isLast = true;
+    else if (this.socket._httpMessage) this.socket._httpMessage._state.isLast = true;
     else this.socket.end();
   };
 
@@ -490,7 +501,7 @@ class Connection {
   };
 
   /** Ends the connection if its request takes too long. */
-  checkTimeouts(now) {
+  checkTimeouts(now: number) {
     if (this.startedAt <= 0) return;
     const { headersTimeout, requestTimeout } = this.server;
     const limit = this.isHeadComplete || !(headersTimeout > 0) ? requestTimeout : headersTimeout;
@@ -533,7 +544,10 @@ export function _serve(server, options, event) {
     clearInterval(server._checker);
     server._checker = setInterval(() => {
       const now = performance.now();
-      for (const connection of server._sockets) connection.checkTimeouts(now);
+      for (const each of server._sockets) {
+        const connection: Connection = each;
+        connection.checkTimeouts(now);
+      }
     }, server.connectionsCheckingInterval).unref();
   });
 }
@@ -551,10 +565,16 @@ export const _serverMembers = {
     return this;
   },
   closeAllConnections() {
-    for (const { socket } of this._sockets) socket.destroy();
+    for (const each of this._sockets) {
+      const connection: Connection = each;
+      connection.socket.destroy();
+    }
   },
   closeIdleConnections() {
-    for (const connection of this._sockets) if (connection.isIdle) connection.socket.destroy();
+    for (const each of this._sockets) {
+      const connection: Connection = each;
+      if (connection.isIdle) connection.socket.destroy();
+    }
   },
 };
 

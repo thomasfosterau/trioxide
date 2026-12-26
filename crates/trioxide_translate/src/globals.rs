@@ -8,7 +8,10 @@ use oxc_semantic::Scoping;
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::analysis::{Analysis, Assigned, Collector, Type};
+use crate::{
+    analysis::{Analysis, Assigned, Collector, Type},
+    intrinsics::Changes,
+};
 
 /// A global function that can't be another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,64 +146,71 @@ pub fn is_unresolved(scoping: &Scoping, id: &IdentifierReference<'_>) -> bool {
     reference.is_some_and(|it| scoping.get_reference(it).symbol_id().is_none())
 }
 
+/// The function that a call calls, if it is a global one, which gets one argument. Only
+/// `parseInt` can have a second.
+pub fn global_call(
+    changes: &Changes,
+    scoping: &Scoping,
+    it: &CallExpression<'_>,
+) -> Option<GlobalFunction> {
+    if changes.globals || it.optional || !it.arguments.iter().all(|it| it.as_expression().is_some())
+    {
+        return None;
+    }
+    let function = match &it.callee {
+        Expression::Identifier(id) if is_unresolved(scoping, id) => match id.name.as_str() {
+            "Number" => GlobalFunction::Number,
+            "String" => GlobalFunction::String,
+            "Boolean" => GlobalFunction::Boolean,
+            "parseFloat" => GlobalFunction::ParseFloat,
+            "parseInt" => GlobalFunction::ParseInt,
+            "isNaN" => GlobalFunction::IsNan,
+            "isFinite" => GlobalFunction::IsFinite,
+            _ => return None,
+        },
+        Expression::StaticMemberExpression(member) if !member.optional => {
+            let Expression::Identifier(id) = &member.object else {
+                return None;
+            };
+            if !is_unresolved(scoping, id) {
+                return None;
+            }
+            if id.name == "String"
+                && member.property.name == "fromCharCode"
+                && !changes.string_functions
+            {
+                return (it.arguments.len() == 1).then_some(GlobalFunction::FromCharCode);
+            }
+            if id.name != "Number" {
+                return None;
+            }
+            match member.property.name.as_str() {
+                "parseFloat" => GlobalFunction::ParseFloat,
+                "parseInt" => GlobalFunction::ParseInt,
+                "isNaN" => GlobalFunction::IsNan,
+                "isFinite" => GlobalFunction::IsFinite,
+                "isInteger" => GlobalFunction::IsInteger,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let most = if function == GlobalFunction::ParseInt {
+        2
+    } else {
+        1
+    };
+    (1..=most).contains(&it.arguments.len()).then_some(function)
+}
+
 impl Analysis {
-    /// The function that a call calls, if it is a global one, which gets one argument. Only
-    /// `parseInt` can have a second.
+    /// See [`global_call`].
     pub fn global_call(
         &self,
         scoping: &Scoping,
         it: &CallExpression<'_>,
     ) -> Option<GlobalFunction> {
-        if self.changes.globals
-            || it.optional
-            || !it.arguments.iter().all(|it| it.as_expression().is_some())
-        {
-            return None;
-        }
-        let function = match &it.callee {
-            Expression::Identifier(id) if is_unresolved(scoping, id) => match id.name.as_str() {
-                "Number" => GlobalFunction::Number,
-                "String" => GlobalFunction::String,
-                "Boolean" => GlobalFunction::Boolean,
-                "parseFloat" => GlobalFunction::ParseFloat,
-                "parseInt" => GlobalFunction::ParseInt,
-                "isNaN" => GlobalFunction::IsNan,
-                "isFinite" => GlobalFunction::IsFinite,
-                _ => return None,
-            },
-            Expression::StaticMemberExpression(member) if !member.optional => {
-                let Expression::Identifier(id) = &member.object else {
-                    return None;
-                };
-                if !is_unresolved(scoping, id) {
-                    return None;
-                }
-                if id.name == "String"
-                    && member.property.name == "fromCharCode"
-                    && !self.changes.string_functions
-                {
-                    return (it.arguments.len() == 1).then_some(GlobalFunction::FromCharCode);
-                }
-                if id.name != "Number" {
-                    return None;
-                }
-                match member.property.name.as_str() {
-                    "parseFloat" => GlobalFunction::ParseFloat,
-                    "parseInt" => GlobalFunction::ParseInt,
-                    "isNaN" => GlobalFunction::IsNan,
-                    "isFinite" => GlobalFunction::IsFinite,
-                    "isInteger" => GlobalFunction::IsInteger,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        let most = if function == GlobalFunction::ParseInt {
-            2
-        } else {
-            1
-        };
-        (1..=most).contains(&it.arguments.len()).then_some(function)
+        global_call(&self.changes, scoping, it)
     }
 
     /// What a call of a function of `Object` or `Array` calls, for arguments of any type.

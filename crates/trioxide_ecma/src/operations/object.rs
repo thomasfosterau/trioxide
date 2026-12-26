@@ -66,8 +66,8 @@ pub fn get_element(value: &Value, property: impl Operand) -> Completion {
 /// The same for what isn't an element of an array.
 #[inline(never)]
 fn get_other_element(value: &Value, property: impl Operand) -> Completion {
-    if let (Value::Object(_), Some(text)) = (value, property.text())
-        && let Some(sites) = name::sites_of(text)
+    if let Value::Object(_) = value
+        && let Some(sites) = name::sites_of(property)
     {
         return get_v_at(value, &sites.get);
     }
@@ -266,9 +266,9 @@ pub(super) fn put_other_element(
     property: impl Operand,
     new: Value,
 ) -> Completion<()> {
-    if let (Value::Object(object), Some(text)) = (value, property.text())
+    if let Value::Object(object) = value
         && object.has_shape()
-        && let Some(sites) = name::sites_of(text)
+        && let Some(sites) = name::sites_of(property)
     {
         return put_value_at(value, &sites.set, new);
     }
@@ -897,8 +897,7 @@ pub fn has_property(value: &Value, key: impl Operand) -> Completion<bool> {
             error::describe(value).trim_matches('"')
         )));
     };
-    if let Some(text) = key.text()
-        && let Some(sites) = name::sites_of(text)
+    if let Some(sites) = name::sites_of(key)
         && let Some(found) = object.has_at(&sites.get)
     {
         return Ok(found);

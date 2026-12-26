@@ -1,5 +1,6 @@
 import { bounds, deepest, find, Named, Point, scale, Tree, twice } from './barrel.js';
 import { Late, seen } from './cyclic.js';
+import { distinct, distinctTwice } from './omitted.js';
 import { Unused, Vector } from './vector.js';
 
 class Shape {
@@ -50,6 +51,8 @@ export function main() {
   } catch (error) {
     console.log((error as Error).message);
   }
+
+  console.log(distinct([1, 2, 2]), distinctTwice([1, 2, 2]));
 
   // Trees that lead to each other are collected.
   let count = 0;

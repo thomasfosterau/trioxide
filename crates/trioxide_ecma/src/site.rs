@@ -120,6 +120,17 @@ impl Entry {
                 || self.chain.get() == chain())
     }
 
+    /// The parts of [`place`](Self::place) that a read needs.
+    #[inline]
+    fn known(&self) -> Option<Known> {
+        match self.kind.get() {
+            Kind::Own | Kind::ReadOnly => Some(Known::Own(self.position.get())),
+            Kind::Inherited => Some(Known::Inherited(self.holder.get(), self.position.get())),
+            Kind::Missing => Some(Known::Missing),
+            Kind::Added => None,
+        }
+    }
+
     #[inline]
     fn place(&self) -> Option<Place> {
         let (position, chain) = (self.position.get(), self.chain.get());
@@ -201,6 +212,15 @@ pub(crate) enum Place {
     Missing(Chain),
     /// An assignment adds it to the object, which then has this shape.
     Added { chain: Chain, shape: &'static Shape },
+}
+
+/// Where a read finds a property that an access found before.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Known {
+    Own(usize),
+    /// In this object of the prototype chain.
+    Inherited(*const Data, usize),
+    Missing,
 }
 
 /// What a prototype chain was like.
@@ -295,6 +315,17 @@ impl Site {
         }
         let more = self.more.get()?;
         more.iter().find(|it| it.is_of(layout, &chain))?.place()
+    }
+
+    /// What [`find`](Self::find) does, for a read.
+    #[expect(clippy::inline_always, reason = "as for `find`")]
+    #[inline(always)]
+    pub(crate) fn known(&self, layout: Layout, chain: impl Fn() -> Chain) -> Option<Known> {
+        if self.first.is_of(layout, &chain) {
+            return self.first.known();
+        }
+        let more = self.more.get()?;
+        more.iter().find(|it| it.is_of(layout, &chain))?.known()
     }
 
     /// Whether the access sees so many kinds of objects that it would only forget one for another.

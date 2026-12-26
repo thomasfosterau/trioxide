@@ -15,6 +15,20 @@ import { urlToHttpOptions } from 'node:url';
 
 const pause = (delay: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, delay));
 
+/** Node's own module has classes with these names. */
+class OutgoingState {
+  #count = 0;
+  next(): number {
+    return ++this.#count;
+  }
+}
+class Connection {
+  #state: OutgoingState = new OutgoingState();
+  use(): number {
+    return this.#state.next() + this.#state.next();
+  }
+}
+
 async function listening(server: { listen: Server['listen']; address: Server['address'] } & Server): Promise<number> {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -341,6 +355,7 @@ function wrong(): void {
 }
 
 export async function main(): Promise<void> {
+  console.log(new Connection().use());
   await basics();
   await events();
   await keptAlive();

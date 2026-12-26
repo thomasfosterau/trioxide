@@ -142,9 +142,6 @@ inherit(IncomingMessage, Readable, {
 
 // Responses
 
-export const kHeadersOut = Symbol('kHeadersOut');
-const kCork = Symbol('kCork');
-
 export function validateHeaderName(name, label = 'Header name') {
   if (typeof name !== 'string' || !name || !is_token(name)) {
     throw codedError(TypeError, 'ERR_INVALID_HTTP_TOKEN', `${label} must be a valid HTTP token ["${name}"]`);
@@ -175,173 +172,194 @@ const hasClose = (value) => /(?:^|\W)close(?:$|\W)/i.test(value);
 export const hasChunked = (value) => /(?:^|\W)chunked(?:$|\W)/i.test(value);
 export const hasContinue = (value) => /(?:^|\W)100-continue(?:$|\W)/i.test(value);
 
+/** What a message keeps for itself. */
+export class OutgoingState {
+  /** What waits for the socket: data, encodings and callbacks in turn. */
+  waiting = [];
+  headers = null;
+  isLast = false;
+  usesDefaultKeepAlive = true;
+  isConnectionRemoved = false;
+  isLengthRemoved = false;
+  isCodingRemoved = false;
+  bytesWritten = 0;
+  contentLength = null;
+  hasBody = true;
+  trailer = '';
+  isHeadSent = false;
+  corked = 0;
+  isClosed = false;
+  needsDrain = false;
+  expectsContinue = false;
+  isContinueSent = false;
+  errored = null;
+  keepAliveTimeout = 0;
+  maxRequestsPerSocket = 0;
+
+  constructor(highWaterMark) {
+    this.highWaterMark = Number(highWaterMark);
+  }
+}
+
 export function OutgoingMessage(options) {
   Stream.call(this);
-  // What waits for the socket: data, encodings and callbacks in turn.
-  this._outputData = [];
+  this._state = new OutgoingState(options?.highWaterMark ?? 64 * 1024);
   this.outputSize = 0;
   this.writable = true;
   this.destroyed = false;
-  this._isLast = false;
   this.chunkedEncoding = false;
   this.shouldKeepAlive = true;
   this.maxRequestsOnConnectionReached = false;
-  this._usesDefaultKeepAlive = true;
   this.useChunkedEncodingByDefault = true;
   this.sendDate = false;
-  this._isConnectionRemoved = false;
-  this._isLengthRemoved = false;
-  this._isCodingRemoved = false;
   this.strictContentLength = false;
-  this._bytesWritten = 0;
-  this._contentLength = null;
-  this._hasBody = true;
-  this._trailer = '';
   this.finished = false;
-  this._isHeadSent = false;
-  this[kCork] = 0;
-  this._closed = false;
   this.socket = null;
   this._header = null;
-  this[kHeadersOut] = null;
-  this._keepAliveTimeout = 0;
-  this._highWaterMark = options?.highWaterMark ?? 64 * 1024;
+}
+
+/** A head being written, and what its headers say of the framing. */
+class Head {
+  hasConnection = false;
+  hasCoding = false;
+  hasLength = false;
+  hasDate = false;
+  hasExpect = false;
+  hasTrailer = false;
+
+  constructor(firstLine) {
+    this.text = String(firstLine);
+  }
 }
 
 /** Adds one header to a head being written, and notes what it means for the framing. */
-function storeHeader(message, state, name, value, isValidated) {
+function storeHeader(message, head: Head, name, value, isValidated) {
+  const state: OutgoingState = message._state;
   if (!isValidated) validateHeaderName(name);
   if (Array.isArray(value)) {
     if (name.toLowerCase() === 'cookie' && value.length > 1) {
-      storeHeader(message, state, name, value.join('; '), isValidated);
-    } else for (const own of value) storeHeader(message, state, name, own, isValidated);
+      storeHeader(message, head, name, value.join('; '), isValidated);
+    } else for (const own of value) storeHeader(message, head, name, own, isValidated);
     return;
   }
   if (!isValidated) validateHeaderValue(name, value);
-  state.head += `${name}: ${value}\r\n`;
+  head.text += `${name}: ${value}\r\n`;
   switch (name.toLowerCase()) {
     case 'connection':
-      state.hasConnection = true;
-      message._isConnectionRemoved = false;
-      if (hasClose(value)) message._isLast = true;
+      head.hasConnection = true;
+      state.isConnectionRemoved = false;
+      if (hasClose(value)) state.isLast = true;
       else message.shouldKeepAlive = true;
       break;
     case 'transfer-encoding':
-      state.hasCoding = true;
-      message._isCodingRemoved = false;
+      head.hasCoding = true;
+      state.isCodingRemoved = false;
       if (hasChunked(value)) message.chunkedEncoding = true;
       break;
     case 'content-length':
-      state.hasLength = true;
-      message._contentLength = +value;
-      message._isLengthRemoved = false;
+      head.hasLength = true;
+      state.contentLength = +value;
+      state.isLengthRemoved = false;
       break;
     case 'date':
-      state.hasDate = true;
+      head.hasDate = true;
       break;
     case 'expect':
-      state.hasExpect = true;
+      head.hasExpect = true;
       break;
     case 'trailer':
-      state.hasTrailer = true;
+      head.hasTrailer = true;
       break;
     case 'keep-alive':
-      message._usesDefaultKeepAlive = false;
+      state.usesDefaultKeepAlive = false;
       break;
   }
 }
 
 /** Writes the head: its first line, the program's headers and the ones left to `node:http`. */
 export function storeHead(message, firstLine, headers) {
-  const state = {
-    head: firstLine,
-    hasConnection: false,
-    hasCoding: false,
-    hasLength: false,
-    hasDate: false,
-    hasExpect: false,
-    hasTrailer: false,
-  };
+  const state: OutgoingState = message._state;
+  const head = new Head(firstLine);
   if (headers) {
-    const lines = headers === message[kHeadersOut] ? join_headers(headers) : undefined;
+    const lines = headers === state.headers ? join_headers(headers) : undefined;
     if (lines !== undefined) {
-      state.head += lines;
-      state.hasDate = headers.date !== undefined;
+      head.text += lines;
+      head.hasDate = headers.date !== undefined;
       const length = headers['content-length'];
       if (length !== undefined) {
-        state.hasLength = true;
-        message._contentLength = +length[1];
-        message._isLengthRemoved = false;
+        head.hasLength = true;
+        state.contentLength = +length[1];
+        state.isLengthRemoved = false;
       }
-    } else if (headers === message[kHeadersOut]) {
+    } else if (headers === state.headers) {
       for (const key in headers) {
         const [name, value] = headers[key];
-        storeHeader(message, state, name, value, true);
+        storeHeader(message, head, name, value, true);
       }
     } else if (Array.isArray(headers)) {
       if (headers.length > 0 && Array.isArray(headers[0])) {
-        for (const [name, value] of headers) storeHeader(message, state, name, value, false);
+        for (const [name, value] of headers) storeHeader(message, head, name, value, false);
       } else {
         if (headers.length % 2 !== 0) throw invalidArgumentValue('headers', headers);
         for (let i = 0; i < headers.length; i += 2) {
-          storeHeader(message, state, headers[i], headers[i + 1], false);
+          storeHeader(message, head, headers[i], headers[i + 1], false);
         }
       }
     } else {
       for (const name in headers) {
-        if (Object.hasOwn(headers, name)) storeHeader(message, state, name, headers[name], false);
+        if (Object.hasOwn(headers, name)) storeHeader(message, head, name, headers[name], false);
       }
     }
   }
-  if (message.sendDate && !state.hasDate) state.head += `Date: ${date()}\r\n`;
+  if (message.sendDate && !head.hasDate) head.text += `Date: ${date()}\r\n`;
   const { statusCode } = message;
   if (message.chunkedEncoding && (statusCode === 204 || statusCode === 304)) {
     message.chunkedEncoding = false;
     message.shouldKeepAlive = false;
   }
-  if (message._isConnectionRemoved) message._isLast = !message.shouldKeepAlive;
-  else if (!state.hasConnection) {
+  if (state.isConnectionRemoved) state.isLast = !message.shouldKeepAlive;
+  else if (!head.hasConnection) {
     const keepsAlive =
       message.shouldKeepAlive &&
-      (state.hasLength || message.useChunkedEncodingByDefault || Boolean(message.agent));
-    if (keepsAlive && message.maxRequestsOnConnectionReached) state.head += 'Connection: close\r\n';
+      (head.hasLength || message.useChunkedEncodingByDefault || Boolean(message.agent));
+    if (keepsAlive && message.maxRequestsOnConnectionReached) head.text += 'Connection: close\r\n';
     else if (keepsAlive) {
-      state.head += 'Connection: keep-alive\r\n';
-      if (message._keepAliveTimeout && message._usesDefaultKeepAlive) {
-        const seconds = Math.floor(message._keepAliveTimeout / 1000);
-        const most = message._maxRequestsPerSocket;
+      head.text += 'Connection: keep-alive\r\n';
+      if (state.keepAliveTimeout && state.usesDefaultKeepAlive) {
+        const seconds = Math.floor(state.keepAliveTimeout / 1000);
+        const most = state.maxRequestsPerSocket;
         const max = ~~most > 0 ? `, max=${most}` : '';
-        state.head += `Keep-Alive: timeout=${seconds}${max}\r\n`;
+        head.text += `Keep-Alive: timeout=${seconds}${max}\r\n`;
       }
     } else {
-      message._isLast = true;
-      state.head += 'Connection: close\r\n';
+      state.isLast = true;
+      head.text += 'Connection: close\r\n';
     }
   }
-  if (!state.hasLength && !state.hasCoding) {
-    if (!message._hasBody) message.chunkedEncoding = false;
-    else if (!message.useChunkedEncodingByDefault) message._isLast = true;
+  if (!head.hasLength && !head.hasCoding) {
+    if (!state.hasBody) message.chunkedEncoding = false;
+    else if (!message.useChunkedEncodingByDefault) state.isLast = true;
     else if (
-      !state.hasTrailer &&
-      !message._isLengthRemoved &&
-      typeof message._contentLength === 'number'
+      !head.hasTrailer &&
+      !state.isLengthRemoved &&
+      typeof state.contentLength === 'number'
     ) {
-      state.head += `Content-Length: ${message._contentLength}\r\n`;
-    } else if (!message._isCodingRemoved) {
-      state.head += 'Transfer-Encoding: chunked\r\n';
+      head.text += `Content-Length: ${state.contentLength}\r\n`;
+    } else if (!state.isCodingRemoved) {
+      head.text += 'Transfer-Encoding: chunked\r\n';
       message.chunkedEncoding = true;
-    } else message._isLast = true;
+    } else state.isLast = true;
   }
-  if (!message.chunkedEncoding && state.hasTrailer) {
+  if (!message.chunkedEncoding && head.hasTrailer) {
     throw codedError(
       Error,
       'ERR_HTTP_TRAILER_INVALID',
       'Trailers are invalid with this transfer encoding',
     );
   }
-  message._header = `${state.head}\r\n`;
-  message._isHeadSent = false;
-  if (state.hasExpect) message._send('');
+  message._header = `${head.text}\r\n`;
+  state.isHeadSent = false;
+  if (head.hasExpect) message._send('');
 }
 
 const byteLength = (chunk, encoding) =>
@@ -366,6 +384,7 @@ function failWrite(message, error, callback) {
 }
 
 function writeBody(message, chunk, encoding, callback, isEnd) {
+  const state: OutgoingState = message._state;
   if (chunk === null) {
     throw codedError(TypeError, 'ERR_STREAM_NULL_VALUES', 'May not write null values to stream');
   }
@@ -386,20 +405,20 @@ function writeBody(message, chunk, encoding, callback, isEnd) {
     process.nextTick(done, codedError(Error, 'ERR_STREAM_DESTROYED', text));
     return false;
   }
-  const length = byteLength(chunk, encoding);
+  const length = Number(byteLength(chunk, encoding));
   if (message.strictContentLength) {
-    message._bytesWritten += length;
-    const expected = message._contentLength;
-    const isWrong = isEnd ? message._bytesWritten !== expected : message._bytesWritten > expected;
-    if (expected != null && isWrong && !message._isLengthRemoved && message._hasBody) {
-      throw lengthMismatch(message._bytesWritten, expected);
+    state.bytesWritten += length;
+    const expected = state.contentLength;
+    const isWrong = isEnd ? state.bytesWritten !== expected : state.bytesWritten > expected;
+    if (expected != null && isWrong && !state.isLengthRemoved && state.hasBody) {
+      throw lengthMismatch(state.bytesWritten, expected);
     }
   }
   if (!message._header) {
-    if (isEnd) message._contentLength ??= length;
+    if (isEnd) state.contentLength ??= length;
     message._implicitHeader();
   }
-  if (!message._hasBody) {
+  if (!state.hasBody) {
     process.nextTick(done);
     return true;
   }
@@ -417,10 +436,24 @@ function writeBody(message, chunk, encoding, callback, isEnd) {
 }
 
 function setOut(message, name, value) {
-  (message[kHeadersOut] ??= { __proto__: null })[name.toLowerCase()] = [name, value];
+  const state: OutgoingState = message._state;
+  (state.headers ??= { __proto__: null })[name.toLowerCase()] = [name, value];
 }
 
 inherit(OutgoingMessage, Stream, {
+  // Some packages use these of Node's.
+  get _contentLength() {
+    return this._state.contentLength;
+  },
+  set _contentLength(value) {
+    this._state.contentLength = value;
+  },
+  get _hasBody() {
+    return this._state.hasBody;
+  },
+  set _hasBody(value) {
+    this._state.hasBody = Boolean(value);
+  },
   get connection() {
     return this.socket;
   },
@@ -431,10 +464,10 @@ inherit(OutgoingMessage, Stream, {
     return Boolean(this._header);
   },
   get errored() {
-    return this._errored ?? null;
+    return this._state.errored ?? null;
   },
   get closed() {
-    return this._closed;
+    return this._state.isClosed;
   },
   get writableEnded() {
     return this.finished;
@@ -453,20 +486,22 @@ inherit(OutgoingMessage, Stream, {
     return this.outputSize + (this.socket ? this.socket.writableLength : 0);
   },
   get writableHighWaterMark() {
-    return this.socket ? this.socket.writableHighWaterMark : this._highWaterMark;
+    return this.socket ? this.socket.writableHighWaterMark : this._state.highWaterMark;
   },
   get writableCorked() {
-    return this.socket ? this.socket.writableCorked : this[kCork];
+    return this.socket ? this.socket.writableCorked : this._state.corked;
   },
   get writableNeedDrain() {
-    return !this.destroyed && !this.finished && Boolean(this._needsDrain);
+    return !this.destroyed && !this.finished && Boolean(this._state.needsDrain);
   },
   cork() {
-    this[kCork]++;
+    const state: OutgoingState = this._state;
+    state.corked++;
     this.socket?.cork();
   },
   uncork() {
-    this[kCork]--;
+    const state: OutgoingState = this._state;
+    state.corked--;
     this.socket?.uncork();
   },
   setTimeout(delay, callback) {
@@ -478,7 +513,7 @@ inherit(OutgoingMessage, Stream, {
   destroy(error) {
     if (this.destroyed) return this;
     this.destroyed = true;
-    this._errored = error;
+    this._state.errored = error;
     if (this.socket) this.socket.destroy(error);
     else this.once('socket', (socket) => socket.destroy(error));
     return this;
@@ -504,51 +539,56 @@ inherit(OutgoingMessage, Stream, {
     if (this._header) throw headersSent('append');
     validateHeaderName(name);
     validateHeaderValue(name, value);
-    const existing = this[kHeadersOut]?.[name.toLowerCase()];
+    const existing = this._state.headers?.[name.toLowerCase()];
     if (existing === undefined) setOut(this, name, value);
     else existing[1] = [existing[1], value].flat();
     return this;
   },
   getHeader(name) {
     if (typeof name !== 'string') throw invalidArgumentType('name', 'of type string', name);
-    return this[kHeadersOut]?.[name.toLowerCase()]?.[1];
+    return this._state.headers?.[name.toLowerCase()]?.[1];
   },
   getHeaderNames() {
-    return this[kHeadersOut] === null ? [] : Object.keys(this[kHeadersOut]);
+    const state: OutgoingState = this._state;
+    return state.headers === null ? [] : Object.keys(state.headers);
   },
   getRawHeaderNames() {
-    return this[kHeadersOut] === null ? [] : Object.values(this[kHeadersOut]).map(([name]) => name);
+    const state: OutgoingState = this._state;
+    return state.headers === null ? [] : Object.values(state.headers).map(([name]) => name);
   },
   getHeaders() {
+    const state: OutgoingState = this._state;
     const headers = { __proto__: null };
-    for (const key in this[kHeadersOut]) headers[key] = this[kHeadersOut][key][1];
+    for (const key in state.headers) headers[key] = state.headers[key][1];
     return headers;
   },
   hasHeader(name) {
     if (typeof name !== 'string') throw invalidArgumentType('name', 'of type string', name);
-    return Boolean(this[kHeadersOut]?.[name.toLowerCase()]);
+    return Boolean(this._state.headers?.[name.toLowerCase()]);
   },
   removeHeader(name) {
+    const state: OutgoingState = this._state;
     if (typeof name !== 'string') throw invalidArgumentType('name', 'of type string', name);
     if (this._header) throw headersSent('remove');
     const key = name.toLowerCase();
-    if (key === 'connection') this._isConnectionRemoved = true;
-    else if (key === 'content-length') this._isLengthRemoved = true;
-    else if (key === 'transfer-encoding') this._isCodingRemoved = true;
+    if (key === 'connection') state.isConnectionRemoved = true;
+    else if (key === 'content-length') state.isLengthRemoved = true;
+    else if (key === 'transfer-encoding') state.isCodingRemoved = true;
     else if (key === 'date') this.sendDate = false;
-    if (this[kHeadersOut] !== null) delete this[kHeadersOut][key];
+    if (state.headers !== null) delete state.headers[key];
   },
   flushHeaders() {
     if (!this._header) this._implicitHeader();
     this._send('');
   },
   addTrailers(headers) {
-    this._trailer = '';
+    const state: OutgoingState = this._state;
+    state.trailer = '';
     const list = Array.isArray(headers) ? headers : Object.entries(headers);
     for (const [name, value] of list) {
       validateHeaderName(name, 'Trailer name');
       validateHeaderValue(name, value);
-      this._trailer += `${name}: ${value}\r\n`;
+      state.trailer += `${name}: ${value}\r\n`;
     }
   },
   _implicitHeader() {
@@ -562,10 +602,11 @@ inherit(OutgoingMessage, Stream, {
     let [own, done] = [encoding, callback];
     if (typeof own === 'function') [own, done] = [null, own];
     const hasRoom = writeBody(this, chunk, own, done, false);
-    if (!hasRoom) this._needsDrain = true;
+    if (!hasRoom) this._state.needsDrain = true;
     return hasRoom;
   },
   end(chunk, encoding, callback) {
+    const state: OutgoingState = this._state;
     let [data, own, done] = [chunk, encoding, callback];
     if (typeof data === 'function') [data, own, done] = [null, null, data];
     else if (typeof own === 'function') [own, done] = [null, own];
@@ -588,41 +629,42 @@ inherit(OutgoingMessage, Stream, {
       return this;
     } else if (!this._header) {
       socket?.cork();
-      this._contentLength = 0;
+      state.contentLength = 0;
       this._implicitHeader();
     } else socket?.cork();
     if (typeof done === 'function') this.once('finish', done);
     if (
       this.strictContentLength &&
-      this._hasBody &&
-      this._contentLength != null &&
-      this._bytesWritten !== this._contentLength
+      state.hasBody &&
+      state.contentLength != null &&
+      state.bytesWritten !== state.contentLength
     ) {
-      throw lengthMismatch(this._bytesWritten, this._contentLength);
+      throw lengthMismatch(state.bytesWritten, state.contentLength);
     }
     const finish = () => {
       if (!this.socket?._hadError) this.emit('finish');
     };
-    if (this._hasBody && this.chunkedEncoding) this._send(`0\r\n${this._trailer}\r\n`, 'latin1', finish);
-    else if (!this._isHeadSent || this.writableLength || data) this._send('', 'latin1', finish);
+    if (state.hasBody && this.chunkedEncoding) this._send(`0\r\n${state.trailer}\r\n`, 'latin1', finish);
+    else if (!state.isHeadSent || this.writableLength || data) this._send('', 'latin1', finish);
     else process.nextTick(finish);
     if (socket) {
       // Everything goes out at once.
       socket._writableState.corked = 1;
       socket.uncork();
     }
-    this[kCork] = 0;
+    state.corked = 0;
     this.finished = true;
-    if (this._outputData.length === 0 && this.socket?._httpMessage === this) this._finish();
+    if (state.waiting.length === 0 && this.socket?._httpMessage === this) this._finish();
     return this;
   },
   _finish() {
     this.emit('prefinish');
   },
   _send(data, encoding, callback) {
-    if (!this._isHeadSent) {
+    const state: OutgoingState = this._state;
+    if (!state.isHeadSent) {
       const isText = typeof data === 'string';
-      this._isHeadSent = true;
+      state.isHeadSent = true;
       if (isText && (encoding === 'utf8' || encoding === 'latin1' || !encoding)) {
         // As in Node, headers that aren't ASCII then have the encoding of the body.
         return this._writeRaw(this._header + data, encoding, callback);
@@ -632,20 +674,22 @@ inherit(OutgoingMessage, Stream, {
     return this._writeRaw(data, encoding, callback);
   },
   _writeRaw(data, encoding, callback) {
+    const state: OutgoingState = this._state;
     const { socket } = this;
     if (socket?.destroyed) return false;
     if (socket?._httpMessage === this && socket.writable) {
       return socket.write(data, encoding || undefined, callback || undefined);
     }
-    this._outputData.push(data, encoding, callback);
+    state.waiting.push(data, encoding, callback);
     this.outputSize += data.length;
-    return this.outputSize < this._highWaterMark;
+    return this.outputSize < state.highWaterMark;
   },
   /** Sends what waited for the socket. */
   _flush() {
+    const state: OutgoingState = this._state;
     const { socket } = this;
     if (!socket?.writable) return;
-    const waiting = this._outputData.splice(0);
+    const waiting = state.waiting.splice(0);
     this.outputSize = 0;
     socket.cork();
     let hasRoom = true;
@@ -654,8 +698,8 @@ inherit(OutgoingMessage, Stream, {
     }
     socket.uncork();
     if (this.finished) this._finish();
-    else if (hasRoom && this._needsDrain) {
-      this._needsDrain = false;
+    else if (hasRoom && state.needsDrain) {
+      state.needsDrain = false;
       this.emit('drain');
     }
   },
@@ -665,17 +709,20 @@ inherit(OutgoingMessage, Stream, {
 });
 
 export function emitClose(message) {
-  if (message._closed) return;
+  const state: OutgoingState = message._state;
+  if (state.isClosed) return;
   message.destroyed = true;
-  message._closed = true;
+  state.isClosed = true;
   message.emit('close');
 }
 
 /** The drain of a socket is the drain of the message that it takes. */
 export function onDrain() {
   const message = this._httpMessage;
-  if (message && !message.finished && message._needsDrain) {
-    message._needsDrain = false;
+  if (!message || message.finished) return;
+  const state: OutgoingState = message._state;
+  if (state.needsDrain) {
+    state.needsDrain = false;
     message.emit('drain');
   }
 }

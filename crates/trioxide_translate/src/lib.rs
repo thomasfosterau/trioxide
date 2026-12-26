@@ -12,6 +12,7 @@
 //! imports them.
 
 mod analysis;
+mod annotations;
 mod bigints;
 mod block_functions;
 mod block_variables;

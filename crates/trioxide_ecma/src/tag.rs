@@ -1,6 +1,6 @@
 //! The values of properties such as `kind` in `{ kind: 'circle' } | { kind: 'square' }`.
 
-use std::sync::OnceLock;
+use std::{cmp::Ordering, sync::OnceLock};
 
 use crate::{
     Completion,
@@ -29,16 +29,20 @@ impl Tag {
     /// A text that no such property has.
     pub const NONE: Self = Self(u32::MAX);
 
-    /// The tag of a text, given the program's list.
+    /// The tag of a text, given the program's list, which is sorted.
     #[must_use]
     pub const fn of(all: &'static [StaticText], text: &str) -> Self {
-        let mut index = 0;
-        while index < all.len() {
-            if all[index].is(text) {
-                #[expect(clippy::cast_possible_truncation, reason = "programs are smaller")]
-                return Self(index as u32 + 1);
+        let (mut start, mut end) = (0, all.len());
+        while start < end {
+            let middle = start.midpoint(end);
+            match all[middle].compared_with(text) {
+                Ordering::Less => start = middle + 1,
+                Ordering::Greater => end = middle,
+                Ordering::Equal => {
+                    #[expect(clippy::cast_possible_truncation, reason = "programs are smaller")]
+                    return Self(middle as u32 + 1);
+                }
             }
-            index += 1;
         }
         Self::NONE
     }
@@ -65,8 +69,8 @@ impl Tag {
         let Some(text) = text.text() else {
             return Self::UNDEFINED;
         };
-        let index = all.iter().position(|it| *text == JsString::literal(it));
-        let index = index.and_then(|index| u32::try_from(index + 1).ok());
+        let index = all.binary_search_by(|it| JsString::literal(it).cmp(text));
+        let index = index.ok().and_then(|index| u32::try_from(index + 1).ok());
         index.map_or(Self::NONE, Self)
     }
 
@@ -133,5 +137,35 @@ impl ToJson for Tag {
 
     fn write(&self, key: &dyn Fn() -> JsString, out: &mut JsonWriter) -> Completion<()> {
         self.named().write(key, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_every_text_of_a_sorted_list() {
+        const TEXTS: [&str; 6] = ["", "!", "a", "ab", "abc", "b"];
+        static ALL: [StaticText; 6] = {
+            let [a, b, c, d, e, f] = TEXTS;
+            [
+                StaticText::new(a),
+                StaticText::new(b),
+                StaticText::new(c),
+                StaticText::new(d),
+                StaticText::new(e),
+                StaticText::new(f),
+            ]
+        };
+        let sought = |text: &str| Tag::sought(&ALL, &JsString::from(text).into());
+        for (number, text) in (1..).zip(TEXTS) {
+            assert_eq!(sought(text), Tag(number));
+            assert_eq!(Tag::of(&ALL, text), Tag(number));
+        }
+        for text in ["A", "aa", "abcd", "c", "\u{e9}", "\u{4e00}"] {
+            assert_eq!(sought(text), Tag::NONE);
+            assert_eq!(Tag::of(&ALL, text), Tag::NONE);
+        }
     }
 }
