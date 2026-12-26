@@ -9,6 +9,7 @@ mod borrows;
 mod data_views;
 mod math_names;
 mod ranges;
+mod set_first;
 mod tags;
 mod variants;
 
@@ -161,6 +162,14 @@ fn parent(frames: &[Frame], frame: FrameId) -> Option<FrameId> {
 }
 
 impl Type {
+    /// Whether Rust has a value of this type for before the first one, or this can still get one.
+    fn has_blank(self) -> bool {
+        matches!(
+            self,
+            Self::Unknown | Self::Number | Self::Boolean | Self::BigInt(_)
+        )
+    }
+
     /// Whether values of this type are passed as copies.
     pub fn is_copied(self) -> bool {
         matches!(
@@ -427,6 +436,8 @@ pub struct Variable {
     is_only_early_in_cycle: bool,
     /// Whether a function could read this `var` while it is still `undefined`.
     is_read_early: bool,
+    /// Whether it has no first value, but gets one before anything reads it.
+    is_set_first: bool,
     declared: u32,
 }
 
@@ -439,6 +450,11 @@ impl Variable {
     /// Whether it is a Rust variable that holds the value itself.
     pub fn is_held(self) -> bool {
         matches!(self.storage, Storage::Local | Storage::Fixed)
+    }
+
+    /// Whether its declaration gives it a value only for Rust.
+    pub fn starts_blank(self) -> bool {
+        self.is_set_first && self.ty.has_blank()
     }
 
     /// The type of what the Rust variable holds.
@@ -2446,6 +2462,7 @@ impl<'s, 'a> Draft<'s, 'a> {
                     is_tag: false,
                     is_only_early_in_cycle: false,
                     is_read_early: false,
+                    is_set_first: false,
                     is_early: false,
                     declared: declared.get(&symbol).copied().unwrap_or(0),
                 };
@@ -3786,13 +3803,20 @@ impl Analysis {
         candidates.sort_unstable();
         for symbol in &candidates {
             if let Some(variable) = self.variables.get_mut(symbol) {
+                variable.is_set_first = variable.storage == Storage::Local
+                    && assigned[symbol]
+                        .iter()
+                        .any(|how| matches!(how, Assigned::Undefined))
+                    && set_first::is_set_first(*symbol, scoping, nodes);
                 variable.ty = match self.known.symbol(*symbol) {
                     Type::Any => Type::Unknown,
+                    // Perhaps it never is `undefined`.
+                    ty if variable.is_set_first && ty.is_optional() => Type::Unknown,
                     ty => ty,
                 };
             }
         }
-        candidates.retain(|symbol| self.known.symbol(*symbol) == Type::Any);
+        candidates.retain(|symbol| self.variables[symbol].ty == Type::Unknown);
         candidates
     }
 
@@ -3809,7 +3833,11 @@ impl Analysis {
         loop {
             let mut changed = false;
             for symbol in &parts.candidates {
-                let current = self.variables[symbol].ty;
+                let Variable {
+                    ty: current,
+                    is_set_first,
+                    ..
+                } = self.variables[symbol];
                 let passed = passed.get(symbol).copied().unwrap_or(Type::Unknown);
                 let start = current.join(passed);
                 let ty = assigned[symbol].iter().fold(start, |ty, how| {
@@ -3872,13 +3900,19 @@ impl Analysis {
                             }
                             _ => Type::Any,
                         },
+                        Assigned::Undefined if is_set_first => Type::Unknown,
                         Assigned::Undefined => Type::Undefined,
                         Assigned::Name => Type::String,
                         Assigned::Update(_) | Assigned::Anything => Type::Any,
                     })
                 });
                 let ty = match ty {
+                    Type::Any if self.known.symbol(*symbol) != Type::Any => {
+                        self.known.symbol(*symbol)
+                    }
                     Type::Any => declared_type(scoping, *symbol).unwrap_or(ty),
+                    // Of others, Rust has no value to start with.
+                    ty if is_set_first && !ty.has_blank() => ty.join(Type::Undefined),
                     ty => ty,
                 };
                 if ty != current {

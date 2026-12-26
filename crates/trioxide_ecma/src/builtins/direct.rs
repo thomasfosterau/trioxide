@@ -4,7 +4,7 @@ pub use super::object::object_names;
 use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
 use crate::{
     Completion, JsString, Object, Operand, Value, create_array_from_list, key, name,
-    realm::intrinsics, to_object, to_string,
+    operations::object_for, realm::intrinsics, to_object, to_string,
 };
 
 /// `Object.prototype`.
@@ -58,7 +58,7 @@ pub fn object_create(prototype: &Value) -> Completion {
 pub fn object_has_own(value: &Value, key: impl Operand) -> Completion<bool> {
     match value {
         Value::Object(object) => has_own(object, key),
-        value => has_own(&to_object(value)?, key),
+        value => has_own(&*object_for(value)?, key),
     }
 }
 
@@ -88,7 +88,7 @@ pub fn has_own_property(value: &Value, key: impl Operand) -> Completion<bool> {
         return has_own(object, key);
     }
     // The key comes first, as converting it can run code.
-    key.with_key(|key| to_object(value)?.has_own(key))
+    key.with_key(|key| object_for(value)?.has_own(key))
 }
 
 /// `Object.prototype.toString.call(value)`.

@@ -1,5 +1,7 @@
 //! Type conversion (ECMA-262 §7.1).
 
+use std::borrow::Cow;
+
 use num_bigint::BigInt as Large;
 use num_traits::Num as _;
 
@@ -506,6 +508,11 @@ pub(super) fn value_to_key(value: &Value) -> Completion<PropertyKey> {
 
 /// `ToObject`.
 pub fn to_object(value: &Value) -> Completion<Object> {
+    object_for(value).map(Cow::into_owned)
+}
+
+/// [`to_object`], without counting another reference to a value that is an object.
+pub(crate) fn object_for(value: &Value) -> Completion<Cow<'_, Object>> {
     let intrinsics = intrinsics();
     let (prototype, slots) = match value {
         Value::Undefined | Value::Null => {
@@ -513,14 +520,15 @@ pub fn to_object(value: &Value) -> Completion<Object> {
                 "Cannot convert undefined or null to object",
             ));
         }
-        Value::Object(object) => return Ok(object.clone()),
+        Value::Object(object) => return Ok(Cow::Borrowed(object)),
         Value::Boolean(value) => (&intrinsics.boolean_prototype, Slots::Boolean(value.get())),
         Value::Number(value) => (&intrinsics.number_prototype, Slots::Number(value.get())),
         Value::String(value) => (&intrinsics.string_prototype, Slots::String(value.clone())),
         Value::Symbol(value) => (&intrinsics.symbol_prototype, Slots::Symbol(value.clone())),
         Value::BigInt(value) => (&intrinsics.bigint_prototype, Slots::BigInt(value.clone())),
     };
-    Ok(Object::with_slots(Some(prototype.clone()), slots))
+    let object = Object::with_slots(Some(prototype.clone()), slots);
+    Ok(Cow::Owned(object))
 }
 
 /// `StringToBigInt`.

@@ -220,6 +220,8 @@ const MODULES: &[Source] = sources![
     "internal/workers/entry",
     "internal/workers/fetch",
     "internal/workers/globals",
+    "internal/workers/os",
+    "internal/workers/process",
     "internal/x509",
     "internal/zlib/base",
     "internal/zlib/brotli",
@@ -717,6 +719,7 @@ impl Library<'_> {
     /// What a specifier stands for where it is written: a module the environment lacks only
     /// exists for the library.
     fn find(&self, specifier: &str, is_library: bool) -> Option<&'static Source> {
+        let specifier = self.target.module(specifier).unwrap_or(specifier);
         find(specifier, is_library).filter(|(name, ..)| {
             is_library || specifier.starts_with("global:") || !self.missing.has_module(name)
         })
@@ -887,8 +890,12 @@ pub fn natives(graph: &Graph<'_>) -> Vec<String> {
         .0
         .iter()
         .filter(|module| module.is_library)
-        .flat_map(|module| module.imports.values())
-        .filter_map(|(specifier, _)| native(specifier))
+        .flat_map(|module| {
+            let imports = module.imports.values().map(|(specifier, _)| specifier);
+            // The target may have a module of the library instead.
+            imports.filter(|specifier| !module.requests.contains_key(*specifier))
+        })
+        .filter_map(|specifier| native(specifier))
         .collect();
     used.into_iter().map(str::to_owned).collect()
 }
@@ -918,7 +925,8 @@ pub fn add<'a, 'm>(
     let taken = OPTIONAL_EXPORTS
         .iter()
         .filter(|(name, _, exports)| parsed.values().any(|module| takes(module, name, exports)));
-    let optional: Vec<_> = mentioned.chain(taken).collect();
+    let optional = mentioned.chain(taken);
+    let optional: Vec<_> = optional.filter(|(_, part, _)| target.has(part)).collect();
     for module in parsed.values_mut() {
         next = next.max(module.module.id.index() + 1);
         library.request_globals(module);

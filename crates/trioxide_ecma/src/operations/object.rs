@@ -6,24 +6,21 @@ use super::Operand;
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
-    put_value_at, realm::intrinsics, site, site::symbol_site, to_length, to_object,
+    object_for, put_value_at, realm::intrinsics, site, site::symbol_site, to_length,
     to_property_key,
 };
 
 /// The object a property of a primitive is looked up on.
-pub(crate) fn prototype_of_primitive(value: &Value) -> Option<Object> {
+pub(crate) fn prototype_of_primitive(value: &Value) -> Option<&'static Object> {
     let intrinsics = intrinsics();
-    Some(
-        match value {
-            Value::Boolean(_) => &intrinsics.boolean_prototype,
-            Value::Number(_) => &intrinsics.number_prototype,
-            Value::String(_) => &intrinsics.string_prototype,
-            Value::Symbol(_) => &intrinsics.symbol_prototype,
-            Value::BigInt(_) => &intrinsics.bigint_prototype,
-            Value::Undefined | Value::Null | Value::Object(_) => return None,
-        }
-        .clone(),
-    )
+    Some(match value {
+        Value::Boolean(_) => &intrinsics.boolean_prototype,
+        Value::Number(_) => &intrinsics.number_prototype,
+        Value::String(_) => &intrinsics.string_prototype,
+        Value::Symbol(_) => &intrinsics.symbol_prototype,
+        Value::BigInt(_) => &intrinsics.bigint_prototype,
+        Value::Undefined | Value::Null | Value::Object(_) => return None,
+    })
 }
 
 /// `GetV`: `value.key`.
@@ -365,7 +362,7 @@ pub fn delete_property(value: &Value, key: &PropertyKey) -> Completion<bool> {
             "Cannot convert undefined or null to object",
         ));
     }
-    delete_property_or_throw(&to_object(value)?, key)?;
+    delete_property_or_throw(&*object_for(value)?, key)?;
     Ok(true)
 }
 
@@ -840,7 +837,7 @@ pub fn copy_data_properties(
     if source.is_nullish() {
         return Ok(());
     }
-    let from = to_object(source)?;
+    let from = object_for(source)?;
     if target.copy_plain(&from, excluded) {
         return Ok(());
     }
@@ -851,7 +848,7 @@ pub fn copy_data_properties(
         if let Some(Property { attributes, .. }) = from.get_own_property(&key)?
             && attributes.enumerable
         {
-            let value = from.get(&key, &(&from).into())?;
+            let value = from.get(&key, &(&*from).into())?;
             create_data_property_or_throw(target, &key, value)?;
         }
     }

@@ -88,11 +88,12 @@ builds the program with counters first, runs `./load.sh`, which finds that binar
 [workers-rs](https://github.com/cloudflare/workers-rs), in `worker` or where `-o` says. The entry
 exports its handlers by default, as Workers do. `wrangler dev` and `wrangler deploy` build the
 project in that directory; its `wrangler.toml` is yours to add bindings to, and trioxide leaves it as
-it is from then on. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
+it is from then on. Node's modules are there as far as Workers have them and they need no files,
+sockets or processes. WebSockets, Durable Objects and other imports from `cloudflare:` don't work yet.
 
 For native programs, `environment` says which globals and Node modules there are, so a program
-meant for somewhere else can't come to depend on Node: `"node"` (the default, except for Workers), `"web"` (theirs),
-`"ecmascript"`, or one of these with changes:
+meant for somewhere else can't come to depend on Node: `"node"` (the default), `"web"`, `"workers"`
+(the default for `--target workers`), `"ecmascript"`, or one of these with changes:
 
 ```json
 {
