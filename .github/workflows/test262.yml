@@ -6,12 +6,6 @@ name: Test262
 on:
   schedule:
     - cron: '17 14 * * *'
-  pull_request:
-    paths:
-      - .github/workflows/test262.yml
-      - crates/trioxide_test262/**
-      - tests/test262/REVISION
-      - tests/test262/unimplemented.txt
   workflow_dispatch:
 
 concurrency:

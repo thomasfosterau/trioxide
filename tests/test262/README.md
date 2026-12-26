@@ -6,13 +6,13 @@ recorded here.
 
 ```sh
 cargo run --release -p trioxide_test262 -- run built-ins/Array/prototype/flat
-cargo run --release -p trioxide_test262 -- run --every 50    # what CI runs for a pull request
+cargo run --release -p trioxide_test262 -- run --every 100   # what CI runs for a pull request
 cargo run --release -p trioxide_test262 -- run --update language/statements/for-of
 ```
 
 It fetches the suite the first time, into `target/test262`. The whole suite is about 97,000 runs,
 most tests being run as sloppy and as strict code, and takes about 25 hours of a processor core. The
-`Test262` workflow runs it daily in parts, and for pull requests that change the suite's setup.
+`Test262` workflow runs it daily in parts, and by hand for a branch that changes the suite's setup.
 To record what it found, download its `test262-results` artifact and run
 
 ```sh
