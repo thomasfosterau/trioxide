@@ -725,6 +725,8 @@ pub struct Field {
     pub is_tag: bool,
     /// Whether nothing assigns it once its object is made, or for a list, nothing adds elements.
     pub is_fixed: bool,
+    /// The same, except that the collector clears it once nothing uses the object.
+    pub is_lasting: bool,
     /// Whether it is fixed, but what it holds can hold others of the same kind, and so on.
     pub is_nested: bool,
     /// What it can be if it is an `i64`.
@@ -4220,6 +4222,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_link: false,
                 is_tag: self.is_text(Slot::Field(root, index)),
                 is_fixed: false,
+                is_lasting: false,
                 is_nested: false,
                 range: None,
                 numbers: None,
@@ -4325,6 +4328,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Element(_) if form == Form::List => !self.changed.contains(&(kind, ELEMENTS)),
                 _ => false,
             },
+            is_lasting: false,
             is_nested: false,
             range: None,
             numbers: None,
@@ -8318,6 +8322,7 @@ pub fn find_cycles(structs: &mut [Struct]) {
             let is_nested = target(field).is_some_and(|target| reaches(target, index));
             field.is_link = is_nested && it.is_cyclic;
             field.is_nested = is_nested && !it.is_cyclic;
+            field.is_lasting = field.is_fixed;
             // The collector has to clear those.
             field.is_fixed &= !field.is_link;
         }

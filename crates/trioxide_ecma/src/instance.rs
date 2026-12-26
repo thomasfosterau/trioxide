@@ -219,6 +219,17 @@ impl<T> Nullable<T> {
         }
     }
 
+    /// The same pointer for another type of instance.
+    ///
+    /// # Safety
+    ///
+    /// The result may only be used, dropped or cloned if the instance is a `U`.
+    #[inline]
+    pub(crate) unsafe fn cast<U>(&self) -> &Nullable<U> {
+        // SAFETY: both types are only the pointer.
+        unsafe { &*std::ptr::from_ref(self).cast::<Nullable<U>>() }
+    }
+
     /// The value of one that isn't an instance.
     pub fn nullish(&self) -> Value {
         match self {
@@ -553,6 +564,15 @@ impl<T> InstanceVariable<T> {
         instance.ok_or_else(|| uninitialized(name))
     }
 
+    /// The same, for a variable that never changes once it holds an instance.
+    #[inline]
+    pub fn lasting(&self, name: &str) -> Completion<&'static Instance<T>> {
+        // SAFETY: a thread's variables stay where they are for as long as it runs the program,
+        // and nothing changes this one while the reference is used, as the compiler knows.
+        let value: &'static Nullable<T> = unsafe { &*self.0.as_ptr() };
+        value.object().ok_or_else(|| uninitialized(name))
+    }
+
     /// Changes its value.
     #[inline]
     pub fn set(&self, value: Nullable<T>) {
@@ -624,7 +644,11 @@ impl std::fmt::Debug for dyn Cyclic {
 /// Goes through an instance's [`Link`]s for the collector.
 pub struct Links<'a, 't>(&'a mut Tracer<'t>);
 
-impl<'t> Links<'_, 't> {
+impl<'a, 't> Links<'a, 't> {
+    pub(crate) fn new(tracer: &'a mut Tracer<'t>) -> Self {
+        Self(tracer)
+    }
+
     /// Whether this reports what the instance refers to, and doesn't clear it.
     pub(crate) fn is_visiting(&self) -> bool {
         matches!(self.0, Tracer::Visit(_))
@@ -650,10 +674,11 @@ impl<'t> Links<'_, 't> {
 
     /// Reports what a field for unions refers to, or clears it.
     pub fn mixed_link<T: Cyclic>(&mut self, link: &MixedLink<T>) {
-        let value = link.0.take();
         if self.is_visiting() {
-            self.mixed(&value);
-            link.0.set(value);
+            // SAFETY: visiting changes no fields.
+            self.mixed(unsafe { &*link.0.as_ptr() });
+        } else {
+            drop(link.0.take());
         }
     }
 
@@ -718,10 +743,11 @@ impl<'t> Links<'_, 't> {
 
     /// Reports what a field for values refers to, or clears it.
     pub fn value(&mut self, link: &ValueLink) {
-        let value = link.0.take();
-        if let Tracer::Visit(_) = &*self.0 {
-            value.trace(self.0);
-            link.0.set(value);
+        if self.is_visiting() {
+            // SAFETY: visiting changes no fields.
+            unsafe { &*link.0.as_ptr() }.trace(self.0);
+        } else {
+            drop(link.0.take());
         }
     }
 }

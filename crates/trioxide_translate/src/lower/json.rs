@@ -205,7 +205,7 @@ impl<'a> Lowerer<'_, 'a> {
         let text = self.expression(text);
         let text = match text.ty {
             Type::String => text.string_ref(),
-            _ => format!("&js::to_string({})?", text.by_ref()),
+            _ => format!("&{}", text.converted("to_string")),
         };
         let code = format!(
             "{{

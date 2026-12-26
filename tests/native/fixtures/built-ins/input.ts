@@ -21,7 +21,7 @@ const newer = new Set([
 ]);
 /** What only Node or V8 has, or has differently. */
 const own = new Set([
-  "Error.prepareStackTrace", "Function.prototype.arguments", "Function.prototype.caller",
+  "Error.prepareStackTrace", "Error.prototype.stack", "Function.prototype.arguments", "Function.prototype.caller",
   "Symbol.dispose", "Symbol.asyncDispose", "URL.createObjectURL", "URL.revokeObjectURL",
   "Event.prototype.isTrusted", "AbortSignal.prototype.onabort.get.prototype",
   "queueMicrotask.prototype", "structuredClone.prototype",

@@ -926,20 +926,7 @@ fn close_all<'a>(
 }
 
 fn set_own(call: &Call<'_>, key: &PropertyKey) -> Completion {
-    let Value::Object(this) = call.this else {
-        return Err(not_an_object(call.this));
-    };
-    if *this == intrinsics().iterator_prototype {
-        return Err(error::type_error(
-            "Cannot assign to this property on this object",
-        ));
-    }
-    if this.get_own_property(key)?.is_none() {
-        crate::create_data_property_or_throw(this, key, call.argument(0))?;
-    } else {
-        crate::set(this, key, call.argument(0))?;
-    }
-    Ok(Value::Undefined)
+    super::set_own(call, &intrinsics().iterator_prototype, key)
 }
 
 fn not_an_object(value: &Value) -> Throw {

@@ -256,18 +256,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if length <= 1 {
                 return Ok(object.into_owned().into());
             }
-            let mut values = Vec::new();
-            for_each_present(&object, length, |_, value| {
-                values.push(value);
-                Ok(())
-            })?;
-            let count = values.len();
-            for (index, value) in sort(values, &comparator)?.into_iter().enumerate() {
-                set(&object, &PropertyKey::from_index(index), value)?;
-            }
-            for index in count..length {
-                delete_property_or_throw(&object, &PropertyKey::from_index(index))?;
-            }
+            sort_elements(&object, length, |values| sort(values, &comparator))?;
             Ok(object.into_owned().into())
         }),
         ("splice", 2, splice),
@@ -659,7 +648,7 @@ fn at(object: &Object, index: usize) -> Completion {
 }
 
 /// The element at `index`, if `HasProperty` says there is one.
-fn present(object: &Object, index: usize) -> Completion<Option<Value>> {
+pub(super) fn present(object: &Object, index: usize) -> Completion<Option<Value>> {
     if let Some(array) = object.as_array()
         && let Ok(index) = u32::try_from(index)
         && let Some(value) = array.get(index)
@@ -682,7 +671,7 @@ fn present(object: &Object, index: usize) -> Completion<Option<Value>> {
     }
 }
 
-fn for_each_present(
+pub(super) fn for_each_present(
     object: &Object,
     length: usize,
     mut visit: impl FnMut(usize, Value) -> Completion<()>,
@@ -983,7 +972,7 @@ fn find_any<R: Receiver>(call: &Call<'_>, from: Search) -> Completion<Option<(us
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "it ends built-in functions")]
-fn index_or_minus_one(found: Option<(usize, Value)>) -> Completion {
+pub(super) fn index_or_minus_one(found: Option<(usize, Value)>) -> Completion {
     Ok(found.map_or(Value::from(-1), |(index, _)| index.into()))
 }
 
@@ -1083,30 +1072,66 @@ fn comparator(call: &Call<'_>) -> Completion {
     Ok(comparator)
 }
 
+/// Sorts what an object has below `length` with `sort`.
+pub(super) fn sort_elements(
+    object: &Object,
+    length: usize,
+    sort: impl FnOnce(Vec<Value>) -> Completion<Vec<Value>>,
+) -> Completion<()> {
+    let mut values = Vec::new();
+    for_each_present(object, length, |_, value| {
+        values.push(value);
+        Ok(())
+    })?;
+    let count = values.len();
+    for (index, value) in sort(values)?.into_iter().enumerate() {
+        set(object, &PropertyKey::from_index(index), value)?;
+    }
+    for index in count..length {
+        delete_property_or_throw(object, &PropertyKey::from_index(index))?;
+    }
+    Ok(())
+}
+
 /// `SortIndexedProperties` and `CompareArrayElements`: a stable sort, `undefined` last.
 pub(super) fn sort(values: Vec<Value>, comparator: &Value) -> Completion<Vec<Value>> {
-    let count = values.len();
-    let mut values: Vec<Value> = values.into_iter().filter(|v| !v.is_undefined()).collect();
     if comparator.is_undefined() {
-        if values.iter().all(|value| matches!(value, Value::String(_))) {
-            values.sort_by(|a, b| match (a, b) {
-                (Value::String(a), Value::String(b)) => a.cmp(b),
-                _ => std::cmp::Ordering::Equal,
-            });
-        } else {
-            let mut keyed = Vec::new();
-            for value in values {
-                keyed.push((to_string(&value)?, value));
-            }
-            keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
-            values = keyed.into_iter().map(|(_, value)| value).collect();
-        }
+        return sort_as_text(values);
+    }
+    sort_with(values, |arguments| {
+        call(comparator, &Value::Undefined, arguments)
+    })
+}
+
+/// [`sort`] with a function to compare with.
+pub(super) fn sort_with(
+    mut values: Vec<Value>,
+    compare: impl Fn(&[Value]) -> Completion,
+) -> Completion<Vec<Value>> {
+    let count = values.len();
+    values.retain(|value| !value.is_undefined());
+    let mut values = merge_sort(values, &mut |later, earlier| {
+        Ok(to_number(&compare(&Lent::new([later, earlier]))?)? < 0.0)
+    })?;
+    values.resize(count, Value::Undefined);
+    Ok(values)
+}
+
+fn sort_as_text(mut values: Vec<Value>) -> Completion<Vec<Value>> {
+    let count = values.len();
+    values.retain(|value| !value.is_undefined());
+    if values.iter().all(|value| matches!(value, Value::String(_))) {
+        values.sort_by(|a, b| match (a, b) {
+            (Value::String(a), Value::String(b)) => a.cmp(b),
+            _ => std::cmp::Ordering::Equal,
+        });
     } else {
-        values = merge_sort(values, &mut |later, earlier| {
-            let arguments = Lent::new([later, earlier]);
-            let order = call(comparator, &Value::Undefined, &arguments)?;
-            Ok(to_number(&order)? < 0.0)
-        })?;
+        let mut keyed = Vec::new();
+        for value in values {
+            keyed.push((to_string(&value)?, value));
+        }
+        keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+        values = keyed.into_iter().map(|(_, value)| value).collect();
     }
     values.resize(count, Value::Undefined);
     Ok(values)

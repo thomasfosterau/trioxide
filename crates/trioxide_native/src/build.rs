@@ -340,6 +340,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/typed_element.rs"),
     ),
     (
+        "builtins/visit.rs",
+        include_str!("../../trioxide_ecma/src/builtins/visit.rs"),
+    ),
+    (
         "builtins/web.rs",
         include_str!("../../trioxide_ecma/src/builtins/web.rs"),
     ),
@@ -815,6 +819,10 @@ const HOST_SOURCES: &[(&str, &str)] = &[
     (
         "tcp/descriptor.rs",
         include_str!("../../trioxide_host/src/tcp/descriptor.rs"),
+    ),
+    (
+        "tcp/large_pages.rs",
+        include_str!("../../trioxide_host/src/tcp/large_pages.rs"),
     ),
     (
         "tcp/no_passing.rs",

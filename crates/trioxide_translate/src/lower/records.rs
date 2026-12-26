@@ -46,7 +46,7 @@ impl<'a> Lowerer<'_, 'a> {
             Type::String => name.looked_ref(),
             Type::Number => Ex::number_text(&name.code).looked_ref(),
             Type::OptionalString => format!("&{}.name()", name.operand()),
-            _ => format!("&js::to_string({})?", name.by_ref()),
+            _ => format!("&{}", name.converted("to_string")),
         }
     }
 
@@ -353,7 +353,7 @@ impl<'a> Lowerer<'_, 'a> {
             Type::OptionalString if !is_exec => {
                 format!("{}.reading({})?", text.operand(), quote(name))
             }
-            _ => format!("&js::to_string({})?", text.by_ref()),
+            _ => format!("&{}", text.converted("to_string")),
         };
         let is_remembered = self.module.analysis.changes.last_match;
         let last = match call.method {

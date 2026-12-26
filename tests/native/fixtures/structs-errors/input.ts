@@ -243,7 +243,9 @@ function causes(): void {
   const plain = new Plain('with', { cause: 5 });
   print(plain.cause, 'cause' in plain, 'cause' in inner, 'message' in new Plain());
   print(Object.prototype.hasOwnProperty.call(plain, 'message'));
-  print(Object.getOwnPropertyNames(outer).join(), Object.getOwnPropertyNames(new Silent('x')).join());
+  // Node 22 also has `stack` among them.
+  const names = (error: object) => Object.getOwnPropertyNames(error).filter((name) => name !== 'stack');
+  print(names(outer).join(), names(new Silent('x')).join());
   // The runtime makes these.
   const both = new AggregateError([inner, plain], 'both');
   print(both.errors.map(known).join('; '));
