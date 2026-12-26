@@ -111,7 +111,15 @@ impl<'a> Lowerer<'_, 'a> {
             .map(super::expression::argument_expression)
             .collect();
         let operands = self.operands(&arguments);
-        let arguments: Vec<String> = operands.iter().map(Ex::by_ref).collect();
+        let is_generic = matches!(function.rust, "object_has_own" | "has_own_property");
+        let as_argument = |(index, it): (usize, &Ex)| {
+            if is_generic && index == 1 {
+                it.as_operand()
+            } else {
+                it.by_ref()
+            }
+        };
+        let arguments: Vec<String> = operands.iter().enumerate().map(as_argument).collect();
         let code = format!("js::{}({})?", function.rust, arguments.join(", "));
         Some(match function.returns {
             Type::Boolean => Ex::boolean(code).simple(),

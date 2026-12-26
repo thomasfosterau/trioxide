@@ -25,13 +25,13 @@ use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer, extensions::un
 
 use self::locales::LOCALES;
 use crate::{
-    Attributes, Call, Completion, Object, Value,
+    Attributes, Call, Completion, Object, PropertyKey, Value,
     builtins::Slots,
     create_array_from_list, error,
     function::builtin_constructor,
     get_v, key,
     realm::{Intrinsics, intrinsics},
-    to_object, to_property_key, to_string,
+    to_object, to_string,
     trace::{Trace, Tracer},
 };
 
@@ -275,7 +275,7 @@ fn canonicalize_locale_list(locales: &Value) -> Completion<Vec<Locale>> {
             let list = to_object(locales)?;
             let length = crate::length_of_array_like(&list)?;
             for index in 0..length {
-                let key = to_property_key(&index.into())?;
+                let key = PropertyKey::from_index(index);
                 if list.has_property(&key)? {
                     add(&get_v(&(&list).into(), &key)?)?;
                 }

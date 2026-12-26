@@ -3,6 +3,7 @@
 use num_bigint::BigInt as Large;
 use num_traits::Num as _;
 
+use super::Operand;
 use crate::{
     BigInt, Boolean, Completion, JsString, Object, PropertyKey, Value, builtins::Slots, error, key,
     operations::get_method_at, realm::intrinsics, site::symbol_site, string::Units,
@@ -471,7 +472,13 @@ pub fn to_string(value: &Value) -> Completion<JsString> {
 }
 
 /// `ToPropertyKey`.
-pub fn to_property_key(value: &Value) -> Completion<PropertyKey> {
+#[inline]
+pub fn to_property_key(value: impl Operand) -> Completion<PropertyKey> {
+    value.to_key()
+}
+
+/// The same for any value.
+pub(super) fn value_to_key(value: &Value) -> Completion<PropertyKey> {
     match value {
         Value::String(text) => Ok(text.into()),
         Value::Symbol(symbol) => Ok(symbol.clone().into()),
@@ -487,7 +494,7 @@ pub fn to_property_key(value: &Value) -> Completion<PropertyKey> {
         {
             Ok(PropertyKey::Index(number.get() as u32))
         }
-        Value::Object(_) => to_property_key(&to_primitive(value, Hint::String)?),
+        Value::Object(_) => value_to_key(&to_primitive(value, Hint::String)?),
         _ => Ok((&to_string(value)?).into()),
     }
 }

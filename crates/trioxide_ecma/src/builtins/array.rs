@@ -572,7 +572,7 @@ impl<'c> Visitor<'c> {
 
 /// `Get(object, index)`.
 fn at(object: &Object, index: usize) -> Completion {
-    get_element(&object.into(), &index.into())
+    get_element(&object.into(), length_to_number(index))
 }
 
 /// The element at `index`, if `HasProperty` says there is one.

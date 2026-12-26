@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use super::Operand;
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
     PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key,
@@ -57,26 +58,48 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 
 /// `value[property]`.
 #[inline]
-pub fn get_element(value: &Value, property: &Value) -> Completion {
-    if let Some(element) = peek_element(value, property) {
-        return Ok(element.clone());
+pub fn get_element(value: &Value, property: impl Operand) -> Completion {
+    match peek_element(value, property) {
+        Some(element) => Ok(element.clone()),
+        None => get_other_element(value, property),
     }
-    if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Slots::TypedArray(array) = object.slots()
-        && let Some(index) = exact_index(index.get())
-        && let Some(number) = array.number(index)
-    {
-        return Ok(Value::number(number));
+}
+
+/// The same for what isn't an element of an array.
+#[inline(never)]
+fn get_other_element(value: &Value, property: impl Operand) -> Completion {
+    if let Some(index) = property.number().and_then(exact_index) {
+        match value {
+            Value::Object(object) => {
+                if let Slots::TypedArray(array) = object.slots()
+                    && let Some(number) = array.number(index)
+                {
+                    return Ok(Value::number(number));
+                }
+            }
+            Value::String(text) => {
+                if let Some(unit) = text.code_unit_at(index as usize) {
+                    return Ok(crate::JsString::from_unit(unit).into());
+                }
+            }
+            _ => {}
+        }
     }
     if value.is_nullish() {
-        let name = match property {
-            Value::Object(_) => return get_v(value, &to_property_key(property)?),
-            Value::Symbol(symbol) => symbol.descriptive_string(),
-            _ => crate::to_string(property)?.to_string(),
-        };
-        return get_v(value, &PropertyKey::from(name.as_str()));
+        return property.with(|property| get_element_of_nothing(value, property));
     }
-    get_v(value, &to_property_key(property)?)
+    get_v(value, &property.to_key()?)
+}
+
+/// The error for reading a property of `undefined` or `null`.
+#[cold]
+fn get_element_of_nothing(value: &Value, property: &Value) -> Completion {
+    let name = match property {
+        Value::Object(_) => return get_v(value, &to_property_key(property)?),
+        Value::Symbol(symbol) => symbol.descriptive_string(),
+        _ => crate::to_string(property)?.to_string(),
+    };
+    get_v(value, &PropertyKey::from(name.as_str()))
 }
 
 /// The same for an index that is an integer.
@@ -94,7 +117,7 @@ pub fn get_element_at(value: &Value, index: i64) -> Completion {
     reason = "the compiler only has integers that Numbers can be"
 )]
 fn get_other_element_at(value: &Value, index: i64) -> Completion {
-    get_element(value, &Value::number(index as f64))
+    get_other_element(value, index as f64)
 }
 
 /// [`peek_element`] for an index that is an integer.
@@ -107,12 +130,9 @@ pub(crate) fn peek_element_at(value: &Value, index: i64) -> Option<&Value> {
 /// An element of an array where it is stored, if it has it. Nothing may change the array while
 /// the reference is used.
 #[inline]
-pub(crate) fn peek_element<'v>(value: &'v Value, property: &Value) -> Option<&'v Value> {
-    if let (Value::Object(object), Value::Number(index)) = (value, property) {
-        object.as_array()?.peek(exact_index(index.get())?)
-    } else {
-        None
-    }
+pub(crate) fn peek_element(value: &Value, property: impl Operand) -> Option<&Value> {
+    let index = property.number()?;
+    value.as_object()?.as_array()?.peek(exact_index(index)?)
 }
 
 /// [`get_element`] with a Number, of a value whose elements the program declares to be Numbers.
@@ -130,7 +150,7 @@ pub fn get_number_element(value: &Value, index: f64) -> Completion<OptionalNumbe
 
 #[inline(never)]
 fn get_other_number_element(value: &Value, index: f64) -> Completion<OptionalNumber> {
-    OptionalNumber::declared(&get_element(value, &Value::number(index))?)
+    OptionalNumber::declared(&get_element(value, index)?)
 }
 
 /// [`put_element`] with Numbers.
@@ -139,7 +159,7 @@ pub fn put_number_element(value: &Value, index: f64, new: f64) -> Completion<()>
     if set_number_element(value, index, new) {
         return Ok(());
     }
-    put_element(value, &Value::number(index), Value::number(new))
+    put_element(value, index, Value::number(new))
 }
 
 /// Sets an element of a typed array, if it has it and it is a Number.
@@ -195,31 +215,56 @@ pub fn put_value(value: &Value, key: &PropertyKey, new: Value) -> Completion<()>
     }
 }
 
-/// Replaces an element of an array or a typed array, if it has it.
+/// Replaces an element of an array or a typed array, or gives the new one back if it hasn't it.
 #[inline]
-pub(super) fn replace_element(value: &Value, property: &Value, new: &Value) -> bool {
-    if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(index) = exact_index(index.get())
+pub(super) fn replace_element(
+    value: &Value,
+    property: impl Operand,
+    new: Value,
+) -> Result<(), Value> {
+    if let Value::Object(object) = value
+        && let Some(index) = property.number().and_then(exact_index)
     {
-        return match (object.slots(), new) {
-            (Slots::Array(array), _) => array.replace(index, new),
-            (Slots::TypedArray(array), Value::Number(new)) => array.set_number(index, new.get()),
-            _ => false,
+        return match (object.slots(), &new) {
+            (Slots::Array(array), _) => {
+                object.will_hold(&new);
+                array.replace(index, new)
+            }
+            (Slots::TypedArray(array), Value::Number(number))
+                if array.set_number(index, number.get()) =>
+            {
+                Ok(())
+            }
+            _ => Err(new),
         };
     }
-    false
+    Err(new)
 }
 
 /// `value[property] = new` in strict code.
 #[inline]
-pub fn put_element(value: &Value, property: &Value, new: Value) -> Completion<()> {
-    if replace_element(value, property, &new) {
-        return Ok(());
+pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Completion<()> {
+    match replace_element(value, property, new) {
+        Ok(()) => Ok(()),
+        Err(new) => put_other_element(value, property, new),
     }
-    if value.is_nullish() && !matches!(property, Value::Symbol(_)) {
-        return put_value(value, &(&crate::to_string(property)?).into(), new);
+}
+
+/// The same for what isn't an element of an array.
+#[inline(never)]
+pub(super) fn put_other_element(
+    value: &Value,
+    property: impl Operand,
+    new: Value,
+) -> Completion<()> {
+    if value.is_nullish() {
+        let name = property.with(|property| match property {
+            Value::Symbol(symbol) => Ok(symbol.clone().into()),
+            _ => Ok((&crate::to_string(property)?).into()),
+        })?;
+        return put_value(value, &name, new);
     }
-    put_value(value, &to_property_key(property)?, new)
+    put_value(value, &property.to_key()?, new)
 }
 
 fn set_with_receiver(
@@ -417,7 +462,7 @@ impl Callee {
     }
 
     /// `value[property]` as a callee.
-    pub fn element(value: Value, property: &Value) -> Completion<Self> {
+    pub fn element(value: Value, property: impl Operand) -> Completion<Self> {
         Ok(Self {
             function: get_element(&value, property)?,
             this: value,
@@ -450,7 +495,7 @@ impl<'v> Method<'v> {
 
     /// `value[property]`.
     #[inline]
-    pub fn element(value: &'v Value, property: &Value) -> Completion<Self> {
+    pub fn element(value: &'v Value, property: impl Operand) -> Completion<Self> {
         Ok(Self {
             function: get_element(value, property)?,
             this: value,
@@ -504,7 +549,7 @@ pub fn argument_at(arguments: &[Value], index: f64, object: impl FnOnce() -> Obj
     match arguments.get(place) {
         Some(argument) if is_place => Ok(argument.clone()),
         None if is_place && !has_inherited(place)? => Ok(Value::Undefined),
-        _ => get_element(&object().into(), &Value::number(index)),
+        _ => get_element(&object().into(), index),
     }
 }
 
@@ -757,14 +802,14 @@ pub fn require_object_coercible(value: &Value, name: &str, property: &str) -> Co
 }
 
 /// `key in value`.
-pub fn has_property(value: &Value, key: &Value) -> Completion<bool> {
+pub fn has_property(value: &Value, key: impl Operand) -> Completion<bool> {
     let Value::Object(object) = value else {
         return Err(error::type_error(&format!(
             "Cannot use 'in' operator to search for '{}' in {}",
-            match key {
-                Value::Symbol(symbol) => symbol.descriptive_string(),
-                _ => crate::to_string(key)?.to_string(),
-            },
+            key.with(|key| match key {
+                Value::Symbol(symbol) => Ok(symbol.descriptive_string()),
+                _ => Ok(crate::to_string(key)?.to_string()),
+            })?,
             error::describe(value).trim_matches('"')
         )));
     };

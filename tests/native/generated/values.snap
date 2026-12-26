@@ -106,7 +106,7 @@ fn sieve_direct(count: &js::Value) -> js::Completion<i64> {
             js::site!("fill"),
         )?
         .call(&[js::Value::boolean(true)], "(intermediate value).fill")?;
-    js::put_element(&flags, &js::Value::number(0.0), js::Value::boolean(false))?;
+    js::put_element(&flags, 0.0, js::Value::boolean(false))?;
     let mut total = 0_i64;
     {
         let mut iterator = js::iterate(&flags, "flags")?;
@@ -144,11 +144,7 @@ fn cyclic_direct() -> js::Completion<f64> {
             ],
             "list.push",
         )?;
-    return Ok(
-        js::known_number(
-            &js::Method::element(&list, &js::Value::number(2.0))?.call(&[], "list[2]")?,
-        ),
-    );
+    return Ok(js::known_number(&js::Method::element(&list, 2.0)?.call(&[], "list[2]")?));
 }
 fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
     let _depth = js::Depth::enter()?;

@@ -93,15 +93,20 @@ impl Array {
         }
     }
 
-    /// Overwrites an existing element.
-    pub(crate) fn replace(&self, index: u32, value: &Value) -> bool {
-        if let Elements::Dense(elements) = &mut *self.elements.borrow_mut()
+    /// Overwrites an existing element, or gives the new one back if there is none.
+    #[inline]
+    pub(crate) fn replace(&self, index: u32, value: Value) -> Result<(), Value> {
+        let mut all = self.elements.borrow_mut();
+        if let Elements::Dense(elements) = &mut *all
             && let Some(Some(element)) = elements.get_mut(index as usize)
         {
-            *element = value.clone();
-            return true;
+            let old = std::mem::replace(element, value);
+            // Freeing the old value can run into this array again.
+            drop(all);
+            drop(old);
+            return Ok(());
         }
-        false
+        Err(value)
     }
 
     /// Stores an element, or gives it back if it can't be kept here.

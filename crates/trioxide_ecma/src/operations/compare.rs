@@ -1,6 +1,8 @@
 //! Testing and comparison (ECMA-262 §7.2).
 
-use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
+use super::{
+    Hint, Operand, operand::with_both, string_to_bigint, string_to_number, to_number, to_primitive,
+};
 use crate::{
     BigInt, Completion, Object, Value,
     builtins::{Slots, is_has_instance},
@@ -26,7 +28,18 @@ pub fn same_value_zero(x: &Value, y: &Value) -> bool {
 
 /// `IsStrictlyEqual`: `===`.
 #[inline]
-pub fn is_strictly_equal(x: &Value, y: &Value) -> bool {
+#[expect(clippy::float_cmp, reason = "`===` compares exactly")]
+pub fn is_strictly_equal<X: Operand, Y: Operand>(x: X, y: Y) -> bool {
+    match (x.number(), y.number()) {
+        (Some(x), Some(y)) => x == y,
+        _ if X::IS_KNOWN => y.with(|y| x.equals(y)),
+        _ => x.with(|x| y.equals(x)),
+    }
+}
+
+/// The same for any two values of which one isn't a Number, or both are.
+#[inline(never)]
+pub(super) fn are_strictly_equal(x: &Value, y: &Value) -> bool {
     match (x, y) {
         #[expect(clippy::float_cmp, reason = "`===` compares exactly")]
         (Value::Number(x), Value::Number(y)) => x.get() == y.get(),
@@ -66,8 +79,20 @@ pub fn is_type(value: &Value, name: &'static str) -> bool {
 }
 
 /// `IsLooselyEqual`: `==`.
-pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
+#[inline]
+#[expect(clippy::float_cmp, reason = "`==` compares exactly")]
+pub fn is_loosely_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
+    match (x.number(), y.number()) {
+        (Some(x), Some(y)) => Ok(x == y),
+        _ => with_both(x, y, are_loosely_equal),
+    }
+}
+
+/// The same for any two values.
+#[inline(never)]
+fn are_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
     Ok(match (x, y) {
+        (Value::String(x), Value::String(y)) => x == y,
         (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
         (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
         (Value::Number(number), Value::String(text))
@@ -85,11 +110,11 @@ pub fn is_loosely_equal(x: &Value, y: &Value) -> Completion<bool> {
             compare_bigint(big, number.get()) == Some(std::cmp::Ordering::Equal)
         }
         (Value::Boolean(a), Value::Boolean(b)) => a == b,
-        (Value::Boolean(_), _) => is_loosely_equal(&to_number(x)?.into(), y)?,
-        (_, Value::Boolean(_)) => is_loosely_equal(x, &to_number(y)?.into())?,
+        (Value::Boolean(_), _) => are_loosely_equal(&to_number(x)?.into(), y)?,
+        (_, Value::Boolean(_)) => are_loosely_equal(x, &to_number(y)?.into())?,
         (Value::Object(a), Value::Object(b)) => a == b,
-        (Value::Object(_), _) => is_loosely_equal(&to_primitive(x, Hint::Default)?, y)?,
-        (_, Value::Object(_)) => is_loosely_equal(x, &to_primitive(y, Hint::Default)?)?,
+        (Value::Object(_), _) => are_loosely_equal(&to_primitive(x, Hint::Default)?, y)?,
+        (_, Value::Object(_)) => are_loosely_equal(x, &to_primitive(y, Hint::Default)?)?,
         _ => is_strictly_equal(x, y),
     })
 }
@@ -116,9 +141,12 @@ fn compare_bigint(big: &BigInt, number: f64) -> Option<std::cmp::Ordering> {
 
 /// `IsLessThan` and its three uses: compares two values for `<`, `>`, `<=` or `>=`.
 /// `None` means one is NaN.
+#[inline(never)]
 fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
-    if let (Value::BigInt(x), Value::BigInt(y)) = (x, y) {
-        return Ok(Some(x.cmp(y)));
+    match (x, y) {
+        (Value::String(x), Value::String(y)) => return Ok(Some(x.cmp(y))),
+        (Value::BigInt(x), Value::BigInt(y)) => return Ok(Some(x.cmp(y))),
+        _ => {}
     }
     let x = to_primitive(x, Hint::Number)?;
     let y = to_primitive(y, Hint::Number)?;
@@ -146,38 +174,38 @@ fn compare(x: &Value, y: &Value) -> Completion<Option<std::cmp::Ordering>> {
 
 /// `x < y`.
 #[inline]
-pub fn is_less_than(x: &Value, y: &Value) -> Completion<bool> {
-    if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x.get() < y.get());
+pub fn is_less_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
+    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+        return Ok(x < y);
     }
-    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_lt))
+    Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_lt))
 }
 
 /// `x > y`.
 #[inline]
-pub fn is_greater_than(x: &Value, y: &Value) -> Completion<bool> {
-    if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x.get() > y.get());
+pub fn is_greater_than<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
+    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+        return Ok(x > y);
     }
-    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_gt))
+    Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_gt))
 }
 
 /// `x <= y`.
 #[inline]
-pub fn is_less_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
-    if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x.get() <= y.get());
+pub fn is_less_than_or_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
+    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+        return Ok(x <= y);
     }
-    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_le))
+    Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_le))
 }
 
 /// `x >= y`.
 #[inline]
-pub fn is_greater_than_or_equal(x: &Value, y: &Value) -> Completion<bool> {
-    if let (Value::Number(x), Value::Number(y)) = (x, y) {
-        return Ok(x.get() >= y.get());
+pub fn is_greater_than_or_equal<X: Operand, Y: Operand>(x: X, y: Y) -> Completion<bool> {
+    if let (Some(x), Some(y)) = (x.number(), y.number()) {
+        return Ok(x >= y);
     }
-    Ok(compare(x, y)?.is_some_and(std::cmp::Ordering::is_ge))
+    Ok(with_both(x, y, compare)?.is_some_and(std::cmp::Ordering::is_ge))
 }
 
 /// `IsArray`.
