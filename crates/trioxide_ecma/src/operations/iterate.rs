@@ -447,6 +447,18 @@ impl Iteration {
         }
         self.0.close()
     }
+
+    /// Passes on how a generator goes on inside of a pattern. If that is with `return`, this
+    /// closes the iterator, whose error wins.
+    pub fn close_on_return<T>(
+        &mut self,
+        resumed: StatementCompletion<T>,
+    ) -> StatementCompletion<T> {
+        if let Err(Abrupt::Return(_)) = resumed {
+            self.close()?;
+        }
+        resumed
+    }
 }
 
 impl std::ops::Deref for Iteration {

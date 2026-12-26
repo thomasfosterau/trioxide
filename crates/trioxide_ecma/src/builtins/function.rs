@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use crate::{
-    Abrupt, Attributes, Object, Symbol, Value,
+    Abrupt, Attributes, Completion, Object, Symbol, Value,
     builtins::Slots,
     coroutine::{async_generator_enqueue, generator_resume, set_original_next},
     create_list_from_array_like, error,
@@ -84,37 +84,8 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
         ("bind", 1, |call| {
             let target = this_function(call.this, "bind")?;
-            let bound_count = call.arguments.len().saturating_sub(1);
-            let mut length = 0.0;
-            if target.get_own_property(&key!("length"))?.is_some()
-                && let Value::Number(own) = get_v_at(call.this, site!("length"))?
-            {
-                length = if own.get().is_infinite() {
-                    own.get().max(0.0)
-                } else {
-                    let own = if own.get().is_nan() {
-                        0.0
-                    } else {
-                        own.get().trunc()
-                    };
-                    (own - crate::value::length_to_number(bound_count)).max(0.0)
-                };
-            }
-            let name = match get_v_at(call.this, site!("name"))? {
-                Value::String(name) => format!("bound {name}"),
-                _ => "bound ".into(),
-            };
-            let bound = Object::with_slots(
-                target.get_prototype_of()?,
-                Slots::BoundFunction(BoundFunction {
-                    target: target.clone(),
-                    this: call.argument(0),
-                    arguments: call.arguments.iter().skip(1).cloned().collect(),
-                }),
-            );
-            bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
-            bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
-            Ok(bound.into())
+            let rest = call.arguments.iter().skip(1).cloned().collect();
+            Ok(bind(target, call.argument(0), rest)?.into())
         }),
         ("call", 1, |call| {
             let function = this_function(call.this, "call")?;
@@ -200,7 +171,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     ]);
 }
 
-fn this_function<'v>(this: &'v Value, method: &str) -> crate::Completion<&'v Object> {
+fn this_function<'v>(this: &'v Value, method: &str) -> Completion<&'v Object> {
     this.as_callable().ok_or_else(|| {
         error::type_error(&format!(
             "Function.prototype.{method} was called on {}, which is {} and not a function",
@@ -214,8 +185,44 @@ fn this_function<'v>(this: &'v Value, method: &str) -> crate::Completion<&'v Obj
 }
 
 /// `CreateDynamicFunction`, which `HostEnsureCanCompileStrings` forbids.
-fn no_dynamic_functions(_: &crate::Call<'_>) -> crate::Completion {
+fn no_dynamic_functions(_: &crate::Call<'_>) -> Completion {
     Err(error::syntax_error(
         "compiled programs can't create functions from strings",
     ))
+}
+
+/// `target.bind(this, ...arguments)`.
+pub(crate) fn bind(target: &Object, this: Value, arguments: Box<[Value]>) -> Completion<Object> {
+    let of = Value::Object(target.clone());
+    let bound_count = arguments.len();
+    let mut length = 0.0;
+    if target.get_own_property(&key!("length"))?.is_some()
+        && let Value::Number(own) = get_v_at(&of, site!("length"))?
+    {
+        length = if own.get().is_infinite() {
+            own.get().max(0.0)
+        } else {
+            let own = if own.get().is_nan() {
+                0.0
+            } else {
+                own.get().trunc()
+            };
+            (own - crate::value::length_to_number(bound_count)).max(0.0)
+        };
+    }
+    let name = match get_v_at(&of, site!("name"))? {
+        Value::String(name) => format!("bound {name}"),
+        _ => "bound ".into(),
+    };
+    let bound = Object::with_slots(
+        target.get_prototype_of()?,
+        Slots::BoundFunction(BoundFunction {
+            target: target.clone(),
+            this,
+            arguments,
+        }),
+    );
+    bound.define(key!("length"), length.into(), Attributes::CONFIGURABLE);
+    bound.define(key!("name"), name.into(), Attributes::CONFIGURABLE);
+    Ok(bound)
 }

@@ -15,7 +15,7 @@ mod disposable;
 pub(crate) mod dom_exception;
 mod errors;
 pub mod events;
-mod function;
+pub(crate) mod function;
 pub mod global;
 #[cfg(feature = "intl")]
 pub(crate) mod intl;
@@ -113,7 +113,8 @@ pub(crate) enum Slots {
     #[cfg(feature = "temporal")]
     Temporal(Box<temporal::TemporalSlots>),
     TextDecoder(Box<web::TextDecoder>),
-    TypedArray(typed_array::TypedArray),
+    /// Which has many fields, and every object has room for the largest of these.
+    TypedArray(Box<typed_array::TypedArray>),
     WeakMap(collections::WeakTable),
     WeakRef(collections::WeakTarget),
     WeakSet(collections::WeakTable),
