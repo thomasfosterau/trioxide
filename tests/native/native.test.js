@@ -73,7 +73,7 @@ let trioxide = process.env.TRIOXIDE_BIN;
 const MODULE_FIXTURES = 36;
 
 /** Whether a fixture is about typed objects, and leaves the built-ins as they are, also as values. */
-const isTyped = (name) => /^tests\/native\/fixtures\/(structs|swaps|lexing|globals-direct|declared)(?!-patched|-instances)/.test(name);
+const isTyped = (name) => /^tests\/native\/fixtures\/(structs|strings|swaps|lexing|globals-direct|declared)(?!-patched|-instances)/.test(name);
 
 /** The fixtures that share a program, by the contents of their tsconfig.json and their part. */
 const programs = new Map();

@@ -407,6 +407,12 @@ pub struct Method<'v> {
 }
 
 impl<'v> Method<'v> {
+    /// One that was found already.
+    #[inline]
+    pub fn of(function: Value, this: &'v Value) -> Self {
+        Self { function, this }
+    }
+
     /// `value.key`.
     #[inline]
     pub fn member(value: &'v Value, site: &'static Site) -> Completion<Self> {

@@ -22,10 +22,12 @@ use super::{
     structs::{self, FieldAccess, tag_as},
 };
 use crate::analysis::{
-    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied, binary_type,
-    math_constant,
+    Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
+    binary_type, math_constant,
 };
 use crate::{
+    keys::is_name,
+    members::namespace_member,
     module::constant_specifier,
     structs::{Form, InstanceType, array_test, print_console},
 };
@@ -790,6 +792,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(list) = self.split(it) {
             return list;
         }
+        if let Some(list) = self.matched(it) {
+            return list;
+        }
         if let Some(test) = self.own_test(it) {
             return test;
         }
@@ -812,6 +817,10 @@ impl<'a> Lowerer<'_, 'a> {
                 operands[0].to_number(),
                 operands[1].to_number()
             ));
+        }
+        if let Some((number, radix)) = self.module.analysis.to_radix(&self.module.scoping, it) {
+            let number = self.expression(number).to_number();
+            return Ex::string(format!("js::number_to_radix({number}, {radix})"));
         }
         if let Some(call) = self.bigint_call(it) {
             return call;
@@ -971,6 +980,19 @@ impl<'a> Lowerer<'_, 'a> {
         )))
     }
 
+    /// The value of another module's variable that `it` reads from a namespace object.
+    fn exported_value(&self, it: &oxc_ast::ast::StaticMemberExpression<'a>) -> Option<String> {
+        let is_cyclic = |place: usize| self.cyclic.contains(&self.graph.0[place].id);
+        let (home, symbol) = namespace_member(self.graph, self.place, is_cyclic, it)?;
+        let analysis = &self.graph.0[home].analysis;
+        let variable = analysis.variables.get(&symbol)?;
+        if variable.storage != Storage::Static || variable.ty.structure().is_some() {
+            return None;
+        }
+        let binding = analysis.statics.get(&Capture::Symbol(symbol))?;
+        Some(format!("{}.value()", self.item(home, binding)))
+    }
+
     /// The function of a method call, as a `js::Method`.
     fn called_method(&mut self, it: &CallExpression<'a>) -> Option<String> {
         let arguments: Vec<&Expression<'a>> =
@@ -981,6 +1003,9 @@ impl<'a> Lowerer<'_, 'a> {
             {
                 let mut object = self.object_of(&member.object, member.optional);
                 self.keep(&mut object, &arguments);
+                if let Some(value) = self.exported_value(member) {
+                    return Some(format!("js::Method::of({value}, {})", object.by_ref()));
+                }
                 let site = super::site(&member.property.name);
                 let kind = view_method(it).map_or("Method", |_| "ViewMethod");
                 Some(format!("js::{kind}::member({}, {site})?", object.by_ref()))
@@ -1112,7 +1137,32 @@ impl<'a> Lowerer<'_, 'a> {
             arguments.push(self.passed_to(place.0, function, index, &argument));
         }
         let name = self.item(place.0, &self.names.direct[place.0][&place.1]);
-        Some(self.called_result(it.node_id.get(), place, function, &name, &arguments))
+        let result = self.called_result(it.node_id.get(), place, function, &name, &arguments);
+        Some(match self.dead_zone(place.0, function) {
+            Some(check) => Ex {
+                code: format!("{{ {check} {} }}", result.code),
+                ..result
+            },
+            None => result,
+        })
+    }
+
+    /// Code that throws if the constant that holds a function has no value yet, where that is
+    /// possible.
+    fn dead_zone(&self, place: usize, function: &Direct) -> Option<String> {
+        let symbol = function.constant()?;
+        let home = &self.graph.0[place];
+        let binding = if place != self.place {
+            let is_cyclic = self.cyclic.contains(&home.id);
+            let binding = is_cyclic.then(|| &home.analysis.statics[&Capture::Symbol(symbol)])?;
+            self.item(place, binding)
+        } else if self.variable(symbol)?.is_checked {
+            self.name(Capture::Symbol(symbol))
+        } else {
+            return None;
+        };
+        let name = quote(home.scoping.symbol_name(symbol));
+        Some(format!("{binding}.check({name})?;"))
     }
 
     fn super_call(&mut self, it: &CallExpression<'a>) -> Ex {
@@ -1141,9 +1191,13 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .map(oxc_ast::ast::Argument::to_expression)
             .collect();
-        let all_numbers = expressions
-            .iter()
-            .all(|expression| self.type_of(expression) == Type::Number);
+        // Converting the others calls nothing.
+        let all_numbers = expressions.iter().all(|expression| {
+            matches!(
+                self.type_of(expression),
+                Type::Number | Type::OptionalNumber | Type::Boolean
+            )
+        });
         let operands = self.operands(&expressions);
         // Arguments are all evaluated before the first is converted.
         let mut code = String::new();
@@ -1656,6 +1710,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(result) = self.list_has(it) {
             return result;
+        }
+        if it.operator == BinaryOperator::In
+            && let Expression::StringLiteral(name) = &it.left
+            && let Some(name) = name.value.as_str().filter(|it| is_name(it))
+        {
+            let object = self.expression(&it.right);
+            let site = super::site(name);
+            let object = object.by_ref();
+            return Ex::boolean(format!("js::has_property_at({object}, {site})?"));
         }
         if let Some(result) = self.nullish_comparison(it) {
             return result;

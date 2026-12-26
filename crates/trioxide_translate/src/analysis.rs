@@ -21,12 +21,12 @@ use oxc_ast::{
         AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
-        ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
-        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
-        Super, SwitchCase, SwitchStatement, TaggedTemplateExpression, ThisExpression,
-        UnaryExpression, UpdateExpression, VariableDeclarationKind, VariableDeclarator,
-        YieldExpression,
+        ForOfStatement, ForStatementLeft, FormalParameters, Function, IdentifierReference,
+        NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier,
+        PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock,
+        StaticMemberExpression, Super, SwitchCase, SwitchStatement, TaggedTemplateExpression,
+        ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarationKind,
+        VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -468,6 +468,9 @@ pub struct Direct {
     is_async: bool,
     /// What it returns is always the generator, whose code comes later.
     is_generator: bool,
+    /// Whether it is what a constant at the top of a module holds. If something needs the object,
+    /// that calls the function that direct calls call too.
+    is_constant: bool,
 }
 
 /// A function of the module at this place in the [`Graph`].
@@ -1688,6 +1691,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             is_async: it.r#async,
             is_generator: it.generator,
+            is_constant: false,
         };
         self.direct.insert(it.node_id.get(), (frame, direct));
     }
@@ -1758,6 +1762,7 @@ impl<'a> Collector<'_, 'a> {
             is_value: false,
             is_async: false,
             is_generator: false,
+            is_constant: false,
         };
         Some((frame, direct))
     }
@@ -1810,9 +1815,11 @@ impl<'a> Collector<'_, 'a> {
             return;
         }
         if let Some((frame, direct)) = self.describe(function, params, body) {
+            let is_top_level = self.scoping.symbol_scope_id(symbol) == self.scoping.root_scope_id();
             let direct = Direct {
                 name: self.scoping.symbol_name(symbol).to_owned(),
                 symbol: Some(symbol),
+                is_constant: is_top_level && !self.scoping.symbol_flags(symbol).is_function(),
                 ..direct
             };
             self.locals.insert(function, (frame, direct));
@@ -1887,7 +1894,7 @@ impl<'a> Collector<'_, 'a> {
     }
 
     /// The variables of a loop's head get values that aren't in the source.
-    fn for_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
+    fn for_left(&mut self, left: &ForStatementLeft<'a>) {
         if let Some(target) = left.as_assignment_target() {
             self.assigns(target, Assigned::Anything);
         }
@@ -1981,8 +1988,13 @@ pub fn analyse(
         .map(|((module, links), known)| Draft::new(collect(module), links, known))
         .collect();
     call_directly(&mut drafts);
+    let called: FxHashSet<FunctionPlace> = drafts
+        .iter()
+        .flat_map(|draft| draft.imported_calls.values().copied())
+        .collect();
     for place in 0..drafts.len() {
-        let dropped = drafts[place].drop_locals(|it| it.needs_object);
+        drafts[place].drop_uncalled_constants(|function| called.contains(&(place, function)));
+        let (_, dropped) = drafts[place].drop_locals(|it| it.needs_object);
         forget_calls(&mut drafts, place, &dropped);
         drafts[place].inline_callbacks();
     }
@@ -1991,8 +2003,8 @@ pub fn analyse(
             drafts[place].find_variables();
             // A call before the declaration of a constant throws.
             loop {
-                let dropped = drafts[place].drop_early_locals();
-                if dropped.is_empty() {
+                let (is_changed, dropped) = drafts[place].drop_early_locals();
+                if !is_changed {
                     break;
                 }
                 forget_calls(&mut drafts, place, &dropped);
@@ -2078,8 +2090,8 @@ impl<'s, 'a> Draft<'s, 'a> {
         let own = collector.uses_of_others();
         for (function, (frame, it)) in std::mem::take(&mut collector.locals) {
             let is_opaque = it.symbol.is_some_and(|it| links.opaque.contains(&it));
-            if !own.contains(&frame) && !is_opaque {
-                collector.frames[frame.0].is_called = true;
+            if !own.contains(&frame) && (!is_opaque || it.is_constant) {
+                collector.frames[frame.0].is_called = !is_opaque;
                 direct.insert(function, it);
             }
         }
@@ -2096,12 +2108,21 @@ impl<'s, 'a> Draft<'s, 'a> {
         }
     }
 
-    /// Has those functions inside others that need an object not be called directly, and returns
-    /// them. Generator functions never have both, as those have a `prototype` of their own.
-    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> Vec<NodeId> {
+    /// Has constants whose functions nothing calls directly be like other variables.
+    fn drop_uncalled_constants(&mut self, is_called_elsewhere: impl Fn(NodeId) -> bool) {
+        let called: FxHashSet<NodeId> = self.direct_calls.values().copied().collect();
+        for (function, direct) in &mut self.direct {
+            direct.is_constant &= called.contains(function) || is_called_elsewhere(*function);
+        }
+    }
+
+    /// Has those functions inside others that need an object not be called directly. Returns
+    /// whether there were functions that need one, and these. Constants of the module have both,
+    /// but generator functions never do, as those have a `prototype` of their own.
+    fn drop_locals(&mut self, needs_object: impl Fn(&Direct) -> bool) -> (bool, Vec<NodeId>) {
         let frame_of = &self.collector.frame_of;
         let frames = &self.collector.frames;
-        let dropped: Vec<NodeId> = self
+        let found: Vec<NodeId> = self
             .direct
             .iter()
             .filter(|(id, it)| {
@@ -2110,18 +2131,26 @@ impl<'s, 'a> Draft<'s, 'a> {
             })
             .map(|(id, _)| *id)
             .collect();
-        for function in &dropped {
-            let frame = self.collector.frame_of[function];
+        let is_changed = !found.is_empty();
+        let mut dropped = Vec::new();
+        for function in found {
+            let frame = self.collector.frame_of[&function];
             self.collector.frames[frame.0].is_called = false;
-            if let Some(direct) = self.direct.remove(function) {
-                direct.note_first(&mut self.collector.assigned, |_| Assigned::Anything);
+            let Some(direct) = self.direct.get_mut(&function) else {
+                continue;
+            };
+            direct.note_first(&mut self.collector.assigned, |_| Assigned::Anything);
+            direct.needs_object = true;
+            if !direct.is_constant {
+                self.direct.remove(&function);
+                self.direct_calls.retain(|_, called| *called != function);
+                dropped.push(function);
             }
-            self.direct_calls.retain(|_, called| called != function);
         }
-        dropped
+        (is_changed, dropped)
     }
 
-    fn drop_early_locals(&mut self) -> Vec<NodeId> {
+    fn drop_early_locals(&mut self) -> (bool, Vec<NodeId>) {
         let checked = self.variables.iter().filter(|(_, it)| it.is_checked);
         let checked: FxHashSet<SymbolId> = checked.map(|(symbol, _)| *symbol).collect();
         self.drop_locals(|it| it.symbol.is_some_and(|symbol| checked.contains(&symbol)))
@@ -2813,6 +2842,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            regexps: globals::regexps(collector),
             narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
@@ -3226,6 +3256,12 @@ impl Direct {
     /// Whether it is a value without an object.
     pub fn is_value(&self) -> bool {
         self.is_value
+    }
+
+    /// The constant that holds its object, if there is one.
+    pub fn constant(&self) -> Option<SymbolId> {
+        self.symbol
+            .filter(|_| self.is_constant && self.needs_object)
     }
 
     /// The type of what the Rust function returns.
@@ -3673,9 +3709,14 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
-                            AstKind::ForOfStatement(of) => {
-                                self.type_of_items(&of.right).unwrap_or(Type::Any)
-                            }
+                            AstKind::ForOfStatement(of) => match self.type_of_items(&of.right) {
+                                Some(ty) => ty,
+                                None if self.iterates_text(scoping, of) => Type::String,
+                                None if self.type_of(scoping, &of.right) == Type::Unknown => {
+                                    Type::Unknown
+                                }
+                                None => Type::Any,
+                            },
                             _ => Type::Any,
                         },
                         Assigned::Entry(node, is_key) => match nodes.kind(*node) {
@@ -4112,7 +4153,9 @@ impl Analysis {
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,
-            it if self.to_fixed(scoping, it).is_some() => Type::String,
+            it if self.to_fixed(scoping, it).is_some() || self.to_radix(scoping, it).is_some() => {
+                Type::String
+            }
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
@@ -4411,6 +4454,22 @@ impl Analysis {
         let (object, name) = structs::iterator_call(it)?;
         let (ty, ..) = self.collection(object)?;
         Some((ty, object, Items::named(name, form(ty))?))
+    }
+
+    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
+        let ForStatementLeft::VariableDeclaration(left) = &it.left else {
+            return false;
+        };
+        let is_plain = left
+            .declarations
+            .first()
+            .is_some_and(|it| matches!(it.id, BindingPattern::BindingIdentifier(_)));
+        is_plain
+            && !it.r#await
+            && !left.kind.is_using()
+            && !self.changes.strings
+            && self.type_of(scoping, &it.right) == Type::String
     }
 
     /// The type of the items that an expression gives, unless they are arrays with a key and a

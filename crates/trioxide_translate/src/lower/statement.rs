@@ -612,7 +612,10 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn for_of(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
-        if self.module.analysis.iterated(&it.right).is_some() {
+        let analysis = &self.module.analysis;
+        if analysis.iterated(&it.right).is_some()
+            || analysis.iterates_text(&self.module.scoping, it)
+        {
             self.for_of_items(it, labels, out);
             return;
         }
@@ -757,13 +760,27 @@ impl<'a> Lowerer<'_, 'a> {
     fn for_of_items(&mut self, it: &ForOfStatement<'a>, labels: Vec<String>, out: &mut String) {
         let id = self.id();
         let head = self.uninitialized_head(&it.left);
-        let Some(Iteration { code, items }) = self.iteration(&it.right) else {
+        let is_text = self.module.analysis.iterates_text(&self.module.scoping, it);
+        let iteration = if is_text {
+            let text = self.expression(&it.right).string_owned();
+            Some(Iteration {
+                code: format!("js::Characters::new({text})"),
+                items: vec![Type::String],
+            })
+        } else {
+            self.iteration(&it.right)
+        };
+        let Some(Iteration { code, items }) = iteration else {
             return;
         };
         let iterator = self.unique("iterator");
         let _ = write!(out, "{{ {head} let mut {iterator} = {code};");
         let analysis = &self.module.analysis;
-        let item = analysis.type_of_items(&it.right);
+        let item = if is_text {
+            Some(Type::String)
+        } else {
+            analysis.type_of_items(&it.right)
+        };
         self.jumps.push(Jump::Target {
             id,
             labels,

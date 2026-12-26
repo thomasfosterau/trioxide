@@ -8,7 +8,7 @@ use std::cell::{Cell, OnceCell};
 use crate::{
     Completion, Holder, Object, PropertyKey, Value,
     builtins::typed_array::numeric_index,
-    get_v, key, known_number,
+    get_v, has_property, key, known_number,
     object::{Data, Special},
     operations::prototype_of_primitive,
     properties::{Layout, Shape},
@@ -301,19 +301,20 @@ impl Object {
 }
 
 /// [`get_v`] of a property with a fixed name.
-#[inline]
+#[inline(never)]
 pub fn get_v_at(value: &Value, site: &'static Site) -> Completion {
+    // Most are own ones. What the others need is apart, so that these save no registers for it.
     if let Value::Object(object) = value
         && let Some(own) = object.own_at(site)
     {
         return Ok(own);
     }
-    get_v_further(value, site)
+    get_v_elsewhere(value, site)
 }
 
-/// Not in [`get_v_at`], which would have to save registers for it.
+/// The rest of [`get_v_at`].
 #[inline(never)]
-fn get_v_further(value: &Value, site: &'static Site) -> Completion {
+fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
         if let Some(found) = object.get_at(site, value) {
             return found;
@@ -333,6 +334,17 @@ fn get_v_further(value: &Value, site: &'static Site) -> Completion {
         return found;
     }
     get_v(value, &site.key)
+}
+
+/// Whether an object has a property with a fixed name: `name in object`.
+#[inline]
+pub fn has_property_at(value: &Value, site: &'static Site) -> Completion<bool> {
+    if let Value::Object(object) = value
+        && let Some(found) = object.has_at(site)
+    {
+        return Ok(found);
+    }
+    has_property(value, &site.key.to_value())
 }
 
 /// [`put_value`] of a property with a fixed name.

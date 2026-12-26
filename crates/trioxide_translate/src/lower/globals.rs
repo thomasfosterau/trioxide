@@ -29,10 +29,16 @@ impl<'a> Lowerer<'_, 'a> {
         let is_handled = match function {
             GlobalFunction::Number => matches!(
                 ty,
-                Type::Number | Type::Boolean | Type::String | Type::OptionalNumber
+                Type::Number
+                    | Type::Boolean
+                    | Type::String
+                    | Type::OptionalNumber
+                    | Type::OptionalString
             ),
             GlobalFunction::String | GlobalFunction::Boolean => !matches!(ty, Type::Instance(_)),
-            GlobalFunction::ParseFloat | GlobalFunction::ParseInt => ty == Type::String,
+            GlobalFunction::ParseFloat | GlobalFunction::ParseInt => {
+                matches!(ty, Type::String | Type::OptionalString)
+            }
             _ => ty == Type::Number,
         };
         if !is_handled {
@@ -41,7 +47,9 @@ impl<'a> Lowerer<'_, 'a> {
         let value = self.expression(arguments[0]);
         let looking = value.place();
         let text = || {
-            if value.stored.is_some() {
+            if ty == Type::OptionalString {
+                format!("&{}.or_undefined()", looking.place)
+            } else if value.stored.is_some() {
                 looking.place.clone()
             } else {
                 value.string_ref()
@@ -64,6 +72,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             GlobalFunction::ParseInt => {
                 number(looking.wrap(&format!("js::parse_int({}, {radix})", text())))
+            }
+            GlobalFunction::FromCharCode => {
+                let unit = format!("js::unit_of({})", value.to_number());
+                super::strings::unit_as(
+                    Type::String,
+                    format!("::std::option::Option::Some({unit})"),
+                    true,
+                )
             }
             GlobalFunction::IsNan => Ex::boolean(format!("{}.is_nan()", value.operand())).simple(),
             GlobalFunction::IsFinite => {

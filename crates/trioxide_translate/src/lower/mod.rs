@@ -535,6 +535,7 @@ impl Ex {
                 Some(Integer::Optional(code)) => format!("{code}.number()"),
                 _ => format!("{}.number()", self.operand()),
             },
+            Type::OptionalString => format!("{}.number()", self.operand()),
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }
@@ -1722,6 +1723,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 .and_then(|it| it.init.as_ref())
                 .map(|init| self.describe(init))
                 .unwrap_or_default(),
+            // See `members`.
+            Expression::Identifier(id) if id.name.contains(' ') => self.text(id.span).to_owned(),
             Expression::Identifier(id) => patterns::name_in_errors(&id.name).to_owned(),
             Expression::ThisExpression(_) => "this".to_owned(),
             Expression::NullLiteral(_) => "null".to_owned(),
@@ -1733,7 +1736,17 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 format!("({})", parts.join(" , "))
             }
             Expression::StaticMemberExpression(it) => {
-                format!("{}.{}", self.describe(&it.object), it.property.name)
+                let object = self.describe(&it.object);
+                let written = self.text(it.property.span);
+                // See `keys`.
+                let is_variable = written != it.property.name
+                    && !written.starts_with(['"', '\'', '`'])
+                    && self.text(it.span).ends_with(']');
+                if is_variable {
+                    format!("{object}[{written}]")
+                } else {
+                    format!("{object}.{}", it.property.name)
+                }
             }
             Expression::PrivateFieldExpression(it) => {
                 format!(

@@ -616,6 +616,36 @@ pub struct Shape {
     pub exact: bool,
 }
 
+/// A type and all the arrays and objects in it. Unlike a [`Type`] it can contain itself.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Declaration {
+    /// The type.
+    pub ty: DeclaredType,
+    /// The arrays and objects, each type once.
+    pub parts: Vec<DeclaredPart>,
+}
+
+/// A type in a [`Declaration`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DeclaredType {
+    /// What it can be other than `parts`: [`Type::Never`] if nothing.
+    pub rest: Type,
+    /// The Boolean that it is if it is one, where the type says which.
+    pub only: Option<bool>,
+    /// The arrays and objects that it can be, by their place in [`Declaration::parts`], in
+    /// ascending order.
+    pub parts: Vec<usize>,
+}
+
+/// An array or a plain object in a [`Declaration`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeclaredPart {
+    /// An array of these elements.
+    Array(DeclaredType),
+    /// An object with these properties. An optional one can be `undefined`.
+    Object(Vec<(String, DeclaredType)>),
+}
+
 /// A resolved call signature.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Signature {

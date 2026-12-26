@@ -274,6 +274,19 @@ function changes(start: number, isOn: boolean) {
   return [total, start, isOn, last, text, sum, old, reader, reader()];
 }
 
+/** A function in a block that needs nothing from around it, next to a closure that needs it. */
+function sameNames(numbers: any) {
+  const results = [];
+  for (const offset of [1, 2]) {
+    function isSmall(n: number) {
+      return n < 3;
+    }
+    const find = () => numbers.findLast(isSmall) + offset;
+    results.push(find(), numbers.find(isSmall));
+  }
+  return results;
+}
+
 export async function main() {
   console.log(captures(4, "x"));
   console.log(recursive(15));
@@ -297,4 +310,5 @@ export async function main() {
   console.log(classes("c"));
   console.log(others());
   console.log(changes(9, true));
+  console.log(sameNames([1, 2, 3]));
 }

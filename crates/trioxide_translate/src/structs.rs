@@ -64,8 +64,8 @@ use self::{
 };
 pub use self::{
     dictionaries::{
-        INDEXES, Separator, element_name, name_variable, object_assign, object_items, own_test,
-        plain_name, split_call,
+        INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
+        object_items, own_test, plain_name, split_call,
     },
     families::Families,
     functions::parameter_field,
@@ -75,7 +75,8 @@ pub use self::{
 use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
     bound_methods::own_method,
-    declared::{Declared, DeclaredShape, declared_primitive, json_parse},
+    declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
+    globals::Pattern,
     integers::Range,
     intrinsics::Changes,
     module::Variable,
@@ -694,6 +695,8 @@ pub struct Parsed {
     /// Its arrays and objects, by their numbers in the type that it is declared to return. Without
     /// a struct it is any value.
     pub structs: Vec<Option<StructId>>,
+    /// The numbers of those that the type has in several places.
+    pub shared: Vec<usize>,
     /// The properties that the program checks itself, by the number of their object.
     pub doubted: Vec<(usize, String)>,
 }
@@ -718,6 +721,8 @@ pub enum InstanceTest {
     Classes(Vec<usize>),
     /// For whether the object of a literal has a property with this name.
     Property(String),
+    /// The same, where those that have it never have `undefined` in it.
+    Defined(String),
 }
 
 /// What code of a module gives each field of the structs that isn't an instance, by the struct
@@ -758,6 +763,8 @@ pub struct ModuleContext<'c, 'a> {
     pub primitive: Box<FindPrimitive<'c, 'a>>,
     /// Whether a call is one of a function of `Math` with the elements of an array.
     pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
+    /// The constants that a regular expression literal makes.
+    pub regexps: FxHashMap<SymbolId, Pattern>,
     /// What the program finds out about its variables.
     pub narrowing: Narrowing<'a>,
 }
@@ -876,13 +883,15 @@ struct Kinds(u8);
 impl Kinds {
     const NONE: Self = Self(0);
     const NUMBER: Self = Self(1);
-    const BOOLEAN: Self = Self(2);
+    const TRUE: Self = Self(2);
+    const FALSE: Self = Self(32);
+    const BOOLEAN: Self = Self(2 | 32);
     /// A String that is one of the literals in the program.
     const TEXT: Self = Self(4);
     /// Any String.
     const STRING: Self = Self(4 | 8);
     /// Anything.
-    const ANY: Self = Self(31);
+    const ANY: Self = Self(63);
     /// What only [`Self::ANY`] has.
     const UNKNOWN: Self = Self(16);
 
@@ -896,6 +905,19 @@ impl Kinds {
 
     fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
+    }
+
+    /// What is left of it if `ToBoolean` of the value is `false`, as far as that is known.
+    fn falsy(self) -> Self {
+        if self.has(Self::UNKNOWN) || !self.has(Self::FALSE) {
+            return self;
+        }
+        self.without(Self::TRUE)
+    }
+
+    /// The Boolean that is one of these, if only one can be.
+    fn only(value: bool) -> Self {
+        if value { Self::TRUE } else { Self::FALSE }
     }
 }
 
@@ -964,7 +986,7 @@ impl Ty {
         }
         match self.others {
             Kinds::NUMBER => Some(Primitive::Number),
-            Kinds::BOOLEAN => Some(Primitive::Boolean),
+            Kinds::BOOLEAN | Kinds::TRUE | Kinds::FALSE => Some(Primitive::Boolean),
             Kinds::STRING | Kinds::TEXT => Some(Primitive::String),
             _ => None,
         }
@@ -1743,7 +1765,7 @@ impl<'a> Literals<'a> {
                         *last = Some(record);
                     }
                 }
-                DeclaredShape::Any | DeclaredShape::Primitive(_) => {}
+                _ => {}
             }
         }
         self.declared.insert((self.module, node), (first, declared));
@@ -1829,6 +1851,16 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_array_expression(self, it);
     }
 
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.add_matches(&it.right);
+        walk::walk_for_of_statement(self, it);
+    }
+
+    fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
+        self.add_matches(&it.argument);
+        walk::walk_spread_element(self, it);
+    }
+
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         self.number(it.property.name.as_str());
         walk::walk_static_member_expression(self, it);
@@ -1847,9 +1879,15 @@ impl<'a> Visit<'a> for Literals<'a> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
-        if is_map || split_call(it).is_some() {
+        if is_map
+            || split_call(it).is_some()
+            || match_call(it).is_some_and(|it| it.method != MatchMethod::MatchAll)
+        {
             self.add(it.node_id.get(), Form::List);
         } else if array_from(it).is_some() || object_items(it).is_some() {
+            if let Some(iterable) = array_from(it) {
+                self.add_matches(iterable);
+            }
             self.add(it.node_id.get(), Form::List);
             self.add_entries();
         } else if first_call(it).is_some() {
@@ -2028,6 +2066,8 @@ struct Walker<'w, 'c, 'a> {
     written: Vec<usize>,
     /// The kinds that `console` prints.
     shown: Vec<usize>,
+    /// The lists of what the groups of a regular expression matched.
+    matches: Vec<usize>,
     /// The lists that hold both instances and something else.
     mixed: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
@@ -2136,6 +2176,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             changed: FxHashSet::default(),
             written: Vec::new(),
             shown: Vec::new(),
+            matches: Vec::new(),
             mixed: Vec::new(),
             dropped,
             doubted,
@@ -2298,7 +2339,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut others = ty.others;
         for (allowed, kinds) in [
             (Allowed::NUMBER, Kinds::NUMBER),
-            (Allowed::BOOLEAN, Kinds::BOOLEAN),
+            (Allowed::TRUE, Kinds::TRUE),
+            (Allowed::FALSE, Kinds::FALSE),
             (Allowed::STRING, Kinds::STRING),
         ] {
             if !facts.allowed.has(allowed) {
@@ -2360,8 +2402,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same if its type isn't nullish.
     fn doubt_nullish(&mut self, value: &Expression<'a>) {
-        let ty = self.ty(value);
-        if !ty.undefined && !ty.null {
+        let is_nullish = |ty: Ty| ty.undefined || ty.null;
+        let slot = self.read(value.get_inner_expression());
+        if !is_nullish(self.ty(value)) && !slot.is_some_and(|slot| is_nullish(self.slot(slot))) {
             self.doubt(value);
         }
     }
@@ -2396,16 +2439,28 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The kind that a part of what `JSON.parse` returns is of.
     fn part_kind(&self, first: usize, part: &Declared<'a>) -> Option<usize> {
-        let literal = self.context.candidates.len() + first + part.number()?;
+        let literal = self.context.candidates.len() + first + part.place()?;
         (!self.dropped[literal]).then(|| self.kind(literal))
     }
 
     fn ty_of_part(&self, first: usize, part: &Declared<'a>) -> Ty {
-        let ty = match part.shape {
+        let of = |primitive: Primitive| match primitive {
+            Primitive::Number => Ty::NUMBER,
+            Primitive::Boolean => Ty::BOOLEAN,
+            Primitive::String => Ty::STRING,
+        };
+        let ty = match &part.shape {
             DeclaredShape::Any => return Ty::OTHER,
-            DeclaredShape::Primitive(Primitive::Number) => Ty::NUMBER,
-            DeclaredShape::Primitive(Primitive::Boolean) => Ty::BOOLEAN,
-            DeclaredShape::Primitive(Primitive::String) => Ty::STRING,
+            DeclaredShape::Primitive(it) => of(*it),
+            DeclaredShape::Union(primitives, part) => {
+                let part = self.ty_of_part(first, part);
+                primitives.iter().fold(part, |ty, it| {
+                    ty.join(match it {
+                        DeclaredPrimitive::Any(it) => of(*it),
+                        DeclaredPrimitive::Only(value) => Ty::of(Kinds::only(*value)),
+                    })
+                })
+            }
             _ => self.part_kind(first, part).map_or(Ty::OTHER, Ty::instance),
         };
         Ty {
@@ -2427,7 +2482,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     all.map(|(name, property)| (number(*name), property))
                         .collect()
                 }
-                DeclaredShape::Any | DeclaredShape::Primitive(_) => continue,
+                _ => continue,
             };
             for (name, held) in &held {
                 let ty = self.ty_of_part(first, held);
@@ -2467,7 +2522,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_part(&mut self, kind: usize, name: Option<usize>, held: &Declared<'a>, ty: Ty) {
         let kind = self.kind(kind);
         let Some(name) = name else {
-            self.check_parsed(Slot::Element(kind));
             self.join(Slot::Element(kind), ty);
             let kind = self.kind(kind);
             self.check_fits(ty, Slot::Element(kind), true);
@@ -2477,7 +2531,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if is_doubted && self.is_checking {
             self.drop_class(ty.class);
         }
-        self.check_parsed(Slot::Field(kind, name));
         let ty = if is_doubted { Ty::OTHER } else { ty };
         self.join(Slot::Field(kind, name), ty);
         let kind = self.kind(kind);
@@ -2487,14 +2540,6 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
             self.widen_lacking(Slot::Field(kind, name), Ty::UNDEFINED);
             self.value(kind, name, Assigned::Undefined);
-        }
-    }
-
-    /// `JSON.parse` doesn't make unions.
-    fn check_parsed(&mut self, slot: Slot) {
-        let ty = self.slot(slot);
-        if self.is_checking && self.union(ty).is_some() {
-            self.drop_class(ty.class);
         }
     }
 
@@ -2578,10 +2623,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// say for good which properties they have.
     fn check_searched(&mut self) {
         let mut all = std::mem::take(&mut self.searched);
-        for (_, _, kind, _) in &mut all {
+        for (_, _, kind, name) in &mut all {
             *kind = self.kind(*kind);
             let names = self.names(*kind);
-            let is_known = names.is_some_and(|names| self.has_shapes(*kind, &names));
+            let is_known = names.is_some_and(|names| self.has_shapes(*kind, &names))
+                || self.is_declared(*kind, name);
             if !is_known && !self.turn(*kind) {
                 self.drop_class(Some(*kind));
             }
@@ -2667,6 +2713,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         done.push(kind);
+        if self.matches.iter().any(|it| self.kind(*it) == kind) {
+            return self.drop_class(Some(kind));
+        }
         let slots = match (self.form(kind), self.names(kind)) {
             (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             (Form::List | Form::Record, _) => vec![Slot::Element(kind)],
@@ -2706,6 +2755,23 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 let mut lacking = names.iter().filter(|name| !it.names.contains(name));
                 self.given(it).is_some() && !lacking.any(is_changed)
             })
+    }
+
+    /// Whether the type that `JSON.parse` is declared to return has this property, and nothing else
+    /// gives it to an object of the kind. As a text has no `undefined`, an object has the property
+    /// if that isn't what is in the field.
+    fn is_declared(&self, kind: usize, name: &str) -> bool {
+        let is_kind = |of: &usize| self.kind(*of) == kind;
+        let Some(name) = self.literals.by_name.get(name) else {
+            return false;
+        };
+        let mut objects = self.objects.iter().filter(|it| is_kind(&it.kind));
+        let mut changed = self.changed.iter();
+        self.parsed.iter().any(is_kind)
+            && !self.firsts.iter().any(is_kind)
+            && self.names(kind).is_some_and(|names| names.contains(name))
+            && objects.all(|it| self.given(it).is_some() && !it.names.contains(name))
+            && !changed.any(|(of, other)| other == name && is_kind(of))
     }
 
     /// The order that a literal which makes an object of a kind gives it properties in, if that is
@@ -3104,8 +3170,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             };
             found[*module].0.tests.insert(*node, test);
         }
-        for &(module, node, _, name) in &self.searched {
-            let test = InstanceTest::Property(name.to_owned());
+        for &(module, node, kind, name) in &self.searched {
+            let name = name.to_owned();
+            let test = if self.parsed.iter().any(|it| self.kind(*it) == kind) {
+                InstanceTest::Defined(name)
+            } else {
+                InstanceTest::Property(name)
+            };
             found[module].0.tests.insert(node, test);
         }
         for (module, node, root, others) in &self.others {
@@ -3202,6 +3273,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                         names.filter(|name| self.is_doubted(kind, self.literals.by_name[name]));
                     let doubted = names.map(|name| (*number, name.to_owned()));
                     parsed.doubted.extend(doubted);
+                }
+                if let DeclaredShape::Same(number) = part.shape {
+                    parsed.shared.push(number);
                 }
                 if part.number().is_some() {
                     let id = kind.and_then(|kind| ids.get(&kind).copied());
@@ -4102,10 +4176,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             {
                 Ty::numeric(Some(it.operator), self.ty(&it.left), self.ty(&it.right))
             }
+            Expression::BooleanLiteral(it) => Ty::of(Kinds::only(it.value)),
             // The other operators compare.
-            Expression::BinaryExpression(_)
-            | Expression::BooleanLiteral(_)
-            | Expression::PrivateInExpression(_) => Ty::BOOLEAN,
+            Expression::BinaryExpression(_) | Expression::PrivateInExpression(_) => Ty::BOOLEAN,
             Expression::UpdateExpression(it) => {
                 let ty = self.ty_of_updated(&it.argument);
                 Ty::numeric(None, ty, ty)
@@ -4186,7 +4259,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             // Lowered as values, which `walk` checks that no instance becomes.
             return match it.operator {
                 _ if !left.has_others() => right,
-                LogicalOperator::And => self.either(left, right),
+                LogicalOperator::And => {
+                    let others = left.others.falsy();
+                    self.either(Ty { others, ..left }, right)
+                }
                 _ => self.either(left.object_part(), right),
             };
         }
@@ -4404,6 +4480,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some((list, _)) = self.split_list(it) {
             return Ty::instance(list);
         }
+        if let Some(matched) = self.matched(it) {
+            return matched.ty;
+        }
         if self
             .own_test(it)
             .is_some_and(|(object, _)| self.record(object).is_some())
@@ -4584,17 +4663,32 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// Whether this reads a variable or property that holds a union, where the program found out
     /// that it isn't an instance.
     fn is_narrowed(&self, expression: &Expression<'a>) -> bool {
-        let slot = match expression {
+        let is_narrowed = match self.read(expression) {
+            Some(Slot::Variable(variable)) => self.narrowed.variables.contains(&variable),
+            Some(Slot::Field(kind, name)) => self.narrowed.fields.contains(&(kind, name)),
+            _ => false,
+        };
+        is_narrowed && self.reads_union(expression)
+    }
+
+    /// The variable or property that an expression reads.
+    fn read(&self, expression: &Expression<'a>) -> Option<Slot> {
+        match expression {
             Expression::Identifier(id) => self
                 .symbol(id)
-                .filter(|it| self.is_tracked(*it) && self.narrowed.variables.contains(it))
+                .filter(|it| self.is_tracked(*it))
                 .map(Slot::Variable),
             Expression::StaticMemberExpression(it) => self
                 .field(Self::public(it))
-                .filter(|field| self.narrowed.fields.contains(field))
                 .map(|(kind, name)| Slot::Field(kind, name)),
             _ => None,
-        };
+        }
+    }
+
+    /// Whether the variable or property that an expression reads can hold a union, whatever the
+    /// program found out about it here.
+    fn reads_union(&self, expression: &Expression<'a>) -> bool {
+        let slot = self.read(expression);
         slot.is_some_and(|slot| self.union(self.slot(slot)).is_some())
     }
 
@@ -4655,13 +4749,17 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         match it.operator {
             UnaryOperator::LogicalNot => {
                 // Which looks whether it is missing, except for a Boolean.
-                if self.ty(&it.argument) != Ty::BOOLEAN {
+                if self.ty(&it.argument).item_type() != Type::Boolean
+                    && !self.reads_union(&it.argument)
+                {
                     self.doubt_nullish(&it.argument);
                 }
                 self.condition(&it.argument);
             }
             UnaryOperator::Typeof => {
-                self.doubt(&it.argument);
+                if !self.reads_union(it.argument.get_inner_expression()) {
+                    self.doubt(&it.argument);
+                }
                 if self.kept(self.ty(&it.argument)).is_some() {
                     self.walk(&it.argument);
                 } else {
@@ -5392,6 +5490,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
+        } else if let Some(matched) = self.matched(it) {
+            self.walk_matched(it, &matched);
         } else if let Some((object, name)) = self.own_test(it)
             && let Some(record) = self.record(object)
             && self.names_entry(record, name)
@@ -6278,13 +6378,13 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         let id = it.node_id.get();
         let direct = self.here().direct.get(&id);
-        if let Some(direct) = direct.filter(|it| it.is_value()) {
+        if let Some(direct) = direct.filter(|it| it.is_value() || it.needs_object) {
             // It has an object, which anything can call.
             for parameter in direct.parameters() {
                 self.join(Slot::Variable((self.module, *parameter)), Ty::OTHER);
             }
         }
-        let direct = direct.filter(|it| !it.is_callback() && !it.is_value());
+        let direct = direct.filter(|it| !it.is_callback() && !it.is_value() && !it.needs_object);
         let function = std::mem::replace(&mut self.function, direct.map(|_| id));
         let results = std::mem::replace(&mut self.results, Results::Value);
         let was_guarded = std::mem::replace(&mut self.is_guarded, false);
