@@ -12,12 +12,13 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::{
-    Attributes, Object, Value,
+    Attributes, Completion, Object, PropertyKey, Value,
     builtins::Slots,
     copy::{Copies, CopyStruct},
-    error::error_stack,
+    error::current_stack,
     instance::{Instance, Nullable},
     key,
+    list::OptionalString,
     object::WeakObject,
     realm::intrinsics,
     string::JsString,
@@ -58,10 +59,13 @@ pub trait BoxStruct: CopyStruct {
     /// Where it keeps the object that holds it.
     fn carrier(&self) -> &Carrier;
 
-    /// What it has as an error, with its `message`.
-    fn error(&self) -> Option<(&ErrorPart, JsString)> {
+    /// What it is as an error, if it is one.
+    fn error(&self) -> Option<ShownError<'_>> {
         None
     }
+
+    /// Gives it another `message`, if it is an error.
+    fn set_message(&self, _message: JsString) {}
 }
 
 /// Where an instance keeps the object that holds it, so that there is only one.
@@ -80,67 +84,94 @@ enum Holding {
 /// What an error has besides the fields that its class gives it.
 #[derive(Debug, Default)]
 pub struct ErrorPart {
-    /// The name and message that `stack` starts with. The name is that of the language's class
-    /// unless `Error.captureStackTrace` finds another.
-    name: RefCell<Option<JsString>>,
-    message: RefCell<Option<JsString>>,
-    /// The second argument of `Error`.
-    options: RefCell<Value>,
+    /// Whether `Error` got a message, so that the error has one of its own.
+    has_message: Cell<bool>,
+    cause: RefCell<Option<Value>>,
+    /// The `stack`, which is made when something first reads it, from what the error has then.
+    stack: RefCell<Option<JsString>>,
+}
+
+/// An error, as the objects that hold it show it.
+#[derive(Debug)]
+pub struct ShownError<'e> {
+    /// What only errors have.
+    pub part: &'e ErrorPart,
+    /// The `message`.
+    pub message: JsString,
 }
 
 impl ErrorPart {
-    /// `super(message)`.
+    /// `super(message, options)`. Returns the `message` that the error has.
     #[inline]
-    pub fn start(&self, message: &JsString) {
-        self.message.replace(Some(message.clone()));
+    pub fn start(&self, message: OptionalString, options: &Value) -> Completion<JsString> {
+        if let Value::Object(options) = options {
+            self.find_cause(options)?;
+        }
+        if message.is_undefined() {
+            return Ok(JsString::empty());
+        }
+        self.has_message.set(true);
+        Ok(message.known_string())
     }
 
-    /// `super(message, options)`.
-    pub fn start_with(&self, message: &JsString, options: Value) {
-        self.start(message);
-        self.options.replace(options);
+    #[cold]
+    fn find_cause(&self, options: &Object) -> Completion<()> {
+        if options.has_property(&key!("cause"))? {
+            let cause = options.get(&key!("cause"), &options.into())?;
+            self.cause.replace(Some(cause));
+        }
+        Ok(())
     }
+}
 
-    /// `Error.captureStackTrace(this)`.
-    pub fn capture(&self, name: Option<JsString>, message: &JsString) {
-        self.start(message);
-        self.name.replace(name);
-    }
-
-    fn define(&self, object: &Object, class: &str, message: &JsString) {
-        let name = self.name.borrow();
-        let name = name
-            .as_ref()
-            .map_or_else(|| class.into(), JsString::to_string);
-        let first = self.message.borrow();
-        let stack = first.as_ref().map(ToString::to_string);
-        let stack = error_stack(&name, &stack.unwrap_or_default());
-        object.define(key!("stack"), stack.into(), Attributes::HIDDEN);
-        if first.is_some() || !message.is_empty() {
-            let message = Value::String(message.clone());
+impl ShownError<'_> {
+    /// Gives an object what `Error` gives it. The `stack` comes later.
+    fn define(&self, object: &Object, is_new: bool) {
+        if is_new {
+            object.define(key!("stack"), Value::Undefined, Attributes::HIDDEN);
+        }
+        if self.part.has_message.get() {
+            let message = Value::String(self.message.clone());
             object.define(key!("message"), message, Attributes::HIDDEN);
         }
-        if let Value::Object(options) = &*self.options.borrow()
-            && let Ok(true) = options.has_property(&key!("cause"))
-            && let Ok(cause) = options.get(&key!("cause"), &options.into())
-        {
-            object.define(key!("cause"), cause, Attributes::HIDDEN);
+        if let Some(cause) = &*self.part.cause.borrow() {
+            object.define(key!("cause"), cause.clone(), Attributes::HIDDEN);
         }
+    }
+
+    /// Gives it the message if `Error` didn't get one, but something assigned it.
+    fn define_assigned(&self, object: &Object) {
+        if !self.part.has_message.get() && !self.message.is_empty() {
+            let message = Value::String(self.message.clone());
+            object.define(key!("message"), message, Attributes::ALL);
+        }
+    }
+
+    /// The `stack`, given the object that shows it.
+    fn stack(&self, object: &Object) -> JsString {
+        if let Some(stack) = &*self.part.stack.borrow() {
+            return stack.clone();
+        }
+        let stack: JsString = current_stack(object).into();
+        self.part.stack.replace(Some(stack.clone()));
+        stack
     }
 }
 
 /// What `Error` makes of its first argument, where that isn't known to be a String.
-pub fn error_message(message: &Value) -> crate::Completion<JsString> {
+pub fn error_message(message: &Value) -> Completion<OptionalString> {
     if message.is_undefined() {
-        return Ok(JsString::empty());
+        return Ok(OptionalString::UNDEFINED);
     }
-    crate::to_string(message)
+    crate::to_string(message).map(OptionalString::from)
 }
 
 /// An instance in an object.
 pub(crate) struct Boxed {
     instance: Box<dyn AnyInstance>,
     state: Cell<State>,
+    /// Whether the object has its `stack`, for an error.
+    has_stack: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,24 +195,40 @@ impl std::fmt::Debug for Boxed {
 /// An instance of any struct.
 trait AnyInstance: Any {
     /// Gives the object the properties. Returns whether they stay the same.
-    fn fill(&self, object: &Object) -> bool;
+    fn fill(&self, object: &Object, is_new: bool) -> bool;
 
     fn is_error(&self) -> bool;
+
+    fn stack(&self, object: &Object) -> Option<JsString>;
+
+    fn set_message(&self, message: JsString);
 
     fn keep(&self, object: &Object);
 }
 
 impl<T: BoxStruct> AnyInstance for Instance<T> {
-    fn fill(&self, object: &Object) -> bool {
-        if let Some((error, message)) = self.error() {
-            error.define(object, built_in::<T>(self.class()), &message);
+    fn fill(&self, object: &Object, is_new: bool) -> bool {
+        let error = self.error();
+        if let Some(error) = &error {
+            error.define(object, is_new);
         }
         CopyStruct::fill(&**self, object, &mut Copies::lazy());
+        if let Some(error) = &error {
+            error.define_assigned(object);
+        }
         T::IS_FIXED
     }
 
     fn is_error(&self) -> bool {
         self.error().is_some()
+    }
+
+    fn stack(&self, object: &Object) -> Option<JsString> {
+        Some(self.error()?.stack(object))
+    }
+
+    fn set_message(&self, message: JsString) {
+        BoxStruct::set_message(&**self, message);
     }
 
     fn keep(&self, object: &Object) {
@@ -194,7 +241,7 @@ impl<T: BoxStruct> AnyInstance for Instance<T> {
 struct Inner<T: CopyStruct>(Instance<T>);
 
 impl<T: CopyStruct> AnyInstance for Inner<T> {
-    fn fill(&self, object: &Object) -> bool {
+    fn fill(&self, object: &Object, _: bool) -> bool {
         self.0.fill(object, &mut Copies::lazy());
         false
     }
@@ -202,6 +249,12 @@ impl<T: CopyStruct> AnyInstance for Inner<T> {
     fn is_error(&self) -> bool {
         false
     }
+
+    fn stack(&self, _: &Object) -> Option<JsString> {
+        None
+    }
+
+    fn set_message(&self, _: JsString) {}
 
     fn keep(&self, _: &Object) {}
 }
@@ -211,6 +264,7 @@ impl Boxed {
         Slots::Boxed(Self {
             instance: Box::new(instance),
             state: Cell::new(State::Empty),
+            has_stack: Cell::new(false),
         })
     }
 
@@ -225,8 +279,8 @@ impl Boxed {
         if matches!(self.state.get(), State::Final | State::Filling) {
             return self.state.get() == State::Final;
         }
-        self.state.set(State::Filling);
-        let is_final = self.instance.fill(object);
+        let is_new = self.state.replace(State::Filling) == State::Empty;
+        let is_final = self.instance.fill(object, is_new);
         self.state.set(if is_final {
             State::Final
         } else {
@@ -235,20 +289,32 @@ impl Boxed {
         is_final
     }
 
-    /// Has to be called when `object`, which has this, gets a property.
-    pub(crate) fn extended(&self, object: &Object) {
-        if matches!(self.state.get(), State::Final | State::Filled) {
-            self.instance.keep(object);
+    /// Gives `object`, which has this and the instance's properties, its `stack` if `key` is that.
+    pub(crate) fn look(&self, object: &Object, key: &PropertyKey) {
+        let state = self.state.get();
+        if self.has_stack.get() || state == State::Filling || *key != key!("stack") {
+            return;
+        }
+        self.has_stack.set(true);
+        if let Some(stack) = self.instance.stack(object) {
+            self.state.set(State::Filling);
+            object.define(key!("stack"), Value::String(stack), Attributes::HIDDEN);
+            self.state.set(state);
         }
     }
-}
 
-/// The language's class that a class extends in the end.
-fn built_in<T: BoxStruct>(class: usize) -> &'static str {
-    match T::CLASSES[class].extends {
-        Parent::Nothing => "Error",
-        Parent::Class(parent) => built_in::<T>(parent),
-        Parent::Error(name) => name,
+    /// Has to be called when the program gives `object`, which has this, a property.
+    pub(crate) fn extended(&self, object: &Object, key: &PropertyKey) {
+        if matches!(self.state.get(), State::Final | State::Filled) {
+            if *key == key!("stack") {
+                self.has_stack.set(true);
+            } else if *key == key!("message")
+                && let Some(Value::String(message)) = object.stored(key)
+            {
+                self.instance.set_message(message);
+            }
+            self.instance.keep(object);
+        }
     }
 }
 

@@ -1,0 +1,11 @@
+---
+source: crates/trioxide_native/tests/native.rs
+---
+input.ts:2 `year`
+    Invalid regular expression: Duplicated capturing group names
+input.ts:2 `Unknown`
+    Invalid regular expression: Invalid unicode property name and/or value
+input.ts:2 `\k<month>`
+    Invalid regular expression: Invalid named reference
+input.ts:3 `*`
+    Invalid regular expression: Invalid braced quantifier

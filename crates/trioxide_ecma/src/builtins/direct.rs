@@ -3,8 +3,8 @@
 pub use super::object::object_names;
 use super::object::{own_enumerable, own_keys, prototype_argument, to_string_method};
 use crate::{
-    Completion, JsString, Object, Operand, Value, create_array_from_list, key, realm::intrinsics,
-    to_object, to_property_key, to_string,
+    Completion, JsString, Object, Operand, Value, create_array_from_list, key, name,
+    realm::intrinsics, to_object, to_property_key, to_string,
 };
 
 /// `Object.prototype`.
@@ -63,6 +63,12 @@ pub fn object_has_own(value: &Value, key: impl Operand) -> Completion<bool> {
 }
 
 fn has_own(object: &Object, key: impl Operand) -> Completion<bool> {
+    if let Some(text) = key.text()
+        && let Some(sites) = name::sites_of(text)
+        && let Some(found) = object.has_own_at(&sites.get)
+    {
+        return Ok(found);
+    }
     Ok(object.get_own_property(&to_property_key(key)?)?.is_some())
 }
 
@@ -78,6 +84,9 @@ pub fn has_own_property(value: &Value, key: impl Operand) -> Completion<bool> {
             &key!("call"),
             &arguments,
         )?));
+    }
+    if let Value::Object(object) = value {
+        return has_own(object, key);
     }
     let key = to_property_key(key)?;
     Ok(to_object(value)?.get_own_property(&key)?.is_some())

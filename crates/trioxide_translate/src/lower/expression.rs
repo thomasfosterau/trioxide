@@ -29,7 +29,7 @@ use crate::{
     keys::is_name,
     members::namespace_member,
     module::constant_specifier,
-    structs::{Form, InstanceType, array_test, print_console},
+    structs::{Form, InstanceType, StructId, array_test, print_console},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -87,7 +87,10 @@ impl<'a> Lowerer<'_, 'a> {
                 let flags = quote(&it.regex.flags.to_string());
                 Ex::value(format!("js::regexp!({source}, {flags})?"))
             }
-            Expression::TemplateLiteral(it) => self.template(it),
+            Expression::TemplateLiteral(it) => {
+                let value = self.template(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
@@ -126,7 +129,10 @@ impl<'a> Lowerer<'_, 'a> {
                 self.block_value(code, last)
             }
             Expression::UnaryExpression(it) => self.unary(it),
-            Expression::BinaryExpression(it) => self.binary(it),
+            Expression::BinaryExpression(it) => {
+                let value = self.binary(it);
+                self.consuming(it.node_id.get(), value)
+            }
             Expression::LogicalExpression(it) => self.logical(it, self.type_of(expression)),
             Expression::ConditionalExpression(it) => {
                 let test = self.condition(&it.test);
@@ -1364,10 +1370,15 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn constructor_arguments(
         &mut self,
         call: NodeId,
+        class: Option<(StructId, usize)>,
         expressions: &[&Expression<'a>],
     ) -> Vec<String> {
         let operands = self.operands(expressions);
         let Some((place, function)) = self.called(call) else {
+            if class.is_some_and(|(of, class)| self.structure(of).0.is_error_class(class)) {
+                let (message, options) = Self::error_arguments(&operands);
+                return vec![message, options];
+            }
             return Vec::new();
         };
         (0..function.count())
@@ -1386,8 +1397,9 @@ impl<'a> Lowerer<'_, 'a> {
             .iter()
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
-        let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
         let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let class = made.map(|class| (ty.of, *class));
+        let arguments = self.constructor_arguments(it.node_id.get(), class, &expressions);
         let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
@@ -2001,6 +2013,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         if let Some(result) = self.optional_operator(operator, left, right) {
             return result;
+        }
+        let is_test = operator.is_equality();
+        if is_test
+            && let Some(test) =
+                (left.concatenation_is(right, true)).or_else(|| right.concatenation_is(left, false))
+        {
+            let is_negated = matches!(operator, Op::StrictInequality | Op::Inequality);
+            return Ex::boolean(format!("{}{test}", if is_negated { "!" } else { "" }));
         }
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;

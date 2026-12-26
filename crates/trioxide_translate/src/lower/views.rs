@@ -13,7 +13,7 @@ use oxc_semantic::Scoping;
 use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
 
 use super::{Lowerer, Stored};
-use crate::analysis::{FrameId, Type};
+use crate::analysis::{FrameId, Storage, Type};
 
 /// A variable for the code units of a string.
 pub(super) struct View {
@@ -46,7 +46,9 @@ impl<'a> Lowerer<'_, 'a> {
                 .iter()
                 .any(|it| it.symbol == symbol && it.frame == self.frame);
             let is_text = self.variable(symbol).is_some_and(|it| {
-                it.ty == Type::String && it.is_held() && it.frame == self.frame && !it.is_checked
+                let is_here = it.is_held() && it.frame == self.frame;
+                let is_binding = matches!(it.storage, Storage::Shared | Storage::Static);
+                it.ty == Type::String && (is_here || is_binding) && !it.is_checked
             });
             if is_text
                 && !is_viewed
@@ -63,7 +65,11 @@ impl<'a> Lowerer<'_, 'a> {
         for symbol in &found {
             let name = self.unique("units");
             let text = self.read(*symbol);
-            let is_temporary = text.tag.is_some();
+            // A binding gives out a copy, which has the same memory.
+            let is_temporary = text.tag.is_some()
+                || self
+                    .variable(*symbol)
+                    .is_some_and(|it| matches!(it.storage, Storage::Shared | Storage::Static));
             let text = text.operand();
             let _ = if is_temporary {
                 write!(

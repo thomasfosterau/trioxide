@@ -80,7 +80,8 @@ pub(crate) enum Slots {
     Date(Cell<f64>),
     DataView(typed_array::View),
     DisposableStack(Box<disposable::DisposableStack>),
-    Error,
+    /// Whether it has its `stack` already, which it is given when something first reads that.
+    Error(Cell<bool>),
     Event(Box<events::Event>),
     EventTarget(Box<events::EventTarget>),
     FinalizationRegistry,
@@ -150,7 +151,7 @@ impl Trace for Slots {
             | Self::Boolean(_)
             | Self::Boxed(_)
             | Self::Date(_)
-            | Self::Error
+            | Self::Error(_)
             | Self::FinalizationRegistry
             | Self::Number(_)
             | Self::RawJson

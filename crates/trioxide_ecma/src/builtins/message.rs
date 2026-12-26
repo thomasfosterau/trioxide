@@ -355,7 +355,7 @@ impl Unpacker {
                 cause,
             } => {
                 let prototype = error_prototypes(realm)[kind];
-                let error = note(with(prototype, Slots::Error));
+                let error = note(with(prototype, Slots::Error(std::cell::Cell::new(true))));
                 let parts = [
                     ("stack", Some(stack)),
                     ("message", message),

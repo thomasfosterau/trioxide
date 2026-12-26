@@ -189,6 +189,8 @@ pub fn parse<'a>(
     let parsed = Parser::new(allocator, module.source, module.source_type)
         .with_options(ParseOptions {
             preserve_parens: false,
+            // The errors in regular expressions are errors of the program too.
+            parse_regular_expression: true,
             ..ParseOptions::default()
         })
         .parse();

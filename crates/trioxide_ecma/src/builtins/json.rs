@@ -698,7 +698,6 @@ impl Serializer {
 
 /// `QuoteJSONString`.
 pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
-    output.push_unit(0x22);
     if let Units::Latin1(units) = text.units() {
         // Without an early end, which the compiler makes faster code of.
         let special = units.iter().fold(0, |special, &unit| {
@@ -709,11 +708,10 @@ pub(crate) fn quote(text: &JsString, output: &mut StringBuilder) {
                 .fold(special, |all, it| all | it)
         });
         if special == 0 {
-            output.push_units(Units::Latin1(units));
-            output.push_unit(0x22);
-            return;
+            return output.push_bytes(&[b"\"", units, b"\""]);
         }
     }
+    output.push_unit(0x22);
     let units = text.to_units();
     let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xdc00..0xe000).contains(unit));
     let is_high = |unit: Option<&u16>| unit.is_some_and(|unit| (0xd800..0xdc00).contains(unit));
