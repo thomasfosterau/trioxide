@@ -33,6 +33,9 @@ pub(super) struct Program {
     first: Option<Set>,
     /// The second ones, unless a match can be shorter.
     second: Option<Set>,
+    /// The set of a loop without an end that a match starts with. Where that didn't lead to a match,
+    /// starting later in the same run of its characters doesn't either.
+    run: Option<SetId>,
     /// Whether it only knows how to match texts of one byte for each code unit.
     is_narrow: bool,
     ignores_case: bool,
@@ -692,6 +695,7 @@ impl Program {
             is_at_start: false,
             first: None,
             second: None,
+            run: None,
             is_narrow: is_unicode,
             ignores_case,
             names: (!reader.names.is_empty()).then(|| reader.names.into()),
@@ -703,6 +707,14 @@ impl Program {
 
     /// Finds out what can follow each choice.
     fn look_ahead(&mut self) {
+        let mut start = self.ops.iter().filter(|op| !matches!(op, Op::Save(_)));
+        let is_again = self.ops.iter().any(|op| matches!(op, Op::Again(_)));
+        self.run = match start.next() {
+            Some(Op::Repeat(it)) if it.least <= 1 && it.most == usize::MAX && !is_again => {
+                Some(it.set)
+            }
+            _ => None,
+        };
         let first = Ahead::new(&self.ops, 0, false);
         self.is_at_start = matches!(self.ops[0], Op::Start);
         self.first = first.first(&self.ops, &self.sets);
@@ -794,7 +806,15 @@ impl Program {
             if is_sticky || self.is_at_start || start >= text.len() {
                 break None;
             }
-            start += 1;
+            start += match self.run {
+                Some(set) => {
+                    let set = &self.sets[set];
+                    let rest = text[start..].iter();
+                    let run = rest.take_while(|unit| set.contains((**unit).into()));
+                    run.count().max(1)
+                }
+                None => 1,
+            };
             slots.fill(UNSET);
         };
         self.stack.replace(stack);

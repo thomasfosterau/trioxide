@@ -77,7 +77,34 @@ function ordered(): void {
   console.log('resume'.localeCompare('résumé'), 'a'.localeCompare('a'), 'co-op'.localeCompare('coop'));
 }
 
+function points(text: string): string {
+  let out = '';
+  for (let index = -1; index <= text.length; index++) out += text.codePointAt(index) + ' ';
+  return out;
+}
+
+function attempt(run: () => string): string {
+  try {
+    return run();
+  } catch (error) {
+    return String(error);
+  }
+}
+
+function escaped(): void {
+  const texts = [...TEXTS, 'a b&c=%d/é?;:@+$,#', "-_.!~*'()", '\u007f\u0080\u07ff\u0800\uffff'];
+  for (const text of texts) {
+    console.log(attempt(() => encodeURIComponent(text)), attempt(() => encodeURI(text)));
+    console.log(attempt(() => decodeURIComponent(encodeURIComponent(text)) === text ? 'same' : 'other'));
+  }
+  for (const text of ['%', '%4', '%41', '%zz', '%e9', '%C3%A9', '%C3%', '%C3x', '%F0%9F%98%80', '%c0%80', '%ED%A0%80', '%2F%23%41+', 'é%41', 'ж%2f%D0%B6', '%FF', '%80', '%+4', '%F8%80%80%80%80']) {
+    console.log(attempt(() => decodeURIComponent(text)), attempt(() => decodeURI(text)));
+  }
+}
+
 export async function main(): Promise<void> {
+  escaped();
+  for (const text of TEXTS) console.log(points(text));
   for (const text of TEXTS) {
     console.log(characters(text), early(text, 'b'), reassigned(text), closures(text), codes(text));
     console.log(await awaited(text), [...yielded(text)].join());

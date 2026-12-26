@@ -196,44 +196,72 @@ fn hex(units: &[u16], start: usize, count: usize) -> Option<u16> {
 
 /// `Encode`.
 fn encode(call: &Call<'_>, unescaped: &[u8]) -> Completion {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let text = to_string(call.borrowed(0))?;
-    let mut encoded = String::new();
-    for c in char::decode_utf16(text.to_units()) {
-        let Ok(c) = c else {
-            return Err(uri_error());
-        };
-        if c.is_ascii_alphanumeric() || c.is_ascii() && unescaped.contains(&(c as u8)) {
-            encoded.push(c);
-        } else {
-            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
-                encoded += &format!("%{byte:02X}");
+    let is_kept = |unit: u8| unit.is_ascii_alphanumeric() || unescaped.contains(&unit);
+    if let Units::Latin1(units) = text.units()
+        && units.iter().all(|unit| is_kept(*unit))
+    {
+        return Ok(text.into());
+    }
+    let mut encoded = Vec::with_capacity(text.len() + text.len() / 2);
+    let mut push = |c: char| {
+        if let Ok(unit) = u8::try_from(c)
+            && is_kept(unit)
+        {
+            encoded.push(unit);
+            return;
+        }
+        for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+            let digit = |digit: u8| DIGITS[usize::from(digit)];
+            encoded.extend([b'%', digit(byte >> 4), digit(byte & 0xf)]);
+        }
+    };
+    match text.units() {
+        Units::Latin1(units) => units.iter().for_each(|unit| push(char::from(*unit))),
+        Units::Utf16(units) => {
+            for c in char::decode_utf16(units.iter().copied()) {
+                push(c.map_err(|_| uri_error())?);
             }
         }
     }
-    Ok(encoded.into())
+    Ok(JsString::from_latin1(&[&encoded]).into())
 }
 
 /// `Decode`.
 fn decode(call: &Call<'_>, preserved: &[u8]) -> Completion {
-    let units = to_string(call.borrowed(0))?.to_units();
-    let mut text = StringBuilder::default();
+    let text = to_string(call.borrowed(0))?;
+    Ok(match text.units() {
+        Units::Latin1(units) if !units.contains(&b'%') => text.clone(),
+        Units::Latin1(units) => decode_units(&text, units, preserved)?,
+        Units::Utf16(units) => decode_units(&text, units, preserved)?,
+    }
+    .into())
+}
+
+fn decode_units<U: Copy + Into<u16>>(
+    text: &JsString,
+    units: &[U],
+    preserved: &[u8],
+) -> Completion<JsString> {
+    let mut decoded = StringBuilder::default();
     let mut index = 0;
-    while index < units.len() {
-        if units[index] != 0x25 {
-            text.push_unit(units[index]);
-            index += 1;
-            continue;
-        }
+    while let Some(count) = units[index..].iter().position(|it| (*it).into() == 0x25) {
+        decoded.push_range(text, index, index + count);
+        index += count;
         let start = index;
         let mut byte = || {
-            if units.get(index) != Some(&0x25) {
-                return Err(uri_error());
-            }
-            let byte = hex(&units, index + 1, 2).ok_or_else(uri_error)?;
+            let [percent, high, low] = units.get(index..index + 3)? else {
+                return None;
+            };
             index += 3;
-            u8::try_from(byte).map_err(|_| uri_error())
+            let digit = |unit: U| char::from_u32(unit.into().into())?.to_digit(16);
+            let byte = digit(*high)? << 4 | digit(*low)?;
+            u8::try_from(byte)
+                .ok()
+                .filter(|_| (*percent).into() == 0x25)
         };
-        let mut bytes = vec![byte()?];
+        let mut bytes = [byte().ok_or_else(uri_error)?, 0, 0, 0];
         let count = match bytes[0] {
             0..0x80 => 1,
             0xc0..0xe0 => 2,
@@ -241,19 +269,18 @@ fn decode(call: &Call<'_>, preserved: &[u8]) -> Completion {
             0xf0..0xf8 => 4,
             _ => return Err(uri_error()),
         };
-        for _ in 1..count {
-            bytes.push(byte()?);
+        for place in &mut bytes[1..count] {
+            *place = byte().ok_or_else(uri_error)?;
         }
-        let decoded = std::str::from_utf8(&bytes).map_err(|_| uri_error())?;
+        let character = std::str::from_utf8(&bytes[..count]).map_err(|_| uri_error())?;
         if count == 1 && preserved.contains(&bytes[0]) {
-            for &unit in &units[start..index] {
-                text.push_unit(unit);
-            }
+            decoded.push_range(text, start, index);
         } else {
-            text.push_str(decoded);
+            decoded.push_str(character);
         }
     }
-    Ok(text.finish().into())
+    decoded.push_range(text, index, units.len());
+    Ok(decoded.finish())
 }
 
 fn uri_error() -> crate::Throw {

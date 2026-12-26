@@ -357,6 +357,12 @@ impl JsString {
         self.unit(index).map_or(f64::NAN, f64::from)
     }
 
+    /// `codePointAt` for a position that can be an integer.
+    #[inline]
+    pub fn point(&self, index: impl ListKey) -> OptionalNumber {
+        self.units().point(index)
+    }
+
     /// `codePointAt`.
     #[inline]
     pub fn point_at(&self, position: f64) -> OptionalNumber {
@@ -601,6 +607,26 @@ impl Units<'_> {
             Self::Latin1(units) => units.get(index).copied().map(u16::from),
             Self::Utf16(units) => units.get(index).copied(),
         }
+    }
+
+    /// `text.codePointAt(index)`, for a position that can be an integer.
+    #[inline]
+    pub fn point(self, index: impl ListKey) -> OptionalNumber {
+        let Some(index) = index.index() else {
+            return OptionalNumber::UNDEFINED;
+        };
+        let point = match self {
+            Self::Latin1(units) => units.get(index as usize).copied().map(u32::from),
+            Self::Utf16(units) => match units.get(index as usize..) {
+                Some([first @ 0xD800..0xDC00, second @ 0xDC00..0xE000, ..]) => {
+                    let (first, second) = (u32::from(*first), u32::from(*second));
+                    Some(0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00))
+                }
+                Some([unit, ..]) => Some(u32::from(*unit)),
+                _ => None,
+            },
+        };
+        point.map_or(OptionalNumber::UNDEFINED, |point| f64::from(point).into())
     }
 
     /// `text[index]`.
