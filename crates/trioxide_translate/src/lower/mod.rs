@@ -403,7 +403,9 @@ impl Ex {
         match self.ty {
             Type::Number => self.code.clone(),
             Type::Boolean => format!("f64::from({})", self.code),
-            Type::OptionalNumber => format!("{}.number()", self.operand()),
+            Type::OptionalNumber | Type::OptionalString => {
+                format!("{}.number()", self.operand())
+            }
             _ => format!("js::to_number({})?", self.by_ref()),
         }
     }

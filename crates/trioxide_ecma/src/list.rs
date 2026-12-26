@@ -23,7 +23,7 @@ use crate::{
     instance::{Cyclic, Instance, Nullable},
     operations::{
         check_length, get_v, has_property, is_strictly_equal, iterate, known_integer,
-        number_to_string, to_string,
+        number_to_string, string_to_number, to_string,
     },
     string::{JsString, StringBuilder},
     trace::Reference,
@@ -333,6 +333,18 @@ impl OptionalString {
         self.0
             .as_ref()
             .unwrap_or_else(|| crate::operations::disproved())
+    }
+
+    /// `ToNumber`.
+    #[inline]
+    pub fn number(&self) -> f64 {
+        self.0.as_ref().map_or(f64::NAN, string_to_number)
+    }
+
+    /// `ToString`.
+    #[inline]
+    pub fn or_undefined(&self) -> JsString {
+        self.0.clone().unwrap_or_else(|| crate::text!("undefined"))
     }
 
     /// The String, for reading its property `key` or calling that method. Throws as `GetV` does.

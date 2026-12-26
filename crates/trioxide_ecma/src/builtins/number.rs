@@ -131,15 +131,49 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("toString", 1, |call| {
             let x = this_number(call.this)?;
             let radix = radix_argument(call.borrowed(0))?;
-            Ok(if radix == 10 || !x.is_finite() {
-                number_to_string(x)
-            } else {
-                to_radix(x, radix).into()
-            }
-            .into())
+            Ok(number_to_radix(x, radix).into())
         }),
         ("valueOf", 0, |call| Ok(this_number(call.this)?.into())),
     ]);
+}
+
+/// `Number::toString`.
+pub fn number_to_radix(x: f64, radix: u32) -> JsString {
+    if radix == 10 || !x.is_finite() {
+        return number_to_string(x);
+    }
+    let magnitude = x.abs();
+    if magnitude > 9_007_199_254_740_992.0 || magnitude.fract() != 0.0 {
+        return to_radix(x, radix).into();
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "it is a whole number of at most 53 bits"
+    )]
+    let mut left = magnitude as u64;
+    // A sign and as many digits as there are bits.
+    let mut text = [b'0'; 55];
+    let mut start = text.len();
+    let radix = u64::from(radix);
+    loop {
+        let digit = u8::try_from(left % radix).unwrap_or_default();
+        start -= 1;
+        text[start] = if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + digit - 10
+        };
+        left /= radix;
+        if left == 0 {
+            break;
+        }
+    }
+    if x < 0.0 {
+        start -= 1;
+        text[start] = b'-';
+    }
+    JsString::from_latin1(&[&text[start..]])
 }
 
 /// The radix `toString` takes.
@@ -150,7 +184,7 @@ pub(super) fn radix_argument(value: &Value) -> Completion<u32> {
     let radix = to_integer_or_infinity(value)?;
     if !(2.0..=36.0).contains(&radix) {
         return Err(error::range_error(
-            "toString() radix must be between 2 and 36",
+            "toString() radix argument must be between 2 and 36",
         ));
     }
     Ok(crate::number_to_uint32(radix))

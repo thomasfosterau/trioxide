@@ -264,8 +264,8 @@ impl Reader<'_> {
             return Some(Node::Edge(*edge == u16::from(b'b')));
         }
         let before = self.groups;
-        let node = if let Some(group) = self.again() {
-            Node::Again(group?)
+        let node = if self.is_at_again() {
+            Node::Again(self.again()?)
         } else if self.parser.take(b'(') {
             let node = self.group()?;
             if !self.parser.take(b')') {
@@ -283,31 +283,28 @@ impl Reader<'_> {
         self.repeat(node, 2 * before..2 * self.groups)
     }
 
-    /// The group that a `\1` or `\k<name>` which follows stands for.
-    fn again(&mut self) -> Option<Option<usize>> {
-        let [backslash, unit, ..] = self.parser.units else {
-            return None;
-        };
-        if *backslash != u16::from(b'\\') {
-            return None;
-        }
-        if *unit == u16::from(b'k') {
-            self.parser.units = &self.parser.units[2..];
-            let name = if self.parser.take(b'<') {
-                self.name()
-            } else {
-                None
-            };
-            // One that comes later has matched nothing, but its number isn't known yet.
-            let known = name.and_then(|name| self.names.iter().find(|it| *it.0 == *name));
-            return Some(known.map(|(_, group)| *group));
-        }
-        if !(u16::from(b'1')..=u16::from(b'9')).contains(unit) {
-            return None;
-        }
+    /// Whether a `\1` or `\k<name>` follows.
+    fn is_at_again(&self) -> bool {
+        matches!(self.parser.units, [backslash, unit, ..]
+            if *backslash == u16::from(b'\\')
+                && (*unit == u16::from(b'k')
+                    || (u16::from(b'1')..=u16::from(b'9')).contains(unit)))
+    }
+
+    /// The group that it stands for.
+    fn again(&mut self) -> Option<usize> {
         self.parser.next();
-        let group = self.number();
-        self.last_again = self.last_again.max(group.unwrap_or(0));
+        if self.parser.take(b'k') {
+            if !self.parser.take(b'<') {
+                return None;
+            }
+            let name = self.name()?;
+            // One that comes later has matched nothing, but its number isn't known yet.
+            let known = self.names.iter().find(|(known, _)| **known == *name);
+            return known.map(|(_, group)| *group);
+        }
+        let group = self.number()?;
+        self.last_again = self.last_again.max(group);
         Some(group)
     }
 
@@ -602,7 +599,7 @@ impl Ahead {
                     }
                 }
                 Op::Split(first, second) => {
-                    left.extend([(first.to, is_sure), (second.to, is_sure)])
+                    left.extend([(first.to, is_sure), (second.to, is_sure)]);
                 }
                 Op::Jump(to) => left.push((*to, is_sure)),
                 Op::Save(_) | Op::Clear(_) => left.push((at + 1, is_sure)),
@@ -613,11 +610,10 @@ impl Ahead {
                 | Op::LineStart
                 | Op::LineEnd
                 | Op::Edge(_) => left.push((at + 1, false)),
-                // It could be anything, or nothing.
-                Op::Again(_) => it.may_be_done = true,
                 Op::Look { end, .. } => left.push((*end, false)),
                 Op::Accept if is_sure => it.is_done = true,
-                Op::Accept => it.may_be_done = true,
+                // The first could be anything, or nothing.
+                Op::Again(_) | Op::Accept => it.may_be_done = true,
             }
         }
         it

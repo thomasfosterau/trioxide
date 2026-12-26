@@ -2552,6 +2552,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            regexps: globals::regexps(collector),
             narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
@@ -3829,7 +3830,9 @@ impl Analysis {
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,
-            it if self.to_fixed(scoping, it).is_some() => Type::String,
+            it if self.to_fixed(scoping, it).is_some() || self.to_radix(scoping, it).is_some() => {
+                Type::String
+            }
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push

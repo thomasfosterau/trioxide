@@ -225,7 +225,22 @@ fn radix_prefix(text: &str) -> Option<(u32, &str)> {
     Some((radix, digits))
 }
 
-/// The Number for digits in `radix`, correctly rounded.
+/// The Number for digits in `radix`, rounded as V8 does: after every part that fits in 32 bits.
+fn parts_to_number(digits: &str, radix: u32) -> f64 {
+    let mut value = 0.0;
+    let (mut part, mut multiplier) = (0, 1);
+    for digit in digits.chars().filter_map(|digit| digit.to_digit(radix)) {
+        if multiplier * radix > u32::MAX / 36 {
+            value = value * f64::from(multiplier) + f64::from(part);
+            (part, multiplier) = (0, 1);
+        }
+        part = part * radix + digit;
+        multiplier *= radix;
+    }
+    value * f64::from(multiplier) + f64::from(part)
+}
+
+/// The Number for digits in `radix`, rounded correctly for 10 and powers of 2.
 pub(crate) fn digits_to_number(digits: &str, radix: u32) -> f64 {
     if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
         return f64::NAN;
@@ -235,6 +250,9 @@ pub(crate) fn digits_to_number(digits: &str, radix: u32) -> f64 {
     {
         #[expect(clippy::cast_precision_loss, reason = "it is exact")]
         return value as f64;
+    }
+    if radix != 10 && !radix.is_power_of_two() {
+        return parts_to_number(digits, radix);
     }
     Large::from_str_radix(digits, radix).map_or(f64::NAN, |value| bigint_to_number(&value.into()))
 }
