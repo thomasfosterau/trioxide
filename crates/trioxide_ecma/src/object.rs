@@ -1574,20 +1574,22 @@ impl Object {
 
     /// Whether the object or one in its prototype chain has the property.
     pub(crate) fn has_at(&self, site: &Site) -> Option<bool> {
+        match self.place_at(site)? {
+            Place::Own { .. } | Place::Inherited { .. } => Some(true),
+            Place::Missing(_) => Some(false),
+            Place::Added { .. } => None,
+        }
+    }
+
+    /// Where `site` expects the property, or finds it now.
+    fn place_at(&self, site: &Site) -> Option<Place> {
         if !self.is_plain(site) {
             return None;
         }
         // SAFETY: looking for a property changes none.
         let properties = unsafe { self.properties() };
-        let place = match site.find(properties.layout(), || self.chain()) {
-            Some(place) => place,
-            None => self.find_at(site, properties)?,
-        };
-        match place {
-            Place::Own { .. } | Place::Inherited { .. } => Some(true),
-            Place::Missing(_) => Some(false),
-            Place::Added { .. } => None,
-        }
+        site.find(properties.layout(), || self.chain())
+            .or_else(|| self.find_at(site, properties))
     }
 
     /// What is where `site` expects the property, or finds it now.
@@ -1699,6 +1701,26 @@ impl Object {
             Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
+    }
+
+    /// Whether the property is the object's own.
+    #[inline]
+    pub(crate) fn has_own_at(&self, site: &Site) -> Option<bool> {
+        if self.peek_own(site).is_some() {
+            return Some(true);
+        }
+        match self.place_at(site)? {
+            Place::Own { .. } => Some(true),
+            Place::Inherited { .. } | Place::Missing(_) => Some(false),
+            Place::Added { .. } => None,
+        }
+    }
+
+    /// Whether the object shares its keys with others.
+    #[inline]
+    pub(crate) fn has_shape(&self) -> bool {
+        // SAFETY: looking at how the properties are kept changes none.
+        unsafe { self.properties() }.shape().is_some()
     }
 
     /// The object's own property where `site` first found one, if that is a Number.
@@ -1893,14 +1915,14 @@ impl Object {
                         Slot::Accessor(_) => place,
                         Slot::Data(_) if holder.is_writable(position) => Place::Added {
                             chain,
-                            shape: properties.shape()?.with_fixed(&site.key, Attributes::ALL)?,
+                            shape: site.added_to(properties)?,
                         },
                         Slot::Data(_) => return None,
                     }
                 }
                 Place::Missing(chain) => Place::Added {
                     chain,
-                    shape: properties.shape()?.with_fixed(&site.key, Attributes::ALL)?,
+                    shape: site.added_to(properties)?,
                 },
                 _ => return None,
             },

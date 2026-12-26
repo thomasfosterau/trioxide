@@ -195,6 +195,12 @@ impl JsString {
         Self::of(Units::Utf16(units))
     }
 
+    /// Where the string is in memory.
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        self.0.addr().get()
+    }
+
     /// Whether both are the same string in memory.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         self.0 == other.0
