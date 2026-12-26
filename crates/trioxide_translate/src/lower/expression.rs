@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
     ChainExpression, ComputedMemberExpression, Expression, IdentifierReference, ImportExpression,
-    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectPropertyKind,
-    PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
-    YieldExpression,
+    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectMethodProperty,
+    ObjectPropertyKind, PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral,
+    UnaryExpression, YieldExpression,
 };
 use oxc_span::GetSpan as _;
 use oxc_syntax::{
@@ -1276,30 +1276,49 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => false,
                 }
         };
-        let is_plain = it.properties.iter().all(|property| {
-            matches!(property, ObjectPropertyKind::ObjectProperty(property)
-                if Self::static_key(&property.key).is_some()
-                    && !is_proto(&property.key, property.shorthand))
-        });
-        if is_plain {
-            let (mut keys, mut values) = (String::new(), String::new());
-            for property in &it.properties {
-                if let ObjectPropertyKind::ObjectProperty(property) = property
-                    && let Some(key) = Self::static_key(&property.key)
-                {
-                    let value = self.named(&property.value, &key).owned();
-                    let _ = write!(keys, "{key},");
-                    let _ = write!(values, "{value},");
-                }
+        // The object starts with all that comes before the first property that isn't one.
+        let is_plain = |property: &ObjectPropertyKind<'a>| match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                Self::static_key(&property.key).is_some()
+                    && !is_proto(&property.key, property.shorthand)
             }
-            return Ex::value(format!(
-                "js::Value::Object(js::object_literal(js::literal![{keys}], [{values}]))"
-            ));
+            ObjectPropertyKind::MethodProperty(method) => {
+                Self::static_key(&method.key).is_some() && self.is_plain_method(method)
+            }
+            ObjectPropertyKind::SpreadProperty(_) => false,
+        };
+        let count = it.properties.iter().take_while(|it| is_plain(it)).count();
+        let (start, rest) = it.properties.split_at(count);
+        let (mut keys, mut values) = (String::new(), String::new());
+        for property in start {
+            let (key, value) = match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    let key = Self::static_key(&property.key).expect("is plain");
+                    let value = self.named(&property.value, &key).owned();
+                    (key, value)
+                }
+                ObjectPropertyKind::MethodProperty(method) => {
+                    let key = Self::static_key(&method.key).expect("is plain");
+                    let function = self.function(&method.value, &key, true);
+                    (key, format!("js::Value::Object({function})"))
+                }
+                ObjectPropertyKind::SpreadProperty(_) => unreachable!("isn't plain"),
+            };
+            let _ = write!(keys, "{key},");
+            let _ = write!(values, "{value},");
+        }
+        let start = if count == 0 {
+            "js::Object::new()".to_owned()
+        } else {
+            format!("js::object_literal(js::literal![{keys}], [{values}])")
+        };
+        if rest.is_empty() {
+            return Ex::value(format!("js::Value::Object({start})"));
         }
         let object = self.temporary("object");
         let key_name = self.temporary("key");
-        let mut code = format!("{{ let {object} = js::Object::new();");
-        for property in &it.properties {
+        let mut code = format!("{{ let {object} = {start};");
+        for property in rest {
             let _ = match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     let source = self.expression(&spread.argument).by_ref();
@@ -1324,6 +1343,14 @@ impl<'a> Lowerer<'_, 'a> {
                         )
                     }
                 }
+                ObjectPropertyKind::MethodProperty(method) if self.is_plain_method(method) => {
+                    let key = self.key(&method.key);
+                    let function = self.function(&method.value, &key_name, true);
+                    write!(
+                        code,
+                        "{{ let {key_name} = {key}; let value = {function}.into(); {object}.literal_property({key_name}, value); }}"
+                    )
+                }
                 ObjectPropertyKind::MethodProperty(method) => {
                     let define = match method.kind {
                         ObjectMethodKind::Method => "define_method",
@@ -1342,6 +1369,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let _ = write!(code, "js::Value::Object({object}) }}");
         Ex::value(code)
+    }
+
+    /// Whether a method is like any other property, as nothing in it says `super`. Such a method
+    /// needn't know its object, with which it would be a cycle.
+    fn is_plain_method(&self, it: &ObjectMethodProperty<'a>) -> bool {
+        let analysis = &self.module.analysis;
+        let frame = analysis.frame_of[&it.value.node_id.get()];
+        it.kind == ObjectMethodKind::Method && !analysis.frames[frame.0].uses_super
     }
 
     fn template(&mut self, it: &TemplateLiteral<'a>) -> Ex {

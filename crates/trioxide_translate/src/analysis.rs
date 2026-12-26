@@ -120,7 +120,7 @@ pub struct Frame {
     /// Whether it uses `arguments` or anything else a caller passes besides arguments and `this`.
     uses_call: bool,
     /// Whether it uses `super`, for which only structs don't need the caller.
-    uses_super: bool,
+    pub uses_super: bool,
     /// Whether it is a closure that only a list's method calls, whose code uses variables like
     /// that around it. Those of its own belong to the frame around it.
     is_inlined: bool,

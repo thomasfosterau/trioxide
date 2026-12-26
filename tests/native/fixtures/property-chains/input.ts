@@ -169,7 +169,7 @@ function churn(): number {
 	return sum;
 }
 
-export function main(): string {
+export function main(): void {
 	freeing();
 	inherited();
 	proxies();
@@ -187,5 +187,5 @@ export function main(): string {
 	say(any({ in: { a: { b: 'patched' } } }).in.missing.found, any({ in: later }).in.missing.found);
 	delete (Object.prototype as any).missing;
 	say(any({ in: later }).in.missing);
-	return lines.join('\n');
+	console.log(lines.join('\n'));
 }
