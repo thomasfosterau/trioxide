@@ -18,6 +18,9 @@ const own = new Set([
   "Symbol.dispose", "Symbol.asyncDispose", "URL.createObjectURL", "URL.revokeObjectURL",
   "Event.prototype.isTrusted", "AbortSignal.prototype.onabort.get.prototype",
   "queueMicrotask.prototype", "structuredClone.prototype",
+  // V8 gives these setters that do nothing.
+  ...["$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9", "lastMatch", "$&", "lastParen", "$+",
+    "leftContext", "$`", "rightContext", "$'"].map((name) => `RegExp.${name}`),
 ]);
 
 const roots: Record<string, unknown> = {
