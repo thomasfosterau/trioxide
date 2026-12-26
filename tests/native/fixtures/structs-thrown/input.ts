@@ -233,6 +233,76 @@ function closures(): void {
   }
 }
 
+// What a thrown instance holds is used where that is, unless something changes it meanwhile.
+class Item {
+  constructor(public name: string) {}
+
+  shown(): string {
+    return `item ${this.name}`;
+  }
+}
+
+class Store {
+  current: Item | null = new Item('first');
+
+  take(): Item | null {
+    const taken = this.current;
+    this.current = null;
+    return taken;
+  }
+}
+
+const store = new Store();
+
+class Held {
+  // Making one changes what the caller may be looking at.
+  taken = store.take();
+  item: Item;
+
+  constructor(name: string) {
+    this.item = new Item(name);
+  }
+}
+
+function emptied(held: Held, item: Item): string {
+  held.item = new Item('other');
+  return `${item.shown()} ${held.item.shown()}`;
+}
+
+function shownAfter(item: Item | null, _: string): string {
+  return item ? item.shown() : 'nothing';
+}
+
+function throwHeld(name: string): string {
+  try {
+    throw new Held(name);
+  } catch (error) {
+    if (!(error instanceof Held)) return 'something else';
+    const first = emptied(error, error.item);
+    const item = error.item;
+    error.item = new Item('last');
+    return `${first} ${item.shown()} ${error.taken?.shown()} ${error.item.name}`;
+  }
+}
+
+function replacing(): string {
+  try {
+    throw new Held('replaced');
+  } catch (error) {
+    if (!(error instanceof Held)) return 'something else';
+    const { item } = error;
+    return shownAfter(error.item, `${(error = null)}`) + item.name;
+  }
+}
+
+function borrowed(): void {
+  print(shownAfter(store.current, throwHeld('a')));
+  store.current = new Item('second');
+  print(throwHeld('b'));
+  print(throwHeld('c'));
+  print(replacing());
+}
+
 export async function main(): Promise<void> {
   signals();
   print(retry(0));
@@ -241,5 +311,6 @@ export async function main(): Promise<void> {
   nested();
   unknown();
   closures();
+  borrowed();
   await rejected();
 }

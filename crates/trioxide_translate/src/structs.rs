@@ -660,6 +660,15 @@ impl InstanceTypes {
         self.get(node).is_some()
     }
 
+    /// The type of an instance, even if it is put in an object right away.
+    pub fn of_instance(&self, node: NodeId) -> Option<InstanceType> {
+        self.all.get(&node).copied()
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &NodeId> {
+        self.all.keys()
+    }
+
     fn insert(&mut self, node: NodeId, ty: InstanceType) {
         self.all.insert(node, ty);
     }
