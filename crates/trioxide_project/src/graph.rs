@@ -704,6 +704,11 @@ impl ModuleGraph {
         let mut names = Vec::new();
         let mut seen = FxHashSet::from_iter([path.to_path_buf()]);
         self.add_names(path, found.names, &found.reexports, &mut seen, &mut names);
+        if let Some(this) = &found.at_top {
+            let required = self.required(path, found.requires, diagnostics);
+            let (source, start) = commonjs::entry(source, this, &required, &names);
+            return (Some(source), start);
+        }
         (Some(commonjs::facade(&wrapped, &names, is_entry)), 0)
     }
 

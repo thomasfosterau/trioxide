@@ -37,7 +37,7 @@ function program(name) {
   return { entry, binary };
 }
 
-for (const name of ['requires', 'imports', 'sloppy', 'unreached']) {
+for (const name of ['requires', 'imports', 'sloppy', 'entry', 'top-return', 'unreached']) {
   test(name, () => {
     const { entry, binary } = program(name);
     const expected = execFileSync(process.execPath, [entry], { encoding: 'utf8' });
