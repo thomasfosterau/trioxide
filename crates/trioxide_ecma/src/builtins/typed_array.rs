@@ -2020,17 +2020,13 @@ fn set_up_data_view(realm: &Intrinsics) {
         Ok(Object::with_slots(Some(prototype), Slots::DataView(view)).into())
     });
     prototype.getter(key!("buffer"), |call| Ok((&view(call)?.buffer).into()));
+    // V8 throws where the view isn't within its buffer, and Test262 expects 0.
     prototype.getter(key!("byteLength"), |call| {
-        view(call)?
-            .byte_length()
-            .map(Value::from)
-            .ok_or_else(|| detached("get DataView.prototype.byteLength"))
+        Ok(view(call)?.byte_length().unwrap_or(0).into())
     });
     prototype.getter(key!("byteOffset"), |call| {
         let view = view(call)?;
-        view.byte_length()
-            .map(|_| view.offset.into())
-            .ok_or_else(|| detached("get DataView.prototype.byteOffset"))
+        Ok(view.byte_length().map_or(0, |_| view.offset).into())
     });
     prototype.to_string_tag("DataView");
 
