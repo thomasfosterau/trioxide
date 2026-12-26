@@ -53,7 +53,7 @@ use crate::{
     BigInt, Binding, Call, Completion, JsString, Object, PropertyKey, Symbol, Value,
     array::Array,
     coroutine::{AsyncGenerator, Suspended},
-    error,
+    create_data_property_or_throw, error,
     function::{BoundFunction, Function, get_prototype_from_constructor},
     promise::Promise,
     proxy::Proxy,
@@ -226,6 +226,18 @@ fn incompatible_receiver(method: &str, value: &Value) -> crate::Throw {
 }
 
 /// The callback argument of an iteration method.
+/// An object without a prototype that has `values` at `keys`.
+fn create_keyed(
+    keys: &[PropertyKey],
+    values: impl IntoIterator<Item = Value>,
+) -> Completion<Object> {
+    let object = Object::create(None);
+    for (key, value) in keys.iter().zip(values) {
+        create_data_property_or_throw(&object, key, value)?;
+    }
+    Ok(object)
+}
+
 fn callback(call: &Call<'_>, index: usize) -> Completion {
     let callback = call.argument(index);
     if callback.as_callable().is_none() {

@@ -29,34 +29,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
             if let Some(promise) = all_unpatched(call) {
                 return Ok(promise);
             }
-            combine(call, |results, capability| Combination {
-                fulfilled: Some(results.element(|value| value, resolve_with_list(&capability))),
-                rejected: None,
-                at_end: resolve_with_list(&capability),
+            combine(call, |results, capability| {
+                all(results, resolve_with_list(&capability))
             })
         }),
+        ("allKeyed", 1, |call| combine_keyed(call, all)),
         ("allSettled", 1, |call| {
             combine(call, |results, capability| {
-                let settled = |status: &'static str, name: &'static str| {
-                    move |value: Value| {
-                        let object = Object::new();
-                        object.define("status", status.into(), Attributes::ALL);
-                        object.define(name, value, Attributes::ALL);
-                        object.into()
-                    }
-                };
-                // Only the first of a pair counts.
-                let (fulfilled, rejected) = results.pair(
-                    settled("fulfilled", "value"),
-                    settled("rejected", "reason"),
-                    resolve_with_list(&capability),
-                );
-                Combination {
-                    fulfilled: Some(fulfilled),
-                    rejected: Some(rejected),
-                    at_end: resolve_with_list(&capability),
-                }
+                all_settled(results, resolve_with_list(&capability))
             })
+        }),
+        ("allSettledKeyed", 1, |call| {
+            combine_keyed(call, all_settled)
         }),
         ("any", 1, |call| {
             combine(call, |results, capability| Combination {
@@ -82,13 +66,18 @@ pub(super) fn set_up(realm: &Intrinsics) {
             _ => Err(error::type_error("PromiseResolve called on non-object")),
         }),
         ("try", 1, |call| {
-            let capability = new_promise_capability(call.this)?;
+            let Value::Object(constructor) = call.this else {
+                return Err(error::type_error("Promise.try called on non-object"));
+            };
             let arguments = call.arguments.get(1..).unwrap_or(&[]);
             match self::call(call.borrowed(0), &Value::Undefined, arguments) {
-                Ok(value) => capability.resolve(value)?,
-                Err(throw) => capability.reject(throw.into_value())?,
+                Ok(value) => promise_resolve(constructor, &value),
+                Err(throw) => {
+                    let capability = new_promise_capability(call.this)?;
+                    capability.reject(throw.into_value())?;
+                    Ok(capability.promise)
+                }
             }
-            Ok(capability.promise)
         }),
         ("withResolvers", 0, |call| {
             let mut capability = new_promise_capability(call.this)?;
@@ -204,6 +193,36 @@ struct Combination {
     at_end: Finish,
 }
 
+fn all(results: &Results, finish: Finish) -> Combination {
+    Combination {
+        fulfilled: Some(results.element(|value| value, Rc::clone(&finish))),
+        rejected: None,
+        at_end: finish,
+    }
+}
+
+fn all_settled(results: &Results, finish: Finish) -> Combination {
+    let settled = |status: &'static str, name: &'static str| {
+        move |value: Value| {
+            let object = Object::new();
+            object.define("status", status.into(), Attributes::ALL);
+            object.define(name, value, Attributes::ALL);
+            object.into()
+        }
+    };
+    // Only the first of a pair counts.
+    let (fulfilled, rejected) = results.pair(
+        settled("fulfilled", "value"),
+        settled("rejected", "reason"),
+        Rc::clone(&finish),
+    );
+    Combination {
+        fulfilled: Some(fulfilled),
+        rejected: Some(rejected),
+        at_end: finish,
+    }
+}
+
 fn resolve_with_list(capability: &Capability) -> Finish {
     let capability = capability.clone();
     Rc::new(move |values| {
@@ -276,6 +295,57 @@ fn combine(
     call: &Call<'_>,
     combination: impl Fn(&Results, Capability) -> Combination,
 ) -> Completion {
+    combine_each(call, combination, |add| {
+        let mut iterator = get_iterator(call.borrowed(0), "")?;
+        while let Some(value) = iterator.step_value()? {
+            add(value).map_err(|throw| iterator.close_after_throw(throw))?;
+        }
+        Ok(())
+    })
+}
+
+/// `Promise.allKeyed` and `allSettledKeyed`.
+fn combine_keyed(
+    call: &Call<'_>,
+    combination: impl Fn(&Results, Finish) -> Combination,
+) -> Completion {
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let finish = |capability: Capability| -> Finish {
+        let keys = Rc::clone(&keys);
+        Rc::new(move |values| {
+            let object = super::create_keyed(&keys.borrow(), values)?;
+            capability.resolve(object.into())?;
+            Ok(Value::Undefined)
+        })
+    };
+    combine_each(
+        call,
+        |results, capability| combination(results, finish(capability)),
+        |add| {
+            let Value::Object(promises) = call.borrowed(0) else {
+                return Err(error::type_error(&format!(
+                    "{} is not an object",
+                    error::describe(call.borrowed(0))
+                )));
+            };
+            for key in promises.own_property_keys()? {
+                if promises.is_own_enumerable(&key)? == Some(true) {
+                    let value = promises.get(&key, call.borrowed(0))?;
+                    keys.borrow_mut().push(key);
+                    add(value)?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Combines the promises of all values that `each` passes on.
+fn combine_each(
+    call: &Call<'_>,
+    combination: impl Fn(&Results, Capability) -> Combination,
+    each: impl FnOnce(&dyn Fn(Value) -> Completion<()>) -> Completion<()>,
+) -> Completion {
     let mut capability = new_promise_capability(call.this)?;
     let (resolve_all, reject_all) = capability.functions();
     let results = Results::default();
@@ -288,21 +358,16 @@ fn combine(
                 "Promise resolve or reject function is not callable",
             ));
         }
-        let mut iterator = get_iterator(call.borrowed(0), "")?;
-        while let Some(value) = iterator.step_value()? {
-            let started = || -> Completion<()> {
-                let promise = self::call(&resolve, call.this, &[value])?;
-                let functions = combination(&results, capability.clone());
-                let arguments = [
-                    functions.fulfilled.unwrap_or_else(|| resolve_all.clone()),
-                    functions.rejected.unwrap_or_else(|| reject_all.clone()),
-                ];
-                invoke(&promise, &key!("then"), &arguments)?;
-                Ok(())
-            };
-            started().map_err(|throw| iterator.close_after_throw(throw))?;
-        }
-        Ok(())
+        each(&|value| {
+            let promise = self::call(&resolve, call.this, &[value])?;
+            let functions = combination(&results, capability.clone());
+            let arguments = [
+                functions.fulfilled.unwrap_or_else(|| resolve_all.clone()),
+                functions.rejected.unwrap_or_else(|| reject_all.clone()),
+            ];
+            invoke(&promise, &key!("then"), &arguments)?;
+            Ok(())
+        })
     };
     let finished = run().and_then(|()| {
         // Nothing is pushed for this one.

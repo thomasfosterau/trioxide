@@ -26,6 +26,8 @@ use crate::metadata::{Metadata, Phase};
 /// The host's functions, for the tests that use them.
 const HOST: &str = include_str!("host.js");
 const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
+/// What a test prints when it ends, unless it says itself how it ended.
+pub const FINISHED: &str = "Test262:Finished";
 /// Where the harness makes functions from strings, which compiled programs can't, and code that
 /// does the same. Tests of anything else shouldn't fail for lack of `Function`.
 const REPLACED: [(&str, &str); 2] = [
@@ -135,8 +137,13 @@ pub fn program(
     } else {
         harness.code(test, metadata)?
     };
+    let after = if is_raw || metadata.has_flag("async") {
+        String::new()
+    } else {
+        format!("\n;console.log({FINISHED:?});\n")
+    };
     if variant != Variant::Sloppy {
-        let entry = format!("{before}{test}");
+        let entry = format!("{before}{test}{after}");
         if variant == Variant::Module || !is_raw && means_the_same_in_a_module(&entry) {
             return Ok(entry);
         }
@@ -150,7 +157,7 @@ pub fn program(
     let mut entry = format!("{SLOPPY_START}{define:?};$sloppy({SLOPPY_CODE}{before}");
     let _ = write!(
         entry,
-        "(function(){{{directive}{test}\n}}).call(this);\n}});\n"
+        "(function(){{{directive}{test}\n}}).call(this);{after}\n}});\n"
     );
     Ok(entry)
 }
