@@ -1628,12 +1628,15 @@ fn set_up_own_methods(prototype: &Object) {
             }
             // Creating the target can have changed the length.
             let (_, length) = validate(call)?;
-            let end = end.min(length).max(start);
+            let end = end.min(length);
+            if end <= start {
+                return Ok(created.into());
+            }
             if let Slots::TypedArray(target) = created.slots()
                 && target.element == array.element
                 && !ptr::eq(target.view.buffer.slots(), array.view.buffer.slots())
             {
-                target.write_bytes(0, &array.part(start.min(end)..end));
+                target.write_bytes(0, &array.part(start..end));
                 return Ok(created.into());
             }
             for index in start..end {
