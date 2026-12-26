@@ -501,13 +501,11 @@ impl Object {
         face
     }
 
-    /// Adds a property for a field to an instance's face, and returns its position.
-    pub(crate) fn append(&self, key: &PropertyKey) -> usize {
-        self.changed();
-        let property = Property::data(Value::Undefined, Attributes::ALL);
-        let mut properties = self.0.properties.borrow_mut();
-        properties.insert(key, property);
-        properties.position(key).unwrap_or_default()
+    /// Gives the face of an instance a property that the instance has now. For a field, the value
+    /// doesn't matter.
+    pub(crate) fn show_property(&self, key: &PropertyKey, value: Value) {
+        self.will_hold(&value);
+        self.insert(key, Property::data(value, Attributes::ALL));
     }
 
     /// The field that a property of an instance's face stands for.
@@ -1219,6 +1217,14 @@ impl Object {
             return proxy::prevent_extensions(proxy);
         }
         self.materialize();
+        if let Slots::Instance(instance) = self.slots() {
+            let late = instance.late_keys().into_iter();
+            let properties = self.0.properties.borrow();
+            let lacks = |key: &PropertyKey| properties.position(key).is_none();
+            if let Some(key) = late.into_iter().find(lacks) {
+                return Err(unsupported_change(&key, "be impossible to add"));
+            }
+        }
         self.will_matter();
         if let Some(array) = self.as_array() {
             self.make_sparse(array);
@@ -1388,7 +1394,10 @@ impl Object {
             if !attributes.writable && instance.is_assigned(field) {
                 return Err(unsupported_change(key, "become read-only"));
             }
-            if let Some(value) = value {
+            if current.is_none() {
+                // This gives it the property.
+                instance.write(field, value.unwrap_or(Value::Undefined))?;
+            } else if let Some(value) = value {
                 instance.write(field, value)?;
             }
             if !is_same || attributes != Attributes::ALL {
@@ -1648,7 +1657,11 @@ impl Object {
             Some(_) => return None,
             None => Self::find_field(site, properties)?,
         };
-        Some((instance, instance.field_at(position)?, is_writable))
+        Some((
+            instance,
+            instance.field_at(position, &site.key)?,
+            is_writable,
+        ))
     }
 
     #[cold]
@@ -2135,6 +2148,11 @@ impl Object {
             }
             return Err(value);
         }
+        if let Slots::Instance(instance) = self.slots()
+            && instance.may_lack(&site.key)
+        {
+            return Err(value);
+        }
         if self.has_to_note(site) {
             return Err(value);
         }
@@ -2302,7 +2320,8 @@ impl Object {
                     if let Some(field) = instance.position(key) {
                         let properties = self.0.properties.borrow();
                         let position = properties.position(key);
-                        if !position.is_some_and(|it| properties.is_writable(it)) {
+                        let is_writable = |it| properties.is_writable(it);
+                        if !position.map_or_else(|| instance.may_grow(), is_writable) {
                             return Ok(false);
                         }
                         drop(properties);

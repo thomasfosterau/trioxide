@@ -19,7 +19,7 @@ use std::{
 
 use crate::{
     Completion, JsString, Object, PropertyKey, Throw, Value,
-    builtins::Slots,
+    builtins::{Slots, function},
     class::class_create,
     error,
     function::{Call, Code, FunctionKind, function_behind},
@@ -48,15 +48,89 @@ pub trait Faced: Cyclic + Sized {
     /// Assigns to such a field. A value that isn't of the field's type is an error.
     fn write(this: &Instance<Self>, field: usize, value: Value) -> Completion<()>;
 
-    /// Whether the instance has the property that it may get later, whose field comes after those of
-    /// the others.
-    fn has_late(&self) -> bool {
-        false
-    }
-
     /// Whether code that knows the class assigns to such a field of an instance that is complete.
     /// Such a field can't become read-only.
     fn is_assigned(&self, field: usize) -> bool;
+
+    /// Which of the fields that instances only get some time it has, if the class has any.
+    fn late(&self) -> Option<&Late> {
+        None
+    }
+}
+
+/// The fields that an instance got after those that it always has, in that order.
+///
+/// Such a field holds `undefined` from the start for code that knows the class. Its face only has
+/// the property once something assigned it.
+#[derive(Debug, Default)]
+pub struct Late(Cell<u128>);
+
+/// What an instance gets at some time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// This field of the struct.
+    Field(u8),
+    /// The fields that a class always gives it, which has as many classes above it.
+    Class(u8),
+}
+
+impl Late {
+    /// How many steps there can be.
+    pub const STEPS: usize = 16;
+    const CLASS: u8 = 0x80;
+
+    /// Notes that the instance has a field now. Returns whether it hadn't before.
+    #[inline]
+    fn note(&self, field: u8) -> bool {
+        const ONES: u128 = u128::MAX / 0xFF;
+        let steps = self.0.get();
+        let step = field + 1;
+        // Is any of its bytes that step?
+        let others = steps ^ (ONES * u128::from(step));
+        if others.wrapping_sub(ONES) & !others & (ONES << 7) != 0 {
+            return false;
+        }
+        self.push(step);
+        true
+    }
+
+    /// Notes that the instance gets the fields now that a class always gives it.
+    pub fn begin(&self, class: u8) {
+        // Otherwise they come first anyway.
+        if self.0.get() != 0 {
+            self.push(Self::CLASS | class);
+        }
+    }
+
+    #[cold]
+    fn push(&self, step: u8) {
+        self.0.set(self.0.get() << 8 | u128::from(step));
+    }
+
+    fn steps(&self) -> impl Iterator<Item = Step> {
+        let steps = self.0.get().to_be_bytes().into_iter();
+        steps.filter(|it| *it != 0).map(|it| {
+            if it & Self::CLASS == 0 {
+                Step::Field(it - 1)
+            } else {
+                Step::Class(it & !Self::CLASS)
+            }
+        })
+    }
+}
+
+/// When an instance gets one of its own properties.
+#[derive(Debug, Clone)]
+pub struct Given {
+    /// Its name.
+    pub key: PropertyKey,
+    /// Which field of the struct it is.
+    pub field: u8,
+    /// How many classes are above the one that always gives it that, if one does.
+    pub class: Option<u8>,
+    /// Whether it is no field but holds the method with this name, bound to the instance. Code
+    /// that knows the class calls the method itself.
+    pub is_bound: bool,
 }
 
 /// What the faces of a class's instances have in common.
@@ -69,8 +143,8 @@ pub struct FacedClass {
     parent: Option<&'static LocalKey<Self>>,
     fields: Vec<PropertyKey>,
     shape: Option<&'static Shape>,
-    /// A property that instances don't have at first, and the shape with that.
-    late: Option<(PropertyKey, Option<&'static Shape>)>,
+    /// When instances get each field, if they don't always have them all.
+    given: Vec<Given>,
 }
 
 impl FacedClass {
@@ -84,17 +158,7 @@ impl FacedClass {
             parent: None,
             fields,
             shape,
-            late: None,
-        }
-    }
-
-    /// The same with a property that instances may get later, which comes after the others.
-    #[must_use]
-    pub fn with_late(self, key: PropertyKey) -> Self {
-        let all: Vec<PropertyKey> = self.fields.iter().chain([&key]).cloned().collect();
-        Self {
-            late: Some((key, Shape::of(&all))),
-            ..self
+            given: Vec::new(),
         }
     }
 
@@ -102,6 +166,36 @@ impl FacedClass {
     #[must_use]
     pub fn of_literal(fields: Vec<PropertyKey>) -> Self {
         Self::new(intrinsics().object_prototype.clone(), fields)
+    }
+
+    /// The same for a class whose instances only get some fields at some time.
+    #[must_use]
+    pub fn with_late(self, given: Vec<Given>) -> Self {
+        Self { given, ..self }
+    }
+
+    /// The properties that an instance has, in the order that it got them.
+    fn present(&self, late: &Late) -> Vec<Given> {
+        let steps: Vec<Step> = late.steps().collect();
+        let of_class = |is_it: &dyn Fn(u8) -> bool| {
+            let given = self.given.iter();
+            let own = given.filter(|it| it.class.is_some_and(is_it));
+            own.cloned().collect::<Vec<_>>()
+        };
+        let mut keys = of_class(&|class| !steps.contains(&Step::Class(class)));
+        for step in steps {
+            match step {
+                Step::Class(class) => keys.extend(of_class(&|it| it == class)),
+                Step::Field(field) => keys.extend(self.late(field).cloned()),
+            }
+        }
+        keys
+    }
+
+    /// A property that instances get at some time.
+    fn late(&self, field: u8) -> Option<&Given> {
+        let mut given = self.given.iter();
+        given.find(|it| it.field == field && it.class.is_none())
     }
 
     /// The same for a class that is a struct. `define` gives the prototype its methods, `parent`
@@ -235,9 +329,9 @@ trait Behind: Cyclic {
     fn position(&self, key: &PropertyKey) -> Option<usize>;
     fn read_field(self: Rc<Self>, field: usize) -> Value;
     fn write_field(self: Rc<Self>, field: usize, value: Value) -> Completion<()>;
-    fn is_late(&self, key: &PropertyKey) -> bool;
     fn is_field_assigned(&self, field: usize) -> bool;
     fn has_method(&self, key: &PropertyKey) -> bool;
+    fn late_keys(&self) -> Vec<PropertyKey>;
 }
 
 impl<T: Faced> Behind for T {
@@ -257,17 +351,19 @@ impl<T: Faced> Behind for T {
         T::write(&Instance::from_rc(self), field, value)
     }
 
-    fn is_late(&self, key: &PropertyKey) -> bool {
-        let is_late = |class: &FacedClass| class.late.as_ref().is_some_and(|(it, _)| it == key);
-        self.class().with(is_late)
-    }
-
     fn is_field_assigned(&self, field: usize) -> bool {
         self.is_assigned(field)
     }
 
     fn has_method(&self, key: &PropertyKey) -> bool {
         self.class().with(|class| class.has_method(key))
+    }
+
+    fn late_keys(&self) -> Vec<PropertyKey> {
+        self.class().with(|class| {
+            let late = class.given.iter().filter(|it| it.class.is_none());
+            late.map(|it| it.key.clone()).collect()
+        })
     }
 }
 
@@ -295,32 +391,40 @@ impl std::fmt::Debug for dyn Behind {
 #[derive(Debug)]
 pub(crate) struct FacedInstance {
     behind: Rc<dyn Behind>,
-    /// How many public fields it has, which are the first of the face's own properties.
-    count: usize,
-    /// Where among those the one is that the instance got later.
-    late: Cell<Option<usize>>,
+    /// How many public fields it has, which are the first of the face's own properties. `None` if
+    /// it doesn't always have them all.
+    count: Option<usize>,
 }
 
 impl FacedInstance {
     /// The place among the instance's public fields of the one with a name.
     pub(crate) fn position(&self, key: &PropertyKey) -> Option<usize> {
-        let field = self.behind.position(key);
-        field.or_else(|| {
-            self.late
-                .get()
-                .filter(|_| self.behind.is_late(key))
-                .map(|_| self.count)
-        })
+        self.behind.position(key)
     }
 
     /// The place of the field that the face's own property at a position stands for, which is the
-    /// same: no field can be deleted.
+    /// same, unless some fields come later: no field can be deleted. `key` is its name.
     #[inline]
-    pub(crate) fn field_at(&self, position: usize) -> Option<usize> {
-        if position < self.count {
-            return Some(position);
+    pub(crate) fn field_at(&self, position: usize, key: &PropertyKey) -> Option<usize> {
+        match self.count {
+            Some(count) => (position < count).then_some(position),
+            None => self.position(key),
         }
-        (self.late.get() == Some(position)).then_some(self.count)
+    }
+
+    /// Whether the face may lack a property that stands for the field with this name.
+    pub(crate) fn may_lack(&self, key: &PropertyKey) -> bool {
+        self.count.is_none() && self.position(key).is_some()
+    }
+
+    /// The names of the fields that the instance may not have yet.
+    pub(crate) fn late_keys(&self) -> Vec<PropertyKey> {
+        self.behind.late_keys()
+    }
+
+    /// Whether code that knows the class could give the instance another property.
+    pub(crate) fn may_grow(&self) -> bool {
+        self.count.is_none()
     }
 
     pub(crate) fn read(&self, field: usize) -> Value {
@@ -379,6 +483,42 @@ pub fn check_constructed(call: &Call<'_>) -> Completion<()> {
     Err(error::type_error(
         "The class is compiled to a struct, so only the class itself can be its new.target",
     ))
+}
+
+/// Notes that an instance has a field of its struct now, which its face may have lacked.
+#[inline]
+pub fn appear<T: Faced>(instance: &Instance<T>, field: u8) {
+    if T::late(instance).is_some_and(|late| late.note(field)) {
+        show(instance, field);
+    }
+}
+
+#[cold]
+fn show<T: Faced>(instance: &Instance<T>, field: u8) {
+    let Some(face) = T::face(instance).get() else {
+        return;
+    };
+    let given = instance.class().with(|class| class.late(field).cloned());
+    match given {
+        Some(it) if it.is_bound => bind_method(&face, &it.key),
+        Some(it) => face.show_property(&it.key, Value::Undefined),
+        None => {}
+    }
+}
+
+/// Gives a face a method of its class that the instance binds.
+///
+/// The function leads back to the face, which stays until the collector finds both.
+fn bind_method(face: &Object, key: &PropertyKey) {
+    let method = face.get_prototype_of().and_then(|it| match it {
+        Some(prototype) => prototype.get(key, &face.into()),
+        None => Ok(Value::Undefined),
+    });
+    if let Ok(Value::Object(method)) = method
+        && let Ok(bound) = function::bind(&method, face.into(), Box::default())
+    {
+        face.show_property(key, bound.into());
+    }
 }
 
 /// A kind of function without objects, whose functions can have faces: those are the objects of the
@@ -499,45 +639,26 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
     }
     let behind = instance.clone().into_rc();
     let class = instance.class();
-    let has_late = instance.has_late();
+    let mut bound = Vec::new();
     let face = class.with(|class| {
-        let count = class.fields.len();
-        let late = class.late.as_ref().filter(|_| has_late);
-        let slots = Slots::Instance(FacedInstance {
-            behind,
-            count,
-            late: Cell::new(late.map(|_| count)),
-        });
         let prototype = class.prototype.clone();
-        match late {
-            Some((key, shape)) => {
-                let fields: Vec<PropertyKey> = class.fields.iter().chain([key]).cloned().collect();
-                Object::face(prototype, slots, *shape, &fields)
-            }
-            None => Object::face(prototype, slots, class.shape, &class.fields),
+        if let Some(late) = instance.late() {
+            let count = None;
+            let slots = Slots::Instance(FacedInstance { behind, count });
+            let given = class.present(late);
+            let keys: Vec<_> = given.iter().map(|it| it.key.clone()).collect();
+            bound = given;
+            return Object::face(prototype, slots, None, &keys);
         }
+        let count = Some(class.fields.len());
+        let slots = Slots::Instance(FacedInstance { behind, count });
+        Object::face(prototype, slots, class.shape, &class.fields)
     });
     let _old = known.0.replace(Known::Weak(face.downgrade()));
-    face
-}
-
-impl<T: Faced> Instance<T> {
-    /// Has to be called after code that knows the instance gave it the property that it didn't have
-    /// at first.
-    pub fn got_late(&self) {
-        let Some(face) = T::face(self).get() else {
-            return;
-        };
-        let Slots::Instance(instance) = face.slots() else {
-            return;
-        };
-        if instance.late.get().is_none()
-            && let Some((key, _)) = self.class().with(|class| class.late.clone())
-        {
-            let position = face.append(&key);
-            instance.late.set(Some(position));
-        }
+    for it in bound.iter().filter(|it| it.is_bound) {
+        bind_method(&face, &it.key);
     }
+    face
 }
 
 /// The instance that a value stands for, if it is one of this class.

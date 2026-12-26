@@ -31,6 +31,11 @@ impl Ex {
 impl<'a> Lowerer<'_, 'a> {
     /// Lowers an expression whose value is an instance, but goes where any value can be.
     pub(super) fn faced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
+        self.unfaced(expression).map(Ex::handed)
+    }
+
+    /// The instance itself of such an expression.
+    pub(super) fn unfaced(&mut self, expression: &Expression<'a>) -> Option<Ex> {
         let id = expression.node_id();
         if !self.module.analysis.structs.faced.contains_key(&id) {
             return None;
@@ -38,7 +43,7 @@ impl<'a> Lowerer<'_, 'a> {
         let outer = self.own.replace(id);
         let value = self.evaluated(expression);
         self.own = outer;
-        Some(value.handed())
+        Some(value)
     }
 
     /// What a call of a field gets, whose receiver is the object that stands for the instance.
@@ -85,7 +90,7 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     "_".to_owned()
                 };
-                let fields = class.properties.iter().flatten().copied().collect();
+                let fields = class.fields_shown().collect();
                 (case, self.objects(id, number), fields)
             });
             cases.collect()
@@ -131,11 +136,6 @@ impl<'a> Lowerer<'_, 'a> {
             }
         };
         let (own, this) = (own("self"), own("this"));
-        let late = structure.late.map(|index| {
-            let value = self.field_access(id, index).stored_value();
-            format!("fn has_late(&self) -> bool {{ !{value}.is_undefined() }}")
-        });
-        let late = late.unwrap_or_default();
         format!(
             "\nimpl js::Standing for {name} {{
                 fn object(this: &js::Instance<Self>) -> js::Object {{ js::face(this) }}
@@ -148,7 +148,6 @@ impl<'a> Lowerer<'_, 'a> {
                 fn class(&self) -> &'static ::std::thread::LocalKey<js::FacedClass> {{
                     match {own} {{ {classes} {rest} }}
                 }}
-                {late}
                 fn read(this: &js::Instance<Self>, field: usize) -> js::Value {{
                     match ({this}, field) {{ {reads} _ => js::Value::Undefined }}
                 }}
@@ -159,7 +158,13 @@ impl<'a> Lowerer<'_, 'a> {
                 fn is_assigned(&self, field: usize) -> bool {{
                     match ({own}, field) {{ {assigned} _ => false }}
                 }}
+                {late}
             }}\n",
+            late = if structure.has_late_fields() {
+                "fn late(&self) -> ::std::option::Option<&js::Late> { Some(&self.late) }"
+            } else {
+                ""
+            },
             rest = if is_family {
                 "_ => unreachable!(\"nothing makes instances of other classes\"),"
             } else {
@@ -174,16 +179,19 @@ impl<'a> Lowerer<'_, 'a> {
         let mut out = String::new();
         for (_, path, fields) in self.literal_objects(id) {
             let variable = path.rsplit("::").next().unwrap_or(&path);
-            let keys = fields.iter().map(|&index| {
-                let key = self.field_access(id, index).key;
-                format!("js::key!({key}), ")
-            });
-            let keys: String = keys.collect();
             let late = self.structure(id).0.late;
-            let late = late.filter(|it| !fields.contains(it)).map(|index| {
+            let later = late.filter(|it| !fields.contains(it));
+            let (mut keys, mut given) = (String::new(), String::new());
+            for &index in fields.iter().chain(&later) {
                 let key = self.field_access(id, index).key;
-                format!(".with_late(js::key!({key}))")
-            });
+                let _ = write!(keys, "js::key!({key}), ");
+                let class = (later != Some(index)).then_some(0);
+                let _ = write!(
+                    given,
+                    "js::Given {{ key: js::key!({key}), field: {index}, class: {class:?}, is_bound: false }}, "
+                );
+            }
+            let late = late.map(|_| format!(".with_late(::std::vec![{given}])"));
             let late = late.unwrap_or_default();
             let _ = write!(
                 out,
@@ -214,7 +222,7 @@ impl<'a> Lowerer<'_, 'a> {
             _ => None,
         });
         let mut keys = String::new();
-        for &index in class.properties.iter().flatten() {
+        for index in class.fields_shown() {
             let _ = write!(keys, "js::key!({}), ", self.field_access(id, index).key);
         }
         let parent = class.parent.map_or_else(
@@ -225,6 +233,21 @@ impl<'a> Lowerer<'_, 'a> {
         let variable = path.rsplit("::").next().unwrap_or(&path).to_owned();
         let methods = self.faced_methods(it, &name, &class_name);
         let construct = self.constructing(id, number);
+        let structure = &self.module.analysis.structs.all[id.0];
+        let mut late = String::new();
+        if structure.has_late_fields() {
+            for it in &structure.classes[number].shown {
+                let (field, class, is_bound) = (it.field, it.class, it.is_bound);
+                let own = structure.fields[field].name.as_str();
+                let name = own.strip_prefix("bound ").unwrap_or(own);
+                let _ = write!(
+                    late,
+                    "js::Given {{ key: js::key!({}), field: {field}, class: {class:?}, is_bound: {is_bound} }}, ",
+                    quote(name)
+                );
+            }
+            late = format!(".with_late(::std::vec![{late}])");
+        }
         let _ = write!(
             self.items,
             "\n::std::thread_local! {{
@@ -232,7 +255,7 @@ impl<'a> Lowerer<'_, 'a> {
                     {class_name}, {}, {parent},
                     ::std::vec![{keys}], {construct},
                     |prototype| {{ {methods} Ok(()) }},
-                );
+                ){late};
             }}\n",
             length.unwrap_or(0)
         );

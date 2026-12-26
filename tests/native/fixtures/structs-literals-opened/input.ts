@@ -185,33 +185,31 @@ function many(): void {
 // Which of these a call runs isn't known.
 const unknown: ((value: any) => unknown)[] = [describe, raise, useCounter];
 
-class Counted {
-  count = 1;
-  up(): void {
-    this.count++;
-  }
+interface Cell {
+  value: number;
+  set?: (value: number) => void;
+  read(): number;
 }
 
-// Copies have the properties that other code added.
-function copies(): void {
-  const it = item(7);
-  it.name += "!";
-  Object(it).extra = 5;
-  const copy = { ...it };
-  copy.name += "?";
-  const counted = new Counted();
-  counted.up();
-  Object(counted)[3] = "three";
-  const other = { ...counted };
-  other.count++;
-  const target = { ...copy, z: 1 };
-  Object.assign(target, it);
-  target.z++;
-  console.log(JSON.stringify(copy), JSON.stringify(other), JSON.stringify(target));
+// Some have the property from the start, and others get it later.
+function cell(value: number, isFixed: boolean): Cell {
+  const it: Cell = isFixed
+    ? { value, set: () => {}, read: () => it.value }
+    : { value, read: () => it.value };
+  return it;
 }
 
-function item(id: number): { id: number; name: string } {
-  return { id, name: `n${id}` };
+function cells(): void {
+  const all = [cell(1, true), cell(2, false), cell(3, false)];
+  const before = Object.keys(Object(all[1])).join();
+  const late = all[2]!;
+  const seen = Object(late);
+  late.set = (value) => {
+    late.value = value;
+  };
+  late.set(9);
+  for (const it of all) console.log(it.read(), Object.keys(Object(it)).join());
+  console.log(before, typeof seen.set, seen === Object(late));
 }
 
 export function main(): void {
@@ -223,5 +221,5 @@ export function main(): void {
   extras();
   frozen();
   many();
-  copies();
+  cells();
 }

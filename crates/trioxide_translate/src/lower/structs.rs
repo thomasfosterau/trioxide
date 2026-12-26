@@ -126,6 +126,9 @@ impl StructNames {
         if structure.is_opened {
             fields.unique("face".to_owned());
         }
+        if structure.has_late_fields() {
+            fields.unique("late".to_owned());
+        }
         if structure.is_family() {
             fields.unique("class".to_owned());
         }
@@ -201,10 +204,10 @@ pub(super) struct FieldAccess {
     pub is_nested: bool,
     /// Whether nothing changes it while the program uses the value that is read here.
     pub is_lent: bool,
-    /// Whether some objects only get the property after their literal made them.
-    pub is_late: bool,
     pub range: Option<Range>,
     pub place: Place,
+    /// Its number, if the object that stands for an instance only has it once it is assigned.
+    pub late: Option<usize>,
 }
 
 /// The getter and setter of a property of an instance.
@@ -369,19 +372,15 @@ impl FieldAccess {
             _ => "link_value",
         };
         let assign = |receiver: &str, value: &str| {
-            if self.is_link {
+            let mut code = if self.is_link {
                 format!("{receiver}.{link}(|it| &it.{}, {value});", self.name)
             } else {
                 format!("{receiver}.{}.set({value});", self.name)
+            };
+            if let Some(field) = self.late {
+                let _ = write!(code, " js::appear(&{receiver}, {field});");
             }
-        };
-        let assign = |receiver: &str, value: &str| {
-            let code = assign(receiver, value);
-            if self.is_late {
-                format!("{code} {receiver}.got_late();")
-            } else {
-                code
-            }
+            code
         };
         if !self.object.is_nullable {
             return assign(object, &code);
@@ -1362,9 +1361,9 @@ impl<'a> Lowerer<'_, 'a> {
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
             is_lent: false,
-            is_late: structure.late == Some(index),
             range: field.range,
             place: field.place,
+            late: structure.is_late(index).then_some(index),
         })
     }
 
@@ -1377,13 +1376,17 @@ impl<'a> Lowerer<'_, 'a> {
         let mut initial = String::new();
         let mut links = String::new();
         if structure.is_cyclic {
-            fields.push_str("header: js::Header,");
+            let _ = write!(fields, "{public}header: js::Header,");
             initial.push_str("header: js::Header::new(),");
         }
         if structure.is_opened {
-            fields.push_str("face: js::Face,");
+            let _ = write!(fields, "{public}face: js::Face,");
             initial.push_str("face: ::std::default::Default::default(),");
             links.push_str("links.face(&self.face);");
+        }
+        if structure.has_late_fields() {
+            let _ = write!(fields, "{public}late: js::Late,");
+            initial.push_str("late: ::std::default::Default::default(),");
         }
         if structure.is_family() {
             let _ = write!(fields, "{public}class: u32,");
@@ -1477,7 +1480,7 @@ impl<'a> Lowerer<'_, 'a> {
             for (variant, own) in structure.variants.iter().zip(&names.variants) {
                 let name = &own.name;
                 let _ = match access.place {
-                    Place::Struct => continue,
+                    Place::Struct | Place::Bound => continue,
                     Place::Discriminant => {
                         let tag = tag_of(&quote(variant.tag.as_deref().unwrap_or_default()));
                         write!(arms, "{kinds}::{name} {{ .. }} => {tag}, ")
@@ -1599,6 +1602,9 @@ impl<'a> Lowerer<'_, 'a> {
                 if structure.is_opened {
                     values.push_str("face: ::std::default::Default::default(),");
                 }
+                if structure.has_late_fields() {
+                    values.push_str("late: ::std::default::Default::default(),");
+                }
                 // The object is newer than all it refers to, so the collector needs no note of that.
                 for index in self.given_fields(id, variant) {
                     let access = self.field_access(id, index);
@@ -1657,9 +1663,9 @@ impl<'a> Lowerer<'_, 'a> {
             is_fixed: field.is_fixed,
             is_nested: field.is_nested && field.is_fixed,
             is_lent: false,
-            is_late: structure.late == Some(index),
             range: field.range,
             place: field.place,
+            late: structure.is_late(index).then_some(index),
         }
     }
 
@@ -2198,6 +2204,11 @@ impl<'a> Lowerer<'_, 'a> {
             is_nullable: false,
         };
         let mut out = String::new();
+        let node = Some(it.node_id.get());
+        let class = structure.classes.iter().find(|it| it.node == node);
+        if let Some(above) = class.and_then(|it| it.begins(structure)) {
+            let _ = writeln!(out, "this.late.begin({above});");
+        }
         for element in &it.body.body {
             if let ClassElement::PropertyDefinition(property) = element
                 && let Some((field, key)) = match &property.key {
@@ -2209,9 +2220,16 @@ impl<'a> Lowerer<'_, 'a> {
                     }
                     _ => None,
                 }
-                && let Some(initializer) = &property.value
                 && let Some(index) = structure.fields.iter().position(|it| it.name == field)
             {
+                let Some(initializer) = &property.value else {
+                    // A method that `super(…)` called could have assigned it.
+                    if class.is_some_and(|it| it.resets.contains(&index)) {
+                        let code = self.field_access(id, index).set("this", &Ex::undefined());
+                        let _ = writeln!(out, "{code}");
+                    }
+                    continue;
+                };
                 let access = self.field_access(id, index);
                 let frame = analysis.frame_of[&property.node_id.get()];
                 let body = Body {
@@ -2284,7 +2302,10 @@ impl<'a> Lowerer<'_, 'a> {
                 arguments.join(", ")
             )
         };
-        if class.has_initializers {
+        if class.has_initializers
+            || !class.resets.is_empty()
+            || class.begins(self.structure(id).0).is_some()
+        {
             let _ = write!(
                 code,
                 "self::{}({})?;",

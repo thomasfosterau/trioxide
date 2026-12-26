@@ -994,14 +994,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   be called with any arguments, and public fields can be assigned wherever the program assigns a
   property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
   field's type, deleting a field or replacing a method through such an object throws. A
-  class and those that extend it share a struct, and have this together or not at all. Classes
-  with a public field that only some instances have, or that extend a built-in don't have this yet: they are objects as a whole then. If code copies the known properties of an instance
-  (`{ ...point }`) and other code may have added one, it is an object too. Classes whose instances are thrown are put in
+  class and those that extend it share a struct, and have this together or not at all. An instance
+  notes the order in which it gets the public fields that a method assigns first, or that
+  something could look for before (`js::Late`), so that its object only has those, in Node's order.
+  There is room for 16 such steps; a class with more, or one that extends a built-in, doesn't
+  have this yet: its instances are objects as a whole then. If code copies the known properties of an
+  instance (`{ ...point }`) and other code may have added one, it is an object too. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
 - Object literals and the functions in them have this as well. One property may be assigned after an
   object was made, and gets its place in the order of keys then. Unknown code can call such a
   function with any arguments, so its parameters can be any value. A kind of object is an object as
-  a whole if no typed code uses it, or if unknown code may delete its properties.
+  a whole if no typed code uses it, or if unknown code may delete its properties. If unknown code
+  may assign any property, as `Object.assign(it, source)` does, its fields can hold any value.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class

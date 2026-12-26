@@ -194,6 +194,8 @@ pub enum Place {
     Variant,
     /// Nowhere, as the variant says what it holds.
     Discriminant,
+    /// Nowhere, as it is a method that the instance binds to itself.
+    Bound,
 }
 
 /// A class whose instances are of a struct.
@@ -217,6 +219,9 @@ pub struct StructClass {
     /// The fields that are public in the order that its instances get them, by their numbers, if
     /// that is always the same.
     pub properties: Option<Vec<usize>>,
+    /// The same if some come later, when each does. Only if the struct's instances can be in any
+    /// value.
+    pub shown: Vec<Shown>,
     /// Whether making an instance checks that the class is declared: another module in a cycle of
     /// imports could do it before.
     pub is_checked: bool,
@@ -228,11 +233,61 @@ pub struct StructClass {
     pub methods: Vec<NodeId>,
     /// Whether any of its fields has an initialiser.
     pub has_initializers: bool,
+    /// The fields that its declarations make `undefined` when something could have used the
+    /// instance already, by their numbers.
+    pub resets: Vec<usize>,
     /// The functions and field definitions in which `this` is an instance.
     pub frames: Vec<NodeId>,
 }
 
+/// A public field that instances of a class have, or can get.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Its number.
+    pub field: usize,
+    /// How many classes are above the one that always gives it to them. `None` if they only get it
+    /// when something assigns it.
+    pub class: Option<usize>,
+    /// Whether it is a method bound to the instance, which only its object has.
+    pub is_bound: bool,
+}
+
+impl StructClass {
+    /// The fields of the struct that the objects of instances show, by their numbers.
+    pub fn fields_shown(&self) -> impl Iterator<Item = usize> {
+        let shown = self.shown.iter().filter(|it| !it.is_bound);
+        shown.map(|it| it.field)
+    }
+
+    /// How many classes are above it, if instances could get other fields before those that it
+    /// always gives them.
+    pub fn begins(&self, structure: &Struct) -> Option<usize> {
+        let mut above = 0;
+        let mut parent = self.parent;
+        while let Some(class) = parent {
+            above += 1;
+            parent = structure.classes[class].parent;
+        }
+        let comes_later = above > 0 && self.shown.iter().any(|it| it.class.is_none());
+        let gives = self.shown.iter().any(|it| it.class == Some(above));
+        (comes_later && gives).then_some(above)
+    }
+}
+
 impl Struct {
+    /// Whether instances only get some of their public fields at some time, and their objects have
+    /// to show that.
+    pub fn has_late_fields(&self) -> bool {
+        let mut shown = self.classes.iter().flat_map(|it| &it.shown);
+        self.late.is_some() || shown.any(|it| it.class.is_none() || it.is_bound)
+    }
+
+    /// Whether this is such a field.
+    pub fn is_late(&self, field: usize) -> bool {
+        let mut shown = self.classes.iter().flat_map(|it| &it.shown);
+        self.late == Some(field) || shown.any(|it| it.field == field && it.class.is_none())
+    }
+
     /// Whether its instances can be of several classes.
     pub fn is_family(&self) -> bool {
         self.classes.len() > 1 || self.is_error()
@@ -934,6 +989,8 @@ enum Key<'k> {
     /// The function that assigning a public property calls.
     Setter(&'k str),
     PrivateSetter(usize),
+    /// The property that holds a method with this name, bound to the instance.
+    Bound(&'k str),
 }
 
 impl Key<'_> {
@@ -1362,6 +1419,15 @@ impl<'a> Candidate<'a> {
         self.is_checked && self.class.is_some_and(had_no_dead_zone)
     }
 
+    /// The fields that only a declaration without a value gives an instance that other code could
+    /// have already.
+    fn resets(&self) -> impl Iterator<Item = Key<'a>> {
+        let fields = self.fields.iter().filter(|_| !self.is_hidden);
+        let resets = fields.filter(|it| it.is_declared && !it.is_definite);
+        let resets = resets.filter(|it| it.initializer.is_none());
+        resets.map(|it| it.key)
+    }
+
     /// The initialisers of its fields, with the field's index and definition.
     fn initializers(&self) -> impl Iterator<Item = (usize, NodeId, &'a Expression<'a>)> {
         self.fields.iter().enumerate().filter_map(|(index, field)| {
@@ -1528,7 +1594,9 @@ impl<'a> Candidate<'a> {
                 continue;
             }
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
-                if own_method(&it.expression).is_some_and(|it| is_code(Key::Public(it))) {
+                let own = own_method(&it.expression);
+                if let Some(name) = own.filter(|it| is_code(Key::Public(it))) {
+                    definite.push((Key::Bound(name), name));
                     continue;
                 }
                 initialize(&it.expression, private_id, &is_code, &mut definite)
@@ -1563,7 +1631,7 @@ impl<'a> Candidate<'a> {
     /// leaves such declarations out for older targets. `is_inherited` says whether a class that it
     /// extends has a property.
     fn add_assigned(&mut self, is_inherited: impl Fn(Key<'_>) -> bool) {
-        let mut assigned = AssignedFields(Vec::new());
+        let mut assigned = AssignedFields(Vec::new(), Vec::new());
         for (_, method) in &self.methods {
             assigned.walk(method);
         }
@@ -1574,7 +1642,13 @@ impl<'a> Candidate<'a> {
             assigned.visit_expression(initializer);
         }
         for name in assigned.0 {
-            let key = Key::Public(name);
+            let mut key = Key::Public(name);
+            if self.has_code(key) {
+                if !assigned.1.contains(&name) {
+                    continue;
+                }
+                key = Key::Bound(name);
+            }
             if self.field(key).is_none() && !self.has_code(key) && !is_inherited(key) {
                 self.fields.push(FieldSource {
                     key,
@@ -1614,7 +1688,9 @@ impl<'a> Candidate<'a> {
 }
 
 /// The names of the properties of `this` that code of a class assigns.
-struct AssignedFields<'a>(Vec<&'a str>);
+///
+/// Also those that it binds methods with (`own_method`).
+struct AssignedFields<'a>(Vec<&'a str>, Vec<&'a str>);
 
 impl<'a> AssignedFields<'a> {
     fn walk(&mut self, function: &Function<'a>) {
@@ -1630,6 +1706,11 @@ impl<'a> Visit<'a> for AssignedFields<'a> {
             self.0.push(it.property.name.as_str());
         }
         walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        self.1.extend(own_method(&it.expression));
+        walk::walk_expression_statement(self, it);
     }
 
     // These have a `this` of their own.
@@ -1755,6 +1836,11 @@ pub fn is_defined_part(it: &ConditionalExpression<'_>, part: &Expression<'_>) ->
         && std::ptr::eq(defined, part)
         && matches!((&test.left, part), (Expression::Identifier(tested), Expression::Identifier(it))
             if tested.name == it.name)
+}
+
+/// The name in the struct of the field that stands for a method that instances bind.
+pub fn bound_field(name: &str) -> String {
+    format!("bound {name}")
 }
 
 /// The key that a class element's name is, and its text.
@@ -2838,8 +2924,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let mut all = Vec::new();
         for candidate in line.into_iter().map(|it| &candidates[it]) {
             for field in &candidate.fields {
-                let Key::Public(name) = field.key else {
-                    continue;
+                let name = match field.key {
+                    Key::Public(name) => name,
+                    // Only an object has the function.
+                    Key::Bound(_) => return None,
+                    _ => continue,
                 };
                 // `Error` gives them that.
                 if is_error && name == errors::MESSAGE {
@@ -3697,6 +3786,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Field {
                 name: match key {
                     Key::Public(name) => (*name).to_owned(),
+                    Key::Bound(name) => bound_field(name),
                     _ => families.private_field(root, index),
                 },
                 ty: ty.and_then(&instance).unwrap_or(Type::Unknown),
@@ -3706,7 +3796,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_nested: false,
                 range: None,
                 numbers: None,
-                place: Place::Struct,
+                place: if matches!(key, Key::Bound(_)) {
+                    Place::Bound
+                } else {
+                    Place::Struct
+                },
             }
         });
         let members = families.members(root);
@@ -3724,11 +3818,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_constructed: self.constructed.contains(&class),
                 is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
                 properties: self.properties(class),
+                shown: if self.is_opened(class) {
+                    self.shown(class).unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
                 is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
                 has_initializers: candidate.initializers().next().is_some(),
+                resets: candidate
+                    .resets()
+                    .filter_map(|key| families.slot(root, key))
+                    .collect(),
                 frames: candidate.frames().collect(),
                 node: candidate.node(),
             }
@@ -5094,6 +5197,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.hand_out(result);
                 }
                 self.note_frozen(it);
+                self.note_given(it);
                 self.walk_call(it);
             }
             Expression::AwaitExpression(it) if let Some((call, result)) = self.awaited(it) => {

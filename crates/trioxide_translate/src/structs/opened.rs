@@ -18,15 +18,19 @@
 use std::collections::BTreeSet;
 
 use oxc_ast::ast::{
-    CallExpression, Expression, Function, PrivateFieldExpression, PrivateIdentifier,
-    SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
+    CallExpression, Expression, Function, ObjectPropertyKind, PrivateFieldExpression,
+    PrivateIdentifier, PropertyKey, SimpleAssignmentTarget, StaticMemberExpression,
+    UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::operator::UnaryOperator;
 use rustc_hash::FxHashSet;
 
-use super::{Assigned, Direct, Form, Key, ModuleContext, Property, Slot, Ty, Walker};
+use super::{Assigned, Direct, Form, Key, ModuleContext, Property, Shown, Slot, Ty, Walker};
 use crate::analysis::Type;
+
+/// How many steps `js::Late` has room for.
+const LATE_STEPS: usize = 16;
 
 impl<'a> Walker<'_, '_, 'a> {
     /// The value of `expression`, of type `ty`, goes where any value can be.
@@ -112,13 +116,83 @@ impl<'a> Walker<'_, '_, 'a> {
             Key::Public(_) => self.direct(self.place(class, function)).is_some(),
             _ => true,
         };
-        self.context.families.members(root).iter().all(|&class| {
-            let candidate = &self.context.candidates[class];
-            let mut methods = candidate.methods.iter();
-            // Errors are more than objects with these properties.
-            candidate.native.is_none()
-                && self.properties(class).is_some()
-                && methods.all(|(key, function)| is_callable(class, *key, function))
+        self.can_show_fields(root)
+            && self.context.families.members(root).iter().all(|&class| {
+                let candidate = &self.context.candidates[class];
+                let mut methods = candidate.methods.iter();
+                // Errors are more than objects with these properties.
+                candidate.native.is_none()
+                    && methods.all(|(key, function)| is_callable(class, *key, function))
+            })
+    }
+
+    /// The public fields of the instances of exactly `class`, and when they get them.
+    pub(super) fn shown(&self, class: usize) -> Option<Vec<Shown>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let root = families.root(class);
+        // What stands for what classes have in common has no fields, and is no class.
+        let line = families
+            .line(class)
+            .filter(|it| candidates[*it].class.is_some());
+        let mut line: Vec<usize> = line.collect();
+        line.reverse();
+        let mut all: Vec<Shown> = Vec::new();
+        for (above, candidate) in line.into_iter().map(|it| &candidates[it]).enumerate() {
+            for field in &candidate.fields {
+                let (Key::Public(name) | Key::Bound(name)) = field.key else {
+                    continue;
+                };
+                if !name.is_ascii() {
+                    return None;
+                }
+                let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
+                let given = Shown {
+                    field: families.slot(root, field.key)?,
+                    class: is_there.then_some(above),
+                    is_bound: matches!(field.key, Key::Bound(_)),
+                };
+                match all.iter().find(|it| it.field == given.field) {
+                    Some(other) if other.class.is_some() != is_there => return None,
+                    Some(_) => {}
+                    None => all.push(given),
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// Whether objects that stand for the instances of a family can show which fields those have.
+    fn can_show_fields(&self, root: usize) -> bool {
+        let members = self.context.families.members(root).iter();
+        let given: Option<Vec<_>> = members.map(|class| self.shown(*class)).collect();
+        let Some(given) = given else {
+            return false;
+        };
+        let late: Vec<usize> = given
+            .iter()
+            .flatten()
+            .filter(|it| it.class.is_none())
+            .map(|it| it.field)
+            .collect();
+        // What `js::Late` has room for. An assignment is also noted for instances of a class that
+        // always has the field, if another class of the family doesn't.
+        let has_room = |given: &Vec<Shown>| {
+            let above = given.iter().filter_map(|it| it.class).max().unwrap_or(0);
+            let noted = given.iter().filter(|it| late.contains(&it.field)).count();
+            noted + above <= LATE_STEPS
+        };
+        late.is_empty() || late.iter().all(|it| *it < 0x7F) && given.iter().all(has_room)
+    }
+
+    /// Whether instances of a family only get some of their public fields at some time.
+    fn has_late_fields(&self, root: usize) -> bool {
+        if root >= self.context.candidates.len() {
+            return self.late_property(root).is_some();
+        }
+        let mut members = self.context.families.members(root).iter();
+        members.any(|class| {
+            let given = self.shown(*class).unwrap_or_default();
+            given.iter().any(|it| it.class.is_none())
         })
     }
 
@@ -169,6 +243,11 @@ impl<'a> Walker<'_, '_, 'a> {
         for name in self.names(kind).unwrap_or_default() {
             let slot = Slot::Field(kind, name);
             let written = self.written_names.get(self.literals.names[name]).copied();
+            let written = if self.writes_any {
+                Some(Ty::OTHER)
+            } else {
+                written
+            };
             if let Some(ty) = written {
                 self.join(slot, ty);
                 self.has_changed |= self.changed.insert((kind, name));
@@ -199,8 +278,12 @@ impl<'a> Walker<'_, '_, 'a> {
             let mut lacking = made.iter().filter(|it| !it.names.contains(name));
             lacking.any(|it| self.may_get(it, *name))
         };
-        let names = self.names(kind)?.into_iter().filter(is_late);
-        let names: Vec<usize> = names.collect();
+        let all = self.names(kind)?;
+        // `js::Late` has no room for the numbers of more.
+        if all.len() >= 0x7F {
+            return None;
+        }
+        let names: Vec<usize> = all.into_iter().filter(is_late).collect();
         match names[..] {
             [name] if !self.undefined.iter().any(|it| is_it(it, name)) => Some(name),
             _ => None,
@@ -219,7 +302,8 @@ impl<'a> Walker<'_, '_, 'a> {
             let is_lacked = self.slot(Slot::Lacks(kind, name)) != Ty::default();
             // Numbers come first, in their own order.
             let is_number = text.starts_with(|first: char| first.is_ascii_digit());
-            let is_added = is_lacked && self.written_names.contains_key(text);
+            let is_written = self.writes_any || self.written_names.contains_key(text);
+            let is_added = is_lacked && is_written;
             !is_number && !is_added && !self.deleted.contains(text)
         };
         let late = self.late_property(kind);
@@ -228,8 +312,7 @@ impl<'a> Walker<'_, '_, 'a> {
             .copied()
             .filter(|it| Some(*it) != late)
             .collect();
-        !self.writes_any
-            && !self.deletes_any
+        !self.deletes_any
             && !is_searched
             && names.iter().all(is_plain)
             && self.has_shapes(kind, &first)
@@ -252,7 +335,8 @@ impl<'a> Walker<'_, '_, 'a> {
     }
 
     fn expose_fields(&mut self, root: usize, class: usize) {
-        for field in self.properties(class).unwrap_or_default() {
+        let shown = self.shown(class).unwrap_or_default();
+        for Shown { field, .. } in shown.into_iter().filter(|it| !it.is_bound) {
             let slot = Slot::Field(root, field);
             let (key, _) = self.context.families.fields(root)[field];
             if let Key::Public(name) = key
@@ -341,7 +425,9 @@ impl<'a> Walker<'_, '_, 'a> {
     /// struct's field can't throw then.
     fn is_frozen_but_assigned(&self, root: usize) -> bool {
         let mut reassigned = self.reassigned.iter();
-        self.frozen.contains(&root) && reassigned.any(|(class, _)| self.kind(*class) == root)
+        self.frozen.contains(&root)
+            && (self.has_late_fields(root)
+                || reassigned.any(|(class, _)| self.kind(*class) == root))
     }
 
     /// Notes a call that can make fields of an instance read-only.
@@ -351,13 +437,17 @@ impl<'a> Walker<'_, '_, 'a> {
             && let Expression::StaticMemberExpression(member) = &it.callee
             && matches!(
                 member.property.name.as_str(),
-                "freeze" | "defineProperty" | "defineProperties"
+                "freeze" | "defineProperty" | "defineProperties" | "seal" | "preventExtensions"
             )
             && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
             && let Some(class) = self.ty(object).class
         {
-            self.frozen
-                .insert(self.kind(self.context.families.root(class)));
+            let root = self.kind(self.context.families.root(class));
+            let is_read_only =
+                !matches!(member.property.name.as_str(), "seal" | "preventExtensions");
+            if is_read_only || self.has_late_fields(root) {
+                self.frozen.insert(root);
+            }
         }
     }
 
@@ -467,6 +557,16 @@ impl<'a> Walker<'_, '_, 'a> {
         }
     }
 
+    /// Notes the properties that a call of a function of `Object` or `Reflect` gives an object, if
+    /// it names them.
+    pub(super) fn note_given(&mut self, it: &CallExpression<'a>) {
+        if self.is_global_call(it) && !self.is_fresh_assign(it) {
+            for name in given_names(it) {
+                self.note_written(name, Ty::OTHER);
+            }
+        }
+    }
+
     /// Notes what modules do that this doesn't go through.
     pub(super) fn add_writes(&mut self, writes: &Writes<'a>) {
         for name in &writes.assigned {
@@ -475,6 +575,7 @@ impl<'a> Walker<'_, '_, 'a> {
         self.deleted
             .extend(writes.deleted.iter().map(|it| (*it).to_owned()));
         self.writes_any |= writes.any;
+        self.writes_others |= writes.numbers;
         self.deletes_any |= writes.deletes_any;
     }
 
@@ -558,6 +659,45 @@ fn is_deleter(it: &StaticMemberExpression<'_>) -> bool {
         && matches!(&it.object, Expression::Identifier(object) if object.name == "Reflect")
 }
 
+/// The names of the properties that such a function gives its first argument, where the call has
+/// them: `Object.assign(it, { name })`, `Object.defineProperty(it, 'name', …)`.
+fn given_names<'a>(it: &CallExpression<'a>) -> Vec<&'a str> {
+    let Expression::StaticMemberExpression(function) = &it.callee else {
+        return Vec::new();
+    };
+    if !is_writer(function) {
+        return Vec::new();
+    }
+    let others = it.arguments.iter().skip(1);
+    let mut others = others.filter_map(|it| it.as_expression());
+    let mut names = Vec::new();
+    match function.property.name.as_str() {
+        "assign" | "defineProperties" => {
+            for object in others {
+                if let Expression::ObjectExpression(it) = object {
+                    let keys = it.properties.iter().filter_map(|it| match it {
+                        ObjectPropertyKind::ObjectProperty(it) => Some(&it.key),
+                        ObjectPropertyKind::MethodProperty(it) => Some(&it.key),
+                        ObjectPropertyKind::SpreadProperty(_) => None,
+                    });
+                    let keys = keys.filter_map(|it| match it {
+                        PropertyKey::StaticIdentifier(key) => Some(key.name.as_str()),
+                        PropertyKey::StringLiteral(key) => key.value.as_str(),
+                        _ => None,
+                    });
+                    names.extend(keys);
+                }
+            }
+        }
+        _ => {
+            if let Some(Expression::StringLiteral(name)) = others.next() {
+                names.extend(name.value.as_str());
+            }
+        }
+    }
+    names
+}
+
 /// What code does with properties of whatever objects it has.
 #[derive(Default)]
 pub(super) struct Writes<'a> {
@@ -565,16 +705,21 @@ pub(super) struct Writes<'a> {
     deleted: FxHashSet<&'a str>,
     /// It assigns some whose names it calculates.
     any: bool,
-    /// The same for `delete`.
+    /// It assigns some that are named by a number.
+    numbers: bool,
+    /// It deletes some whose names it calculates.
     deletes_any: bool,
 }
 
 impl<'a> Writes<'a> {
-    /// What all other modules than `inside` do. Values can get there without an import.
+    /// What all other modules than `inside` do. Values can get there without an import. The
+    /// implementations of Node's modules only assign properties of a program's instances if they
+    /// are documented to, so a value that doesn't fit there is left for the field itself to find.
     pub(super) fn outside(modules: &[ModuleContext<'_, 'a>], inside: &[usize]) -> Self {
         let mut writes = Self::default();
+        let is_own = inside.iter().any(|it| modules[*it].is_library);
         for (place, module) in modules.iter().enumerate() {
-            if !inside.contains(&place) {
+            if !inside.contains(&place) && (is_own || !module.is_library) {
                 writes.visit_program(module.program);
             }
         }
@@ -589,13 +734,18 @@ impl<'a> Visit<'a> for Writes<'a> {
                 self.assigned.insert(it.property.name.as_str());
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it) => match &it.expression {
-                Expression::NumericLiteral(_) => {}
+                Expression::NumericLiteral(_) => self.numbers = true,
                 Expression::StringLiteral(name) => self.assigned.extend(name.value.as_str()),
                 _ => self.any = true,
             },
             _ => {}
         }
         walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        self.assigned.extend(given_names(it));
+        walk::walk_call_expression(self, it);
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {

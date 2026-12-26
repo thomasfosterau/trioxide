@@ -1,0 +1,64 @@
+---
+source: crates/trioxide_js/tests/decisions.rs
+description: tests/fixtures/passes/review/skipped-code
+input_file: tests/fixtures/passes/review/skipped-code/input.ts
+---
+//- input.ts
+17:5 inline applied
+41:12 inline applied
+47:5 inline applied
+71:12 inline skipped: the binding is reassigned
+81:19 inline skipped: the binding's single value depends on what its callers pass (`passes.specialize` is off)
+82:12 inline skipped: the binding is reassigned
+125:7 inline applied
+152:18 inline skipped: the binding's single value depends on what its callers pass (`passes.specialize` is off)
+232:45 inline skipped: the binding's single value depends on what its callers pass (`passes.specialize` is off)
+29:5 checks applied
+35:5 checks applied
+17:9 fold skipped: the expression has effects, so it stays
+23:12 fold skipped: the expression has effects, so it stays
+29:12 fold skipped: the expression has effects, so it stays
+35:5 fold skipped: the expression's single value is only Declared (trustTypes is off)
+35:11 fold skipped: the expression has effects, so it stays
+35:28 fold skipped: the expression has effects, so it stays
+41:17 fold skipped: the expression has effects, so it stays
+47:14 fold skipped: the expression has effects, so it stays
+53:11 fold skipped: the expression has effects, so it stays
+59:11 fold skipped: the expression has effects, so it stays
+65:11 fold skipped: the expression has effects, so it stays
+71:12 fold applied
+76:10 fold skipped: the expression has effects, so it stays
+81:19 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+82:12 fold applied
+86:17 fold skipped: the expression has effects, so it stays
+90:24 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+98:12 fold skipped: the expression has effects, so it stays
+107:12 fold skipped: the expression has effects, so it stays
+113:16 fold skipped: the expression has effects, so it stays
+118:10 fold skipped: the expression has effects, so it stays
+125:13 fold skipped: the expression has effects, so it stays
+152:18 fold skipped: the expression's single value depends on what its callers pass (`passes.specialize` is off)
+162:12 fold skipped: the expression has effects, so it stays
+172:12 fold skipped: the expression has effects, so it stays
+199:12 fold skipped: the expression's single value is only Declared (trustTypes is off)
+232:30 fold skipped: the expression has effects, so it stays
+15:11 dce applied
+39:9 dce applied
+45:9 dce applied
+81:5 dce applied
+122:9 dce applied
+214:11 dce skipped: unused, but its initialiser has effects
+80:9 dce applied
+214:11 dce skipped: unused, but its initialiser has effects
+214:11 dce skipped: unused, but its initialiser has effects
+175:11 hidden-class skipped: the class's instances may reach code the analysis doesn't see
+178:11 hidden-class skipped: the class's instances may reach code the analysis doesn't see
+193:11 hidden-class skipped: the class's instances may reach code the analysis doesn't see
+90:11 closure-hoist applied
+124:11 closure-hoist applied
+137:15 closure-hoist skipped: the closure uses its context's `super`
+209:11 closure-hoist skipped: the closure is async
+213:11 closure-hoist skipped: the closure is async or a generator
+225:11 closure-hoist skipped: the closure is async or a generator
+242:11 closure-hoist skipped: the closure captures `all`
+125:7 simplify applied
