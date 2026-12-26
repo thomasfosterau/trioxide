@@ -1026,7 +1026,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   that shares the struct, so `Child.prototype.own.call(new Parent())` throws.
 - `it.#name` proves the class of any value `it`, since only instances have the name
   (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
-  struct, after one test that throws what JavaScript does for other values.
+  struct, after one test that throws what JavaScript does for other values. For a variable that never
+  changes, that also holds for all its uses after the name's, and for those just before it if nothing
+  in between can run other code. A proven instance goes to other code as the object that it is.
+- A value of which nothing is known yet makes no struct an object until all else is settled.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
