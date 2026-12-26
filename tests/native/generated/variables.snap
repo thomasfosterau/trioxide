@@ -64,10 +64,10 @@ fn sum_direct(values: &js::Instance<List>) -> js::Completion<f64> {
     }
     return Ok(result);
 }
+const STEP: f64 = 2.0;
 fn counter_direct() -> js::Completion<js::Instance<Function>> {
     let _depth = js::Depth::enter()?;
     let count = js::Binding::new(js::Value::number(0.0));
-    const STEP: f64 = 2.0;
     return Ok(
         js::Instance::new(Function {
             captures: js::Captures::new([&count], []),

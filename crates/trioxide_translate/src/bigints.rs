@@ -6,12 +6,13 @@
 
 use oxc_ast::ast::{Argument, BinaryExpression, CallExpression, Expression, IdentifierReference};
 use oxc_semantic::Scoping;
-use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, UnaryOperator};
+use oxc_syntax::operator::{AssignmentOperator, BinaryOperator, LogicalOperator, UnaryOperator};
 
 use crate::{
     analysis::{Analysis, Type},
     globals::GlobalFunction,
     integers::{Range, Ranges, Source},
+    structs::ListMethod,
 };
 
 /// The largest values followed: an `i128` holds the sum and difference of two of them.
@@ -42,6 +43,17 @@ impl Width {
         } else {
             Self::Wide
         }
+    }
+
+    /// The smallest that holds a range and one more value, which stands for `undefined`.
+    pub fn of_optional(range: Range) -> Self {
+        let width = Self::of(range);
+        let is_full = match width {
+            Self::Signed => range.min == Range::I64.min,
+            Self::Unsigned => range.max == Range::U64.max,
+            Self::Wide | Self::Unknown => false,
+        };
+        if is_full { Self::Wide } else { width }
     }
 
     /// The Rust type.
@@ -257,7 +269,8 @@ fn is_plain(
 impl Analysis {
     /// Whether what this keeps or gives is a `BigInt`.
     pub fn is_bigint_source(&self, source: Source) -> bool {
-        matches!(self.type_of_source(source), Some(Type::BigInt(_)))
+        let ty = self.type_of_source(source);
+        matches!(ty, Some(Type::BigInt(_) | Type::OptionalBigInt(_)))
     }
 
     /// The type of what a variable and so on gives.
@@ -338,8 +351,29 @@ impl Analysis {
             Expression::ConditionalExpression(it) => {
                 Some(of(&it.consequent)?.join(of(&it.alternate)?))
             }
+            Expression::LogicalExpression(it) if it.operator != LogicalOperator::And => {
+                Some(of(&it.left)?.join(of(&it.right)?))
+            }
             Expression::AssignmentExpression(it) if it.operator == AssignmentOperator::Assign => {
                 of(&it.right)
+            }
+            Expression::ComputedMemberExpression(it)
+                if let Some((list, _)) = self.list(&it.object) =>
+            {
+                ranges(Source::Field(list.of, 0))
+                    .filter(|_| self.is_bigint_source(Source::Field(list.of, 0)))
+            }
+            Expression::CallExpression(it) if let Some((_, method)) = self.list_call(it) => {
+                let Expression::StaticMemberExpression(member) = &it.callee else {
+                    return None;
+                };
+                let (list, _) = self.list(&member.object)?;
+                let is_element = matches!(
+                    method,
+                    ListMethod::At | ListMethod::Pop | ListMethod::Shift | ListMethod::Find
+                );
+                ranges(Source::Field(list.of, 0))
+                    .filter(|_| is_element && self.is_bigint_source(Source::Field(list.of, 0)))
             }
             Expression::CallExpression(it) if let Some(call) = self.bigint_call(scoping, it) => {
                 match call {

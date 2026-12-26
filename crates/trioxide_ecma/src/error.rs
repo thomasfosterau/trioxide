@@ -16,20 +16,29 @@ fn header(prototype: &Object, message: &str) -> String {
         .and_then(|name| crate::to_string(&name))
         .map(|name| name.to_string())
         .unwrap_or_default();
-    match (name.is_empty(), message.is_empty()) {
-        (_, true) => name,
-        (true, false) => message.to_string(),
-        (false, false) => format!("{name}: {message}"),
-    }
+    join(&name, message)
 }
 
 /// Defines the non-standard `stack`. There are no positions to report.
 pub(crate) fn install_stack(error: &Object, header: &str) {
-    error.define(
-        key!("stack"),
-        format!("{header}\n    at <anonymous>").into(),
-        Attributes::HIDDEN,
-    );
+    error.define(key!("stack"), stack(header).into(), Attributes::HIDDEN);
+}
+
+fn stack(header: &str) -> String {
+    format!("{header}\n    at <anonymous>")
+}
+
+/// The `stack` of an error with this name and message.
+pub(crate) fn error_stack(name: &str, message: &str) -> String {
+    stack(&join(name, message))
+}
+
+fn join(name: &str, message: &str) -> String {
+    match (name.is_empty(), message.is_empty()) {
+        (_, true) => name.into(),
+        (true, false) => message.into(),
+        (false, false) => format!("{name}: {message}"),
+    }
 }
 
 pub(crate) fn header_of(error: &Object, message: &str) -> String {

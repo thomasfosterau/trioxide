@@ -74,6 +74,8 @@ pub(crate) enum Slots {
     AsyncGenerator(Box<AsyncGenerator>),
     BigInt(BigInt),
     Boolean(bool),
+    /// An instance of a struct.
+    Boxed(crate::boxed::Boxed),
     BoundFunction(BoundFunction),
     Date(Cell<f64>),
     DataView(typed_array::View),
@@ -137,8 +139,8 @@ impl Trace for Slots {
             Self::Proxy(proxy) => proxy.trace(tracer),
             Self::TypedArray(array) => array.trace(tracer),
             Self::WeakMap(table) | Self::WeakSet(table) => table.trace(tracer),
-            // The variables of a suspended body can't be looked into, and weak references aren't
-            // counted.
+            // The variables of a suspended body can't be looked into, no more than instances, and
+            // weak references aren't counted.
             Self::Generator(_)
             | Self::Host(_)
             | Self::WeakRef(_)
@@ -146,6 +148,7 @@ impl Trace for Slots {
             | Self::ArrayBuffer(_)
             | Self::BigInt(_)
             | Self::Boolean(_)
+            | Self::Boxed(_)
             | Self::Date(_)
             | Self::Error
             | Self::FinalizationRegistry

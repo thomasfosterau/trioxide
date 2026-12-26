@@ -76,10 +76,11 @@ pub(crate) fn arrays(collector: &Collector<'_, '_>) -> FxHashSet<SymbolId> {
 }
 
 /// What generated code can use without running any other function of the program.
-const QUIET: [&str; 19] = [
+const QUIET: [&str; 20] = [
     "Completion",
     "Instance",
     "Nullable",
+    "OptionalBigInt",
     "OptionalBoolean",
     "OptionalInteger",
     "OptionalNumber",

@@ -367,6 +367,10 @@ impl Ex {
                 is_pure: self.is_pure,
                 ..Self::wide(format!("{code}.integer()"))
             },
+            Type::OptionalBigInt(width) => Self {
+                is_pure: self.is_pure,
+                ..Self::bigint(width, format!("{operand}.integer()"))
+            },
             _ => self.defined(),
         }
     }
@@ -500,7 +504,7 @@ impl Ex {
             (Type::BigInt(_), _) => {
                 format!("js::Value::from(js::BigInt::from({}))", self.code)
             }
-            (Type::OptionalNumber | Type::OptionalBoolean, _) => {
+            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalBigInt(_), _) => {
                 format!("{}.value()", self.operand())
             }
             (Type::String, _) => format!("js::Value::String({})", self.string_owned()),
@@ -629,11 +633,10 @@ impl Ex {
             (Type::Mixed(_), _) => self.as_mixed(),
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
-            (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
-                if self.code == "js::Value::Undefined" =>
-            {
+            (ty, _) if ty.is_optional() && self.code == "js::Value::Undefined" => {
                 undefined(ty).to_owned()
             }
+            (Type::OptionalBigInt(width), _) => self.as_optional_bigint(width),
             (Type::OptionalNumber, Type::Number) => {
                 format!("js::OptionalNumber::from({})", self.code)
             }
@@ -673,6 +676,7 @@ fn undefined(ty: Type) -> &'static str {
         Type::OptionalInteger => "js::OptionalInteger::UNDEFINED",
         Type::OptionalBoolean => "js::OptionalBoolean::Undefined",
         Type::OptionalString => "js::OptionalString::UNDEFINED",
+        Type::OptionalBigInt(_) => "js::OptionalBigInt::UNDEFINED",
         Type::Tag | Type::OptionalTag => "js::Tag::UNDEFINED",
         _ => "js::Value::Undefined",
     }
@@ -794,6 +798,8 @@ struct Lowerer<'g, 'a> {
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
+    /// The variables that are constants among them.
+    constants: FxHashSet<SymbolId>,
     /// The names of items.
     item_names: crate::names::Names,
     /// Names that other modules can use.
@@ -1008,6 +1014,7 @@ pub fn program(
             awaited: FxHashSet::default(),
             next_id: 0,
             items: String::new(),
+            constants: FxHashSet::default(),
             item_names,
             names: &names,
             new_names,

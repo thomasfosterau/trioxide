@@ -45,6 +45,22 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn evaluated(&mut self, expression: &Expression<'a>) -> Ex {
+        let node = expression.node_id();
+        let types = &self.module.analysis.structs.types;
+        if types.is_boxed(node) {
+            if let Expression::Identifier(it) = expression
+                && let Some(symbol) = self.symbol(it)
+                && let value = self.read(symbol)
+                && value.ty.structure().is_none()
+            {
+                // It wasn't taken out of the object.
+                return value;
+            }
+            let outer = types.open(Some(node));
+            let value = self.expression(expression);
+            self.module.analysis.structs.types.open(outer);
+            return Ex::value(format!("{}.boxed()", value.operand()));
+        }
         match expression {
             Expression::BooleanLiteral(it) => Ex::boolean(it.value.to_string()).simple().pure(),
             Expression::NullLiteral(_) => Ex::value("js::Value::Null").pure(),
@@ -536,6 +552,19 @@ impl<'a> Lowerer<'_, 'a> {
         let instance = structs.types.get(&node).map(|ty| Type::Instance(*ty));
         match instance.or_else(|| structs.mixed.get(&node).copied()) {
             Some(ty) if value.ty.structure().is_some() => value.found(ty),
+            Some(Type::Instance(ty)) => {
+                let name = self.type_name(ty.of);
+                let is_place = value.kind != Kind::Owned;
+                let code = format!("js::known_unboxed::<{name}>({})", value.by_ref());
+                if is_place {
+                    Ex {
+                        ty: Type::Instance(ty),
+                        ..Ex::reference(code)
+                    }
+                } else {
+                    Ex::instance(format!("{code}.clone()"), ty)
+                }
+            }
             _ => value,
         }
     }
@@ -1358,11 +1387,26 @@ impl<'a> Lowerer<'_, 'a> {
             .filter_map(oxc_ast::ast::Argument::as_expression)
             .collect();
         let arguments = self.constructor_arguments(it.node_id.get(), &expressions);
-        let new = match self.module.analysis.structs.made.get(&it.node_id.get()) {
+        let made = self.module.analysis.structs.made.get(&it.node_id.get());
+        let new = match made {
             Some(class) => self.class_maker(ty.of, *class),
             None => self.maker(ty.of),
         };
-        Ex::instance(format!("{new}({})?", arguments.join(", ")), ty)
+        let new = format!("{new}({})?", arguments.join(", "));
+        let class = made.copied().unwrap_or(0);
+        // There is an instance where `this` is one, so the class is declared.
+        let has_instance = self
+            .receiver_of(self.frame)
+            .is_some_and(|it| it.of == ty.of)
+            && self.structure(ty.of).0.classes.len() == 1;
+        match self.declared(ty.of, class).filter(|_| !has_instance) {
+            Some(declared) => {
+                let name = quote(&self.structure(ty.of).0.classes[class].name);
+                let check = format!("js::check_declared({declared}.get(), {name})?;");
+                Ex::instance(format!("{{ {check} {new} }}"), ty)
+            }
+            None => Ex::instance(new, ty),
+        }
     }
 
     fn new_expression(&mut self, it: &NewExpression<'a>) -> Ex {
@@ -2417,9 +2461,7 @@ pub(super) fn returned(ty: Type, code: String) -> Ex {
         Type::Number => Ex::number(code).simple(),
         Type::Boolean => Ex::boolean(code).simple(),
         Type::BigInt(width) => Ex::bigint(width, code),
-        Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString => {
-            Ex::optional(ty, code)
-        }
+        ty if ty.is_optional() => Ex::optional(ty, code),
         Type::String => Ex::string(code),
         Type::Instance(ty) => Ex::instance(code, ty),
         ty => Ex::of(ty, code),

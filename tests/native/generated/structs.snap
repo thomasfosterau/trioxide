@@ -50,7 +50,7 @@ impl js::CopyStruct for Listed {
         js::Copies::instance_of("Listed")
     }
     fn fill(&self, object: &js::Object, copies: &mut js::Copies) {
-        object.literal_property(js::key!("x"), copies.copy(&(self.x.get() as f64)));
+        object.copied_property(js::key!("x"), copies.copy(&(self.x.get() as f64)));
     }
 }
 struct List {

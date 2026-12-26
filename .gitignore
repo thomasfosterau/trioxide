@@ -49,6 +49,12 @@ examples/sveltekit/**/build-wasm/
 examples/sveltekit-node/.svelte-kit/
 examples/sveltekit-node/build/
 
+# Next.js example output
+examples/nextjs/.next/
+examples/nextjs/build/
+examples/nextjs/next-env.d.ts
+examples/nextjs/*.tsbuildinfo
+
 # Native differential suite output
 tests/native/.out/
 
