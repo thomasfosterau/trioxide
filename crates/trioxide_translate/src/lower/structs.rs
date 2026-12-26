@@ -2460,14 +2460,14 @@ impl<'a> Lowerer<'_, 'a> {
         }))
     }
 
-    /// `it.constructor.name` of an instance.
+    /// `it.constructor.name` of an instance, or `new.target.name` in its constructor.
     pub(super) fn class_name(&mut self, it: &StaticMemberExpression<'a>) -> Option<Ex> {
         let names = &self.module.analysis.structs.class_names;
         let names = names.get(&it.node_id.get())?;
-        let Expression::StaticMemberExpression(constructor) = &it.object else {
-            return None;
+        let object = match &it.object {
+            Expression::StaticMemberExpression(constructor) => self.expression(&constructor.object),
+            _ => self.this(),
         };
-        let object = self.expression(&constructor.object);
         let mut instance = object.operand();
         if matches!(object.ty, Type::Instance(ty) if ty.is_nullable) {
             instance = format!("{instance}.reading(\"constructor\")?");

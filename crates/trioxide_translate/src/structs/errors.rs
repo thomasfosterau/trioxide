@@ -24,6 +24,8 @@ pub enum ErrorStatement {
     Capture,
     /// `Object.setPrototypeOf(this, Failure.prototype)`, which has no effect unless another class extends this one.
     Prototype(SymbolId),
+    /// `Object.setPrototypeOf(this, new.target.prototype)`, which it already is.
+    OwnPrototype,
 }
 
 impl ErrorStatement {
@@ -75,7 +77,11 @@ impl ErrorStatement {
             return None;
         }
         match (object.name.as_str(), member.property.name.as_str(), rest) {
-            ("Error", "captureStackTrace", [] | [Argument::Identifier(_)]) => Some(Self::Capture),
+            (
+                "Error",
+                "captureStackTrace",
+                [] | [Argument::Identifier(_) | Argument::NewTarget(_)],
+            ) => Some(Self::Capture),
             ("Error", "captureStackTrace", [Argument::StaticMemberExpression(it)])
                 if matches!(it.object, Expression::ThisExpression(_))
                     && it.property.name == "constructor" =>
@@ -85,10 +91,11 @@ impl ErrorStatement {
             ("Object", "setPrototypeOf", [Argument::StaticMemberExpression(it)])
                 if it.property.name == "prototype" =>
             {
-                let Expression::Identifier(class) = &it.object else {
-                    return None;
-                };
-                symbol(scoping, class).map(Self::Prototype)
+                match &it.object {
+                    Expression::Identifier(class) => symbol(scoping, class).map(Self::Prototype),
+                    Expression::NewTarget(_) => Some(Self::OwnPrototype),
+                    _ => None,
+                }
             }
             _ => None,
         }
@@ -192,7 +199,7 @@ impl<'a> Walker<'_, '_, 'a> {
             None => false,
             Some(ErrorStatement::Prototype(_)) => candidates[class].sets_prototype,
             // The runtime only makes the `stack` once something reads it.
-            Some(ErrorStatement::Capture) => true,
+            Some(ErrorStatement::Capture | ErrorStatement::OwnPrototype) => true,
         }
     }
 
