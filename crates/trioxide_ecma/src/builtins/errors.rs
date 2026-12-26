@@ -1,9 +1,7 @@
 //! `Error` and its subclasses (ECMA-262 §20.5).
 
 use crate::{
-    Attributes, Call, Completion, Object, Value,
-    builtins::Slots,
-    create_array_from_list, error,
+    Attributes, Call, Completion, Object, Value, create_array_from_list, error,
     function::{Code, get_prototype_from_constructor},
     get_v, get_v_at, iterable_to_list, key,
     realm::{Intrinsics, intrinsics},
@@ -43,11 +41,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     base.methods(&[
         ("captureStackTrace", 2, |call| {
             if let Value::Object(object) = call.argument(0) {
-                if matches!(object.slots(), Slots::Error(_)) {
-                    error::expect_stack(&object);
-                } else {
-                    error::install_stack(&object, &error::header(&object));
-                }
+                error::capture_stack(&object)?;
             }
             Ok(Value::Undefined)
         }),
@@ -55,6 +49,25 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(matches!(call.argument(0), Value::Object(object) if object.is_error()).into())
         }),
     ]);
+    // V8 gives each error a property of its own instead.
+    prototype.accessor(
+        "stack",
+        |call| {
+            let Value::Object(object) = call.this else {
+                return Err(super::incompatible_receiver("get stack", call.this));
+            };
+            Ok(error::stack_of(object).map_or(Value::Undefined, Value::String))
+        },
+        Some(|call| {
+            let Value::Object(_) = call.this else {
+                return Err(super::incompatible_receiver("set stack", call.this));
+            };
+            if !matches!(call.argument(0), Value::String(_)) {
+                return Err(error::type_error("The stack of an error must be a string"));
+            }
+            super::set_own(call, &intrinsics().error_prototype, &key!("stack"))
+        }),
+    );
     prototype.methods(&[("toString", 0, |call| {
         let Value::Object(_) = call.this else {
             return Err(super::incompatible_receiver(

@@ -125,11 +125,8 @@ impl ErrorPart {
 }
 
 impl ShownError<'_> {
-    /// Gives an object what `Error` gives it. The `stack` comes later.
-    fn define(&self, object: &Object, is_new: bool) {
-        if is_new {
-            object.define(key!("stack"), Value::Undefined, Attributes::HIDDEN);
-        }
+    /// Gives an object what `Error` gives it.
+    fn define(&self, object: &Object) {
         if self.part.has_message.get() {
             let message = Value::String(self.message.clone());
             object.define(key!("message"), message, Attributes::HIDDEN);
@@ -170,8 +167,6 @@ pub fn error_message(message: &Value) -> Completion<OptionalString> {
 pub(crate) struct Boxed {
     instance: Box<dyn AnyInstance>,
     state: Cell<State>,
-    /// Whether the object has its `stack`, for an error.
-    has_stack: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,7 +190,7 @@ impl std::fmt::Debug for Boxed {
 /// An instance of any struct.
 trait AnyInstance: Any {
     /// Gives the object the properties. Returns whether they stay the same.
-    fn fill(&self, object: &Object, is_new: bool) -> bool;
+    fn fill(&self, object: &Object) -> bool;
 
     fn is_error(&self) -> bool;
 
@@ -207,10 +202,10 @@ trait AnyInstance: Any {
 }
 
 impl<T: BoxStruct> AnyInstance for Instance<T> {
-    fn fill(&self, object: &Object, is_new: bool) -> bool {
+    fn fill(&self, object: &Object) -> bool {
         let error = self.error();
         if let Some(error) = &error {
-            error.define(object, is_new);
+            error.define(object);
         }
         CopyStruct::fill(&**self, object, &mut Copies::lazy());
         if let Some(error) = &error {
@@ -241,7 +236,7 @@ impl<T: BoxStruct> AnyInstance for Instance<T> {
 struct Inner<T: CopyStruct>(Instance<T>);
 
 impl<T: CopyStruct> AnyInstance for Inner<T> {
-    fn fill(&self, object: &Object, _: bool) -> bool {
+    fn fill(&self, object: &Object) -> bool {
         self.0.fill(object, &mut Copies::lazy());
         false
     }
@@ -264,7 +259,6 @@ impl Boxed {
         Slots::Boxed(Self {
             instance: Box::new(instance),
             state: Cell::new(State::Empty),
-            has_stack: Cell::new(false),
         })
     }
 
@@ -279,8 +273,8 @@ impl Boxed {
         if matches!(self.state.get(), State::Final | State::Filling) {
             return self.state.get() == State::Final;
         }
-        let is_new = self.state.replace(State::Filling) == State::Empty;
-        let is_final = self.instance.fill(object, is_new);
+        self.state.set(State::Filling);
+        let is_final = self.instance.fill(object);
         self.state.set(if is_final {
             State::Final
         } else {
@@ -289,26 +283,15 @@ impl Boxed {
         is_final
     }
 
-    /// Gives `object`, which has this and the instance's properties, its `stack` if `key` is that.
-    pub(crate) fn look(&self, object: &Object, key: &PropertyKey) {
-        let state = self.state.get();
-        if self.has_stack.get() || state == State::Filling || *key != key!("stack") {
-            return;
-        }
-        self.has_stack.set(true);
-        if let Some(stack) = self.instance.stack(object) {
-            self.state.set(State::Filling);
-            object.define(key!("stack"), Value::String(stack), Attributes::HIDDEN);
-            self.state.set(state);
-        }
+    /// What `Error.prototype.stack` gives for `object`, which has this, if it is an error.
+    pub(crate) fn stack(&self, object: &Object) -> Option<JsString> {
+        self.instance.stack(object)
     }
 
     /// Has to be called when the program gives `object`, which has this, a property.
     pub(crate) fn extended(&self, object: &Object, key: &PropertyKey) {
         if matches!(self.state.get(), State::Final | State::Filled) {
-            if *key == key!("stack") {
-                self.has_stack.set(true);
-            } else if *key == key!("message")
+            if *key == key!("message")
                 && let Some(Value::String(message)) = object.stored(key)
             {
                 self.instance.set_message(message);

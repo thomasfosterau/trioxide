@@ -149,10 +149,9 @@ fn increment_direct() -> js::Completion<f64> {
         );
     return Ok(
         (({
-            let object = COUNTER_2.with(|it| it.known("counter"))?;
-            let old = (&object).count.get();
+            let old = (COUNTER_2.with(|it| it.lasting("counter"))?).count.get();
             let updated = js::rounded_integer(old + 1);
-            (&object).count.set(updated);
+            (COUNTER_2.with(|it| it.lasting("counter"))?).count.set(updated);
             updated
         }) as f64),
     );
@@ -394,7 +393,7 @@ pub fn evaluate() -> js::Completion<()> {
         .call(
             &[
                 js::Value::number(self::increment_direct()?),
-                self::counter_later_direct(&COUNTER_2.with(|it| it.known("counter"))?)?,
+                self::counter_later_direct(COUNTER_2.with(|it| it.lasting("counter"))?)?,
             ],
             "console.log",
         )?;

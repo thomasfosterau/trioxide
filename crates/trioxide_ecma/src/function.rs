@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     Attributes, Binding, Completion, JsString, Object, Property, PropertyKey, Throw, Value,
-    builtins::Slots,
+    builtins::{Slots, visit::Visitor},
     class::ClassFields,
     closure::Kept,
     environment::DerivedThis,
@@ -36,6 +36,8 @@ pub struct Call<'a> {
     pub arguments: &'a [Value],
     /// `new.target`, for `[[Construct]]`.
     pub new_target: Option<&'a Object>,
+    /// The active function, if it has no object.
+    pub(crate) visitor: Option<&'a Visitor<'a>>,
 }
 
 impl Call<'_> {
@@ -71,6 +73,7 @@ impl Call<'_> {
     /// The bindings the function captured, in the order it was created with.
     pub fn captures<const N: usize>(&self) -> &[Binding; N] {
         match self.function.slots() {
+            _ if let Some(visitor) = self.visitor => visitor.captures.try_into().ok(),
             Slots::Function(function) => function.captured.bindings().try_into().ok(),
             _ => None,
         }
@@ -81,6 +84,7 @@ impl Call<'_> {
     #[inline]
     pub fn values<const N: usize>(&self) -> &[Value; N] {
         match self.function.slots() {
+            _ if let Some(visitor) = self.visitor => visitor.values.try_into().ok(),
             Slots::Function(function) => function.captured.values().try_into().ok(),
             _ => None,
         }
@@ -91,6 +95,7 @@ impl Call<'_> {
     #[inline]
     pub fn instances<const N: usize>(&self) -> &[Kept; N] {
         match self.function.slots() {
+            _ if let Some(visitor) = self.visitor => visitor.instances.try_into().ok(),
             Slots::Function(function) => function.captured.instances().try_into().ok(),
             _ => None,
         }
@@ -135,15 +140,15 @@ pub(crate) fn home_object(function: &Object) -> Value {
 /// Arguments that stay the caller's: values where they are stored, side by side as a function
 /// takes them, without counting other references to them.
 #[derive(Debug)]
-pub struct Lent<'v, const N: usize> {
-    values: [ManuallyDrop<Value>; N],
-    lender: PhantomData<&'v Value>,
+pub struct Lent<'v, const N: usize, T = Value> {
+    values: [ManuallyDrop<T>; N],
+    lender: PhantomData<&'v T>,
 }
 
-impl<'v, const N: usize> Lent<'v, N> {
+impl<'v, const N: usize, T> Lent<'v, N, T> {
     /// Lends these values.
     #[inline]
-    pub fn new(values: [&'v Value; N]) -> Self {
+    pub fn new(values: [&'v T; N]) -> Self {
         Self {
             // SAFETY: nothing drops or changes the copies, and for as long as they are lent, the
             // originals stay where they are.
@@ -153,14 +158,26 @@ impl<'v, const N: usize> Lent<'v, N> {
     }
 }
 
-impl<const N: usize> Deref for Lent<'_, N> {
-    type Target = [Value];
+impl<const N: usize, T> Deref for Lent<'_, N, T> {
+    type Target = [T];
 
     #[inline]
-    fn deref(&self) -> &[Value] {
-        // SAFETY: `ManuallyDrop<Value>` has the layout of `Value`.
+    fn deref(&self) -> &[T] {
+        // SAFETY: `ManuallyDrop<T>` has the layout of `T`.
         unsafe { std::slice::from_raw_parts(self.values.as_ptr().cast(), N) }
     }
+}
+
+/// Lends the bindings that a [`Visitor`] captures.
+#[inline]
+pub fn lend_bindings<const N: usize>(bindings: [&Binding; N]) -> Lent<'_, N, Binding> {
+    Lent::new(bindings)
+}
+
+/// Lends the values that a [`Visitor`] captures.
+#[inline]
+pub fn lend_values<const N: usize>(values: [&Value; N]) -> Lent<'_, N> {
+    Lent::new(values)
 }
 
 /// A String as a value, without counting another reference to it.
@@ -206,6 +223,7 @@ impl OwnedCall {
             this: &self.this,
             arguments: &self.arguments,
             new_target: self.new_target.as_ref(),
+            visitor: None,
         }
     }
 }
@@ -410,6 +428,41 @@ impl AnyCaptured for Box<[Binding]> {
 
     fn instances(&self) -> &[Kept] {
         &[]
+    }
+}
+
+/// What a [`Visitor`] captures, once it needs an object.
+struct CopiedCaptures {
+    bindings: Box<[Binding]>,
+    values: Box<[Value]>,
+    instances: Box<[Kept]>,
+}
+
+impl Capturing for CopiedCaptures {
+    fn put_into(self, Rest(rest): Rest) -> FunctionSlots {
+        FunctionSlots(Box::new(Function {
+            behaviour: rest.behaviour,
+            home_object: rest.home_object,
+            class: rest.class,
+            initial: rest.initial,
+            #[cfg(feature = "source")]
+            source: rest.source,
+            captured: self,
+        }))
+    }
+}
+
+impl AnyCaptured for CopiedCaptures {
+    fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    fn values(&self) -> &[Value] {
+        &self.values
+    }
+
+    fn instances(&self) -> &[Kept] {
+        &self.instances
     }
 }
 
@@ -743,6 +796,7 @@ impl Function {
             this: &this,
             arguments,
             new_target: Some(new_target),
+            visitor: None,
         };
         #[cfg(feature = "callers")]
         let _activation = Activation::enter(&call);
@@ -786,6 +840,23 @@ pub fn function_create(
 ) -> Object {
     let rest = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
     compiled_function(kind, captures.put_into(Rest(rest)))
+}
+
+/// [`function_create`] for a function that turned out to need its object.
+#[cold]
+pub(crate) fn function_for(visitor: &Visitor<'_>) -> Object {
+    let captures = CopiedCaptures {
+        bindings: visitor.captures.into(),
+        values: visitor.values.into(),
+        instances: visitor.instances.into(),
+    };
+    function_create(
+        visitor.kind,
+        visitor.name,
+        visitor.length,
+        captures,
+        visitor.code,
+    )
 }
 
 /// [`function_create`] in the realm that runs, for code that others than the program's can run in.

@@ -223,6 +223,7 @@ impl Packer {
         let kind = error_prototypes(intrinsics())
             .iter()
             .position(|own| prototype.as_ref() == Some(own));
+        let stack = self.part(&get_v(value, &key!("stack"))?)?;
         let mut own = |name: PropertyKey| {
             Ok(match object.get_own_property(&name)? {
                 Some(_) => Some(self.part(&get_v(value, &name)?)?),
@@ -231,7 +232,7 @@ impl Packer {
         };
         Ok(Packed::Error {
             kind: kind.unwrap_or(0),
-            stack: own(key!("stack"))?.unwrap_or(Part::Undefined),
+            stack,
             message: own(key!("message"))?,
             cause: own(key!("cause"))?,
         })
@@ -360,12 +361,11 @@ impl Unpacker {
                 cause,
             } => {
                 let prototype = error_prototypes(realm)[kind];
-                let error = note(with(prototype, Slots::Error(std::cell::Cell::new(true))));
-                let parts = [
-                    ("stack", Some(stack)),
-                    ("message", message),
-                    ("cause", cause),
-                ];
+                let error = note(with(prototype, Slots::Error(std::cell::RefCell::default())));
+                let parts = [("message", message), ("cause", cause)];
+                if let Value::String(stack) = self.value(stack)? {
+                    crate::error::set_stack(&error, stack);
+                }
                 for (name, part) in parts {
                     if let Some(part) = part {
                         error.define(name, self.value(part)?, Attributes::HIDDEN);

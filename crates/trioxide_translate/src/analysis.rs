@@ -113,6 +113,9 @@ pub struct Frame {
     /// The function declaration's variable, if it is one.
     hoisted: Option<SymbolId>,
     created: u32,
+    /// The variable whose first value is this function, or a new object or list that has it. Nothing
+    /// can call the function before the variable has that value.
+    value_of: Option<SymbolId>,
     /// What it takes from outer frames.
     pub captures: Vec<Capture>,
     /// Which of its own `this`, `arguments` and so on inner arrow functions use.
@@ -783,6 +786,29 @@ impl<'a> Collector<'_, 'a> {
             && matches!(parents.next(), Some(AstKind::ForInStatement(_)))
     }
 
+    /// The variable whose first value is `function`, or an object or list literal that has it.
+    fn variable_with(&self, function: NodeId) -> Option<SymbolId> {
+        let mut inner = self.nodes.kind(function).span();
+        for parent in self.nodes.ancestor_kinds(function) {
+            match parent {
+                AstKind::ObjectProperty(it) if it.value.span().contains_inclusive(inner) => {}
+                AstKind::ObjectMethodProperty(it) if !it.key.span().contains_inclusive(inner) => {}
+                AstKind::ObjectExpression(_)
+                | AstKind::ArrayExpression(_)
+                | AstKind::ParenthesizedExpression(_) => {}
+                AstKind::VariableDeclarator(it) => {
+                    return match &it.id {
+                        BindingPattern::BindingIdentifier(id) => id.symbol_id.get(),
+                        _ => None,
+                    };
+                }
+                _ => return None,
+            }
+            inner = parent.span();
+        }
+        None
+    }
+
     fn tick(&mut self) -> u32 {
         self.ordinal += 1;
         self.ordinal
@@ -803,6 +829,7 @@ impl<'a> Collector<'_, 'a> {
             is_derived_constructor: false,
             hoisted,
             created,
+            value_of: self.variable_with(node),
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
@@ -2164,6 +2191,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>, slices: FxHashSet<SymbolId>) -> Colle
             is_derived_constructor: false,
             hoisted: None,
             created: 0,
+            value_of: None,
             captures: Vec::new(),
             shared: Vec::new(),
             uses_arguments: false,
@@ -2731,6 +2759,10 @@ impl<'s, 'a> Draft<'s, 'a> {
             let own = functions.get(&reference.symbol);
             if own.is_some_and(is_recursive) || function.is_called && !is_top_level {
                 // It is the calls that have to come later.
+                continue;
+            }
+            if has_dead_zone && function.value_of == Some(reference.symbol) {
+                variable.is_early = true;
                 continue;
             }
             let runs = if reference.ordinal == u32::MAX {

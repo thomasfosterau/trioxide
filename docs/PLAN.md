@@ -1670,6 +1670,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `EventSource`: when no timer or job is due the loop lets Tokio run until something happened,
   and callbacks run only from the loop. So the order of timers, events, `setImmediate`,
   `process.nextTick` and promise jobs is Node's.
+- A server moves its code to pages of 2 MiB when it first listens (`tcp/large_pages.rs`), on Linux
+  and x86-64 only. A request of a large program runs code from more pages of 4 KiB than the
+  processor keeps the addresses of.
 - The HTTP parser is strict where leniency allows request smuggling: a request with both
   `Content-Length` and `Transfer-Encoding`, two lengths, or bare line feeds is refused, as by
   Node.
