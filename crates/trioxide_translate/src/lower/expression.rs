@@ -967,7 +967,44 @@ impl<'a> Lowerer<'_, 'a> {
                 format!("&[{}]", value.owned())
             };
         }
-        format!("&{}", self.list(arguments))
+        self.lent(arguments)
+            .unwrap_or_else(|| format!("&{}", self.list(arguments)))
+    }
+
+    /// Arguments that are only lent to the function: a call needn't count references to what
+    /// variables here hold anyway.
+    fn lent(&mut self, arguments: &[oxc_ast::ast::Argument<'a>]) -> Option<String> {
+        let expressions: Option<Vec<&Expression<'a>>> = arguments
+            .iter()
+            .map(oxc_ast::ast::Argument::as_expression)
+            .collect();
+        let expressions = expressions?;
+        let is_variable = |this: &Self, it: &Expression<'a>| match it.without_parentheses() {
+            Expression::Identifier(id) => {
+                this.symbol(id).is_some() && this.type_of(it) == Type::Any
+            }
+            Expression::ThisExpression(_) => true,
+            _ => false,
+        };
+        if !expressions.iter().any(|it| is_variable(self, it)) {
+            return None;
+        }
+        let mut values: Vec<Ex> = expressions
+            .iter()
+            .map(|it| self.iterable(it, false))
+            .collect();
+        for (index, value) in values.iter_mut().enumerate() {
+            self.keep(value, &expressions[index + 1..]);
+        }
+        let values = values.iter().map(|value| {
+            if value.ty.structure().is_some() {
+                format!("&{}", value.owned())
+            } else {
+                value.by_ref()
+            }
+        });
+        let values = values.collect::<Vec<_>>().join(", ");
+        Some(format!("&js::Lent::new([{values}])"))
     }
 
     /// A call of a Rust function.
@@ -1414,7 +1451,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn unary(&mut self, it: &UnaryExpression<'a>) -> Ex {
         match it.operator {
             UnaryOperator::LogicalNot => {
-                if self.has_instance_operand(&it.argument) {
+                if self.is_split_condition(&it.argument) {
                     return Ex::boolean(format!("!{}", self.condition(&it.argument))).simple();
                 }
                 let value = self.expression(&it.argument);

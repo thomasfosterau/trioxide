@@ -109,8 +109,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| js::Depth::replace(|| self::vector_constructor_direct(
                 call.this,
-                js::to_number(&call.argument(0))?,
-                js::to_number(&call.argument(1))?,
+                js::to_number(call.borrowed(0))?,
+                js::to_number(call.borrowed(1))?,
             )),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -130,7 +130,7 @@ pub fn evaluate() -> js::Completion<()> {
                         js::Value::number(
                             js::Depth::replace(|| self::vector_dot_direct(
                                 call.this,
-                                &call.argument(0),
+                                call.borrowed(0),
                             ))?,
                         ),
                     ),
@@ -169,7 +169,7 @@ pub fn evaluate() -> js::Completion<()> {
                     [],
                     |call| js::Depth::replace(|| self::vector_scaled_direct(
                         call.this,
-                        &call.argument(0),
+                        call.borrowed(0),
                     )),
                 ),
                 false,

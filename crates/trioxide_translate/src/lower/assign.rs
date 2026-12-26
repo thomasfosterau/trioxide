@@ -866,7 +866,14 @@ impl<'a> Lowerer<'_, 'a> {
         out: &mut String,
     ) -> String {
         let source = self.unique("source");
-        let _ = writeln!(out, "let {source} = {};", value.owned());
+        let is_kept = value.ty == Type::Any
+            && value.boxed.is_none()
+            && (matches!(value.kind, Kind::Variable(_)) && value.is_pure || self.is_lasting(value));
+        if is_kept {
+            let _ = writeln!(out, "let {source} = {};", value.by_ref());
+        } else {
+            let _ = writeln!(out, "let {source} = &{};", value.owned());
+        }
         // Reading the first property throws the right error.
         if *named != Destructured::Nested || first.is_none() {
             let name = match named {
@@ -875,12 +882,12 @@ impl<'a> Lowerer<'_, 'a> {
             };
             let _ = writeln!(
                 out,
-                "js::require_object_coercible(&{source}, {}, {})?;",
+                "js::require_object_coercible({source}, {}, {})?;",
                 quote(name),
                 quote(&first.unwrap_or_default())
             );
         }
-        format!("&{source}")
+        source
     }
 
     fn array_source(&mut self, value: &Ex, is_declaration: bool, out: &mut String) -> String {

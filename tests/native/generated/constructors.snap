@@ -87,8 +87,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| js::Depth::replace(|| self::point_constructor_direct(
                 call.this,
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             )),
         )?;
         let mut fields = ::std::vec::Vec::new();
@@ -106,8 +106,8 @@ pub fn evaluate() -> js::Completion<()> {
             [],
             |call| js::Depth::replace(|| self::box_constructor_direct(
                 call.this,
-                &call.argument(0),
-                &call.argument(1),
+                call.borrowed(0),
+                call.borrowed(1),
             )),
         )?;
         let mut fields_2 = ::std::vec::Vec::new();
@@ -124,8 +124,8 @@ pub fn evaluate() -> js::Completion<()> {
             1,
             [],
             |call| {
-                let other = call.argument(0);
-                if js::to_boolean(&other) {
+                let other = call.borrowed(0);
+                if js::to_boolean(other) {
                     return Ok(other.clone());
                 }
                 Ok(js::Value::Undefined)
@@ -193,17 +193,17 @@ pub fn evaluate() -> js::Completion<()> {
     );
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?
         .call(
-            &[
-                shapes.clone(),
-                js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
-                js::evaluate_new(&child, &[], "Child")?,
-                js::evaluate_new(&counts, &[], "Counts")?,
-                js::evaluate_new(
+            &js::Lent::new([
+                &shapes,
+                &js::evaluate_new(&replaces.clone(), &[shapes.clone()], "Replaces")?,
+                &js::evaluate_new(&child, &[], "Child")?,
+                &js::evaluate_new(&counts, &[], "Counts")?,
+                &js::evaluate_new(
                     &self::pick_direct(x > 1_i64)?,
                     &[js::Value::number(1.0), js::Value::number(2.0)],
                     "pick(...)",
                 )?,
-            ],
+            ]),
             "console.log",
         )?;
     Ok(())

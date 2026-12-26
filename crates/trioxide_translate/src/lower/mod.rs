@@ -1271,6 +1271,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let is_reference = match capture {
                     Capture::Symbol(symbol) => {
                         self.module.analysis.by_reference.contains(symbol)
+                            || self.borrowed.contains(symbol)
                             || self
                                 .variable(*symbol)
                                 .is_some_and(|it| it.frame != self.frame)
