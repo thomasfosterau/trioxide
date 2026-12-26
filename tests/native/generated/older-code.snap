@@ -87,10 +87,7 @@ fn first_direct(list: &js::Value) -> js::Completion {
     let _depth = js::Depth::enter()?;
     {
         let mut i = js::OptionalNumber::from(0.0);
-        while js::is_less_than(
-            &js::Value::number(i.number()),
-            &js::get_v_at(list, js::site!("length"))?,
-        )? {
+        while js::is_less_than(&js::Value::number(i.number()), &js::get_length(list)?)? {
             {
                 let item = js::get_element(list, &js::Value::number(i.number()))?;
                 if js::to_boolean(&item) {
