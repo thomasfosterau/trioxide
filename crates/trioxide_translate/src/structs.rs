@@ -25,6 +25,7 @@
 
 mod awaiting;
 mod boxing;
+mod class_values;
 mod dictionaries;
 mod errors;
 mod families;
@@ -86,6 +87,7 @@ use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
     bigints::Width,
     bound_methods::own_method,
+    class_variables::had_no_dead_zone,
     declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
     globals::Pattern,
     integers::Range,
@@ -204,6 +206,8 @@ pub struct StructClass {
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
     pub is_constructed: bool,
+    /// Whether the program uses the class as a value.
+    pub is_value: bool,
     /// The fields that are public in the order that its instances get them, by their numbers, if
     /// that is always the same.
     pub properties: Option<Vec<usize>>,
@@ -743,6 +747,8 @@ pub struct Structs {
     /// The `instanceof`s, and the names that start inlined calls of static methods, for classes
     /// that code can use before they are declared, with the struct and number of the class.
     pub early: FxHashMap<NodeId, (StructId, usize)>,
+    /// The names of classes that are used as values, with the struct and number of the class.
+    pub class_values: FxHashMap<NodeId, (StructId, usize)>,
     /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
@@ -847,11 +853,16 @@ pub struct Context<'c, 'a> {
     pub families: Families<'a>,
     /// Whether the program may change what arrays and other objects inherit.
     pub changes: Changes,
+    /// Whether classes stay as they are where the program has them as values, which [`find`] finds
+    /// out.
+    pub has_plain_classes: bool,
 }
 
 /// What is known of the rest of a module.
 pub struct ModuleContext<'c, 'a> {
     pub program: &'a Program<'a>,
+    /// Whether it is one of the modules that come with the compiler.
+    pub is_library: bool,
     pub scoping: &'c Scoping,
     /// The variables of other modules that its imports stand for, except those whose values may
     /// be used in ways that this doesn't see.
@@ -1335,6 +1346,11 @@ impl<'a> Candidate<'a> {
             .chain(self.initializers().map(|(_, definition, _)| definition))
     }
 
+    /// Whether it was the value of a `var` that code can use before that has it.
+    pub fn is_early_variable(&self) -> bool {
+        self.is_checked && self.class.is_some_and(had_no_dead_zone)
+    }
+
     /// The initialisers of its fields, with the field's index and definition.
     fn initializers(&self) -> impl Iterator<Item = (usize, NodeId, &'a Expression<'a>)> {
         self.fields.iter().enumerate().filter_map(|(index, field)| {
@@ -1752,6 +1768,7 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
+    context.has_plain_classes = class_values::stay_as_declared(&context.modules);
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -2343,6 +2360,8 @@ struct Walker<'w, 'c, 'a> {
     class_names: Vec<(usize, NodeId, usize)>,
     /// What [`Structs::early`] has, with the module and the class.
     early: Vec<(usize, NodeId, usize)>,
+    /// What [`Structs::class_values`] has, with the module and the class.
+    class_values: Vec<(usize, NodeId, usize)>,
     /// The calls of `Object.assign` that assign fields, by module, as in [`Structs::assigns`].
     assigns: Vec<(usize, NodeId, Vec<String>)>,
     /// The properties of kinds of objects that something gives `undefined`.
@@ -2443,6 +2462,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             tests: Vec::new(),
             class_names: Vec::new(),
             early: Vec::new(),
+            class_values: Vec::new(),
             assigns: Vec::new(),
             undefined: FxHashSet::default(),
             dispatches: Vec::new(),
@@ -3429,6 +3449,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[module].0.early.insert(node, (*of, number(class)));
             }
         }
+        for &(module, node, class) in &self.class_values {
+            let Some(of) = ids.get(&families.root(class)) else {
+                continue;
+            };
+            let values = &mut found[module].0.class_values;
+            values.insert(node, (*of, number(class)));
+            let constructor = families.constructor(&self.context.candidates, class);
+            if let Some((owner, function)) = constructor {
+                let (home, function) = self.place(owner, function);
+                found[home].0.exposed.insert(function);
+            }
+        }
         for (module, node, names) in std::mem::take(&mut self.assigns) {
             found[module].0.assigns.insert(node, names);
         }
@@ -3627,6 +3659,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 native: candidate.native,
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
+                is_value: self.class_values.iter().any(|(_, _, it)| *it == class),
                 properties: self.properties(class),
                 is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
@@ -5533,7 +5566,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if item == Ty::default() {
                 self.drop_class(Some(kind));
             } else if self.kept(item).is_none() && !item.is_value() {
-                self.drop_class(item.class);
+                // Its instances then go into an ordinary array, which hands them out.
                 self.drop_class(Some(kind));
             }
         }
@@ -6357,16 +6390,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             return;
         };
-        if !self.constructed.contains(&class) {
-            self.constructed.push(class);
-            self.has_changed = true;
-            self.known.borrow_mut().clear();
-            for class in self.context.families.line(class) {
-                if !self.used.contains(&class) {
-                    self.used.push(class);
-                }
-            }
-        }
+        self.note_constructed(class);
         if self.is_checking && self.has_other_prototype(class) {
             self.drop_class(Some(class));
         }
@@ -6374,6 +6398,21 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.made.push((self.module, it.node_id.get(), class));
         }
         self.run_constructor(it.node_id.get(), class, &it.arguments);
+    }
+
+    /// Something makes instances of a class.
+    fn note_constructed(&mut self, class: usize) {
+        if self.constructed.contains(&class) {
+            return;
+        }
+        self.constructed.push(class);
+        self.has_changed = true;
+        self.known.borrow_mut().clear();
+        for class in self.context.families.line(class) {
+            if !self.used.contains(&class) {
+                self.used.push(class);
+            }
+        }
     }
 
     fn note_call(&mut self, call: NodeId, function: FunctionPlace) {
@@ -6813,11 +6852,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.is_checking
-            && let Some(symbol) = self.symbol(it)
+        if let Some(symbol) = self.symbol(it)
+            && let Some(class) = self.by_symbol.get(&symbol)
         {
-            // Its class is used as an object.
-            self.drop_class(self.by_symbol.get(&symbol).copied());
+            self.use_class(it.node_id.get(), *class);
         }
     }
 
@@ -6893,6 +6931,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         if symbol.is_some_and(is_candidate) {
             // `pass` goes through what is used of it.
             return;
+        }
+        if self.is_checking
+            && let Some(heritage) = &it.heritage
+            && let Expression::Identifier(id) = &heritage.expression
+            && let Some(symbol) = self.symbol(id)
+        {
+            // Its instances are objects, so those of the class that it extends have to be too.
+            self.drop_class(self.by_symbol.get(&symbol).copied());
         }
         let this = self.this.take();
         let function = self.function.take();

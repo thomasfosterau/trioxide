@@ -17,6 +17,7 @@ use crate::{
     builtins::Slots,
     class::class_create,
     error,
+    function::{Call, Code},
     heap::{self, Header},
     instance::{Counted, Cyclic, Instance, Links, Nullable},
     key,
@@ -80,6 +81,7 @@ impl FacedClass {
         length: u32,
         parent: Option<&'static LocalKey<Self>>,
         fields: Vec<PropertyKey>,
+        construct: Code,
         define: impl FnOnce(&Object) -> Completion<()>,
     ) -> Self {
         let extends = parent.and_then(|it| it.with(|it| it.constructor.clone()));
@@ -88,11 +90,7 @@ impl FacedClass {
             extends.map(Value::Object),
             length,
             [],
-            |_| {
-                Err(error::type_error(
-                    "The class is compiled to a struct, so only its name can construct instances",
-                ))
-            },
+            construct,
         );
         let class = class.and_then(|(constructor, prototype)| {
             define(&prototype)?;
@@ -106,6 +104,23 @@ impl FacedClass {
             },
             Err(_) => unreachable!("a new object can have any property"),
         }
+    }
+
+    /// The code of a class that the program doesn't use as a value.
+    ///
+    /// # Errors
+    ///
+    /// Always.
+    pub fn construct_nothing(_: &Call<'_>) -> Completion {
+        Err(error::type_error(
+            "The class is compiled to a struct, so only its name can construct instances",
+        ))
+    }
+
+    /// The class itself, if it is a struct.
+    #[must_use]
+    pub fn class(&self) -> Value {
+        self.constructor.as_ref().into()
     }
 
     /// The class's `prototype`.
@@ -293,6 +308,20 @@ impl Links<'_, '_> {
     pub fn face(&mut self, face: &Face) {
         face.trace(self.tracer());
     }
+}
+
+/// Checks that a class that is a struct constructs an instance of its own.
+///
+/// # Errors
+///
+/// If something else is the `new.target`.
+pub fn check_constructed(call: &Call<'_>) -> Completion<()> {
+    if matches!(call.new_target(), Value::Object(it) if it == *call.function) {
+        return Ok(());
+    }
+    Err(error::type_error(
+        "The class is compiled to a struct, so only the class itself can be its new.target",
+    ))
 }
 
 /// The object that stands for an instance.

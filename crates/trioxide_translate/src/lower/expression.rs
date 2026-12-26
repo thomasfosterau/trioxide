@@ -102,6 +102,9 @@ impl<'a> Lowerer<'_, 'a> {
                 self.consuming(it.node_id.get(), value)
             }
             Expression::TaggedTemplateExpression(it) => self.tagged_template(it),
+            Expression::Identifier(it) if let Some(class) = self.class_value(it.node_id.get()) => {
+                class
+            }
             Expression::Identifier(it) => match self.symbol(it) {
                 Some(symbol) => {
                     let value = self.read(symbol);
