@@ -16,7 +16,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Chain, Ex, Integer, Kind, Lender, Lowerer, Unit, argument_expressions,
+    Chain, Ex, Integer, Kind, Lasts, Lender, Lowerer, Unit, argument_expressions,
     integers::compared,
     js_string, literal_to_uint32, quote,
     structs::{self, FieldAccess, numbers, tag_as},
@@ -574,7 +574,7 @@ impl<'a> Lowerer<'_, 'a> {
                     borrows: Some(Lender::Scope),
                     ..Ex::reference("this")
                 },
-                Some(ty) => self.read_instance("this", "this", Storage::Shared, ty),
+                Some(ty) => self.read_instance("this", "this", Storage::Shared, ty, Lasts::Changes),
                 None => Ex::reference("this"),
             };
         }

@@ -205,6 +205,17 @@ enum Kind {
     Reference,
 }
 
+/// Whether a variable in a binding keeps the instance that it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lasts {
+    /// It could get another one.
+    Changes,
+    /// It does, but code could read it before it has one.
+    OnceInitialized,
+    /// It does, and has it whenever something reads it.
+    Initialized,
+}
+
 impl Ex {
     /// An owned `js::Value`.
     fn value(code: impl Into<String>) -> Self {
@@ -1429,7 +1440,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ..Ex::value(format!("{name}.get()"))
             },
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
-                self.read_instance(&name, self.js_name(symbol), variable.storage, ty)
+                let lasts = self.how_instance_lasts(self.module, symbol);
+                self.read_instance(&name, self.js_name(symbol), variable.storage, ty, lasts)
             }
             Storage::Static if let ty @ Type::Mixed(_) = variable.ty => {
                 Ex::of(ty, format!("{name}.with(js::MixedVariable::get)"))
@@ -1536,7 +1548,8 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         {
             let binding = &module.analysis.statics[&Capture::Symbol(symbol)];
             let path = format!("crate::{}::{binding}", module.name);
-            return self.read_instance(&path, name, variable.storage, ty);
+            let lasts = self.how_instance_lasts(module, symbol);
+            return self.read_instance(&path, name, variable.storage, ty, lasts);
         }
         let (id, binding) = match resolved {
             Resolved::Namespace(id) => {
@@ -1582,12 +1595,27 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let is_early_class = flags.intersects(SymbolFlags::Class)
             && (variable.is_checked || self.cyclic.contains(&module.id));
         matches!(variable.storage, Storage::Shared | Storage::Static)
-            && matches!(variable.ty, Type::Any | Type::String)
+            && matches!(variable.ty, Type::Any | Type::String | Type::Instance(_))
             && !is_early_class
             && !module.scoping.symbol_is_mutated(symbol)
             && (!flags.intersects(SymbolFlags::FunctionScopedVariable)
                 // Its declaration can run while code here waits.
                 || !self.body.suspends() && module.is_declared_once(symbol))
+    }
+
+    /// Whether code can refer to the instance in a variable where the variable has it.
+    fn how_instance_lasts(&self, module: &Module<'_>, symbol: SymbolId) -> Lasts {
+        let is_checked = |it: &Variable| it.is_checked || self.cyclic.contains(&module.id);
+        match module.analysis.variables.get(&symbol) {
+            Some(it) if self.is_lasting_binding(module, symbol) => {
+                if is_checked(it) {
+                    Lasts::OnceInitialized
+                } else {
+                    Lasts::Initialized
+                }
+            }
+            _ => Lasts::Changes,
+        }
     }
 
     /// Whether functions capture the value of a variable or of `this`, and not its binding.

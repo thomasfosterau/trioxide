@@ -16,8 +16,8 @@ use oxc_syntax::{
 };
 
 use super::{
-    Body, Ex, Integer, Kind, Lender, Lowerer, Stored, argument_expressions, expression::returned,
-    quote, tag_of, undefined,
+    Body, Ex, Integer, Kind, Lasts, Lender, Lowerer, Stored, argument_expressions,
+    expression::returned, quote, tag_of, undefined,
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
@@ -1276,16 +1276,30 @@ impl<'a> Lowerer<'_, 'a> {
         format!("{name}{suffix}::<{}>", self.type_name(of))
     }
 
-    /// Reads a variable that functions use and that holds instances.
+    /// Reads a variable that functions use and that holds instances. `lasts` says whether code can
+    /// refer to the instance where the variable has it.
     pub(super) fn read_instance(
         &self,
         name: &str,
         js_name: &str,
         storage: Storage,
         ty: InstanceType,
+        lasts: Lasts,
     ) -> Ex {
         let of = self.type_name(ty.of);
         let key = quote(js_name);
+        if !ty.is_nullable && lasts != Lasts::Changes {
+            let code = match (storage, lasts) {
+                (Storage::Static, _) => format!("{name}.with(|it| it.lasting({key}))?"),
+                (_, Lasts::Initialized) => format!("{name}.lasting_instance::<{of}>()"),
+                _ => format!("{name}.lasting_instance_of::<{of}>({key})?"),
+            };
+            return Ex {
+                ty: Type::Instance(ty),
+                is_pure: storage != Storage::Static && lasts == Lasts::Initialized,
+                ..Ex::reference(code)
+            };
+        }
         let code = match (storage, ty.is_nullable) {
             (Storage::Static, true) => format!("{name}.with(js::InstanceVariable::get)"),
             (Storage::Static, false) => format!("{name}.with(|it| it.known({key}))?"),
