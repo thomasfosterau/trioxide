@@ -7,12 +7,12 @@ use icu_locale::{
 };
 
 use super::{
-    IntlSlots, Service, best_available, canonicalize, data, define_class, locales::COLLATIONS,
-    prototypes, record, set_keyword, slots, string_option, tag::Tag,
+    IntlSlots, Service, best_available, canonicalize, construct, data, define_class,
+    locales::COLLATIONS, prototypes, record, set_keyword, slots, string_option, tag::Tag,
 };
 use crate::{
     Call, Completion, Object, Throw, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
+    builtins::{Slots, incompatible_receiver},
     create_array_from_list, error, get_v, to_boolean, to_object, to_string,
 };
 
@@ -357,12 +357,9 @@ fn optional(value: Option<String>) -> Value {
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().locale;
     let constructor = define_class(intl, "Locale", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(call, NAME, &prototypes().locale, Slots::Ordinary)
-                .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::Locale(create(call)?)));
-        Ok(create_from_constructor(call, NAME, &prototypes().locale, slots)?.into())
+        construct(call, NAME, &prototypes().locale, || {
+            Ok(IntlSlots::Locale(create(call)?))
+        })
     });
     constructor.define("length", Value::from(1), crate::Attributes::CONFIGURABLE);
     prototype.methods(&[

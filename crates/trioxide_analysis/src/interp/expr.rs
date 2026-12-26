@@ -989,7 +989,7 @@ impl<'a> Cx<'_, '_, 'a> {
                 if member.optional() {
                     self.may_stop();
                 }
-                let key = self.member_key(member);
+                let key = self.member_key(&object, member);
                 self.leave_chain();
                 self.delete(&object, &key);
             } else {
@@ -1302,7 +1302,7 @@ impl<'a> Cx<'_, '_, 'a> {
                 .and_then(target_member)
             {
                 let object = self.expr(member.object());
-                let key = self.member_key(member);
+                let key = self.member_key(&object, member);
                 let value = self.expr(&assign.right);
                 self.write_prop(&object, &key, &value, assign.node_id.get(), false);
                 return value;
@@ -1316,7 +1316,11 @@ impl<'a> Cx<'_, '_, 'a> {
         };
         // A member target's object and key are evaluated once, for the read and the write.
         let member = simple.as_member_expression();
-        let evaluated = member.map(|member| (self.expr(member.object()), self.member_key(member)));
+        let evaluated = member.map(|member| {
+            let object = self.expr(member.object());
+            let key = self.member_key(&object, member);
+            (object, key)
+        });
         let old = match (member, &evaluated) {
             (Some(member), Some((object, key))) => {
                 let node = member.node_id();
@@ -1467,7 +1471,7 @@ impl<'a> Cx<'_, '_, 'a> {
         node: oxc_syntax::node::NodeId,
     ) {
         let object = self.expr(member.object());
-        let key = self.member_key(member);
+        let key = self.member_key(&object, member);
         self.write_prop(&object, &key, value, node, false);
     }
 
@@ -1595,12 +1599,13 @@ impl<'a> Cx<'_, '_, 'a> {
     }
 
     /// The key a member expression reads, evaluating a computed key.
-    pub fn member_key(&mut self, member: &'a MemberExpression<'a>) -> Key {
+    pub fn member_key(&mut self, object: &Val, member: &'a MemberExpression<'a>) -> Key {
         match member {
             MemberExpression::StaticMemberExpression(member) => {
                 Key::Name(member.property.name.to_string())
             }
             MemberExpression::PrivateFieldExpression(member) => {
+                self.require_private(object, member);
                 Key::Name(format!("#{}", member.field.name))
             }
             MemberExpression::ComputedMemberExpression(member) => {
@@ -1682,7 +1687,7 @@ impl<'a> Cx<'_, '_, 'a> {
         if optional {
             self.may_stop();
         }
-        let key = self.member_key(member);
+        let key = self.member_key(&object, member);
         let mut value = self.read_prop_at(&object, &key, node, member);
         if optional && object.ty.may_be_nullish() {
             value = value.join(&Val::proven(Type::Undefined));

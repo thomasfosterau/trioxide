@@ -911,7 +911,7 @@ pub(crate) fn push_dense(object: &Object, values: &[Value]) -> bool {
     let Some(array) = object.as_array() else {
         return false;
     };
-    if !array.length_writable.get() {
+    if !array.length_writable.get() || !object.inherits_no_elements() {
         return false;
     }
     for value in values {

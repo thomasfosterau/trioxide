@@ -5,16 +5,12 @@ await-using/throws-if-initializer-not-object.js | wrong
 block/tco-stmt-list.js | wrong
 block/tco-stmt.js | wrong
 class/definition/methods-restricted-properties.js | wrong
-class/elements/grammar-private-field-optional-chaining.js strict | wrong
 class/elements/indirect-eval-contains-arguments.js | wrong
 class/elements/nested-indirect-eval-contains-arguments.js | wrong
 class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
 class/elements/private-class-field-on-nonextensible-objects.js | wrong
-class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wrong
-class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
 class/elements/private-indirect-eval-contains-arguments.js | wrong
 class/elements/privatefieldset-typeerror-1.js strict | wrong
-class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/method-static/dflt-params-ref-later.js strict | wrong
 class/restricted-properties.js | wrong
 class/scope-name-lex-close.js | wrong

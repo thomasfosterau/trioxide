@@ -56,13 +56,14 @@ const supported = fixtures.filter((name) => !(name in UNSUPPORTED));
 const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number);
 assert.ok(part >= 1 && part <= parts, `PART is ${process.env.PART}`);
 
-/** The program: runs the fixture its argument names. */
+/** The program: runs the fixture its argument names, and prints what that returns. */
 function entry(names, directory) {
   const cases = names.map((name) => `  ${JSON.stringify(name)}: () => import('${directory}/${name}/input.js'),`);
   return `const fixtures: Record<string, () => Promise<{ main(): unknown }>> = {
 ${cases.join('\n')}
 };
-await (await fixtures[process.argv[2]]()).main();
+const result = await (await fixtures[process.argv[2]]()).main();
+if (result !== undefined) console.log(String(result));
 `;
 }
 
@@ -161,7 +162,8 @@ for (const name of fixtures) {
       return;
     }
     const module = path.join(outDir, 'node', name, 'input.js');
-    const script = `await (await import(${JSON.stringify(module)})).main();`;
+    const script = `const result = await (await import(${JSON.stringify(module)})).main();
+      if (result !== undefined) console.log(String(result));`;
     const [node, native, collecting, sharing] = await Promise.all([
       execute(process.execPath, ['--input-type=module', '--eval', script]),
       execute(binaries.get(name), [name]),

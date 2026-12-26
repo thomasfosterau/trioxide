@@ -13,10 +13,7 @@ call/tco-non-eval-with.js | wrong
 class/elements/indirect-eval-contains-arguments.js | wrong
 class/elements/nested-indirect-eval-contains-arguments.js | wrong
 class/elements/nested-private-indirect-eval-contains-arguments.js | wrong
-class/elements/private-getter-shadowed-by-field-on-nested-class.js strict | wrong
-class/elements/private-getter-shadowed-by-getter-on-nested-class.js strict | wrong
 class/elements/private-indirect-eval-contains-arguments.js | wrong
-class/elements/static-private-method-subclass-receiver.js strict | wrong
 class/private-getter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-method-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
 class/private-setter-brand-check-multiple-evaluations-of-class-function-ctor.js | wrong
@@ -26,7 +23,6 @@ class/private-static-method-brand-check-multiple-evaluations-of-class-function-c
 class/private-static-setter-multiple-evaluations-of-class-function-ctor.js | wrong
 class/restricted-properties.js | wrong
 class/subclass-builtins/subclass-Function.js | wrong
-coalesce/chainable.js sloppy | wrong
 coalesce/tco-pos-null.js | wrong
 coalesce/tco-pos-undefined.js | wrong
 comma/tco-final.js | wrong

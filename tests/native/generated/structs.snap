@@ -119,35 +119,34 @@ fn find_direct(
 }
 fn increment_direct() -> js::Completion<f64> {
     let _depth = js::Depth::enter()?;
-    let own = js::Binding::holding_cyclic::<
-        Counter,
-    >(js::Nullable::of(self::counter_new()?));
-    {
-        let object = own.known_instance::<Counter>("own")?;
-        (&object)
-            .link(
-                |it| &it.changed,
-                js::Nullable::of(
-                    js::Instance::new(Function {
-                        header: js::Header::new(),
-                        captures: js::Captures::new([&own], []),
-                        code: |call| {
-                            let _depth = js::Depth::enter()?;
-                            let [own] = call.captures();
-                            Ok(
-                                (({
-                                    let object = own.known_instance::<Counter>("own")?;
-                                    let old = (&object).count.get();
-                                    let updated = js::rounded_integer(old + 1);
-                                    (&object).count.set(updated);
-                                    old
-                                }) as f64),
-                            )
-                        },
-                    }),
-                ),
-            );
-    }
+    let own = self::counter_new()?;
+    (&own)
+        .link(
+            |it| &it.changed,
+            js::Nullable::of(
+                js::Instance::new(Function {
+                    header: js::Header::new(),
+                    captures: js::Captures::new(
+                        [],
+                        [],
+                        [js::Kept::of_cyclic::<Counter>(own.as_nullable())],
+                    ),
+                    code: |call| {
+                        let _depth = js::Depth::enter()?;
+                        let [own] = call.instances();
+                        let own = &*own.instance::<Counter>();
+                        Ok(
+                            (({
+                                let old = (own).count.get();
+                                let updated = js::rounded_integer(old + 1);
+                                (own).count.set(updated);
+                                old
+                            }) as f64),
+                        )
+                    },
+                }),
+            ),
+        );
     return Ok(
         (({
             let object = COUNTER_2.with(|it| it.known("counter"))?;
@@ -309,28 +308,30 @@ impl js::Cyclic for Counter {
 }
 fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
     let _depth = js::Depth::enter()?;
-    let this = js::Binding::holding_cyclic::<Counter>(js::Nullable::of(this.clone()));
     return Ok(
         js::Value::Object(
-            js::function_create(
-                js::FunctionKind::Method,
-                &js::key!(""),
-                0,
-                [&this],
-                |call| {
-                    let [this] = call.captures();
-                    Ok(
-                        js::Value::number(
-                            (({
-                                let object = this.known_instance::<Counter>("this")?;
-                                let old = (&object).count.get();
-                                let updated = js::rounded_integer(old + 1);
-                                (&object).count.set(updated);
-                                updated
-                            }) as f64),
-                        ),
-                    )
-                },
+            js::with_instances(
+                js::function_create(
+                    js::FunctionKind::Method,
+                    &js::key!(""),
+                    0,
+                    [],
+                    |call| {
+                        let [this] = call.instances();
+                        let this = &*this.instance::<Counter>();
+                        Ok(
+                            js::Value::number(
+                                (({
+                                    let old = (this).count.get();
+                                    let updated = js::rounded_integer(old + 1);
+                                    (this).count.set(updated);
+                                    updated
+                                }) as f64),
+                            ),
+                        )
+                    },
+                ),
+                [js::Kept::of_cyclic::<Counter>(this.as_nullable())],
             ),
         ),
     );

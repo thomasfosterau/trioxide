@@ -1,6 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-Array/set-with-indexed-property-on-prototype-chain.js | wrong
-Array/sort-delete-ascending-order.js | wrong
 Date/non-iso.js | wrong
 Function/Function-prototype.js | wrong
 Function/arguments-parameter-shadowing.js | wrong
@@ -8,30 +6,19 @@ Function/function-bind.js | wrong
 Function/function-caller-restrictions.js | wrong
 Function/function-caller.js | wrong
 Function/throw-type-error.js | wrong
-JSON/cyclic-stringify.js | wrong
 JSON/parse-with-source.js | wrong
 PrivateName/modify-non-extensible.js | wrong
 PrivateName/unicode-names.js | wrong
 Proxy/revoked-get-function-realm-typeerror.js | wrong
-Reflect/apply.js | wrong
-RegExp/constructor-ordering-2.js | wrong
-RegExp/flags-param-handling.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
-RegExp/match-local-tolength-recompilation.js | wrong
-RegExp/replace-local-tolength-recompilation.js | wrong
-RegExp/split-trace.js | wrong
-RegExp/unicode-back-reference.js | wrong
 RegExp/unicode-braced.js | wrong
 RegExp/unicode-class-lead-trail.js | wrong
-RegExp/unicode-ignoreCase-escape.js | wrong
 RegExp/unicode-lead-trail.js | wrong
 RegExp/unicode-raw.js | wrong
 Set/difference.js | wrong
 String/replace-math.js | crash
 String/string-upper-lower-mapping.js | rust
 Symbol/comparisons.js | wrong
-TypedArray/from_errors.js | wrong
-TypedArray/indexOf-and-lastIndexOf.js | wrong
 async-functions/constructor.js | wrong
 async-functions/toString.js | wrong
 class/derivedConstructorTDZExplicitThis.js strict | wrong
@@ -39,7 +26,6 @@ class/methodOverwrites.js strict | wrong
 class/parenExprToString.js | wrong
 class/strictExecution.js sloppy | wrong
 class/superCallOrder.js | wrong
-class/superCallProperBase.js strict | wrong
 eval/exhaustive-global-strictcaller-indirect-normalcode.js | wrong
 expressions/destructuring-array-default-call.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-class.js | unsupported: eval can't be compiled ahead of time
@@ -48,7 +34,6 @@ expressions/destructuring-array-default-function.js | unsupported: eval can't be
 expressions/destructuring-array-default-simple.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-yield.js | unsupported: eval can't be compiled ahead of time
 expressions/exponentiation-unparenthesised-unary.js | wrong
-expressions/nullish-coalescing.js | wrong
 expressions/object-literal-__proto__.js | wrong
 expressions/short-circuit-compound-assignment-anon-fns.js strict | wrong
 extensions/arguments-property-access-in-function.js | wrong
@@ -58,7 +43,6 @@ extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
 generators/runtime.js | wrong
-generators/yield-star-throw-htmldda.js | wrong
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
 regress/regress-1507322-deep-weakmap.js | crash

@@ -135,6 +135,20 @@ pub fn evaluate_script(source: &JsString) -> Completion {
     })
 }
 
+/// Throws an error of the current realm if source text for an indirect `eval` has early errors.
+pub(crate) fn check_eval(source: &JsString) -> Completion<()> {
+    parse(
+        &SourceText::new(source).text,
+        &Surroundings::default(),
+        |_| Ok(()),
+    )
+}
+
+/// `PerformEval` for a string in an indirect `eval`.
+pub(crate) fn evaluate_string(source: &JsString) -> Completion {
+    evaluate_directly(source, false, Vec::new())
+}
+
 /// `PerformEval` for a string. Without scopes it is indirect.
 fn evaluate_directly(source: &JsString, is_strict: bool, scopes: Vec<Scope>) -> Completion {
     let mut source = SourceText::new(source);
@@ -155,7 +169,7 @@ fn evaluate_directly(source: &JsString, is_strict: bool, scopes: Vec<Scope>) -> 
 /// The global `eval` as a function, which is an indirect one.
 pub(crate) fn evaluate_indirectly(call: &Call<'_>) -> Completion {
     match call.arguments.first() {
-        Some(Value::String(source)) => evaluate_directly(source, false, Vec::new()),
+        Some(Value::String(source)) => evaluate_string(source),
         Some(value) => Ok(value.clone()),
         None => Ok(Value::Undefined),
     }

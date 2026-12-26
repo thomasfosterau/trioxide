@@ -55,7 +55,7 @@ impl Features {
                 "localeCompare" => own.intl = true,
                 "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
-                "eval" => own.interpret = true,
+                "eval" | "ShadowRealm" => own.interpret = true,
                 "Function" => own.interpret |= can_make_functions(nodes, node),
                 // `AsyncFunction` and the like only have a name as this.
                 "constructor" => own.interpret |= is_constructor_of_functions(nodes, node),

@@ -3,29 +3,125 @@
 //! Such a function has no object. What calls it knows the types of its parameters and of what it
 //! returns, and calls its code through a pointer that the struct holds, next to its [`Captures`].
 
+use std::{any::Any, marker::PhantomData, mem::ManuallyDrop, ops::Deref, rc::Rc};
+
 use crate::{
     Completion, Value,
     environment::Binding,
-    instance::{Instance, Links, Nullable},
+    instance::{Cyclic, Instance, Links, Nullable},
     operations::not_a_function,
+    trace::{Trace, Tracer},
 };
+
+/// An instance that a function captured, or `null` or `undefined` instead of one, from a variable
+/// whose value doesn't change.
+#[derive(Debug, Clone)]
+pub struct Kept(What);
+
+#[derive(Debug, Clone)]
+enum What {
+    Nullish(Value),
+    /// The instance of a class that can't lead back to the function.
+    Instance(Rc<dyn Any>),
+    /// One that can.
+    Cyclic(Rc<dyn Cyclic>),
+}
+
+impl Kept {
+    /// One of a class whose instances can't lead back to the function.
+    pub fn of<T: 'static>(value: &Nullable<T>) -> Self {
+        Self(match value.object() {
+            Some(instance) => What::Instance(instance.clone().into_rc()),
+            None => What::Nullish(value.nullish()),
+        })
+    }
+
+    /// One of a class whose instances can.
+    pub fn of_cyclic<T: Cyclic>(value: &Nullable<T>) -> Self {
+        Self(match value.object() {
+            Some(instance) => What::Cyclic(instance.clone().into_rc()),
+            None => What::Nullish(value.nullish()),
+        })
+    }
+
+    fn known<T: 'static>(&self) -> Option<&T> {
+        let instance: &dyn Any = match &self.0 {
+            What::Nullish(_) => return None,
+            What::Instance(instance) => &**instance,
+            What::Cyclic(instance) => &**instance,
+        };
+        let instance = instance.downcast_ref();
+        Some(instance.expect("the compiler knows the class of what it captured"))
+    }
+
+    /// The instance, which is always there.
+    #[inline]
+    pub fn instance<T: 'static>(&self) -> Lending<'_, Instance<T>> {
+        let instance = self.known().expect("compiled code captured an instance");
+        // SAFETY: it is in an `Rc`, whose count stays with `self`.
+        Lending::new(Instance::from_rc(unsafe { Rc::from_raw(instance) }))
+    }
+
+    /// The same for one that could be `null` or `undefined`.
+    #[inline]
+    pub fn nullable<T: 'static>(&self) -> Lending<'_, Nullable<T>> {
+        Lending::new(match (self.known(), &self.0) {
+            // SAFETY: as above.
+            (Some(it), _) => Nullable::of(Instance::from_rc(unsafe { Rc::from_raw(it) })),
+            (None, What::Nullish(value)) => Nullable::from_nullish(value),
+            (None, _) => Nullable::UNDEFINED,
+        })
+    }
+}
+
+impl Trace for Kept {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let What::Cyclic(instance) = &self.0 {
+            tracer.instance(instance);
+        }
+    }
+}
+
+/// A reference to an instance that isn't counted, as something else has one for as long.
+#[derive(Debug)]
+pub struct Lending<'k, T>(ManuallyDrop<T>, PhantomData<&'k ()>);
+
+impl<T> Lending<'_, T> {
+    #[inline]
+    fn new(value: T) -> Self {
+        Self(ManuallyDrop::new(value), PhantomData)
+    }
+}
+
+impl<T> Deref for Lending<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
 
 /// The variables around a function that it uses.
 pub struct Captures {
     bindings: Box<[Binding]>,
     /// Those that keep the value they had when the function was made.
     values: Box<[Value]>,
+    /// The same for instances.
+    instances: Box<[Kept]>,
 }
 
 impl Captures {
     /// Those of a function that is made now.
-    pub fn new<const N: usize, const M: usize>(
+    pub fn new<const N: usize, const M: usize, const K: usize>(
         bindings: [&Binding; N],
         values: [&Value; M],
+        instances: [Kept; K],
     ) -> Self {
         Self {
             bindings: bindings.into_iter().cloned().collect(),
             values: values.into_iter().cloned().collect(),
+            instances: instances.into_iter().collect(),
         }
     }
 
@@ -42,6 +138,13 @@ impl Captures {
         let values = (&*self.values).try_into().ok();
         values.expect("compiled code knows what it captured")
     }
+
+    /// The instances, in the order that [`Self::new`] got them.
+    #[inline]
+    pub fn instances<const N: usize>(&self) -> &[Kept; N] {
+        let instances = (&*self.instances).try_into().ok();
+        instances.expect("compiled code knows what it captured")
+    }
 }
 
 impl Links<'_, '_> {
@@ -54,6 +157,9 @@ impl Links<'_, '_> {
             }
             for value in &captures.values {
                 self.any(value);
+            }
+            for instance in &captures.instances {
+                instance.trace(self.tracer());
             }
         }
     }
