@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell, UnsafeCell},
     fmt,
+    mem::ManuallyDrop,
     rc::{Rc, Weak},
     thread::LocalKey,
 };
@@ -56,6 +57,7 @@ impl Special {
     /// Not a kind of key, but there is room for it here: `[[Extensible]]` is `false`.
     const FIXED: Self = Self(16);
 
+    #[inline]
     fn of(slots: &Slots) -> Self {
         match slots {
             // Only their indices and `length` are special, and a site's key is no index.
@@ -177,12 +179,14 @@ impl Prototype {
 
 /// The internal slots of an object. They are the same for good, but an ordinary object can become the
 /// face of an instance.
-struct Kept(UnsafeCell<Slots>);
+///
+/// Of the many kinds, most objects have one of two: freeing those needs no search for what to do.
+struct Kept(ManuallyDrop<UnsafeCell<Slots>>);
 
 impl Kept {
     #[inline]
     const fn new(slots: Slots) -> Self {
-        Self(UnsafeCell::new(slots))
+        Self(ManuallyDrop::new(UnsafeCell::new(slots)))
     }
 
     #[inline]
@@ -201,6 +205,28 @@ impl Kept {
         // SAFETY: no reference to what is inside `Slots::Ordinary` exists, and it needs no drop.
         unsafe { self.0.get().write(slots) };
     }
+
+    fn take(&mut self) -> Slots {
+        std::mem::replace(self.0.get_mut(), Slots::Ordinary)
+    }
+}
+
+impl Drop for Kept {
+    #[inline]
+    fn drop(&mut self) {
+        #[inline(never)]
+        fn free(slots: &mut Kept) {
+            // SAFETY: only `drop` calls this, after which nothing uses the slots.
+            unsafe { ManuallyDrop::drop(&mut slots.0) };
+        }
+
+        match self.0.get_mut() {
+            Slots::Ordinary => {}
+            // SAFETY: nothing uses the slots after this.
+            Slots::Function(function) => unsafe { std::ptr::drop_in_place(function) },
+            _ => free(self),
+        }
+    }
 }
 
 /// Frees long chains of objects without recursing as deep as they are long.
@@ -216,7 +242,7 @@ impl Drop for Data {
                 _prototype: self.prototype.replace(None),
                 _properties: self.properties.take(),
                 _rare: self.rare.take(),
-                _slots: std::mem::replace(self.slots.0.get_mut(), Slots::Ordinary),
+                _slots: self.slots.take(),
             }));
         }
     }
@@ -452,6 +478,11 @@ impl<'o> Found<'o> {
 /// Creating objects, and what the runtime keeps in them.
 impl Object {
     /// `MakeBasicObject`, with internal slots.
+    #[expect(
+        clippy::inline_always,
+        reason = "callers know the kind of slots, so all that depends on it is known there"
+    )]
+    #[inline(always)]
     pub(crate) fn with_slots(prototype: Option<Self>, slots: Slots) -> Self {
         // Collections get their contents later, and don't know the object they belong to.
         let is_collection = matches!(
@@ -463,17 +494,22 @@ impl Object {
                 | Slots::FinalizationRegistry(_)
                 | Slots::DisposableStack(_)
         );
-        let object = Self(Rc::new(Data {
-            header: Header::of_object(Special::of(&slots)),
-            prototype: Prototype::new(prototype),
-            properties: RefCell::new(Properties::new()),
-            rare: OnceCell::new(),
-            slots: Kept::new(slots),
-        }));
+        let special = Special::of(&slots);
+        let object = Self::allocate(prototype, slots, special);
         if is_collection {
             object.add_candidate();
         }
         object
+    }
+
+    fn allocate(prototype: Option<Self>, slots: Slots, special: Special) -> Self {
+        Self(Rc::new(Data {
+            header: Header::of_object(special),
+            prototype: Prototype::new(prototype),
+            properties: RefCell::new(Properties::new()),
+            rare: OnceCell::new(),
+            slots: Kept::new(slots),
+        }))
     }
 
     /// `OrdinaryObjectCreate`.
