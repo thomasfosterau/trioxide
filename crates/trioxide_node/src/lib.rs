@@ -3,13 +3,14 @@
 //!
 //! Everything runs on one thread (a current-thread runtime and a `LocalSet`), as in Node:
 //! handlers interleave only at `await`, so module state needs no locks and a handler sees the
-//! same states it would in JS.
+//! same states it would in JS. With `serverThreads` there are several copies of all of it.
 //!
 //! An exception nothing catches ends a Node process with exit code 1, and generated programs
 //! can't catch any, so [`throw`] does the same.
 
 mod convert;
 mod http;
+mod replicas;
 mod url;
 
 use std::{cell::RefCell, io::Write as _, process::exit, time::Duration};
@@ -20,6 +21,7 @@ pub use crate::{
         string_length, truthy_number,
     },
     http::{Chunk, IncomingMessage, RequestBody, Server, ServerResponse},
+    replicas::run_replicas,
     url::Url,
 };
 
@@ -76,6 +78,9 @@ pub fn throw(error: &str) -> ! {
 
 /// `console.log` of already formatted text.
 pub fn console_log(line: &str) {
+    if replicas::is_silent() {
+        return;
+    }
     // Like Node, a closed stdout doesn't stop the program.
     let _ = writeln!(std::io::stdout(), "{line}");
 }

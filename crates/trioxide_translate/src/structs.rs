@@ -32,6 +32,7 @@ mod errors;
 mod families;
 mod functions;
 mod iterables;
+mod named_writes;
 mod narrowing;
 mod opened;
 
@@ -82,7 +83,9 @@ pub use self::{
     errors::ErrorStatement,
     families::Families,
     functions::{THIS, parameter_field},
-    iterables::{implied_call, implied_call_at, symbol_key, symbol_name},
+    iterables::{
+        implied_call, implied_call_at, symbol_function, symbol_in_errors, symbol_key, symbol_name,
+    },
     narrowing::Narrowing,
 };
 use crate::{
@@ -930,6 +933,8 @@ pub struct Context<'c, 'a> {
     /// Whether classes stay as they are where the program has them as values, which [`find`] finds
     /// out.
     pub has_plain_classes: bool,
+    /// Assignments to properties that can't be members of a class, which [`find`] finds.
+    pub named_writes: FxHashSet<(usize, NodeId)>,
     /// What [`find`] finds out about the uses of private names.
     pub claims: Uses,
 }
@@ -1492,7 +1497,12 @@ impl<'a> Candidate<'a> {
                     candidate.methods.push((key, &it.value));
                 }
                 ClassElement::MethodDefinition(it) if !it.r#static => {
-                    let (key, _) = static_key(&it.key, private_id)?;
+                    let key = static_key(&it.key, private_id).map(|(key, _)| key);
+                    // Only for objects.
+                    let key = key.or_else(|| {
+                        let (name, key) = symbol_key(&it.key, scoping)?;
+                        (name == "[Symbol.toStringTag]").then_some(Key::Public(key))
+                    })?;
                     let key = if it.kind.is_get() {
                         key.getter()
                     } else {
@@ -1881,8 +1891,10 @@ fn static_key<'a>(
 pub fn find<'a>(mut context: Context<'_, 'a>) -> (Vec<Struct>, Vec<(Structs, FieldValues<'a>)>) {
     let candidates = std::mem::take(&mut context.candidates);
     (context.candidates, context.families) = families::find(candidates, &context.modules);
+    context.named_writes = named_writes::find(&context.modules, &context.candidates);
     context.claims = Uses::find(&context.modules, &context.candidates);
-    context.has_plain_classes = class_values::stay_as_declared(&context.modules);
+    context.has_plain_classes =
+        class_values::stay_as_declared(&context.modules, &context.named_writes);
     let mut all = Vec::new();
     let mut found = Vec::new();
     found.resize_with(context.modules.len(), Default::default);
@@ -1963,7 +1975,7 @@ fn find_in<'a>(
     let mut dropped: Vec<bool> = candidates.map(|it| !modules.contains(&it.module)).collect();
     dropped.resize(context.candidates.len() + literals.forms.len(), false);
     let mut narrowed = Narrowed::default();
-    let elsewhere = opened::Writes::outside(&context.modules, modules);
+    let elsewhere = opened::Writes::outside(context, modules);
     while dropped.contains(&false) {
         let before = (dropped.clone(), doubted.clone(), opened.clone());
         let mut walker = Walker::new(context, modules, &literals, (&mut dropped, &mut doubted));
@@ -4223,25 +4235,32 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if !ty.others.has(Kinds::UNKNOWN) {
             return ty;
         }
-        let name = match slot {
+        let nullable = |class| Ty {
+            undefined: true,
+            null: true,
+            ..Ty::instance(class)
+        };
+        let (module, name) = match slot {
             Slot::Variable((module, symbol)) => {
-                self.context.modules[module].scoping.symbol_name(symbol)
+                let scoping = self.context.modules[module].scoping;
+                (module, scoping.symbol_name(symbol))
             }
             // The passes keep the names of private ones only.
             Slot::Field(root, field) if root < self.context.candidates.len() => {
                 match self.context.families.fields(root).get(field) {
-                    Some((Key::Private(_), name)) => *name,
+                    Some((Key::Private(_), name)) => (self.context.candidates[root].module, *name),
                     _ => return ty,
                 }
             }
+            Slot::Result(place) => {
+                let declared = self.direct(place).and_then(|it| it.declared.as_deref());
+                let class = declared.and_then(|name| self.class_named(place.0, name));
+                return class.map_or(ty, nullable);
+            }
             _ => return ty,
         };
-        if let Some(class) = self.declared_class(name) {
-            return Ty {
-                undefined: true,
-                null: true,
-                ..Ty::instance(class)
-            };
+        if let Some(class) = self.declared_class(module, name) {
+            return nullable(class);
         }
         if ty.class.is_some() || !matches!(slot, Slot::Variable(_)) {
             return ty;
@@ -4257,16 +4276,25 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The class whose instances what has a name is declared to hold, if they are structs. One in any
     /// value is its object then.
-    fn declared_class(&self, name: &str) -> Option<usize> {
+    fn declared_class(&self, module: usize, name: &str) -> Option<usize> {
         let (class, original) = declared_class(name)?;
-        let named = |name: &str| {
-            let mut candidates = self.context.candidates.iter();
-            candidates.position(|it| {
-                let id = it.class.and_then(|it| it.id.as_ref());
-                id.is_some_and(|it| it.name == name)
-            })
-        };
-        let class = named(class).or_else(|| named(original?))?;
+        self.class_named(module, class)
+            .or_else(|| self.class_named(module, original?))
+    }
+
+    /// The class that a module means by this name, if its instances are structs. Only classes of
+    /// the same module can have the name of another, and those of a program that of one of ours.
+    fn class_named(&self, module: usize, name: &str) -> Option<usize> {
+        let candidates = self.context.candidates.iter().enumerate();
+        let named = candidates.filter(|(_, it)| {
+            let id = it.class.and_then(|it| it.id.as_ref());
+            id.is_some_and(|it| it.name == name)
+        });
+        let is_library = |module: usize| self.context.modules[module].is_library;
+        let (class, _) = named.max_by_key(|(_, it)| {
+            let is_near = is_library(it.module) == is_library(module);
+            (it.module == module, is_near)
+        })?;
         let is_struct = !self.dropped[class] && !self.is_boxable(class);
         is_struct.then_some(class)
     }
@@ -4423,10 +4451,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Expression::PrivateFieldExpression(it) => self.private(it),
             Expression::ComputedMemberExpression(it) => {
                 let symbol = || {
-                    let name = iterables::symbol(&it.expression, self.here().scoping)?.1;
-                    Some(Property {
+                    let (name, key) = iterables::symbol(&it.expression, self.here().scoping)?;
+                    // Its getter is only for objects.
+                    (name != "[Symbol.toStringTag]").then_some(Property {
                         object: &it.object,
-                        key: Key::Public(name),
+                        key: Key::Public(key),
                     })
                 };
                 self.tuple_element(it).or_else(symbol)
@@ -5579,7 +5608,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
             }
         }
-        Some(classes)
+        // Code that doesn't know the class could give the others such a property.
+        let all_have_it = classes.len() == families.below(class).count();
+        (all_have_it || !self.is_opened(class)).then_some(classes)
     }
 
     /// Goes through a property of a candidate, list or object that is read, and returns whether
@@ -7295,6 +7326,12 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
         self.function = function;
         self.results = results;
         self.is_guarded = was_guarded;
+    }
+
+    fn visit_private_field_expression(&mut self, it: &PrivateFieldExpression<'a>) {
+        // A target whose object isn't known to be a struct.
+        self.checks_private(&it.field);
+        walk::walk_private_field_expression(self, it);
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {

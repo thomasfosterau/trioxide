@@ -163,10 +163,12 @@ for (const name of fixtures) {
     }
     const module = path.join(outDir, 'node', name, 'input.js');
     const script = `await (await import(${JSON.stringify(module)})).main();`;
-    const [node, native, collecting] = await Promise.all([
+    const [node, native, collecting, sharing] = await Promise.all([
       execute(process.execPath, ['--input-type=module', '--eval', script]),
       execute(binaries.get(name), [name]),
       execute(binaries.get(name), [name], { TRIOXIDE_COLLECT_EVERY: '1' }),
+      // Threads share loops however small.
+      /loops|typed-array/.test(name) && execute(binaries.get(name), [name], { TRIOXIDE_SHARE_LOOPS_FROM: '1' }),
     ]);
     assert.equal(node.code, 0, `the fixture failed in Node:\n${node.stderr}`);
     assert.equal(native.stdout, withoutPositions(node.stdout), native.stderr);
@@ -174,5 +176,6 @@ for (const name of fixtures) {
     // Warnings have the id of their process.
     const withoutId = (own) => ({ ...own, stderr: own.stderr.replace(/^\(node:\d+\)/gm, '(node)') });
     assert.deepEqual(withoutId(collecting), withoutId(native));
+    if (sharing) assert.deepEqual(withoutId(sharing), withoutId(native));
   });
 }

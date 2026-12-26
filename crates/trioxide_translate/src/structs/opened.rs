@@ -18,10 +18,11 @@ use oxc_ast::ast::{
     UnaryExpression,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::node::NodeId;
 use oxc_syntax::operator::UnaryOperator;
 use rustc_hash::FxHashSet;
 
-use super::{Assigned, Direct, Key, Kinds, ModuleContext, Property, Shown, Slot, Ty, Walker};
+use super::{Assigned, Context, Direct, Key, Kinds, Property, Shown, Slot, Ty, Walker};
 use crate::analysis::Type;
 
 /// How many steps `js::Late` has room for.
@@ -366,6 +367,11 @@ impl<'a> Walker<'_, '_, 'a> {
         self.has_changed |= !std::mem::replace(&mut self.writes_any, true);
     }
 
+    /// Whether an assignment can't be one of a member of a class.
+    fn is_named_write(&self, target: NodeId) -> bool {
+        self.context.named_writes.contains(&(self.module, target))
+    }
+
     /// Something of type `given` is assigned to `it`.
     pub(super) fn note_target(&mut self, it: &SimpleAssignmentTarget<'a>, given: Ty) {
         match it {
@@ -375,7 +381,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 self.note_written(&it.property.name, given);
             }
             SimpleAssignmentTarget::ComputedMemberExpression(it)
-                if self.is_unknown_object(&it.object) =>
+                if self.is_unknown_object(&it.object) && !self.is_named_write(it.node_id.get()) =>
             {
                 if let Expression::StringLiteral(name) = &it.expression {
                     self.note_written(name.value.as_str().unwrap_or_default(), given);
@@ -537,6 +543,8 @@ fn given_names<'a>(it: &CallExpression<'a>) -> Vec<&'a str> {
 /// What code does with properties of whatever objects it has.
 #[derive(Default)]
 pub(super) struct Writes<'a> {
+    /// Assignments in the module that this is at which can't be ones of a member.
+    named: FxHashSet<NodeId>,
     assigned: FxHashSet<&'a str>,
     deleted: FxHashSet<&'a str>,
     /// It assigns some whose names it calculates.
@@ -547,11 +555,15 @@ impl<'a> Writes<'a> {
     /// What all other modules than `inside` do. Values can get there without an import. The
     /// implementations of Node's modules only assign properties of a program's instances if they
     /// are documented to, so a value that doesn't fit there is left for the field itself to find.
-    pub(super) fn outside(modules: &[ModuleContext<'_, 'a>], inside: &[usize]) -> Self {
+    pub(super) fn outside(context: &Context<'_, 'a>, inside: &[usize]) -> Self {
+        let modules = &context.modules;
         let mut writes = Self::default();
         let is_own = inside.iter().any(|it| modules[*it].is_library);
         for (place, module) in modules.iter().enumerate() {
             if !inside.contains(&place) && (is_own || !module.is_library) {
+                let named = context.named_writes.iter();
+                let named = named.filter(|(module, _)| *module == place);
+                writes.named = named.map(|(_, node)| *node).collect();
                 writes.visit_program(module.program);
             }
         }
@@ -565,6 +577,8 @@ impl<'a> Visit<'a> for Writes<'a> {
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
                 self.assigned.insert(it.property.name.as_str());
             }
+            SimpleAssignmentTarget::ComputedMemberExpression(it)
+                if self.named.contains(&it.node_id.get()) => {}
             SimpleAssignmentTarget::ComputedMemberExpression(it) => match &it.expression {
                 Expression::NumericLiteral(_) => {}
                 Expression::StringLiteral(name) => self.assigned.extend(name.value.as_str()),

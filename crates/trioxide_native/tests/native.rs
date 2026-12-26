@@ -106,6 +106,7 @@ fn translated_programs() {
         "callbacks",
         "nested",
         "spread",
+        "shared-loops",
         "values",
         "unions",
         "mixed",

@@ -32,7 +32,7 @@ use tokio::{
     task::spawn_local,
 };
 
-use crate::{convert::number_to_string, throw};
+use crate::{convert::number_to_string, replicas, throw};
 
 /// `http.IncomingMessage`: a request.
 #[derive(Debug, Clone)]
@@ -304,15 +304,20 @@ where
         let port = port as u16;
         let handler = self.0.clone();
         spawn_local(async move {
-            let listener = match bind(port, host.as_deref()).await {
+            let bound = bind(port, host.as_deref());
+            let mut listener = match replicas::listen(port, host.as_deref(), bound).await {
                 Ok(listener) => listener,
                 Err(error) => throw(&format!("Error: listen: {error} (port {port})")),
             };
             callback();
             loop {
                 match listener.accept().await {
-                    Ok((stream, _)) => {
-                        spawn_local(serve(stream, handler.clone()));
+                    Ok((stream, load)) => {
+                        let served = serve(stream, handler.clone());
+                        spawn_local(async move {
+                            served.await;
+                            drop(load);
+                        });
                     }
                     // Out of file descriptors, say: let connections finish.
                     Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
