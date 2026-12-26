@@ -303,3 +303,23 @@ console.log(twice(1, 2, 3), twice(1));
   function arguments() {}
   console.log(typeof arguments, typeof x, x.length);
 })();
+
+// All of a block sees the last of several functions.
+(function () {
+  {
+    console.log(f());
+    function f() { return 3; }
+    console.log(f());
+    function f() { return 4; }
+    console.log(f());
+  }
+  console.log(f());
+  {
+    console.log(g());
+    function g() { return 3; }
+    console.log(g());
+    l: function g() { return 4; }
+    console.log(g());
+  }
+  console.log(g());
+})();
