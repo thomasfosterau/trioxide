@@ -8,6 +8,7 @@ mod callbacks;
 mod class;
 mod closures;
 mod collections;
+mod constants;
 mod expression;
 mod faces;
 mod function;
@@ -1050,6 +1051,9 @@ pub fn program(
     let mut own_names = Vec::new();
     for module in &graph.0 {
         let mut items = crate::names::Names::default();
+        for own in ["instantiate", "evaluate", "namespace"] {
+            items.unique(own.to_owned());
+        }
         let (direct, new) = function::direct_names(&module.analysis, &mut items);
         names.direct.push(direct);
         own_names.push((items, new));

@@ -47,7 +47,7 @@ impl Trace for Elements {
     }
 }
 
-/// Arrays longer than this start sparse.
+/// Arrays longer than this start sparse, and don't get more than a few holes at once.
 const MAX_HOLES: usize = 1 << 25;
 /// How far past the end an element can be written before the array becomes sparse.
 const MAX_GAP: usize = 1024;
@@ -127,7 +127,9 @@ impl Array {
             elements.push(Some(value));
         } else if index < elements.len() {
             elements[index] = Some(value);
-        } else if index - elements.len() <= MAX_GAP.max(elements.len()) {
+        } else if index - elements.len() <= MAX_GAP
+            || index <= MAX_HOLES && index - elements.len() <= elements.len()
+        {
             elements.resize(index, None);
             elements.push(Some(value));
         } else {

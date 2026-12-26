@@ -54,6 +54,8 @@ codegen-units = 16
 
 const COMPILE_TIMEOUT: Duration = Duration::from_mins(3);
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
+/// How much memory `rustc` can ask for, in kilobytes. More than one runs at once.
+const COMPILER_MEMORY: u32 = 6 << 20;
 /// How much memory a program can ask for, in kilobytes.
 const MEMORY: u32 = 8 << 20;
 
@@ -166,8 +168,9 @@ impl Runtime {
             &format!("{}\nextern crate test262_runtime as _;\n", program.main),
         )?;
         let binary = directory.join("test");
-        let mut command = Command::new(&self.rustc);
+        let mut command = limited(COMPILER_MEMORY);
         command
+            .arg(&self.rustc)
             .args(&self.arguments)
             .arg(&main)
             .arg("-o")
@@ -182,14 +185,18 @@ impl Runtime {
 
     /// Runs a program that [`Self::compile`] made.
     pub fn run(&self, binary: &Path, directory: &Path) -> io::Result<Ended> {
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!("ulimit -v {MEMORY}; ulimit -c 0; exec \"$0\""))
-            .arg(binary)
-            .env("LD_LIBRARY_PATH", &self.libraries);
+        let mut command = limited(MEMORY);
+        command.arg(binary).env("LD_LIBRARY_PATH", &self.libraries);
         run(command, directory, RUN_TIMEOUT)
     }
+}
+
+/// A command that runs its first argument, which can ask for so many kilobytes of memory.
+fn limited(memory: u32) -> Command {
+    let mut command = Command::new("sh");
+    let script = format!("ulimit -v {memory}; ulimit -c 0; exec \"$0\" \"$@\"");
+    command.args(["-c", &script]);
+    command
 }
 
 /// Runs a command to its end, or stops it after a time. Its output goes through files, which

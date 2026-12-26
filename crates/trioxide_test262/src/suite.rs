@@ -213,7 +213,11 @@ impl Suite {
             return Ok(Ok(()));
         }
         let program = program::program(source, metadata, variant, &self.harness)?;
-        let translated = match self.translate(path, &program) {
+        // A script that imports itself runs again, as a module.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let own = (variant != Variant::Module && source.contains(&format!("/{name}'")))
+            .then(|| path.with_extension("script.js"));
+        let translated = match self.translate(own.as_deref().unwrap_or(path), &program) {
             Translated::Program(program) => program,
             Translated::Errors(errors) => {
                 let is_wrong = errors.iter().find(|it| !is_unsupported(it));

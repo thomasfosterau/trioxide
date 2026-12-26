@@ -3290,8 +3290,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let Some(mut list) = class.checked_sub(self.context.candidates.len()) else {
             return class;
         };
-        let kinds = self.kinds.borrow();
+        let mut kinds = self.kinds.borrow_mut();
         while kinds[list] != list {
+            // Programs can have tens of thousands of lists of one kind, so the way gets shorter.
+            kinds[list] = kinds[kinds[list]];
             list = kinds[list];
         }
         list + self.context.candidates.len()
