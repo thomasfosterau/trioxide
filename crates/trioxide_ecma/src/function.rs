@@ -19,7 +19,7 @@ use crate::{
     error,
     face::FunctionBehind,
     heap, key,
-    promise::{reject_promise, resolve_promise},
+    promise::{reject_promise, resolve_promise, turn, use_turn},
     realm::{self, Entered, Intrinsics, Place, intrinsics},
     site,
     trace::{Trace, Tracer},
@@ -250,8 +250,7 @@ enum Behaviour {
     /// One of the two functions that resolve and reject a promise.
     Settling {
         promise: Object,
-        /// Whether either was called.
-        is_settled: Rc<Cell<bool>>,
+        turn: u32,
         rejects: bool,
     },
     /// A function of a realm that isn't the thread's first.
@@ -649,10 +648,10 @@ impl Function {
             Behaviour::Faced(behind) => behind.call(call),
             Behaviour::Settling {
                 promise,
-                is_settled,
+                turn,
                 rejects,
             } => {
-                if !is_settled.replace(true) {
+                if use_turn(promise, *turn) {
                     let settle = if *rejects {
                         reject_promise
                     } else {
@@ -903,11 +902,11 @@ pub(crate) fn closure(length: u32, code: impl Fn(&Call<'_>) -> Completion + 'sta
 /// `CreateResolvingFunctions`: the functions that resolve and reject `promise`, of which only the
 /// first call counts.
 pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
-    let is_settled = Rc::new(Cell::new(false));
-    let settling = |is_settled, rejects| {
+    let turn = turn(promise);
+    let settling = |rejects| {
         let behaviour = Behaviour::Settling {
             promise: promise.clone(),
-            is_settled,
+            turn,
             rejects,
         };
         Object::with_slots(
@@ -915,8 +914,7 @@ pub(crate) fn create_resolving_functions(promise: &Object) -> (Object, Object) {
             Slots::Function(Box::new(Function::new(behaviour.here(), key!(""), 1))),
         )
     };
-    let resolve = settling(Rc::clone(&is_settled), false);
-    (resolve, settling(is_settled, true))
+    (settling(false), settling(true))
 }
 
 /// `CreateBuiltinFunction`, for an abstract closure with a name.

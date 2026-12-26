@@ -15,7 +15,7 @@ mod tags;
 mod variants;
 
 pub use data_views::ViewRead;
-use std::{cell::Cell, collections::hash_map::Entry, rc::Rc};
+use std::{cell::Cell, collections::hash_map::Entry, path::Path, rc::Rc};
 
 use oxc_ast::{
     AstKind,
@@ -3144,6 +3144,15 @@ fn find_structs<'a>(
             &imports,
             &private_id,
             !changes.errors,
+            |symbol| {
+                let home = links.imports.get(&symbol);
+                home.is_some_and(|(home, symbol)| {
+                    let module = &graph.0[*home];
+                    module.is_library
+                        && module.path == Path::new("node:events")
+                        && module.scoping.symbol_name(*symbol) == structs::EMITTER
+                })
+            },
             |function| {
                 let frame = frame(function);
                 let shared = &frame.shared;
@@ -3767,11 +3776,16 @@ fn declared_type(scoping: &Scoping, symbol: SymbolId) -> Option<Type> {
     if let Some(elements) = declared_elements(scoping.symbol_name(symbol)) {
         return Some(Type::Numbers(elements));
     }
-    Some(match declared_primitive(scoping.symbol_name(symbol))? {
+    declared_primitive(scoping.symbol_name(symbol)).map(optional)
+}
+
+/// The type of a primitive value or `undefined`.
+fn optional(it: Primitive) -> Type {
+    match it {
         Primitive::Number => Type::OptionalNumber,
         Primitive::Boolean => Type::OptionalBoolean,
         Primitive::String => Type::OptionalString,
-    })
+    }
 }
 
 /// Makes the type of a typed array that of any value, and returns its elements.
@@ -4255,6 +4269,11 @@ impl Analysis {
                         .map_or(Type::Any, |it| it.returns),
                     structs::Assigned::Undefined => Type::Undefined,
                 });
+                let declared = self.structs.all[of.0].fields[field].declared;
+                let ty = match declared {
+                    Some(declared) if ty == Type::Any => optional(declared),
+                    _ => ty,
+                };
                 if ty != current {
                     changed = true;
                     Rc::make_mut(&mut self.structs.all)[of.0].fields[field].ty = ty;

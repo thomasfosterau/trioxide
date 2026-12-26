@@ -27,19 +27,25 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
 use trioxide_translate::{
-    any_receiver, instance_name, instance_result, letter_of, typed_name, typed_property,
+    any_receiver, instance_name, instance_result, letter_of, typed_fields, typed_name,
+    typed_property,
 };
 use trioxide_types::{ClassId, Type, TypeOracle};
 
-use crate::originals::Originals;
+use crate::{declared_properties::Doubts, originals::Originals};
 
 /// The classes whose instances nothing else can stand in for, by their names: those with private
 /// members. None if the program makes proxies that could.
-pub(crate) struct Classes(FxHashMap<ClassId, String>);
+pub(crate) struct Classes {
+    names: FxHashMap<ClassId, String>,
+    /// The properties whose declared types can't be trusted.
+    doubts: Doubts,
+}
 
 impl Classes {
     pub(crate) fn of(oracle: &mut dyn TypeOracle, modules: &[Module]) -> Self {
         let mut finder = ClassFinder::default();
+        let mut doubts = Doubts::default();
         for module in modules {
             let allocator = Allocator::default();
             let parsed = Parser::new(&allocator, &module.source, module.source_type).parse();
@@ -49,6 +55,7 @@ impl Classes {
                 .build(&parsed.program);
             finder.module = Some(module.id);
             finder.visit_program(&parsed.program);
+            doubts.visit_program(&parsed.program);
         }
         let mut targets = finder.targets.into_iter();
         if finder.has_proxies
@@ -61,14 +68,17 @@ impl Classes {
         }
         let counts = finder.counts;
         finder.found.retain(|_, name| counts[&*name] == 1);
-        Self(finder.found)
+        Self {
+            names: finder.found,
+            doubts,
+        }
     }
 
     /// The class of the only instances that something of this type can be, besides `null` and
     /// `undefined`.
     fn only(&self, ty: &Type) -> Option<&str> {
         match ty {
-            Type::Instance(class) => self.0.get(class).map(String::as_str),
+            Type::Instance(class) => self.names.get(class).map(String::as_str),
             Type::Union(members) => {
                 let mut others = members
                     .iter()
@@ -248,17 +258,42 @@ fn describe(
     }
     if let Some(classes) = classes {
         for field in &finder.fields {
-            if let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it)))
-                && let Some(class) = classes.only(&ty)
-                && field.guesses.are_only(class, classes, type_at)
-            {
-                let (name, typed) = (&field.name, instance_name(&field.name, class));
+            let Some(ty) = field.declared.and_then(|it| type_at(At::Name(it))) else {
+                continue;
+            };
+            let name = &field.name;
+            let typed = match classes.only(&ty) {
+                Some(class) if field.guesses.are_only(class, classes, type_at) => {
+                    Some(instance_name(name, class))
+                }
+                Some(_) => None,
+                None => letter(&ty)
+                    .filter(|it| classes.doubts.allow(&format!("#{name}"), *it != 'b'))
+                    .map(|it| typed_name(name, it)),
+            };
+            if let Some(typed) = typed {
                 let typed = |start: &u32| (*start, format!("#{name}"), format!("#{typed}"));
                 places.extend(field.places.iter().map(typed));
             }
         }
     }
     if let Some(classes) = classes {
+        for (start, fields) in &finder.public_fields {
+            let typed = fields.iter().filter_map(|(name, declared)| {
+                let ty = type_at(At::Name(*declared))?;
+                if let Some(class) = classes.only(&ty) {
+                    let is_known = !classes.doubts.are_guessed(name);
+                    return is_known.then(|| instance_name(name, class));
+                }
+                let letter = letter(&ty)?;
+                let is_known = classes.doubts.allow(name, letter != 'b');
+                is_known.then(|| typed_name(name, letter))
+            });
+            let typed: Vec<String> = typed.collect();
+            if !typed.is_empty() {
+                places.push((*start, String::new(), typed_fields(&typed)));
+            }
+        }
         for result in &finder.results {
             let ty = match type_at(At::Name(result.name)) {
                 Some(Type::Function(signature, _)) => signature.ret.clone(),
@@ -412,6 +447,9 @@ struct Finder<'s> {
     tested: FxHashSet<SymbolId>,
     /// The private names of classes.
     fields: Vec<PrivateField>,
+    /// The names of other fields of each class with where it declares them, by where the statements
+    /// of one of its methods start.
+    public_fields: Vec<(u32, Vec<(String, Span)>)>,
     /// Those of the classes around, by name.
     around: Vec<FxHashMap<String, usize>>,
     /// Those of functions with statements and a name.
@@ -454,6 +492,7 @@ impl<'s> Finder<'s> {
             compared: FxHashSet::default(),
             tested: FxHashSet::default(),
             fields: Vec::new(),
+            public_fields: Vec::new(),
             around: Vec::new(),
             results: Vec::new(),
             any_receivers: Vec::new(),
@@ -468,6 +507,11 @@ impl<'s> Finder<'s> {
         finder.visit_program(program);
         finder
     }
+}
+
+/// Whether a parameter of a constructor is a field too.
+fn is_property(it: &FormalParameter<'_>) -> bool {
+    it.accessibility.is_some() || it.readonly || it.r#override
 }
 
 /// Whether a `this` parameter allows only instances of the class, or says that there is none.
@@ -558,6 +602,34 @@ impl Finder<'_> {
     fn field(&self, name: &str) -> Option<usize> {
         let mut around = self.around.iter().rev();
         around.find_map(|it| it.get(name).copied())
+    }
+
+    /// Notes the fields of a class that aren't private names.
+    fn note_public_fields(&mut self, class: &ClassBody<'_>) {
+        let mut start = None;
+        let mut fields = Vec::new();
+        for element in &class.body {
+            match element {
+                ClassElement::PropertyDefinition(it) if !it.r#static => {
+                    if let PropertyKey::StaticIdentifier(name) = &it.key {
+                        fields.push((name.name.to_string(), name.span));
+                    }
+                }
+                ClassElement::MethodDefinition(it) => {
+                    let body = it.value.body.as_ref();
+                    start = start.or(body.map(|body| body.span.start + 1));
+                    let parameters = it.value.params.items.iter();
+                    for parameter in parameters.filter(|it| is_property(it)) {
+                        let names = parameter.pattern.get_binding_identifiers().into_iter();
+                        fields.extend(names.map(|it| (it.name.to_string(), it.span)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = start.filter(|_| !fields.is_empty()) {
+            self.public_fields.push((start, fields));
+        }
     }
 
     /// Notes a value that a private field gets.
@@ -675,6 +747,7 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_class_body(&mut self, it: &ClassBody<'a>) {
+        self.note_public_fields(it);
         let mut own = FxHashMap::default();
         for element in &it.body {
             if let Some(PropertyKey::PrivateIdentifier(key)) = element.property_key() {
@@ -742,7 +815,7 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
-        if it.accessibility.is_some() || it.readonly || it.r#override {
+        if is_property(it) {
             // It is a property too, which keeps its name.
             for symbol in it.pattern.get_binding_identifiers() {
                 if let (Some(symbol), Some(body)) = (symbol.symbol_id.get(), self.constructor) {
