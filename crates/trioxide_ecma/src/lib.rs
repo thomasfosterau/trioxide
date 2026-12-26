@@ -139,8 +139,8 @@ pub use self::{
     },
     function::{
         BindingsAndValues, Call, Capturing, Code, Depth, FunctionKind, Lent, LentText, OwnedCall,
-        captured, derived_constructor_result, function_create, lent, make_method, native_closure,
-        native_function, shared_closure,
+        bindings, captured, derived_constructor_result, function_create, lent, make_method,
+        native_closure, native_function, shared_closure,
     },
     heap::{Header, collect_garbage},
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},

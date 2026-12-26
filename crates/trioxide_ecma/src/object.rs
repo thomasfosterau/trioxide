@@ -997,6 +997,47 @@ impl Object {
         self.define(key, value, Attributes::ALL);
     }
 
+    /// Adds a getter an object literal declares, which doesn't use `super`: it doesn't know its
+    /// object, with which it would be a cycle.
+    pub fn literal_getter(&self, key: &PropertyKey, getter: Object) {
+        self.literal_accessor(key, getter.into(), |accessor| &mut accessor.0);
+    }
+
+    /// Adds a setter as [`literal_getter`](Self::literal_getter) does a getter.
+    pub fn literal_setter(&self, key: &PropertyKey, setter: Object) {
+        self.literal_accessor(key, setter.into(), |accessor| &mut accessor.1);
+    }
+
+    fn literal_accessor(
+        &self,
+        key: &PropertyKey,
+        function: Value,
+        half: fn(&mut (Value, Value)) -> &mut Value,
+    ) {
+        if self.strong_count() == 1 && self.0.header.is_older_than(&function) {
+            self.0.header.renew();
+        }
+        self.will_hold(&function);
+        let mut properties = self.0.properties.borrow_mut();
+        if let Some(accessor) = properties.accessor_mut(key) {
+            let old = std::mem::replace(half(accessor), function);
+            drop(properties);
+            drop(old);
+            return;
+        }
+        drop(properties);
+        let mut accessor = (Value::Undefined, Value::Undefined);
+        *half(&mut accessor) = function;
+        let property = Property {
+            value: PropertyValue::Accessor(accessor.0, accessor.1),
+            attributes: Attributes {
+                writable: false,
+                ..Attributes::ALL
+            },
+        };
+        self.store(key, property);
+    }
+
     /// Adds a property that the object has a copy of.
     pub fn copied_property(&self, key: PropertyKey, value: Value) {
         if matches!(self.slots(), Slots::Boxed(_)) {

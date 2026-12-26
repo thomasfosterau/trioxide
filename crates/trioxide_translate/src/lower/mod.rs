@@ -1602,7 +1602,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let bindings = self.captured_bindings(captures);
         let values = self.captured_values(captures);
         if values.is_empty() {
-            return bindings;
+            return if bindings == "[]" {
+                bindings
+            } else {
+                format!("js::bindings({bindings})")
+            };
         }
         format!("js::captured({bindings}, [{}])", values.join(", "))
     }

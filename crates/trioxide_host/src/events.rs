@@ -156,7 +156,7 @@ pub fn once_wrapper(call: &Call<'_>) -> Completion {
         FunctionKind::Method,
         &js::key!("wrapped"),
         0,
-        [&is_fired],
+        js::captured([&is_fired], [emitter, kind, listener]),
         |call| {
             let [is_fired] = call.captures();
             let [emitter, kind, listener] = call.values();
@@ -170,8 +170,8 @@ pub fn once_wrapper(call: &Call<'_>) -> Completion {
             is_fired.initialize(true.into());
             js::call(listener, emitter, call.arguments)
         },
-    );
-    let wrapped = js::with_values(wrapped, [emitter, kind, listener]).into();
+    )
+    .into();
     js::put_value_at(&wrapped, js::site!("listener"), listener.clone())?;
     Ok(wrapped)
 }

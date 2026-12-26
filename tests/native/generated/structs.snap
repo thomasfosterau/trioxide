@@ -316,7 +316,7 @@ fn counter_later_direct(this: &js::Instance<Counter>) -> js::Completion {
                 js::FunctionKind::Method,
                 &js::key!(""),
                 0,
-                [&this],
+                js::bindings([&this]),
                 |call| {
                     let [this] = call.captures();
                     Ok(

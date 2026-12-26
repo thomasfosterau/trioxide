@@ -314,6 +314,13 @@ impl<const N: usize> Capturing for [&Binding; N] {
     }
 }
 
+/// What a function captures, if that is only bindings. References to references to them become
+/// references here.
+#[inline]
+pub fn bindings<const N: usize>(bindings: [&Binding; N]) -> [&Binding; N] {
+    bindings
+}
+
 /// Captured bindings and values.
 #[derive(Debug)]
 pub struct BindingsAndValues<'a, const N: usize, const M: usize>([&'a Binding; N], [&'a Value; M]);
