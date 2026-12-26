@@ -221,6 +221,20 @@ fn collections_of_opened_literals() {
     }
 }
 
+/// Importing a module as `* as x`, `instanceof Function` and an `import()` of a known module leave
+/// the types of what other modules pass to exported functions known.
+#[test]
+fn exports_read_from_namespaces() {
+    let dir = repo().join("tests/native/fixtures/structs-in-namespaces");
+    let text = program_text(&compile(&dir.join("input.ts")).unwrap());
+    for expected in [
+        "fn half_direct(side: i64)",
+        "fn size_direct(it: &js::Instance<",
+    ] {
+        assert!(text.contains(expected), "{expected}");
+    }
+}
+
 /// A list keeps its type if the classes of what it holds are no structs in the end, which no output
 /// shows.
 #[test]

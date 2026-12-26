@@ -250,7 +250,7 @@ fn reads_call(member: &StaticMemberExpression<'_>, functions: &FxHashSet<&str>) 
 }
 
 /// Whether `Function` may be called, or used as a value that is called somewhere else.
-fn can_make_functions(nodes: &AstNodes<'_>, function: &oxc_semantic::AstNode<'_>) -> bool {
+pub fn can_make_functions(nodes: &AstNodes<'_>, function: &oxc_semantic::AstNode<'_>) -> bool {
     let span = function.kind().span();
     if matches!(function.kind(), AstKind::StringLiteral(_)) {
         // `typeof x === "Function"` and names of classes.
