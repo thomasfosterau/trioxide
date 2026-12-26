@@ -3735,6 +3735,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 found[module].0.mixed.insert(node, ty.unwrap_or(Type::Any));
             }
         }
+        // A call names the types of the arguments that it leaves out too.
+        for (module, here) in self.context.modules.iter().enumerate() {
+            for &place in here.imported_calls.values() {
+                let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+                for symbol in parameters {
+                    let ty = self.slots.get(&Slot::Variable((place.0, *symbol)));
+                    if let Some(of) = ty.and_then(|ty| kept(*ty)?.structure()) {
+                        use_in(module, of, all);
+                    }
+                }
+            }
+        }
         for &(module, call, function) in &self.calls {
             found[module].0.calls.push((call, function));
         }

@@ -23,7 +23,7 @@ use crate::{
     key,
     properties::{Properties, Shape, Slot},
     proxy,
-    site::{Chain, InstanceSite, Place, Site},
+    site::{Chain, InstanceSite, Known, Place, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -403,6 +403,16 @@ enum Found<'o> {
     Getter(&'o Value),
     /// What the language's own getter gives for a size.
     Size(usize),
+}
+
+impl<'o> Found<'o> {
+    #[inline]
+    fn of(slot: &'o Slot) -> Self {
+        match slot {
+            Slot::Data(value) => Self::Value(value),
+            Slot::Accessor(accessor) => Self::Getter(&accessor.0),
+        }
+    }
 }
 
 /// Creating objects, and what the runtime keeps in them.
@@ -1766,13 +1776,14 @@ impl Object {
     )]
     #[inline(always)]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        if let Some((instance, field, _)) = self.field_at(site) {
+        let found = if let Some(found) = self.known_value(site) {
+            found
+        } else if let Some((instance, field, _)) = self.field_at(site) {
             return Some(Ok(instance.read(field)));
-        }
-        if let Some(value) = self.peek_method(site) {
-            return Some(Ok(value.clone()));
-        }
-        let getter = match self.find_value(site)? {
+        } else {
+            self.find_value(site)?
+        };
+        let getter = match found {
             Found::Value(value) => return Some(Ok(value.clone())),
             Found::Size(size) => return Some(Ok(size.into())),
             Found::Getter(getter) => getter.clone(),
@@ -1798,30 +1809,33 @@ impl Object {
 
     #[inline(never)]
     fn peek_further(&self, site: &Site) -> Option<&Value> {
-        match self.find_value(site)? {
+        match self.known_value(site).or_else(|| self.find_value(site))? {
             Found::Value(value) => Some(value),
             Found::Getter(_) | Found::Size(_) => None,
         }
     }
 
-    /// The value of the property in the prototype chain that `site` first found, if it is there.
-    /// Most are methods of one class.
+    /// What is where `site` found the property before, if that still holds.
     #[inline]
-    fn peek_method(&self, site: &Site) -> Option<&Value> {
-        if !self.is_plain(site) {
+    fn known_value(&self, site: &Site) -> Option<Found<'_>> {
+        let is_size = site.is_length || site.is_byte_length;
+        if is_size || self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
         // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
-        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
-        // SAFETY: the chain is as it was, so it still holds the object.
-        let holder = unsafe { &*holder };
-        // SAFETY: as above.
-        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
-        match properties.slot_at(position)? {
-            Slot::Data(value) => Some(value),
-            Slot::Accessor(_) => None,
-        }
+        let slot = match site.known(properties.layout(), || self.chain())? {
+            Known::Own(position) => properties.slot_at(position)?,
+            Known::Inherited(holder, position) => {
+                // SAFETY: the chain is as it was, so it still holds the object.
+                let holder = unsafe { &*holder };
+                // SAFETY: as above.
+                let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+                properties.slot_at(position)?
+            }
+            Known::Missing => return Some(Found::Value(&Value::Undefined)),
+        };
+        Some(Found::of(slot))
     }
 
     /// Whether the object or one in its prototype chain has the property.
@@ -1861,7 +1875,7 @@ impl Object {
         let Slots::TypedArray(array) = self.slots() else {
             return None;
         };
-        // SAFETY: as in `peek_method`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         let holder = match site.first_inherited(properties.layout(), || self.chain()) {
             Some((holder, _)) => holder,
@@ -1899,7 +1913,7 @@ impl Object {
         if !self.is_plain(site) {
             return None;
         }
-        // SAFETY: as in `peek_method`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         let slot = match self.find_known(site, properties)? {
             Place::Own { position, .. } => properties.slot_at(position)?,
@@ -1915,10 +1929,7 @@ impl Object {
             Place::Missing(_) => return Some(Found::Value(&Value::Undefined)),
             Place::Added { .. } => return None,
         };
-        Some(match slot {
-            Slot::Data(value) => Found::Value(value),
-            Slot::Accessor(accessor) => Found::Getter(&accessor.0),
-        })
+        Some(Found::of(slot))
     }
 
     /// Looks for the property itself, and notes where it is.
@@ -1987,7 +1998,7 @@ impl Object {
         if self.0.header.special.get().0 & site.special.0 != 0 {
             return None;
         }
-        // SAFETY: as in `peek_method`.
+        // SAFETY: as in `known_value`.
         let properties = unsafe { self.properties() };
         match properties.slot_at(site.first_own(properties.layout())?)? {
             Slot::Data(value) => Some(value),

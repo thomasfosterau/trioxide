@@ -22,7 +22,8 @@ pub use self::headers::{
 #[derive(Clone, Copy)]
 enum Event {
     /// Then the method, the URL, the minor version, the raw headers, whether the connection
-    /// stays open and whether it switches to another protocol. For a response the status, its
+    /// stays open, whether it switches to another protocol, and whether there are `Host` and
+    /// `Expect` headers. For a response the status, its
     /// text, the raw headers and whether the connection stays open, and for `node:http` also the
     /// minor version and whether it switches to another protocol.
     Head,
@@ -384,6 +385,8 @@ impl Parser {
             js::create_array_from_list(head.headers).into(),
             head.stays_open.into(),
             is_upgrade.into(),
+            head.has_host.into(),
+            head.has_expect.into(),
         ]);
         if is_upgrade {
             events.extend([
@@ -538,6 +541,8 @@ struct Head {
     headers: Vec<Value>,
     stays_open: bool,
     is_upgrade: bool,
+    has_host: bool,
+    has_expect: bool,
     body: Body,
 }
 
@@ -592,6 +597,10 @@ impl Head {
         }
         let minor = request.version.unwrap_or(1);
         let framing = Framing::read(request.headers)?;
+        let has = |name: &str| {
+            let mut headers = request.headers.iter();
+            headers.any(|header| header.name.eq_ignore_ascii_case(name))
+        };
         let body = match (framing.is_chunked, framing.length) {
             (Some(true), _) => Body::Chunked,
             (Some(false), _) => {
@@ -609,6 +618,8 @@ impl Head {
             headers: raw_headers(request.headers),
             stays_open: framing.stays_open(minor),
             is_upgrade: method == "CONNECT" || framing.is_upgrade,
+            has_host: has("host"),
+            has_expect: has("expect"),
             body,
         })
     }

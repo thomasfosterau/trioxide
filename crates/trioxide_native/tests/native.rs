@@ -154,6 +154,14 @@ fn states_of_streams() {
             "OutgoingState",
             ["corked: f64", "is_last: bool", "has_body: bool"],
         ),
+        (
+            "Connection",
+            [
+                "request_count: f64",
+                "started_at: f64",
+                "is_head_complete: bool",
+            ],
+        ),
     ];
     for (class, expected) in fields {
         let (_, fields) = text.split_once(&format!("struct {class} {{")).unwrap();

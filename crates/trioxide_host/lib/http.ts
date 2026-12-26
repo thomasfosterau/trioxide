@@ -245,7 +245,7 @@ class Connection {
     this.server = server;
     this.socket = socket;
     this.parse = createParser(server.maxHeaderSize);
-    this.startedAt = performance.now();
+    this.startedAt = Number(performance.now());
     server._sockets.add(this);
     if (server.timeout) socket.setTimeout(server.timeout);
     socket.on('timeout', this.onTimeout);
@@ -287,7 +287,7 @@ class Connection {
       switch (events[i]) {
         case HEAD:
           this.onHead(events, i);
-          i += 7;
+          i += 9;
           break;
         case BODY:
           if (this.incoming !== null && !this.incoming._isDumped && !this.incoming.push(events[i + 1])) {
@@ -315,9 +315,15 @@ class Connection {
     }
   }
 
-  onHead(events, at) {
+  onHead(events, at: number) {
     const { server, socket } = this;
-    const [method, url, minor, rawHeaders, keepsAlive, isUpgrade] = events.slice(at + 1, at + 7);
+    const method = events[at + 1];
+    const url = events[at + 2];
+    const minor = events[at + 3];
+    const rawHeaders = events[at + 4];
+    const keepsAlive = events[at + 5];
+    const isUpgrade = events[at + 6];
+    let hasHost = events[at + 7];
     this.isHeadComplete = true;
     if (this.isKeepAliveTimeoutSet) {
       this.isKeepAliveTimeoutSet = false;
@@ -331,7 +337,10 @@ class Connection {
     req.url = url;
     req.method = method;
     req.rawHeaders = rawHeaders;
-    if (server.maxHeadersCount > 0) req.rawHeaders = rawHeaders.slice(0, server.maxHeadersCount * 2);
+    if (server.maxHeadersCount > 0) {
+      req.rawHeaders = rawHeaders.slice(0, server.maxHeadersCount * 2);
+      hasHost = req.rawHeaders.some((it, i) => i % 2 === 0 && it.toLowerCase() === 'host');
+    }
     req.upgrade = isUpgrade || method === 'CONNECT';
     this.incoming = req;
     if (req.upgrade) return;
@@ -345,13 +354,13 @@ class Connection {
     if (socket._httpMessage) this.waiting.push(res);
     else res.assignSocket(socket);
     res.on('finish', () => this.onResponseEnd(req, res));
-    this.dispatch(req, res, minor);
+    this.dispatch(req, res, minor, hasHost, events[at + 8]);
   }
 
-  dispatch(req, res, minor) {
+  dispatch(req, res, minor, hasHost, hasExpect) {
     const { server } = this;
     if (minor === 1) {
-      if (server.requireHostHeader && !req.rawHeaders.some((it, i) => i % 2 === 0 && it.toLowerCase() === 'host')) {
+      if (server.requireHostHeader && !hasHost) {
         res.writeHead(400, ['Connection', 'close']);
         res.end();
         return;
@@ -367,7 +376,8 @@ class Connection {
           return;
         }
       }
-      const expect = req.headers.expect;
+      // Reading `headers` makes them, which most requests don't need.
+      const expect = hasExpect ? req.headers.expect : undefined;
       if (expect !== undefined) {
         if (hasContinue(expect)) {
           res._state.expectsContinue = true;
@@ -491,7 +501,7 @@ class Connection {
   };
 
   /** Ends the connection if its request takes too long. */
-  checkTimeouts(now) {
+  checkTimeouts(now: number) {
     if (this.startedAt <= 0) return;
     const { headersTimeout, requestTimeout } = this.server;
     const limit = this.isHeadComplete || !(headersTimeout > 0) ? requestTimeout : headersTimeout;
@@ -534,7 +544,10 @@ export function _serve(server, options, event) {
     clearInterval(server._checker);
     server._checker = setInterval(() => {
       const now = performance.now();
-      for (const connection of server._sockets) connection.checkTimeouts(now);
+      for (const each of server._sockets) {
+        const connection: Connection = each;
+        connection.checkTimeouts(now);
+      }
     }, server.connectionsCheckingInterval).unref();
   });
 }
@@ -552,10 +565,16 @@ export const _serverMembers = {
     return this;
   },
   closeAllConnections() {
-    for (const { socket } of this._sockets) socket.destroy();
+    for (const each of this._sockets) {
+      const connection: Connection = each;
+      connection.socket.destroy();
+    }
   },
   closeIdleConnections() {
-    for (const connection of this._sockets) if (connection.isIdle) connection.socket.destroy();
+    for (const each of this._sockets) {
+      const connection: Connection = each;
+      if (connection.isIdle) connection.socket.destroy();
+    }
   },
 };
 

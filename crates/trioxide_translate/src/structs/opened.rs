@@ -244,6 +244,7 @@ impl<'a> Walker<'_, '_, 'a> {
     pub(super) fn may_replace(&self, class: usize, key: Key<'_>) -> bool {
         matches!(key, Key::Public(name) if self.written_names.contains_key(name))
             && self.is_opened(class)
+            && !self.is_vouched_for(class)
     }
 
     /// The names of all methods of an instance for which that holds.
