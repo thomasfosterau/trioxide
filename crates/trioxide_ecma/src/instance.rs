@@ -571,10 +571,10 @@ impl<T> MixedVariable<T> {
 #[macro_export]
 macro_rules! mixed_environment {
     ($($name:ident: $of:ty),* $(,)?) => {
-        ::std::thread_local! {
-            $(static $name: $crate::MixedVariable<$of> =
-                const { $crate::MixedVariable::new() };)*
-        }
+        $(::std::thread_local! {
+            static $name: $crate::MixedVariable<$of> =
+                const { $crate::MixedVariable::new() };
+        })*
     };
 }
 
@@ -582,10 +582,11 @@ macro_rules! mixed_environment {
 #[macro_export]
 macro_rules! instance_environment {
     ($($name:ident: $of:ty),* $(,)?) => {
-        ::std::thread_local! {
-            $(pub static $name: $crate::InstanceVariable<$of> =
-                const { $crate::InstanceVariable::new() };)*
-        }
+        // Each on its own, as `thread_local!` recurses for every other it declares.
+        $(::std::thread_local! {
+            pub static $name: $crate::InstanceVariable<$of> =
+                const { $crate::InstanceVariable::new() };
+        })*
     };
 }
 
