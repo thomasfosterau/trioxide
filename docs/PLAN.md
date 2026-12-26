@@ -1052,6 +1052,9 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   it that calls nothing until then doesn't count: neither do tables of functions, static members
   that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
   `analysis.rs`).
+- `Object.assign(target, source)` as a statement assigns fields if both are structs and every property of
+  `source` is a field of `target` (`Walker::walk_assign`). A property that some sources lack only counts if it isn't
+  `undefined`, so nothing may give it that. A setter, or any other use of `Object.assign`, keeps both objects.
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.
 - A function with a rest parameter that the program does nothing with but call takes a list, which
   its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
