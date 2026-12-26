@@ -381,6 +381,9 @@ fn get_other_length(value: &Value) -> Completion {
 #[inline(never)]
 fn get_v_elsewhere(value: &Value, site: &'static Site) -> Completion {
     if let Value::Object(object) = value {
+        if let Some(size) = object.find_size(site) {
+            return Ok(size.into());
+        }
         if let Some(found) = object.get_at(site, value) {
             return found;
         }

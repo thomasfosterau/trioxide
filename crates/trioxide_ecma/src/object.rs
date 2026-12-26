@@ -1006,10 +1006,7 @@ impl Object {
         properties: &Properties,
         site: &InstanceSite,
     ) -> Option<(*const Data, usize)> {
-        let find = |site: &Site| {
-            let known = site.find(properties.layout(), || self.chain());
-            known.or_else(|| self.find_at(site, properties))
-        };
+        let find = |site: &Site| self.find_known(site, properties);
         match (find(site.test)?, find(site.prototype)?) {
             (Place::Inherited { holder, .. }, Place::Own { position, .. }) => {
                 Some((holder, position))
@@ -1564,36 +1561,59 @@ impl Object {
         }
     }
 
+    /// What `length` or `byteLength` of a typed array returns, if that is what `site` reads and
+    /// the getter is the one that all typed arrays start with.
+    #[inline]
+    pub(crate) fn find_size(&self, site: &Site) -> Option<usize> {
+        if !(site.is_length || site.is_byte_length) {
+            return None;
+        }
+        let Slots::TypedArray(array) = self.slots() else {
+            return None;
+        };
+        // SAFETY: as in `peek_method`.
+        let properties = unsafe { self.properties() };
+        let holder = match site.first_inherited(properties.layout(), || self.chain()) {
+            Some((holder, _)) => holder,
+            None => match self.find_known(site, properties)? {
+                Place::Inherited { holder, .. } => holder,
+                _ => return None,
+            },
+        };
+        let base = &crate::realm::intrinsics().typed_array_prototype;
+        if Rc::as_ptr(&base.0) != holder || !base.is_as_set_up() {
+            return None;
+        }
+        let size = if site.is_length {
+            1
+        } else {
+            array.element_size()
+        };
+        Some(array.length().unwrap_or(0) * size)
+    }
+
+    /// Where `site` expects the property, or finds it now.
+    fn find_known(&self, site: &Site, properties: &Properties) -> Option<Place> {
+        let known = site.find(properties.layout(), || self.chain());
+        known.or_else(|| self.find_at(site, properties))
+    }
+
     /// What is where `site` expects the property, or finds it now.
     #[inline(never)]
     fn find_value(&self, site: &Site) -> Option<Found<'_>> {
+        if let Some(size) = self.find_size(site) {
+            return Some(Found::Size(size));
+        }
         if !self.is_plain(site) {
             return None;
         }
         // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
-        let place = match site.find(properties.layout(), || self.chain()) {
-            Some(place) => place,
-            None => self.find_at(site, properties)?,
-        };
-        let slot = match place {
+        let slot = match self.find_known(site, properties)? {
             Place::Own { position, .. } => properties.slot_at(position)?,
             Place::Inherited {
                 holder, position, ..
             } => {
-                if (site.is_length || site.is_byte_length)
-                    && let Slots::TypedArray(array) = self.slots()
-                {
-                    let base = &crate::realm::intrinsics().typed_array_prototype;
-                    if Rc::as_ptr(&base.0) == holder && base.is_as_set_up() {
-                        let size = if site.is_length {
-                            1
-                        } else {
-                            array.element_size()
-                        };
-                        return Some(Found::Size(array.length().unwrap_or(0) * size));
-                    }
-                }
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };
                 // SAFETY: as above.
