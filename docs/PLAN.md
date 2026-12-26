@@ -1674,7 +1674,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   there first, as in the object of a `with`. Other functions aren't slower.
 - A thread can have several realms (`trioxide_ecma/src/realm.rs`), each with its own built-ins. Compiled code
   belongs to the first, and only functions made of strings to others. `ShadowRealm` makes such realms, with the
-  globals of the program's environment. `importValue` rejects, since modules can't be loaded into one yet.
+  globals of the program's environment. `importValue` gives
+  what the program's one instance of a module exports, and that module's code still uses the first realm.
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's

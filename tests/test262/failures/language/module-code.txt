@@ -1,4 +1,0 @@
-# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-ambiguous-export-bindings/namespace-unambiguous-if-import-source-and-export.js | rejected
-source-phase-import/reexport-source-binding-named-import.js | rejected
-source-phase-import/reexport-source-binding-namespace-get.js | rejected

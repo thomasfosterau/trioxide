@@ -1,17 +1,20 @@
 //! `ShadowRealm` (a proposal): code in a realm of its own, which only shares
 //! primitive values and functions that are wrapped with the realm that made it.
 //!
-//! Its realm has the globals of the program's environment. No modules can be loaded into it.
+//! Its realm has the globals of the program's environment. `importValue` gives what the program's own
+//! instance of a module exports, since compiled modules have only one.
 
 use crate::{
-    Attributes, Call, Completion, JsString, Object, PropertyValue, Realm, Throw, Value,
+    Attributes, Call, Completion, JsString, Object, PropertyKey, PropertyValue, Realm, Throw,
+    Value, async_function_start,
     builtins::{Slots, create_from_constructor, function::length_and_name, incompatible_receiver},
     error,
     function::{closure, function_realm},
     interpret::{check_eval, evaluate_string},
-    key, promise,
+    key,
+    module::import_registered,
     realm::Intrinsics,
-    to_string,
+    to_property_key, to_string,
 };
 
 /// `ValidateShadowRealmObject`.
@@ -90,17 +93,36 @@ fn evaluate(call: &Call<'_>) -> Completion {
 }
 
 fn import_value(call: &Call<'_>) -> Completion {
-    realm_of(call, "importValue")?;
+    let realm = realm_of(call, "importValue")?;
     let specifier = to_string(call.borrowed(0))?;
     if !matches!(call.borrowed(1), Value::String(_)) {
         return Err(error::type_error("The name of the export must be a string"));
     }
-    let error = error::type_error(&format!(
-        "Cannot import '{specifier}': compiled programs can't load modules into a ShadowRealm"
-    ));
-    let promise = promise::new_promise();
-    promise::reject_promise(&promise, error.into_value());
-    Ok(promise.into())
+    let name = to_property_key(call.borrowed(1))?;
+    let caller = Realm::current();
+    let loading = realm.run(|| import_registered(&specifier.into(), None))?;
+    async_function_start(move |coroutine| async move {
+        let namespace = coroutine.await_value(loading).await;
+        let value = caller.run(|| export_of(&namespace, &name))?;
+        Ok(value)
+    })
+}
+
+/// The export of a module that a `ShadowRealm` loaded, for code of the current realm.
+fn export_of(namespace: &Completion, name: &PropertyKey) -> Completion {
+    let namespace = namespace.as_ref().map_err(type_error_copy)?;
+    let object = namespace
+        .as_object()
+        .expect("modules have namespace objects");
+    let copy = |thrown| type_error_copy(&thrown);
+    if object.get_own_property(name).map_err(copy)?.is_none() {
+        let name = name.to_js_string();
+        return Err(error::type_error(&format!(
+            "The module does not provide an export named '{name}'"
+        )));
+    }
+    let value = object.get(name, namespace).map_err(copy)?;
+    wrap(Realm::current(), &value)
 }
 
 pub(super) fn set_up(realm: &Intrinsics) {

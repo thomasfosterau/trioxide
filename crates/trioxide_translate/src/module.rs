@@ -22,7 +22,7 @@ use oxc_syntax::{
 use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::{
-    Diagnostic, IMPORT_TYPES, ModuleId, import_call_type,
+    Diagnostic, IMPORT_TYPES, MODULE_SOURCE, ModuleId, import_call_type,
     sloppy::{is_own_error, is_script, is_sloppy},
     typed_specifier,
 };
@@ -431,7 +431,9 @@ impl Parsed<'_> {
                     Some(specifier) => (vec![requested_by(it, &specifier)], it.span),
                     None => (self.paths(it.phase), it.span),
                 },
-                AstKind::IdentifierReference(it) if it.name == "eval" || it.name == "Function" => {
+                AstKind::IdentifierReference(it)
+                    if matches!(it.name.as_str(), "eval" | "Function" | "ShadowRealm") =>
+                {
                     (self.paths(None), it.span)
                 }
                 _ => continue,
@@ -522,6 +524,7 @@ impl Parsed<'_> {
             }
             ModuleDeclaration::ImportDeclaration(it) => {
                 let is_deferred = it.phase == Some(ImportPhase::Defer);
+                let is_source = it.phase == Some(ImportPhase::Source);
                 let specifier = self.request_as(
                     &it.source,
                     it.with_clause.as_deref(),
@@ -534,7 +537,9 @@ impl Parsed<'_> {
                             (ImportName::Named(export_name(&it.imported)), &it.local)
                         }
                         ImportDeclarationSpecifier::ImportDefaultSpecifier(it) => {
-                            let name = if self.required.contains(&it.local.span) {
+                            let name = if is_source {
+                                ImportName::Named(MODULE_SOURCE.into())
+                            } else if self.required.contains(&it.local.span) {
                                 ImportName::Required
                             } else {
                                 ImportName::Named("default".into())

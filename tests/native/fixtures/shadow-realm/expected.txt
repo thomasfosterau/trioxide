@@ -8,3 +8,8 @@ false SyntaxError: Unexpected token
 true TypeError: Only primitive values and functions can cross the boundary of a ShadowRealm
 true
 1 2 undefined
+42
+8
+true TypeError: Only primitive values and functions can cross the boundary of a ShadowRealm
+true TypeError: The module does not provide an export named 'missing'
+true TypeError: Code in another realm threw: no

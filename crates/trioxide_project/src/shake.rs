@@ -20,7 +20,7 @@ use oxc_ast::{
     AstKind,
     ast::{
         AssignmentOperator, AssignmentTarget, Declaration, ExportDefaultDeclarationKind,
-        ExportSpecifier, Expression, IdentifierReference, ImportDeclarationSpecifier,
+        ExportSpecifier, Expression, IdentifierReference, ImportDeclarationSpecifier, ImportPhase,
         ModuleExportName, Program, Statement,
     },
     builder::{AstBuilder, GetAstBuilder},
@@ -35,7 +35,7 @@ use oxc_semantic::{AstNodes, NodeId, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::symbol::SymbolId;
 use rustc_hash::{FxHashMap, FxHashSet};
-use trioxide_common::ModuleId;
+use trioxide_common::{MODULE_SOURCE, ModuleId};
 
 use crate::{ImportKind, ImportTarget, Module, ModuleGraph, graph::is_in_package};
 
@@ -419,7 +419,9 @@ impl Shape {
                             (Some(name_of(&it.imported)), true)
                         }
                         ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => {
-                            (Some("default".to_owned()), false)
+                            let is_source = it.phase == Some(ImportPhase::Source);
+                            let name = if is_source { MODULE_SOURCE } else { "default" };
+                            (Some(name.to_owned()), false)
                         }
                         ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => (None, false),
                     };

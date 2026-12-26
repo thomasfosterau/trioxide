@@ -2,6 +2,7 @@
 
 interface Realm {
   evaluate(source: string): any;
+  importValue(path: string, name: string): Promise<unknown>;
 }
 const { ShadowRealm } = globalThis as unknown as { ShadowRealm: new () => Realm };
 
@@ -40,4 +41,22 @@ export function main(): void {
   // Generators and async functions of the other realm.
   const next = realm.evaluate("(() => { const it = (function* () { yield 1; yield 2 })(); return () => it.next().value })()");
   console.log(next(), next(), next());
+
+  void modules(realm);
+}
+
+async function modules(realm: Realm): Promise<void> {
+  const load = async (path: string, name: string): Promise<unknown> => {
+    try {
+      return await realm.importValue(path, name);
+    } catch (error) {
+      return `${error instanceof TypeError} ${error}`;
+    }
+  };
+  console.log(await load("./loaded.js", "answer"));
+  const double = await load("./loaded.js", "double");
+  console.log(typeof double === "function" && double(4));
+  console.log(await load("./loaded.js", "list"));
+  console.log(await load("./loaded.js", "missing"));
+  console.log(await load("./throws.js", "answer"));
 }

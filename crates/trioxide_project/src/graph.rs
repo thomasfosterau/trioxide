@@ -960,7 +960,8 @@ impl ModuleGraph {
                 )
             })
         }));
-        let mut has_unknown = false;
+        // `ShadowRealm.prototype.importValue` takes any specifier too.
+        let mut has_unknown = source.contains("ShadowRealm") && source.contains("importValue");
         for dynamic in &record.dynamic_imports {
             let text = dynamic.module_request.source_text(source);
             let unquoted = text
