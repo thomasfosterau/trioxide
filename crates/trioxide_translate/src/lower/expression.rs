@@ -366,6 +366,10 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::StringLiteral(_) => return,
+            Expression::CallExpression(it) if let Some(code) = self.assign_fields(it) => {
+                out.push_str(&code);
+                return;
+            }
             _ => {}
         }
         let value = self.evaluated(expression);

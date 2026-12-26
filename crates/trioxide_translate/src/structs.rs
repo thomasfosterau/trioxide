@@ -64,8 +64,8 @@ use self::{
 };
 pub use self::{
     dictionaries::{
-        INDEXES, Separator, element_name, name_variable, object_items, own_test, plain_name,
-        split_call,
+        INDEXES, Separator, element_name, name_variable, object_assign, object_items, own_test,
+        plain_name, split_call,
     },
     families::Families,
     functions::parameter_field,
@@ -646,6 +646,9 @@ pub struct Structs {
     /// The `it.constructor.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
+    /// The calls of `Object.assign` that assign fields, with the names of those that are only
+    /// there in the source if they aren't `undefined`.
+    pub assigns: FxHashMap<NodeId, Vec<String>>,
     /// The calls that can run several methods, with the numbers of the classes for which they
     /// run each.
     pub dispatches: FxHashMap<NodeId, Dispatch>,
@@ -1895,6 +1898,17 @@ struct Made {
     texts: Vec<(usize, String)>,
 }
 
+/// What `Object.assign` does for one property of its source.
+struct AssignedSlot {
+    /// The number of its name.
+    name: usize,
+    from: Slot,
+    /// The field that it assigns.
+    to: (usize, usize),
+    /// Whether objects can lack it, which then changes nothing.
+    is_lacked: bool,
+}
+
 /// Stands for the elements of a list among the names of properties.
 const ELEMENTS: usize = usize::MAX;
 
@@ -2073,6 +2087,10 @@ struct Walker<'w, 'c, 'a> {
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
     /// The `it.constructor.name`s, with the module and the class of `it`.
     class_names: Vec<(usize, NodeId, usize)>,
+    /// The calls of `Object.assign` that assign fields, by module, as in [`Structs::assigns`].
+    assigns: Vec<(usize, NodeId, Vec<String>)>,
+    /// The properties of kinds of objects that something gives `undefined`.
+    undefined: FxHashSet<(usize, usize)>,
     /// The calls in each module that can run several methods.
     dispatches: Vec<(usize, NodeId, Dispatch)>,
     /// What those are for instances of other classes, with the root of the family.
@@ -2150,6 +2168,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             super_calls: Vec::new(),
             tests: Vec::new(),
             class_names: Vec::new(),
+            assigns: Vec::new(),
+            undefined: FxHashSet::default(),
             dispatches: Vec::new(),
             others: Vec::new(),
             names_in: Vec::new(),
@@ -2426,7 +2446,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             for name in self.names(kind).unwrap_or_default() {
                 if !held.iter().any(|(own, _)| *own == Some(name)) {
                     self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
-                    self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+                    self.widen_lacking(Slot::Field(kind, name), Ty::UNDEFINED);
                     self.value(kind, name, Assigned::Undefined);
                 }
             }
@@ -2465,7 +2485,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         self.value(kind, name, Assigned::Known(ty.item_type()));
         if is_doubted || held.is_optional || held.shape == DeclaredShape::Any {
             self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
-            self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+            self.widen_lacking(Slot::Field(kind, name), Ty::UNDEFINED);
             self.value(kind, name, Assigned::Undefined);
         }
     }
@@ -2902,7 +2922,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 Slot::Lacks(kind, name) => Slot::Lacks(self.kind(kind), name),
                 slot => slot,
             };
-            self.widen(slot, ty);
+            self.widen_lacking(slot, ty);
         }
     }
 
@@ -3063,6 +3083,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 InstanceTest::Never
             };
             found[module].0.tests.insert(node, test);
+        }
+        for (module, node, names) in std::mem::take(&mut self.assigns) {
+            found[module].0.assigns.insert(node, names);
         }
         for &(module, node, class) in &self.class_names {
             let name = |it: usize| (number(it), self.context.candidates[it].name());
@@ -3621,7 +3644,18 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// The same without noting it as the value of an element.
     fn widen(&mut self, slot: Slot, ty: Ty) {
+        if let Slot::Field(kind, name) = slot
+            && ty.undefined
+        {
+            self.undefined.insert((kind, name));
+        }
+        self.widen_lacking(slot, ty);
+    }
+
+    /// The same, but `undefined` stands for not having the property.
+    fn widen_lacking(&mut self, slot: Slot, ty: Ty) {
         let current = self.slot(slot);
         // What it is held to has to come first, so that types only ever get wider.
         let joined = self.either(current, self.held(slot, ty));
@@ -5097,7 +5131,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.join(Slot::Lacks(kind, name), Ty::UNDEFINED);
             }
             if is_given.is_none() {
-                self.join(Slot::Field(kind, name), Ty::UNDEFINED);
+                self.widen_lacking(Slot::Field(kind, name), Ty::UNDEFINED);
                 self.value(kind, name, Assigned::Undefined);
             }
         }
@@ -5132,6 +5166,97 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             Some((*self.literals.by_name.get(name)?, Slot::Field(root, field)))
         });
         own.collect()
+    }
+
+    /// What `Object.assign` reads of an object of type `from`, with the fields that it assigns
+    /// of one of type `to` and whether the first can lack them. `None` if some are no fields.
+    fn assigned_slots(&self, to: Ty, from: Ty) -> Option<Vec<AssignedSlot>> {
+        let to = to.only().filter(|_| !to.undefined && !to.null)?;
+        let to = self.kind(to);
+        let properties = self.spread_slots(from.only()?)?.into_iter();
+        let slots = properties.map(|(name, from)| {
+            let field = if let Some(names) = self.names(to) {
+                names.contains(&name).then_some((to, name))?
+            } else {
+                let (families, candidates) = (&self.context.families, &self.context.candidates);
+                candidates.get(to)?;
+                let key = Key::Public(self.literals.names[name]);
+                let mut all = families.line(to).chain(families.below(to));
+                if all.any(|it| candidates[it].has_code(key)) {
+                    return None;
+                }
+                let (field, may_lack) = families.field(candidates, to, key)?;
+                (!may_lack).then_some((families.root(to), field))?
+            };
+            let is_lacked = match from {
+                Slot::Field(kind, name) if kind >= self.context.candidates.len() => {
+                    let is_lacked = self.slot(Slot::Lacks(kind, name)) != Ty::default();
+                    let mut undefined = self.undefined.iter();
+                    if is_lacked
+                        && undefined.any(|it| self.kind(it.0) == self.kind(kind) && it.1 == name)
+                    {
+                        // Nothing tells whether it is lacked or `undefined`.
+                        return None;
+                    }
+                    is_lacked
+                }
+                _ => false,
+            };
+            Some(AssignedSlot {
+                name,
+                from,
+                to: field,
+                is_lacked,
+            })
+        });
+        slots.collect()
+    }
+
+    /// Goes through `Object.assign(target, source)` as a statement, if that assigns fields.
+    fn walk_assign(&mut self, it: &Expression<'a>) -> bool {
+        let Expression::CallExpression(call) = it else {
+            return false;
+        };
+        let Some((target, source)) = object_assign(call)
+            .filter(|_| self.is_global_call(call) && !self.context.changes.globals)
+        else {
+            return false;
+        };
+        let (to, from) = (self.ty(target), self.ty(source));
+        if !self.is_checking && (to == Ty::default() || from == Ty::default()) {
+            self.walk(target);
+            self.walk(source);
+            return true;
+        }
+        let Some(slots) = self.assigned_slots(to, from) else {
+            return false;
+        };
+        self.walk(target);
+        self.walk(source);
+        for it in &slots {
+            let (kind, field) = (self.kind(it.to.0), it.to.1);
+            self.changed.insert((kind, field));
+            if self.slot(Slot::Lacks(kind, field)) != Ty::default() {
+                self.unordered.push((kind, field));
+            }
+            let value = self.slot(it.from);
+            self.join(Slot::Field(kind, field), value);
+            if self.is_checking {
+                if !self.fits(value, self.slot(Slot::Field(kind, field))) {
+                    self.drop_class(value.class);
+                }
+                let expression = self.alloc(source);
+                let property = Assigned::Property(expression, self.literals.names[it.name]);
+                self.value(kind, field, property);
+            }
+        }
+        if self.is_checking {
+            let lacked = slots.iter().filter(|it| it.is_lacked);
+            let names = lacked.map(|it| self.literals.names[it.name].to_owned());
+            let names = names.collect();
+            self.assigns.push((self.module, call.node_id.get(), names));
+        }
+        true
     }
 
     /// Goes through `...from` in a literal of the kind `to`, which gets its properties.
@@ -6222,7 +6347,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
             // Calling the method does the same without this.
             return;
         }
-        self.walk_discarded(&it.expression);
+        if !self.walk_assign(&it.expression) {
+            self.walk_discarded(&it.expression);
+        }
     }
 
     fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
