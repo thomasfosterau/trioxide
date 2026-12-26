@@ -23,12 +23,13 @@ use oxc_ast::{
     AstKind,
     ast::{
         Argument, ArrayAssignmentTargetElement, ArrayPatternElement, ArrowFunctionBody,
-        AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty,
-        AssignmentTargetRest, BindingIdentifier, BindingPattern, BindingRestElement,
-        CallExpression, Expression, ForStatementInit, ForStatementLeft, FormalParameterKind,
-        FormalParameters, IdentifierName, IdentifierReference, ObjectProperty, Program,
-        PropertyKey, SimpleAssignmentTarget, Statement, StaticMemberExpression,
-        VariableDeclaration, VariableDeclarationKind, VariableDeclarator, WithStatement,
+        ArrowFunctionExpression, AssignmentTarget, AssignmentTargetMaybeDefault,
+        AssignmentTargetProperty, AssignmentTargetRest, BindingIdentifier, BindingPattern,
+        BindingRestElement, CallExpression, Expression, ForStatementInit, ForStatementLeft,
+        FormalParameterKind, FormalParameters, Function, FunctionBody, IdentifierName,
+        IdentifierReference, ObjectProperty, Program, PropertyKey, SimpleAssignmentTarget,
+        Statement, StaticMemberExpression, VariableDeclaration, VariableDeclarationKind,
+        VariableDeclarator, WithStatement,
     },
     builder::AstBuilder,
 };
@@ -36,10 +37,18 @@ use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
 use oxc_span::{GetSpan as _, SPAN};
 use oxc_str::Ident;
-use oxc_syntax::{node::NodeId, operator::AssignmentOperator, scope::ScopeId};
+use oxc_syntax::{
+    node::NodeId,
+    operator::AssignmentOperator,
+    scope::{ScopeFlags, ScopeId},
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{block_functions, parameter_scopes, scripts};
+use crate::{
+    block_functions,
+    direct_evals::{self, EVAL, HasEval, SCOPE, Scopes},
+    parameter_scopes, scripts,
+};
 
 /// The function that makes an object of what a `with` is given, and the start of the names of the
 /// variables for those. No variable of the program has such a name.
@@ -78,7 +87,11 @@ impl<'e, 'a> ScopedName<'e, 'a> {
         let mut variable = None;
         for argument in arguments {
             match argument {
-                Expression::Identifier(id) if id.name.starts_with(WITH) => objects.push(argument),
+                Expression::Identifier(id)
+                    if id.name.starts_with(WITH) || id.name.starts_with(SCOPE) =>
+                {
+                    objects.push(argument);
+                }
                 Expression::Identifier(id) => variable = Some(&**id),
                 Expression::ArrowFunctionExpression(arrow) => variable = assigned(&arrow.body),
                 _ => {}
@@ -135,11 +148,13 @@ impl<'a> Visit<'a> for HasWith {
     }
 }
 
-/// Replaces the `with` statements of a sloppy program.
+/// Replaces the `with` statements and the direct `eval`s of a program.
 pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
     let mut has_with = HasWith(false);
     has_with.visit_program(program);
-    if !has_with.0 {
+    let mut has_eval = HasEval::default();
+    has_eval.visit_program(program);
+    if !has_with.0 && !has_eval.0 {
         return;
     }
     let built = SemanticBuilder::new().with_build_nodes(true).build(program);
@@ -155,24 +170,63 @@ pub fn lower<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
             Ident::from_str_in(&format!("{WITH}{index}"), &allocator),
         )
     });
-    let names: FxHashMap<ScopeId, Ident<'a>> = names.collect();
-    block_functions::find(&mut scoping, &nodes, &scripts::scopes(&nodes));
+    let mut names: FxHashMap<ScopeId, Ident<'a>> = names.collect();
+    let scripts = scripts::scopes(&nodes);
+    block_functions::find(&mut scoping, &nodes, &scripts);
     parameter_scopes::find(&mut scoping, &nodes);
+    let evals = direct_evals::find(&scoping, &nodes, &scripts);
+    let mut parameter_names = FxHashMap::default();
+    for eval in &evals {
+        if let Some(home) = eval.home {
+            let name = format!("{SCOPE}{}", names.len() + parameter_names.len());
+            let names = if eval.is_in_parameters {
+                &mut parameter_names
+            } else {
+                &mut names
+            };
+            names
+                .entry(home)
+                .or_insert_with(|| Ident::from_str_in(&name, &allocator));
+        }
+    }
+    let prefix = direct_evals::free_prefix(program.source_text);
+    let scopes = Scopes {
+        scoping: &scoping,
+        nodes: &nodes,
+        names: &names,
+        parameter_names: &parameter_names,
+        scripts: &scripts,
+        prefix: &prefix,
+    };
+    let evals = evals.iter().filter_map(|eval| {
+        let text = scopes.describe(eval);
+        let arguments = direct_evals::arguments(allocator, &text, &prefix);
+        debug_assert!(arguments.is_some(), "it is valid: {text}");
+        Some((eval.node, arguments?))
+    });
+    let evals = evals.collect();
     let (uses, declarations) = Finder {
         scoping: &scoping,
         nodes: &nodes,
         names: &names,
+        parameter_names: &parameter_names,
     }
     .find();
     drop(nodes);
     let mut lowering = Lowering {
         ast: AstBuilder::from_program(allocator, program),
         names,
+        parameter_names,
         uses,
         declarations,
+        evals,
         hoisted: Vec::new(),
     };
     lowering.visit_program(program);
+    // What was parsed for the `eval`s has the same ids as nodes that have comments.
+    for comment in &program.comments {
+        comment.node_id.set(None);
+    }
 }
 
 /// Makes assignments of these declarations of `var`s.
@@ -184,8 +238,10 @@ pub fn assign_variables<'a>(
     let mut lowering = Lowering {
         ast: AstBuilder::from_program(allocator, program),
         names: FxHashMap::default(),
+        parameter_names: FxHashMap::default(),
         uses: FxHashMap::default(),
         declarations,
+        evals: FxHashMap::default(),
         hoisted: Vec::new(),
     };
     lowering.visit_program(program);
@@ -230,6 +286,8 @@ struct Finder<'s, 'n, 'a> {
     nodes: &'s AstNodes<'n>,
     /// The variables for the objects, by the scopes of the `with`s.
     names: &'s FxHashMap<ScopeId, Ident<'a>>,
+    /// Those for what `eval`s in parameters declare, by the scopes of the functions.
+    parameter_names: &'s FxHashMap<ScopeId, Ident<'a>>,
 }
 
 impl<'a> Finder<'_, '_, 'a> {
@@ -248,7 +306,7 @@ impl<'a> Finder<'_, '_, 'a> {
                     let reference = self.scoping.get_reference(reference);
                     let home = reference.symbol_id();
                     let home = home.map(|it| self.scoping.symbol_scope_id(it));
-                    let objects = self.objects(reference.scope_id(), |scope| {
+                    let objects = self.objects_for(node.id(), reference.scope_id(), |scope| {
                         home == Some(scope)
                             || home.is_none() && id.name == "arguments" && self.has_arguments(scope)
                     });
@@ -295,6 +353,28 @@ impl<'a> Finder<'_, '_, 'a> {
         flags.is_function() && !flags.is_arrow()
     }
 
+    /// The same for a node. The parameters of a function don't see what its body declares.
+    fn objects_for(
+        &self,
+        node: NodeId,
+        scope: ScopeId,
+        home: impl Fn(ScopeId) -> bool,
+    ) -> Vec<Ident<'a>> {
+        let scopes = self.scoping.scope_ancestors(scope);
+        let inside = scopes.take_while(|it| !home(*it));
+        let objects = inside.flat_map(|it| {
+            let is_in_parameters = self.scoping.scope_flags(it).is_function()
+                && parameter_scopes::is_in_parameters(
+                    self.nodes,
+                    node,
+                    self.scoping.get_node_id(it),
+                );
+            let of_body = self.names.get(&it).filter(|_| !is_in_parameters);
+            [of_body, self.parameter_names.get(&it)]
+        });
+        objects.flatten().copied().collect()
+    }
+
     /// The objects between a scope and the one around it that is the `home` of a name.
     fn objects(&self, scope: ScopeId, home: impl Fn(ScopeId) -> bool) -> Vec<Ident<'a>> {
         let scopes = self.scoping.scope_ancestors(scope);
@@ -309,10 +389,13 @@ struct Lowering<'a> {
     ast: AstBuilder<'a>,
     /// The variables for the objects, by the scopes of the `with`s.
     names: FxHashMap<ScopeId, Ident<'a>>,
+    parameter_names: FxHashMap<ScopeId, Ident<'a>>,
     /// The names to look up.
     uses: FxHashMap<NodeId, Use<'a>>,
     /// The declarations that become assignments.
     declarations: FxHashSet<NodeId>,
+    /// The scopes around the direct `eval`s.
+    evals: FxHashMap<NodeId, ArenaVec<'a, Argument<'a>>>,
     /// What those in the `with` declared.
     hoisted: Vec<Ident<'a>>,
 }
@@ -456,6 +539,28 @@ impl<'a> Lowering<'a> {
         (assignments, others)
     }
 
+    /// Starts a function's body with the object for what `eval` declares there.
+    fn keep_scope(&self, scope: ScopeId, statements: &mut ArenaVec<'a, Statement<'a>>) {
+        for names in [&self.names, &self.parameter_names] {
+            if let Some(name) = names.get(&scope) {
+                statements.insert(0, self.scope_object(*name));
+            }
+        }
+    }
+
+    fn scope_object(&self, name: Ident<'a>) -> Statement<'a> {
+        let ast = &self.ast;
+        let object = Expression::new_call_expression(
+            SPAN,
+            Expression::new_identifier(SPAN, self.name(SCOPE), ast),
+            None,
+            ArenaVec::new_in(ast),
+            false,
+            ast,
+        );
+        self.declare(VariableDeclarationKind::Const, vec![(name, Some(object))])
+    }
+
     fn is_lowered(&self, it: &VariableDeclaration<'a>) -> bool {
         self.declarations.contains(&it.node_id.get())
     }
@@ -576,12 +681,47 @@ impl<'a> VisitMut<'a> for Lowering<'a> {
     }
 
     fn visit_call_expression(&mut self, it: &mut CallExpression<'a>) {
-        // A direct `eval` is one because of its name.
-        if matches!(&it.callee, Expression::Identifier(id) if id.name == "eval") {
-            self.visit_arguments(&mut it.arguments);
-            return;
-        }
         walk_mut::walk_call_expression(self, it);
+        let Some(mut arguments) = self.evals.remove(&it.node_id.get()) else {
+            return;
+        };
+        let callee = Expression::new_identifier(SPAN, self.name(EVAL), &self.ast);
+        let callee = std::mem::replace(&mut it.callee, callee);
+        let own = std::mem::replace(&mut it.arguments, ArenaVec::new_in(&self.ast));
+        arguments[0] = Argument::new_call_expression(it.span, callee, None, own, false, &self.ast);
+        it.arguments = arguments;
+    }
+
+    fn visit_function(&mut self, it: &mut Function<'a>, flags: ScopeFlags) {
+        walk_mut::walk_function(self, it, flags);
+        if let (Some(scope), Some(body)) = (it.scope_id.get(), &mut it.body) {
+            self.keep_scope(scope, &mut body.statements);
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, it: &mut ArrowFunctionExpression<'a>) {
+        walk_mut::walk_arrow_function_expression(self, it);
+        let has_object =
+            |it: &ScopeId| self.names.contains_key(it) || self.parameter_names.contains_key(it);
+        let Some(scope) = it.scope_id.get().filter(has_object) else {
+            return;
+        };
+        let ast = &self.ast;
+        if let ArrowFunctionBody::FunctionBody(body) = &mut it.body {
+            self.keep_scope(scope, &mut body.statements);
+        } else {
+            let body = it.body.take_in(ast);
+            let value = Expression::try_from(body).ok();
+            let mut statements =
+                ArenaVec::from_iter_in([Statement::new_return_statement(SPAN, value, ast)], ast);
+            self.keep_scope(scope, &mut statements);
+            it.body = ArrowFunctionBody::FunctionBody(FunctionBody::boxed(
+                SPAN,
+                ArenaVec::new_in(ast),
+                statements,
+                ast,
+            ));
+        }
     }
 
     fn visit_simple_assignment_target(&mut self, it: &mut SimpleAssignmentTarget<'a>) {

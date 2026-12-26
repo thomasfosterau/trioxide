@@ -376,7 +376,9 @@ impl FieldAccess {
                 format!("{receiver}.{}.set({value});", self.name)
             };
             if let Some(field) = self.late {
-                let _ = write!(code, " js::appear(&{receiver}, {field});");
+                // What may be nullish is a reference once it is checked.
+                let start = if self.object.is_nullable { "" } else { "&" };
+                let _ = write!(code, " js::appear({start}{receiver}, {field});");
             }
             code
         };
@@ -2254,7 +2256,14 @@ impl<'a> Lowerer<'_, 'a> {
         let class = &analysis.structs.all[id.0].classes[number];
         let expressions = it.arguments.iter();
         let expressions: Vec<_> = expressions.filter_map(|it| it.as_expression()).collect();
-        let mut arguments = vec![self.this().by_ref()];
+        let frame = &analysis.frames[self.frame.0];
+        let is_held = frame.shared.contains(&Capture::This);
+        let own = if is_held {
+            "own_this".to_owned()
+        } else {
+            self.this().by_ref()
+        };
+        let mut arguments = vec![own];
         let mut code = if class.native.is_some() {
             let (message, options) = Self::error_arguments(&self.operands(&expressions));
             let start = self.start_error(id, &arguments[0], &message, &format!("&{options}"));
@@ -2268,6 +2277,10 @@ impl<'a> Lowerer<'_, 'a> {
                 arguments.join(", ")
             )
         };
+        if is_held {
+            let hold = self.holding(id, "hold");
+            let _ = write!(code, "this.{hold}(js::Nullable::of(own_this.clone()));");
+        }
         if class.has_initializers
             || !class.resets.is_empty()
             || class.begins(self.structure(id).0).is_some()
@@ -2491,6 +2504,12 @@ impl<'a> Lowerer<'_, 'a> {
             Some(ty) => Type::Instance(ty),
             None => analysis.with_others(call, results.fold(Type::Unknown, Type::join)),
         };
+        if targets.is_empty() && others.is_none() {
+            return Some(Ex::value(format!(
+                "{{ let _ = ({instance}{}); Err::<js::Value, _>(js::type_error({error}))? }}",
+                &values[receiver.len()..]
+            )));
+        }
         // An optional call only evaluates arguments if there is a method.
         let is_lazy = others == Some(Others::Undefined) && !operands.is_empty();
         let mut code = if is_lazy {
@@ -2518,6 +2537,10 @@ impl<'a> Lowerer<'_, 'a> {
             let path = self.item(target.module, path);
             let place = (target.module, target.function);
             let result = self.called_result(call, place, function, &path, &arguments);
+            let result = match (ty, result.ty) {
+                (Type::Any, Type::Instance(_) | Type::Mixed(_)) => result.handed(),
+                _ => result,
+            };
             let result = result.represented_as(ty);
             let _ = write!(code, "{} => {result},", numbers(classes));
         }
@@ -3072,9 +3095,12 @@ impl Ex {
                 format!("js::Nullable::of({})", self.owned())
             }
             Type::Instance(_) => format!("{}.known()", self.owned()),
+            // Only for a part that never runs, like the argument for a parameter that every call
+            // leaves to its default value, or a function that nothing calls.
+            Type::Any if !ty.is_nullable => {
+                format!("js::Nullable::declared({})?.known()", self.by_ref())
+            }
             _ if !ty.is_nullable => {
-                // Only for a part that never runs, like the argument for a parameter that every
-                // call leaves to its default value.
                 format!("js::Nullable::from_nullish({}).known()", self.by_ref())
             }
             _ => match &*self.code {

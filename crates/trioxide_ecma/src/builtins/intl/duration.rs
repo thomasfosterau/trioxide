@@ -226,8 +226,36 @@ impl Duration {
         Self::new(values.map(|value| value * f64::from(sign)))
     }
 
+    #[cfg(feature = "temporal")]
+    fn of_temporal(value: &Value) -> Option<Self> {
+        use crate::builtins::temporal::TemporalSlots;
+
+        let Slots::Temporal(slots) = value.as_object()?.slots() else {
+            return None;
+        };
+        let TemporalSlots::Duration(own) = &**slots else {
+            return None;
+        };
+        Some(Self([
+            own.years().into(),
+            own.months().into(),
+            own.weeks().into(),
+            own.days().into(),
+            own.hours().into(),
+            own.minutes().into(),
+            own.seconds().into(),
+            own.milliseconds().into(),
+            own.microseconds(),
+            own.nanoseconds(),
+        ]))
+    }
+
     /// `ToDurationRecord`.
     fn read(value: &Value) -> Completion<Self> {
+        #[cfg(feature = "temporal")]
+        if let Some(own) = Self::of_temporal(value) {
+            return Ok(own);
+        }
         let invalid = || error::range_error("Invalid duration");
         match value {
             Value::String(text) => return Self::parse(&text.to_string()).ok_or_else(invalid),
@@ -361,7 +389,19 @@ fn create(call: &Call<'_>) -> Completion<DurationFormat> {
     })
 }
 
+/// `Temporal.Duration.prototype.toLocaleString`.
+#[cfg(all(feature = "intl-dates", feature = "temporal"))]
+pub(in crate::builtins) fn to_locale_string(call: &Call<'_>) -> Completion {
+    create(call)?.text(&Duration::read(call.this)?)
+}
+
 impl DurationFormat {
+    fn text(&self, duration: &Duration) -> Completion {
+        let parts = self.parts(duration)?.into_iter();
+        let text: String = parts.map(|(_, text, _)| text.to_string()).collect();
+        Ok(text.as_str().into())
+    }
+
     /// Whether the units after one are its fraction.
     fn has_fraction(&self, unit: usize) -> bool {
         self.units
@@ -512,12 +552,7 @@ pub(super) fn set_up(intl: &Object) {
         }),
         ("format", 1, |call| {
             let own = this_format(call, "format")?;
-            let parts = own.parts(&Duration::read(call.borrowed(0))?)?;
-            let text: String = parts
-                .into_iter()
-                .map(|(_, text, _)| text.to_string())
-                .collect();
-            Ok(text.as_str().into())
+            own.text(&Duration::read(call.borrowed(0))?)
         }),
         ("formatToParts", 1, |call| {
             let own = this_format(call, "formatToParts")?;

@@ -261,7 +261,10 @@ impl Binding {
     /// initialised. Throws a `ReferenceError` before that.
     pub fn known_instance<T: 'static>(&self, name: &str) -> Completion<Instance<T>> {
         let instance = self.instance().into_object();
-        instance.ok_or_else(|| uninitialized(name))
+        instance.ok_or_else(|| match name {
+            "this" => no_this(),
+            name => uninitialized(name),
+        })
     }
 
     /// Throws what [`Binding::get`] does if there is no value yet.
@@ -277,6 +280,22 @@ impl Binding {
     #[inline]
     pub fn get(&self, name: &str) -> Completion {
         checked(&self.0.value, name)
+    }
+
+    /// Initialises a variable that functions captured before.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn initialize_shared(&self, value: Value) {
+        self.will_hold(&value);
+        let _old = self.0.put(Held::Value(value));
+    }
+
+    /// The instance that it was made with by [`Binding::holding`].
+    #[cfg(feature = "interpret")]
+    pub(crate) fn held<T: 'static>(&self) -> Option<Rc<T>> {
+        match &*self.0.value.borrow() {
+            Some(Held::Instance(instance)) => instance.clone().downcast().ok(),
+            _ => None,
+        }
     }
 
     /// The value of a binding the compiler knows is initialised.
@@ -400,13 +419,16 @@ impl Binding {
     pub fn this(&self) -> Completion {
         let held = self.0.value.borrow();
         let this = held.as_ref().map(|held| held.value().clone());
-        this.ok_or_else(|| {
-            error::reference_error(
-                "Must call super constructor in derived class before accessing 'this' or \
-                 returning from derived constructor",
-            )
-        })
+        this.ok_or_else(no_this)
     }
+}
+
+/// The error for `this` before `super(…)` has returned.
+fn no_this() -> Throw {
+    error::reference_error(
+        "Must call super constructor in derived class before accessing 'this' or returning from \
+         derived constructor",
+    )
 }
 
 /// See [`Binding::value`].
@@ -557,6 +579,19 @@ impl<'s> Slot<'s> {
     #[inline]
     pub fn value(self) -> Value {
         known(self.value)
+    }
+
+    /// The value, if it has one yet.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn initialized(self) -> Option<Value> {
+        self.value.borrow().as_ref().map(|it| it.value().clone())
+    }
+
+    /// Initialises a variable that functions captured before.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn initialize_shared(self, value: Value) {
+        self.scope.will_hold(&value);
+        let _old = self.value.replace(Some(Held::Value(value)));
     }
 
     /// See [`Binding::number`].

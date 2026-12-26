@@ -1,16 +1,11 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 S15.4_A1.1_T10.js sloppy | crash
-from/proto-from-ctor-realm.js | wrong
 fromAsync/asyncitems-asynciterator-exists.js | wrong
 fromAsync/asyncitems-asynciterator-sync.js | wrong
 fromAsync/asyncitems-iterator-exists.js | wrong
 fromAsync/asyncitems-iterator-promise.js | wrong
 length/define-own-prop-length-coercion-order-set.js | wrong
 length/define-own-prop-length-coercion-order.js | wrong
-of/proto-from-ctor-realm.js | wrong
-proto-from-ctor-realm-one.js | wrong
-proto-from-ctor-realm-two.js | wrong
-proto-from-ctor-realm-zero.js | wrong
 prototype/concat/arg-length-exceeding-integer-limit.js | timeout
 prototype/every/15.4.4.16-5-7.js | wrong
 prototype/filter/15.4.4.20-5-7.js | wrong

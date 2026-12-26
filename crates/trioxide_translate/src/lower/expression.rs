@@ -26,6 +26,7 @@ use crate::analysis::{
     math_constant,
 };
 use crate::{
+    direct_evals,
     keys::is_name,
     members::namespace_member,
     module::constant_specifier,
@@ -909,6 +910,26 @@ impl<'a> Lowerer<'_, 'a> {
         )))
     }
 
+    /// A direct `eval` with the scopes around it.
+    fn direct_eval(
+        &mut self,
+        call: &CallExpression<'a>,
+        scopes: &[oxc_ast::ast::Argument<'a>],
+    ) -> Ex {
+        if self.called(call.node_id.get()).is_some() {
+            // It is a function of the program.
+            return self.call(call);
+        }
+        let source = quote(&self.describe(&call.callee));
+        let callee = self.callee(&call.callee);
+        let arguments = self.list(&call.arguments);
+        let scopes = self.list(scopes);
+        let is_strict = !self.is_sloppy();
+        Ex::value(format!(
+            "js::evaluate_in_scopes(&{callee}, &{arguments}, {source}, {is_strict}, &{scopes})?"
+        ))
+    }
+
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
@@ -919,6 +940,12 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(object) = with_object(it) {
             let object = self.expression(object).by_ref();
             return Ex::value(format!("js::Value::Object(js::to_object({object})?)"));
+        }
+        if direct_evals::makes_scope(it) {
+            return Ex::value("js::Value::Object(js::Object::create(None))".to_owned());
+        }
+        if let Some((call, scopes)) = direct_evals::parts(it) {
+            return self.direct_eval(call, scopes);
         }
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
@@ -937,12 +964,6 @@ impl<'a> Lowerer<'_, 'a> {
             let lowered = self.expression(list);
             let list = self.spread_list(list, &lowered);
             return Ex::number(format!("js::math::{name}(&{list}.numbers())")).simple();
-        }
-        if let Expression::Identifier(id) = &it.callee
-            && id.name == "eval"
-            && self.symbol(id).is_none()
-        {
-            return self.unsupported(it.span, "eval can't be compiled ahead of time");
         }
         if let Some(test) = self.array_test(it) {
             return test;
