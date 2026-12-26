@@ -175,7 +175,7 @@ pub enum Source {
 pub type Ranges<'r> = &'r dyn Fn(Source) -> Option<Range>;
 
 /// The range of the results of an operator on bits.
-fn bitwise(operator: BinaryOperator) -> Option<Range> {
+pub fn bitwise(operator: BinaryOperator) -> Option<Range> {
     match operator {
         BinaryOperator::BitwiseAnd
         | BinaryOperator::BitwiseOR
@@ -287,8 +287,11 @@ impl Analysis {
         let of = |it: &Expression<'_>| self.range_in(scoping, it, ranges);
         let known = |it: &Expression<'_>| self.known.range(it.node_id());
         let or_proven = |it: &Expression<'_>| of(it).or_else(|| known(it));
-        // A BigInt isn't a Number.
-        let source = |source| ranges(source).filter(|_| !self.is_bigint_source(source));
+        // A BigInt isn't a Number, and neither is what may be `undefined`.
+        let source = |source| {
+            let is_other = |ty| matches!(ty, Type::BigInt(_) | Type::OptionalNumber);
+            ranges(source).filter(|_| !self.type_of_source(source).is_some_and(is_other))
+        };
         let range = match expression {
             Expression::NumericLiteral(it) => Range::literal(it.value)?,
             Expression::ParenthesizedExpression(it) => return of(&it.expression),
@@ -312,6 +315,18 @@ impl Analysis {
             Expression::PrivateFieldExpression(it) => {
                 let name = self.private_field(&it.field);
                 source(self.member_source(it.node_id.get(), &it.object, &name)?)?
+            }
+            // One that is proven not to be `undefined`.
+            Expression::ComputedMemberExpression(it)
+                if let Some((list, _)) = self.list(&it.object)
+                    && self.type_of(scoping, expression) == Type::Number =>
+            {
+                ranges(Source::Field(list.of, 0))?
+            }
+            Expression::ComputedMemberExpression(it)
+                if self.type_of(scoping, expression) == Type::Number =>
+            {
+                self.typed_element_range(scoping, it)?
             }
             Expression::UnaryExpression(it) => match it.operator {
                 UnaryOperator::BitwiseNot if self.is_number(scoping, &it.argument) => Range::I32,

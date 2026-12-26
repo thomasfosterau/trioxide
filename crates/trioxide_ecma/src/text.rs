@@ -101,7 +101,11 @@ impl<'t> Part<'t> {
         }
     }
 
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
     fn piece(&self) -> Piece<'_> {
         Piece::Units(match &self.0 {
             Content::Text(text) => return Piece::Text(text),
@@ -121,7 +125,11 @@ fn length_of(pieces: &[Piece<'_>]) -> Completion<usize> {
     Ok(length)
 }
 
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
 fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
     std::array::from_fn(|index| parts[index].piece())
 }
@@ -129,7 +137,11 @@ fn pieces<'p, const N: usize>(parts: &'p [Part<'_>; N]) -> [Piece<'p>; N] {
 /// The string-concatenation of all parts.
 ///
 /// This is inlined, as the compiler then knows most lengths and what each part is.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
 pub fn concat<const N: usize>(parts: &[Part<'_>; N]) -> Completion<JsString> {
     let pieces = pieces(parts);
     match JsString::of_short_pieces(&pieces) {
@@ -151,7 +163,11 @@ fn concat_any(pieces: &[Piece<'_>]) -> Completion<JsString> {
 }
 
 /// `text += parts`, where a program's variable holds `text`.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
 pub fn append<const N: usize>(
     text: &mut impl GrowingText,
     parts: &[Part<'_>; N],
@@ -244,7 +260,11 @@ impl TextPlace for &'static LocalKey<Binding> {
 }
 
 /// `place = text + parts`, where `text` is what was in `place` before the parts were evaluated.
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "what each part is is only known where it is made"
+)]
+#[inline(always)]
 pub fn append_to<const N: usize>(
     place: impl TextPlace,
     text: JsString,
@@ -260,7 +280,9 @@ pub fn append_to<const N: usize>(
 #[expect(clippy::cast_possible_truncation, reason = "strings aren't that long")]
 #[inline]
 pub fn concatenation_length<const N: usize>(parts: &[Part<'_>; N]) -> Completion<u32> {
-    Ok(length_of(&pieces(parts))? as u32)
+    let length = parts.iter().map(Part::len).sum();
+    check_length(length)?;
+    Ok(length as u32)
 }
 
 /// `concatenation === text`, where `text` can be `undefined`.

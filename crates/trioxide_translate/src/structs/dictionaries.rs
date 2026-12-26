@@ -52,6 +52,24 @@ pub fn object_items<'e, 'a>(it: &'e CallExpression<'a>) -> Option<(&'e Expressio
     }
 }
 
+/// The target and source of `Object.assign(target, source)`. If `Object` is a variable, then this
+/// is no such call.
+pub fn object_assign<'e, 'a>(
+    it: &'e CallExpression<'a>,
+) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let is_object = matches!(&member.object, Expression::Identifier(id) if id.name == "Object");
+    if !is_object || it.optional || member.optional || member.property.name != "assign" {
+        return None;
+    }
+    match &it.arguments[..] {
+        [target, source] => Some((target.as_expression()?, source.as_expression()?)),
+        _ => None,
+    }
+}
+
 /// The object and name in `Object.hasOwn(object, name)` and `object.hasOwnProperty(name)`.
 pub fn own_test<'e, 'a>(
     it: &'e CallExpression<'a>,

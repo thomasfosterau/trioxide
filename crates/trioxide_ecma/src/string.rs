@@ -320,6 +320,16 @@ impl JsString {
         self.len() == text.len() && matches!(self.units(), Units::Latin1(units) if units == text)
     }
 
+    /// The string's code units as bytes, for comparing it with ASCII texts. `None` if it isn't
+    /// equal to any.
+    pub fn case_text(&self) -> Option<&[u8]> {
+        match self.units() {
+            Units::Latin1(units) => Some(units),
+            // One is above U+00FF.
+            Units::Utf16(_) => None,
+        }
+    }
+
     /// The string's bytes, if every code unit is ASCII.
     pub fn as_ascii(&self) -> Option<&str> {
         let Units::Latin1(units) = self.units() else {
@@ -336,6 +346,15 @@ impl JsString {
             Units::Latin1(_) => true,
             Units::Utf16(units) => char::decode_utf16(units.iter().copied()).all(|c| c.is_ok()),
         }
+    }
+}
+
+/// [`JsString::case_text`] of a value, which is `None` if that isn't a String.
+#[inline]
+pub fn case_text(value: &crate::Value) -> Option<&[u8]> {
+    match value {
+        crate::Value::String(text) => text.case_text(),
+        _ => None,
     }
 }
 

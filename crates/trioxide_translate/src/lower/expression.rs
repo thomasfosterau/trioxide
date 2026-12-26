@@ -22,7 +22,8 @@ use super::{
     structs::{self, FieldAccess, tag_as},
 };
 use crate::analysis::{
-    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, binary_type, math_constant,
+    Capture, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied, binary_type,
+    math_constant,
 };
 use crate::{
     module::constant_specifier,
@@ -201,8 +202,16 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
+                let is_length = it.property.name == "length"
+                    && !it.optional
+                    && self.elements(&it.object).is_some();
                 let object = self.object_of(&it.object, it.optional).by_ref();
                 let site = super::site(&it.property.name);
+                if is_length {
+                    let object = super::holder_of(&object);
+                    let length = format!("js::get_numbers_length({object}, {site})?");
+                    return Ex::number(length).simple();
+                }
                 Ex::property(&object, &site, self.type_of(expression))
             }
             Expression::ComputedMemberExpression(it) => {
@@ -216,10 +225,22 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
+                if self.reads_arguments(it.node_id.get()) {
+                    let index = self.expression(&it.expression);
+                    let object = self.arguments_object();
+                    return Ex::value(if index.ty == Type::Number {
+                        let index = index.to_number();
+                        format!("js::argument_at(call.arguments, {index}, || {object})?")
+                    } else {
+                        let index = index.by_ref();
+                        format!("js::argument_element(call.arguments, {index}, || {object})?")
+                    });
+                }
                 let mut object = self.object_of(&it.object, it.optional);
                 self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
-                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+                let index = self.expression(&it.expression);
+                let elements = self.elements(&it.object);
+                Ex::element(&object.by_ref(), &index, elements, self.type_of(expression))
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -357,6 +378,10 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
             Expression::StringLiteral(_) => return,
+            Expression::CallExpression(it) if let Some(code) = self.assign_fields(it) => {
+                out.push_str(&code);
+                return;
+            }
             _ => {}
         }
         let value = self.evaluated(expression);
@@ -688,7 +713,32 @@ impl<'a> Lowerer<'_, 'a> {
         format!("js::Callee {{ function: {function}, this: {this} }}")
     }
 
+    /// Whether this reads `arguments` where there is no object for it.
+    fn reads_arguments(&self, node: NodeId) -> bool {
+        self.module.analysis.argument_reads.contains(&node)
+    }
+
+    /// `f.apply(…, arguments)` in a function that has no object for `arguments`.
+    fn apply_arguments(&mut self, it: &CallExpression<'a>) -> Option<Ex> {
+        let (method, [this, _]) = applied(it).filter(|_| self.reads_arguments(it.node_id.get()))?;
+        let source = quote(&self.describe(&it.callee));
+        let function = self.expression(&method.object).owned();
+        let this = self.expression(this).owned();
+        let object = self.arguments_object();
+        let [function_name, method_name, this_name] =
+            ["function", "method", "this_value"].map(|name| self.temporary(name));
+        Some(Ex::value(format!(
+            "{{ let {function_name} = {function};
+                let {method_name} = js::Method::member(&{function_name}, js::site!(\"apply\"))?;
+                let {this_name} = {this};
+                {method_name}.apply(&{this_name}, call.arguments, || {object}, {source})? }}"
+        )))
+    }
+
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
+        if let Some(call) = self.apply_arguments(it) {
+            return call;
+        }
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
                 return call;
@@ -1877,6 +1927,17 @@ impl<'a> Lowerer<'_, 'a> {
                     (right, left)
                 };
                 let symbol = if is_negated { "!=" } else { "==" };
+                if let Some(Integer::Optional(left)) = &left.integer {
+                    let right = match &right.integer {
+                        Some(Integer::Optional(code)) if right.ty == Type::OptionalNumber => {
+                            Some(code.clone())
+                        }
+                        _ => right.whole(),
+                    };
+                    if let Some(right) = right {
+                        return Some(Ex::boolean(format!("{left} {symbol} {right}")));
+                    }
+                }
                 let (left, right) = (left.string_place(), right.string_place());
                 Some(Ex::boolean(format!("{left} {symbol} {right}")))
             }
@@ -1936,6 +1997,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_simple: true,
             is_pure: true,
             boxed: None,
+            integer: None,
             tag: None,
             ..bound
         };
@@ -2141,6 +2203,7 @@ fn number_operator(operator: BinaryOperator, left: &Ex, right: &Ex) -> Ex {
 pub(super) fn returned(ty: Type, code: String) -> Ex {
     match ty {
         Type::Integer => Ex::wide(code),
+        Type::OptionalInteger => Ex::optional_integer(code),
         Type::Tag => tag_as(Type::String, code),
         Type::OptionalTag => tag_as(Type::OptionalString, code),
         Type::Number => Ex::number(code).simple(),

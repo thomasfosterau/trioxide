@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    Completion, Throw, Value,
+    Completion, Holder, Throw, Value,
     environment::{Binding, uninitialized},
     error::type_error,
     heap::{self, Freed, Header},
@@ -375,6 +375,20 @@ impl ValueLink {
     }
 }
 
+impl Holder for &ValueLink {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        look_at(&self.0, look)
+    }
+}
+
+impl Holder for &Field<Value> {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        look_at(&self.0, look)
+    }
+}
+
 impl<T> Drop for Link<T> {
     #[inline]
     fn drop(&mut self) {
@@ -601,11 +615,12 @@ impl Links<'_, '_> {
     /// Reports what a list of unions refers to, or clears it.
     pub fn mixed_elements<T: Cyclic>(&mut self, elements: &Elements<Mixed<T>>) {
         if self.is_visiting() {
-            for value in elements.0.borrow().values() {
+            for value in elements.borrow().values() {
                 self.mixed(value);
             }
         } else {
-            let _contents = elements.0.take();
+            // Dropped once the list can be used again.
+            let _contents = elements.clear();
         }
     }
 
@@ -633,25 +648,25 @@ impl Links<'_, '_> {
     /// Reports what a list refers to, or clears it.
     pub fn elements<T: Cyclic>(&mut self, elements: &Elements<Nullable<T>>) {
         if let Tracer::Visit(visit) = &mut *self.0 {
-            for value in elements.0.borrow().values() {
+            for value in elements.borrow().values() {
                 if let Some(instance) = value.object() {
                     visit(Reference::Instance(instance));
                 }
             }
         } else {
             // Dropped once the list can be used again.
-            let _contents = elements.0.take();
+            let _contents = elements.clear();
         }
     }
 
     /// Reports what a list of values refers to, or clears it.
     pub fn values(&mut self, elements: &Elements<Value>) {
         if let Tracer::Visit(_) = &*self.0 {
-            for value in elements.0.borrow().values() {
+            for value in elements.borrow().values() {
                 value.trace(self.0);
             }
         } else {
-            let _contents = elements.0.take();
+            let _contents = elements.clear();
         }
     }
 

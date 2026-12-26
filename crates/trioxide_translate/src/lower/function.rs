@@ -15,7 +15,7 @@ use super::{Body, Destructured, Ex, Jump, Kind, Lowerer, expression::returned, q
 use crate::{
     analysis::{
         Analysis, Capture, Direct, FrameId, FrameKind, FunctionPlace, PROGRAM, Storage, Type,
-        Variable,
+        Variable, is_var,
     },
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
@@ -385,7 +385,18 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if !frame.uses_arguments {
             return;
         }
-        let object = if frame.is_sloppy {
+        let object = self.arguments_object();
+        let _ = if frame.shared.contains(&Capture::Arguments) {
+            writeln!(out, "let arguments = js::Binding::new({object}.into());")
+        } else {
+            writeln!(out, "let arguments = js::Value::Object({object});")
+        };
+    }
+
+    /// Code that makes the object.
+    pub(super) fn arguments_object(&self) -> String {
+        let frame = &self.module.analysis.frames[self.frame.0];
+        if frame.is_sloppy {
             let mapped = frame.mapped.iter().map(|symbol| match symbol {
                 Some(symbol) => format!("Some(&{})", self.name(Capture::Symbol(*symbol))),
                 None => "None".to_owned(),
@@ -396,12 +407,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             )
         } else {
             "js::create_unmapped_arguments_object(call.arguments)".to_owned()
-        };
-        let _ = if frame.shared.contains(&Capture::Arguments) {
-            writeln!(out, "let arguments = js::Binding::new({object}.into());")
-        } else {
-            writeln!(out, "let arguments = js::Value::Object({object});")
-        };
+        }
     }
 
     fn parameters(&mut self, params: &FormalParameters<'a>, out: &mut String) {
@@ -450,6 +456,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if self
             .variable(symbol)
             .is_some_and(|variable| variable.is_early && variable.storage == Storage::Shared)
+            && !self.is_slot(symbol)
         {
             let name = self.name(Capture::Symbol(symbol));
             let _ = writeln!(out, "let {name} = js::Binding::uninitialized();");
@@ -473,6 +480,24 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let _ = writeln!(out, "{name}.initialize(js::Value::Undefined);");
     }
 
+    /// Makes the binding that several of the function's variables share.
+    fn make_scope(&self, out: &mut String) {
+        let Analysis {
+            slots, variables, ..
+        } = &self.module.analysis;
+        let is_own = |symbol: &&SymbolId| variables[*symbol].frame == self.frame;
+        let own: Vec<SymbolId> = slots.keys().filter(is_own).copied().collect();
+        if own.is_empty() {
+            return;
+        }
+        let scoping = &self.module.scoping;
+        let is_var = |symbol: &&SymbolId| is_var(scoping.symbol_flags(**symbol));
+        let vars = own.iter().filter(is_var).count();
+        let name = self.name(Capture::Scope(self.frame));
+        let all = own.len();
+        let _ = writeln!(out, "let {name} = js::Binding::scope({vars}, {all});");
+    }
+
     /// Declares a function's or module's `var`s. `statics` gets the code for top-level ones.
     pub(super) fn hoist_variables(&mut self, out: &mut String, statics: Option<&mut String>) {
         let mut symbols: Vec<SymbolId> = self
@@ -487,6 +512,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .collect();
         symbols.sort_unstable();
         let mut unused = String::new();
+        self.make_scope(out);
         let statics = statics.unwrap_or(&mut unused);
         for symbol in symbols {
             let Some(variable) = self.variable(symbol) else {
@@ -498,6 +524,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 // anything uses it.
                 (Storage::Constant | Storage::Cell | Storage::Fixed, _)
                 | (Storage::Static, Type::Instance(_) | Type::Mixed(_)) => Ok(()),
+                (Storage::Shared, _) if self.is_slot(symbol) => Ok(()),
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
@@ -514,7 +541,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Storage::Local, Type::BigInt(_)) => writeln!(out, "let mut {name} = 0;"),
                 (Storage::Local, Type::Boolean) => writeln!(out, "let mut {name} = false;"),
                 (Storage::Local, ty) if ty.is_optional() => {
-                    writeln!(out, "let mut {name} = {};", super::undefined(ty))
+                    writeln!(
+                        out,
+                        "let mut {name} = {};",
+                        super::undefined(variable.stored())
+                    )
                 }
                 (Storage::Local, Type::String) => {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
@@ -608,6 +639,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 && self
                     .variable(symbol)
                     .is_some_and(|variable| variable.storage == Storage::Shared)
+                && !self.is_slot(symbol)
                 && self.module.analysis.needs_object(symbol)
             {
                 let name = self.name(Capture::Symbol(symbol));
@@ -827,7 +859,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     Ex::value(name.clone())
                 };
                 let value = match ty {
-                    Type::Integer | Type::Tag | Type::OptionalTag => returned(ty, name.clone()),
+                    Type::Integer | Type::OptionalInteger | Type::Tag | Type::OptionalTag => {
+                        returned(ty, name.clone())
+                    }
                     _ => Ex { ty, ..value },
                 };
                 this.declare_early(symbol, &mut out);

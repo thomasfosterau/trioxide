@@ -17,7 +17,12 @@ use trioxide_analysis::{AllocKind, Fact, Facts, Trust};
 use trioxide_common::{NodeRef, SymbolRef};
 use trioxide_types::Type as ValueType;
 
-use crate::{SourceModule, analysis::Type, integers::Range, structs::Primitive};
+use crate::{
+    SourceModule,
+    analysis::{Elements, Type},
+    integers::Range,
+    structs::Primitive,
+};
 
 /// The values of a module that are proven to always be Numbers, Booleans or Strings.
 #[derive(Debug, Default)]
@@ -195,6 +200,7 @@ fn proven(fact: &Fact<&ValueType>) -> Option<Type> {
         ValueType::Number(_) => Some(Type::Number),
         ValueType::Boolean => Some(Type::Boolean),
         ValueType::String => Some(Type::String),
+        ValueType::TypedArray(kind) => Elements::of(*kind).map(Type::Numbers),
         ValueType::Union(members) if members.contains(&ValueType::Undefined) => {
             let mut others = members.iter().filter(|it| **it != ValueType::Undefined);
             let (Some(other), None) = (others.next(), others.next()) else {

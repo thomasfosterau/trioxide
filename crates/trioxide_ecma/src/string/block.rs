@@ -115,7 +115,11 @@ impl Piece<'_> {
     }
 
     /// Its bytes, if it is short and all are at most U+00FF.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
     fn short_bytes(&self) -> Option<&[u8]> {
         match self {
             Self::Units(Units::Latin1(units)) => Some(units),
@@ -343,7 +347,11 @@ impl JsString {
     }
 
     /// The string of pieces, if that is short and its code units are all at most U+00FF.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
     pub(crate) fn of_short_pieces<const N: usize>(pieces: &[Piece<'_>; N]) -> Option<Self> {
         let mut length = 0;
         for piece in pieces {
@@ -372,7 +380,11 @@ impl JsString {
     }
 
     /// Adds pieces to this string, if nothing else has it, there is room, and the pieces are short.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "what each part is is only known where it is made"
+    )]
+    #[inline(always)]
     pub(crate) fn append_short<const N: usize>(&mut self, pieces: &[Piece<'_>; N]) -> bool {
         let mut added = 0;
         for piece in pieces {

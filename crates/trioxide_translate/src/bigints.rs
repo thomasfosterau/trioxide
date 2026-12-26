@@ -257,12 +257,16 @@ fn is_plain(
 impl Analysis {
     /// Whether what this keeps or gives is a `BigInt`.
     pub fn is_bigint_source(&self, source: Source) -> bool {
-        let ty = match source {
+        matches!(self.type_of_source(source), Some(Type::BigInt(_)))
+    }
+
+    /// The type of what a variable and so on gives.
+    pub fn type_of_source(&self, source: Source) -> Option<Type> {
+        match source {
             Source::Variable(symbol) => self.variables.get(&symbol).map(|it| it.ty),
             Source::Field(of, index) => Some(self.structs.all[of.0].fields[index].ty),
             Source::Call(call) => self.type_of_called(call),
-        };
-        matches!(ty, Some(Type::BigInt(_)))
+        }
     }
 
     /// The `BigInt` in `Number(value)`.

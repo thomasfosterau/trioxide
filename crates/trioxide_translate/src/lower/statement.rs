@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use rustc_hash::FxHashSet;
+
 use oxc_ast::ast::{
     BindingPattern, BlockStatement, Declaration, ExportDefaultDeclarationKind, Expression,
     ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
@@ -28,6 +30,16 @@ enum Leave<'c> {
     Return(&'c str),
     Break(u32),
     Continue(u32),
+}
+
+/// How many cases that are Strings are told apart at once.
+const TEXTS: usize = 4;
+
+/// What a `switch` compares its cases with.
+struct Subject {
+    discriminant: Ex,
+    /// The variable with the index of the case it starts at.
+    chosen: Option<String>,
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -832,6 +844,11 @@ impl<'a> Lowerer<'_, 'a> {
                 ..Ex::value(name)
             }
         };
+        let chosen = self.chosen_text(it, &discriminant, out);
+        let subject = Subject {
+            discriminant,
+            chosen,
+        };
         for case in &it.cases {
             self.hoist_block(&case.consequent, out, None);
         }
@@ -846,8 +863,8 @@ impl<'a> Lowerer<'_, 'a> {
             is_continued: false,
         });
         let code = self
-            .switch_without_fallthrough(it, &discriminant)
-            .unwrap_or_else(|| self.switch_with_fallthrough(it, &discriminant));
+            .switch_without_fallthrough(it, &subject)
+            .unwrap_or_else(|| self.switch_with_fallthrough(it, &subject));
         let is_broken = self.pop_target().0;
         let _ = if is_broken {
             writeln!(out, "'s{id}: {{ {code} }} }}")
@@ -856,11 +873,54 @@ impl<'a> Lowerer<'_, 'a> {
         };
     }
 
-    fn case_test(&mut self, discriminant: &Ex, test: &Expression<'a>) -> String {
+    /// Finds the case of a `switch` over many Strings, which then is an index in a variable.
+    fn chosen_text(
+        &mut self,
+        it: &SwitchStatement<'a>,
+        discriminant: &Ex,
+        out: &mut String,
+    ) -> Option<String> {
+        let text = match discriminant.ty {
+            _ if discriminant.tag.is_some() || discriminant.unit.is_some() => return None,
+            Type::Any => format!("js::case_text({})", discriminant.by_ref()),
+            Type::String => format!("{}.case_text()", discriminant.string_ref()),
+            _ => return None,
+        };
+        let tests = it.cases.iter().enumerate();
+        let tests = tests.filter_map(|(index, case)| Some((index, case.test.as_ref()?)));
+        let mut arms = String::new();
+        let mut seen = FxHashSet::default();
+        for (index, test) in tests {
+            let Expression::StringLiteral(text) = test else {
+                return None;
+            };
+            let text = text.value.as_str().filter(|it| it.is_ascii())?;
+            if seen.insert(text) {
+                let text = text.as_bytes().escape_ascii();
+                let _ = write!(arms, "Some(b\"{text}\") => {index}, ");
+            }
+        }
+        if seen.len() < TEXTS {
+            return None;
+        }
+        let name = self.unique("case");
+        let none = it.cases.len();
+        let _ = writeln!(
+            out,
+            "let {name}: usize = match {text}.as_deref() {{ {arms} _ => {none} }};"
+        );
+        Some(name)
+    }
+
+    /// Whether a `switch` starts at this case.
+    fn case_test(&mut self, subject: &Subject, index: usize, test: &Expression<'a>) -> String {
+        if let Some(chosen) = &subject.chosen {
+            return format!("{chosen} == {index}");
+        }
         let test = self.expression(test);
         self.binary_operator(
             oxc_syntax::operator::BinaryOperator::StrictEquality,
-            discriminant,
+            &subject.discriminant,
             &test,
         )
         .code
@@ -870,7 +930,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn switch_without_fallthrough(
         &mut self,
         it: &SwitchStatement<'a>,
-        discriminant: &Ex,
+        subject: &Subject,
     ) -> Option<String> {
         let count = it.cases.len();
         for (index, case) in it.cases.iter().enumerate() {
@@ -904,7 +964,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut tests: Vec<String> = Vec::new();
         for (index, case) in it.cases.iter().enumerate() {
             if let Some(test) = &case.test {
-                tests.push(self.case_test(discriminant, test));
+                tests.push(self.case_test(subject, index, test));
             }
             if case.consequent.is_empty() && index + 1 < count {
                 continue;
@@ -944,7 +1004,7 @@ impl<'a> Lowerer<'_, 'a> {
         Some(code)
     }
 
-    fn switch_with_fallthrough(&mut self, it: &SwitchStatement<'a>, discriminant: &Ex) -> String {
+    fn switch_with_fallthrough(&mut self, it: &SwitchStatement<'a>, subject: &Subject) -> String {
         let name = self.unique("case");
         let count = it.cases.len();
         let default = it
@@ -955,7 +1015,7 @@ impl<'a> Lowerer<'_, 'a> {
         let mut code = format!("let {name} = ");
         for (index, case) in it.cases.iter().enumerate() {
             if let Some(test) = &case.test {
-                let test = self.case_test(discriminant, test);
+                let test = self.case_test(subject, index, test);
                 let test = if super::is_block(&test) {
                     format!("({test})")
                 } else {
