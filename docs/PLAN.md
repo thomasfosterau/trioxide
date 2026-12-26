@@ -1157,7 +1157,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   type throws a `TypeError` that says where it is. That differs from JavaScript, which goes on
   with the wrong value. A property that the program tests itself (`typeof`, comparisons with
   `null`, `??`, `?.`, `!`, default values) can be any value, as can types that contain
-  themselves, unions, and everything without `strictNullChecks`.
+  themselves, unions, and everything without `strictNullChecks`. A union of objects is one struct
+  with the properties of all of them, which are `undefined` where an object lacks them.
 - A variable that is declared to be a Number, String or Boolean, or gets that type from its context,
   has that Rust type even if its value comes from code that isn't typed, such as the parameters of
   a callback. What isn't of the type throws a `TypeError` where it would be stored; `undefined`
