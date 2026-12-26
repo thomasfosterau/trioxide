@@ -86,6 +86,8 @@ pub mod util;
 pub mod watch;
 #[cfg(feature = "websocket")]
 pub mod websocket;
+#[cfg(feature = "workers")]
+pub mod workers;
 #[cfg(feature = "x509")]
 pub mod x509;
 #[cfg(feature = "zlib")]

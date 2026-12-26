@@ -109,6 +109,7 @@ packages/
 tests/
   fixtures/                   # <case>/input.ts (+ trioxide.json) → snapshots
   native/                     # programs `trioxide native` compiles, run against Node
+  workers/                    # a Cloudflare Worker, compiled and as it was, in workerd
   differential/               # runs original vs optimised-JS vs WASM in Node and compares output
   conformance/                # vendored TS libraries built by trioxide, run against their own tests
 examples/
@@ -1400,6 +1401,26 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   will there; any other use is a warning, since it throws a `ReferenceError`. Node's own modules
   still need the rest (`fetch` uses `process.nextTick`), so when something is missing they use a
   global object of their own. `trioxide build` and the Vite plugin don't read the option.
+- What runs the program is another question than what it can use there: `--target`
+  (`trioxide_translate`'s `target.rs`). `native` is this machine. `workers` is Cloudflare Workers.
+  A target decides how the program starts, who runs its event loop, which globals come from
+  outside, and the environment, unless the options have one (`web` for Workers).
+- For Workers the output isn't a binary but a cargo project for `workers-rs`
+  (`trioxide_native/src/workers.rs`), with the runtime's sources in it. `src/lib.rs` evaluates the
+  modules when an isolate starts and exports a function for each handler that the program names. The
+  program's graph starts with a module that isn't on disk and passes the entry's exports to
+  `lib/internal/workers/entry.js`. The engine around the module runs the event loop
+  (`trioxide_ecma::Embedder`): each call into the program runs until nothing but timers and the
+  engine's promises are left, and each timer is one of the engine's, so that workerd knows which
+  request it belongs to.
+- The program's objects aren't the engine's. `lib/internal/workers/bridge.js` copies what passes
+  between them as `structuredClone` would, and makes requests, responses and streams anew, without
+  their data passing through the program if it doesn't look at it. Everything else, such as bindings,
+  is a proxy, so none needs code of its own. `fetch`, `caches`, `crypto`, `HTMLRewriter` and
+  `navigator` are the engine's too. Missing are WebSockets, imports from `cloudflare:` (Durable
+  Objects, `WorkerEntrypoint`), `FixedLengthStream` and the like, BYOB readers of the engine's
+  streams, aborting `request.signal`, and Node's modules, except for those that compile to
+  WebAssembly when `environment` adds them.
 - Web streams (`trioxide_host/lib/internal/streams`) follow the Streams Standard's abstract
   operations, with the promise jobs in Node's order. `Headers`, `Request`, `Response` and
   `FormData` (`lib/internal/fetch`) follow the Fetch Standard, with undici's messages.
