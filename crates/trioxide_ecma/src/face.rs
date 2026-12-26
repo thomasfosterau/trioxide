@@ -285,6 +285,16 @@ impl FacedClass {
         ))
     }
 
+    /// Whether a value is the class itself.
+    #[inline]
+    #[must_use]
+    pub fn is_class(&self, value: &Value) -> bool {
+        match (value, &self.constructor) {
+            (Value::Object(object), Some(class)) => object == class,
+            _ => false,
+        }
+    }
+
     /// The class itself, if it is a struct.
     #[must_use]
     pub fn class(&self) -> Value {

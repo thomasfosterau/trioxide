@@ -26,7 +26,9 @@ use oxc_syntax::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use trioxide_common::ModuleId;
 use trioxide_project::Module;
-use trioxide_translate::{any_receiver, instance_name, instance_result, letter_of, typed_name};
+use trioxide_translate::{
+    any_receiver, instance_name, instance_result, letter_of, typed_name, typed_property,
+};
 use trioxide_types::{ClassId, Type, TypeOracle};
 
 use crate::originals::Originals;
@@ -234,6 +236,11 @@ fn describe(
         }
     }
     let mut places = Vec::new();
+    for (symbol, start) in &finder.properties {
+        if let Some(typed) = names.remove(symbol) {
+            places.push((*start, String::new(), typed_property(&typed)));
+        }
+    }
     for (start, symbol) in finder.places {
         if let Some(typed) = names.get(&symbol) {
             places.push((start, scoping.symbol_name(symbol).to_owned(), typed.clone()));
@@ -297,6 +304,7 @@ pub(crate) fn trusted_variables(program: &Program<'_>) -> Vec<Span> {
             let flags = scoping.symbol_flags(it);
             flags.intersects(SymbolFlags::Variable)
                 && !finder.doubted.contains(&it)
+                && !finder.properties.contains_key(&it)
                 && !finder.compared.contains(&it)
                 && !finder.guesses.contains_key(&it)
         })
@@ -410,6 +418,11 @@ struct Finder<'s> {
     results: Vec<ResultOf>,
     /// Where the statements start of methods that are declared to be called on other things too.
     any_receivers: Vec<u32>,
+    /// Where the statements of the last constructor start.
+    constructor: Option<u32>,
+    /// The parameters that are properties too, with where the statements of their constructors
+    /// start.
+    properties: FxHashMap<SymbolId, u32>,
     /// The names of functions by where these start, and whether they are getters.
     functions: FxHashMap<u32, (Span, bool)>,
     /// Those of `results` that the functions around have.
@@ -444,6 +457,8 @@ impl<'s> Finder<'s> {
             around: Vec::new(),
             results: Vec::new(),
             any_receivers: Vec::new(),
+            constructor: None,
+            properties: FxHashMap::default(),
             functions: FxHashMap::default(),
             returning: Vec::new(),
             named: FxHashSet::default(),
@@ -642,6 +657,9 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
+        if it.kind.is_constructor() {
+            self.constructor = it.value.body.as_ref().map(|body| body.span.start + 1);
+        }
         if it.key.is_identifier() && !it.kind.is_constructor() && !it.kind.is_set() {
             let name = (it.key.span(), it.kind.is_get());
             self.functions.insert(it.value.span.start, name);
@@ -725,9 +743,11 @@ impl<'a> Visit<'a> for Finder<'_> {
 
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
         if it.accessibility.is_some() || it.readonly || it.r#override {
-            // It is a property too.
-            for id in it.pattern.get_binding_identifiers() {
-                self.doubted.extend(id.symbol_id.get());
+            // It is a property too, which keeps its name.
+            for symbol in it.pattern.get_binding_identifiers() {
+                if let (Some(symbol), Some(body)) = (symbol.symbol_id.get(), self.constructor) {
+                    self.properties.insert(symbol, body);
+                }
             }
         }
         walk::walk_formal_parameter(self, it);
