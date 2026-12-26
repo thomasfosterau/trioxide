@@ -12,14 +12,14 @@ use super::{
     duration::to_duration,
     fields::{Fields, Names},
     getters, locale, options, ordering, part, part_or, partial_argument, same_calendar, slots,
-    string, this, to_integer_with_truncation,
+    string_with_calendar, this, to_integer_with_truncation,
 };
 use crate::{Completion, Object, Value, error};
 
 /// `ToTemporalYearMonth`.
 pub fn to_year_month(item: &Value, options: &Value) -> Completion<PlainYearMonth> {
     if item.as_object().is_none() {
-        let text = string(item, "Year and month")?;
+        let text = string_with_calendar(item, "Year and month")?;
         let parsed = check(ParsedDate::year_month_from_utf8(text.as_bytes()))?;
         options::overflow(options)?;
         return check(PlainYearMonth::from_parsed(parsed));
@@ -32,7 +32,7 @@ pub fn to_year_month(item: &Value, options: &Value) -> Completion<PlainYearMonth
     let fields = Fields::read(&calendar, item, Names::YEAR_MONTH, Some(&[]))?;
     let overflow = options::overflow(options)?;
     let partial = PartialYearMonth {
-        calendar_fields: fields.calendar().into(),
+        calendar_fields: fields.whole(false)?.into(),
         calendar,
     };
     check(PlainYearMonth::from_partial(partial, Some(overflow)))
