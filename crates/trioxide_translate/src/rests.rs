@@ -125,7 +125,15 @@ fn count_of_function(it: &Function<'_>) -> Option<usize> {
 }
 
 /// Finds out whether a function mentions `arguments`.
-struct Arguments(bool);
+pub struct Arguments(bool);
+
+impl Arguments {
+    pub fn are_in(it: &Function<'_>) -> bool {
+        let mut found = Self(false);
+        walk::walk_function(&mut found, it, ScopeFlags::Function);
+        found.0
+    }
+}
 
 impl<'a> Visit<'a> for Arguments {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {

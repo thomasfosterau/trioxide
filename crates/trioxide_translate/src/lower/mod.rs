@@ -1167,6 +1167,7 @@ pub fn program(
             host: crate::library::natives(graph),
             has_commonjs: false,
             warnings: Vec::new(),
+            shared: Vec::new(),
         })
     } else {
         Err(errors)
@@ -1881,6 +1882,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         out.push_str("NAMESPACE }\n");
         out.push_str(&self.instance_variables());
         out.push_str(&self.cell_variables());
+        if self.items.contains("&SOURCE[")
+            || instantiate.contains("&SOURCE[")
+            || evaluate.contains("&SOURCE[")
+        {
+            let source = quote(module.source);
+            let _ = writeln!(
+                out,
+                "\n/// The module's source, for `Function.prototype.toString`.\nstatic SOURCE: &str = {source};"
+            );
+        }
         out.push_str(&self.items);
         let _ = write!(
             out,

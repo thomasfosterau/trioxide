@@ -810,6 +810,9 @@ impl<'a> Lowerer<'a> {
 
     fn console_log(&mut self, call: &'a CallExpression<'a>) -> Lowered<Value> {
         let passed = arguments(call.span, &call.arguments, 0..=usize::MAX)?;
+        if !self.context.module && !self.context.listening {
+            self.share(call.span, "requests print, and the order could change");
+        }
         let mut format = Format::default();
         for (index, argument) in passed.iter().enumerate() {
             let value = self.expression(argument)?;

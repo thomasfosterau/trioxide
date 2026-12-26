@@ -1,4 +1,1 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-proto-from-ctor-realm-one.js | wrong
-proto-from-ctor-realm-two.js | wrong
-proto-from-ctor-realm-zero.js | wrong

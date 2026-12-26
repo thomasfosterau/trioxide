@@ -28,7 +28,7 @@ use super::{
 use crate::{
     analysis::{Capture, Elements, Storage, Type, Variable},
     bigints::Width,
-    statics::is_member,
+    statics::{is_member, shown},
     structs::{InstanceType, element_name},
     with_statements::ScopedName,
 };
@@ -612,6 +612,18 @@ impl<'a> Lowerer<'_, 'a> {
         };
         if it.operator.is_logical() {
             let _ = writeln!(out, "{}", self.logical_assignment(it, target, false).code);
+            return;
+        }
+        if let SimpleAssignmentTarget::StaticMemberExpression(member) = target
+            && let Some((name, is_enumerable)) = shown(&member.property.name)
+        {
+            let class = self.expression(&member.object).by_ref();
+            let value = self.expression(&it.right).handed().owned();
+            let key = quote(name);
+            let _ = writeln!(
+                out,
+                "js::show_static({class}, &js::key!({key}), {value}, {is_enumerable})?;"
+            );
             return;
         }
         let mut code = String::new();

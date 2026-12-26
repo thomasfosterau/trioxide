@@ -1,13 +1,6 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Array/from/iterator-method-emulates-undefined.js | wrong
-Function/createdynfn-html-close-comment-body.js | wrong
-Function/createdynfn-html-close-comment-params.js | wrong
-Function/createdynfn-html-open-comment-body.js | wrong
-Function/createdynfn-html-open-comment-params.js | wrong
-Function/createdynfn-no-line-terminator-html-close-comment-body.js | wrong
 Object/is/emulates-undefined.js | wrong
-RegExp/RegExp-leading-escape-BMP.js | unsupported: eval can't be compiled ahead of time
-RegExp/RegExp-trailing-escape-BMP.js | unsupported: eval can't be compiled ahead of time
 String/prototype/match/custom-matcher-emulates-undefined.js | wrong
 String/prototype/matchAll/custom-matcher-emulates-undefined.js | wrong
 String/prototype/replace/custom-replacer-emulates-undefined.js | wrong
