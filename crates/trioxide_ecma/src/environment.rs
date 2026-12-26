@@ -16,6 +16,7 @@ use crate::{
     heap::{self, Header},
     instance::{Cyclic, Instance, Nullable},
     operations::disproved,
+    path::Path,
     trace::{Reference, Trace, Tracer},
 };
 
@@ -183,30 +184,38 @@ impl Binding {
     }
 
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
+    #[inline]
     pub fn get(&self, name: &str) -> Completion {
-        match &*self.0.value.borrow() {
-            Some(held) => Ok(held.value().clone()),
-            None => Err(uninitialized(name)),
-        }
+        self.path_of(name).map(Path::value)
     }
 
     /// The value of a binding the compiler knows is initialised.
     #[inline]
     pub fn value(&self) -> Value {
-        // SAFETY: cloning a value doesn't change any binding.
+        self.peek().cloned().unwrap_or(Value::Undefined)
+    }
+
+    /// The start of a chain of property reads at the value, which the compiler knows is
+    /// initialised.
+    #[inline]
+    pub fn path(&self) -> Path<'_> {
+        Path::At(self.peek().unwrap_or(&Value::Undefined))
+    }
+
+    /// The same, but throws a `ReferenceError` before initialisation.
+    #[inline]
+    pub fn path_of(&self, name: &str) -> Completion<Path<'_>> {
+        self.peek().map(Path::At).ok_or_else(|| uninitialized(name))
+    }
+
+    /// The value where it is stored, once it is initialised. Nothing may change the binding
+    /// while the reference is used.
+    #[inline]
+    fn peek(&self) -> Option<&Value> {
+        // SAFETY: callers keep to the above.
         let held = unsafe { self.0.value.try_borrow_unguarded() };
-        match held {
-            Ok(Some(Held::Value(value))) => value.clone(),
-            Ok(None) => Value::Undefined,
-            _ => self
-                .0
-                .value
-                .borrow()
-                .as_ref()
-                .expect("held")
-                .value()
-                .clone(),
-        }
+        let held = held.expect("nothing reads a binding while it changes");
+        held.as_ref().map(Held::value)
     }
 
     /// The Number that the compiler knows it holds.
@@ -300,6 +309,14 @@ pub trait ModuleBinding {
     fn get(&'static self, name: &str) -> Completion;
     /// See [`Binding::value`].
     fn value(&'static self) -> Value;
+    /// See [`Binding::path`].
+    fn path(&'static self) -> Path<'static>;
+    /// See [`Binding::path_of`].
+    fn path_of(&'static self, name: &str) -> Completion<Path<'static>>;
+    /// The value of a binding that is initialised, and never changes after that.
+    fn lasting(&'static self) -> &'static Value;
+    /// The same, but throws a `ReferenceError` before initialisation.
+    fn lasting_of(&'static self, name: &str) -> Completion<&'static Value>;
     /// See [`Binding::number`].
     fn number(&'static self) -> f64;
     /// See [`Binding::set_number`].
@@ -325,6 +342,26 @@ impl ModuleBinding for LocalKey<Binding> {
         self.with(Binding::value)
     }
 
+    #[inline]
+    fn path(&'static self) -> Path<'static> {
+        Path::At(self.lasting())
+    }
+
+    #[inline]
+    fn path_of(&'static self, name: &str) -> Completion<Path<'static>> {
+        self.lasting_of(name).map(Path::At)
+    }
+
+    #[inline]
+    fn lasting(&'static self) -> &'static Value {
+        peek_static(self).unwrap_or(&Value::Undefined)
+    }
+
+    #[inline]
+    fn lasting_of(&'static self, name: &str) -> Completion<&'static Value> {
+        peek_static(self).ok_or_else(|| uninitialized(name))
+    }
+
     fn set(&'static self, name: &str, value: Value) -> Completion<()> {
         self.with(|binding| binding.set(name, value))
     }
@@ -344,6 +381,16 @@ impl ModuleBinding for LocalKey<Binding> {
     fn binding(&'static self) -> Binding {
         self.with(Clone::clone)
     }
+}
+
+/// The value of a module's binding where it is stored, once it is initialised. Nothing may change
+/// the binding while the reference is used.
+#[inline]
+fn peek_static(binding: &'static LocalKey<Binding>) -> Option<&'static Value> {
+    let value = binding.with(|binding| binding.peek().map(std::ptr::from_ref));
+    // SAFETY: the binding lives as long as its thread runs the program, and callers don't change
+    // it.
+    value.map(|value| unsafe { &*value })
 }
 
 /// Declares a module's top-level bindings.

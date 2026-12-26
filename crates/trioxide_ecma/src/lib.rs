@@ -49,6 +49,7 @@ mod mixed;
 mod module;
 mod object;
 mod operations;
+mod path;
 mod promise;
 mod properties;
 mod proxy;
@@ -155,6 +156,7 @@ pub use self::{
         Object, PropertyDescriptor, create_unmapped_arguments_object, module_namespace_create,
     },
     operations::*,
+    path::Path,
     realm::{define_library_global, hide_globals, host_global},
     site::{Site, get_number_at, get_v_at, put_number_at, put_value_at},
     string::{JsString, StaticText, StringBuilder, Units},

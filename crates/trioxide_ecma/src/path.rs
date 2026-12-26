@@ -1,0 +1,158 @@
+//! Reading a chain of properties, such as `a.b.c` or `list[i].name`, without copying what is in
+//! between: a copy of an object counts another reference to it, and then one less.
+
+use crate::{
+    Completion, Site, Value, get_element, get_v_at, is_strictly_equal, is_text, is_type,
+    known_number, to_boolean,
+};
+
+/// Where a chain of property reads has got to.
+///
+/// While that is where the value is stored, nothing may run that could change it. So the
+/// compiler goes on with the chain at once, and what it evaluates in between runs no code of the
+/// program. Each step that does run some, such as a getter, first takes a copy of the value, and
+/// the chain goes on with copies.
+#[derive(Debug)]
+pub enum Path<'v> {
+    /// A value where it is stored.
+    At(&'v Value),
+    /// A copy.
+    Own(Value),
+}
+
+impl<'v> Path<'v> {
+    /// A chain that starts with this value.
+    #[inline]
+    pub fn of(value: &'v Value) -> Self {
+        Self::At(value)
+    }
+
+    /// The property that `site` names, as the next step.
+    #[inline]
+    pub fn at(self, site: &'static Site) -> Completion<Self> {
+        if let Self::At(Value::Object(object)) = self
+            && let Some(found) = object.peek_at(site)
+        {
+            return Ok(Self::At(found));
+        }
+        self.read(site).map(Self::Own)
+    }
+
+    /// The property that `site` names, as the end of the chain.
+    #[inline]
+    pub fn get(self, site: &'static Site) -> Completion {
+        if let Self::At(Value::Object(object)) = self {
+            if let Some(found) = object.peek_at(site) {
+                return Ok(found.clone());
+            }
+            if site.is_length
+                && let Some(array) = object.as_array()
+            {
+                return Ok(array.length().into());
+            }
+        }
+        self.read(site)
+    }
+
+    /// The property that `site` names, which the compiler proved to be a Number.
+    #[inline]
+    pub fn number(self, site: &'static Site) -> Completion<f64> {
+        if let Self::At(Value::Object(object)) = self
+            && let Some(Value::Number(number)) = object.peek_at(site)
+        {
+            return Ok(number.get());
+        }
+        Ok(known_number(&self.get(site)?))
+    }
+
+    /// `[property]`, as the next step.
+    #[inline]
+    pub fn element(self, property: &Value) -> Completion<Self> {
+        if let Self::At(value) = self
+            && let Some(found) = crate::operations::peek_element(value, property)
+        {
+            return Ok(Self::At(found));
+        }
+        self.read_element(property).map(Self::Own)
+    }
+
+    /// `[property]`, as the end of the chain.
+    #[inline]
+    pub fn get_element(self, property: &Value) -> Completion {
+        if let Self::At(value) = self
+            && let Some(found) = crate::operations::peek_element(value, property)
+        {
+            return Ok(found.clone());
+        }
+        self.read_element(property)
+    }
+
+    #[inline(never)]
+    fn read(self, site: &'static Site) -> Completion {
+        get_v_at(&self.value(), site)
+    }
+
+    #[inline(never)]
+    fn read_element(self, property: &Value) -> Completion {
+        get_element(&self.value(), property)
+    }
+
+    /// A copy of the value.
+    #[inline]
+    pub fn value(self) -> Value {
+        match self {
+            Self::At(value) => value.clone(),
+            Self::Own(value) => value,
+        }
+    }
+
+    #[inline]
+    fn look(&self) -> &Value {
+        match self {
+            Self::At(value) => value,
+            Self::Own(value) => value,
+        }
+    }
+
+    /// Whether it is `undefined` or `null`, which ends an optional chain.
+    #[inline]
+    pub fn is_nullish(&self) -> bool {
+        self.look().is_nullish()
+    }
+
+    /// `=== undefined`.
+    #[inline]
+    pub fn is_undefined(self) -> bool {
+        self.look().is_undefined()
+    }
+
+    /// `=== null`.
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.look().is_null()
+    }
+
+    /// `ToBoolean`.
+    #[inline]
+    pub fn is_true(self) -> bool {
+        to_boolean(self.look())
+    }
+
+    /// Whether `typeof` gives `name`.
+    #[inline]
+    pub fn is_type(self, name: &'static str) -> bool {
+        is_type(self.look(), name)
+    }
+
+    /// `===` with a String literal.
+    #[inline]
+    pub fn is_text(self, text: &'static str) -> bool {
+        is_text(self.look(), text)
+    }
+
+    /// `===`.
+    #[inline]
+    pub fn is_strictly_equal(self, other: &Value) -> bool {
+        is_strictly_equal(self.look(), other)
+    }
+}

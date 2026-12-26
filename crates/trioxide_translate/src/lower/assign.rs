@@ -374,7 +374,7 @@ impl<'a> Lowerer<'_, 'a> {
         let value = match place {
             Place::Variable(symbol) => self.read(*symbol),
             Place::Global(name) => self.get_global(name),
-            Place::Property(object, site) => Ex::property(object, site, ty),
+            Place::Property(object, site) => Ex::property(&Ex::reference(object.clone()), site, ty),
             Place::Element(object, property) => {
                 Ex::value(format!("js::get_element({object}, {property})?"))
             }

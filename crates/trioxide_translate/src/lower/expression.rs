@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use oxc_ast::ast::{
     ArrayExpression, ArrayExpressionElement, BinaryExpression, CallExpression, ChainElement,
-    ChainExpression, Expression, IdentifierReference, ImportExpression, LogicalExpression,
-    NewExpression, ObjectExpression, ObjectMethodKind, ObjectPropertyKind,
+    ChainExpression, ComputedMemberExpression, Expression, IdentifierReference, ImportExpression,
+    LogicalExpression, NewExpression, ObjectExpression, ObjectMethodKind, ObjectPropertyKind,
     PropertyKey as AstPropertyKey, TaggedTemplateExpression, TemplateLiteral, UnaryExpression,
     YieldExpression,
 };
@@ -201,7 +201,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let object = self.object_of(&it.object, it.optional);
                 let site = super::site(&it.property.name);
                 Ex::property(&object, &site, self.type_of(expression))
             }
@@ -216,10 +216,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
-                let mut object = self.object_of(&it.object, it.optional);
-                self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
-                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+                self.element(it)
             }
             Expression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -481,10 +478,10 @@ impl<'a> Lowerer<'_, 'a> {
                 ty,
             );
         }
-        Ex::value(format!(
-            "{{ let {base} = {}; if {base}.is_nullish() {{ {stop} }} {base} }}",
-            value.owned()
-        ))
+        let checked = |value: String| {
+            format!("{{ let {base} = {value}; if {base}.is_nullish() {{ {stop} }} {base} }}")
+        };
+        Ex::value(checked(value.owned())).with_path(value.as_path().map(checked))
     }
 
     pub(super) fn stop_chain(&self) -> String {
@@ -564,11 +561,8 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
-                Ex::value(format!(
-                    "js::get_v_at({object}, {})?",
-                    super::site(&it.property.name)
-                ))
+                let object = self.object_of(&it.object, it.optional);
+                Ex::member(&object, &super::site(&it.property.name))
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if let Some(element) = self.list_element(it) {
@@ -577,10 +571,7 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(element) = self.string_element(it) {
                     return element;
                 }
-                let mut object = self.object_of(&it.object, it.optional);
-                self.keep(&mut object, &[&it.expression]);
-                let property = self.expression(&it.expression).by_ref();
-                Ex::value(format!("js::get_element({}, {property})?", object.by_ref()))
+                self.element(it)
             }
             MemberExpression::PrivateFieldExpression(it) => {
                 let node = it.node_id.get();
@@ -598,6 +589,15 @@ impl<'a> Lowerer<'_, 'a> {
                 Ex::value(format!("js::private_get({object}, &{name})?"))
             }
         }
+    }
+
+    /// `object[property]` of a value.
+    fn element(&mut self, it: &ComputedMemberExpression<'a>) -> Ex {
+        let mut object = self.object_of(&it.object, it.optional);
+        self.keep(&mut object, &[&it.expression]);
+        let is_quiet = self.is_quiet(&it.expression) && !self.assigns(&it.expression, None);
+        let property = self.expression(&it.expression).by_ref();
+        Ex::element(&object, &property, is_quiet)
     }
 
     fn super_property(&mut self, key: &str) -> Ex {
@@ -1586,7 +1586,11 @@ impl<'a> Lowerer<'_, 'a> {
             };
             return Some(Ex::boolean(format!("{not}{}.{test}()", value.operand())).simple());
         }
-        Some(Ex::boolean(format!("{not}js::is_type({}, {name})", value.by_ref())).simple())
+        let test = match value.stored_path() {
+            Some(path) => format!("{not}{path}.is_type({name})"),
+            None => format!("{not}js::is_type({}, {name})", value.by_ref()),
+        };
+        Some(Ex::boolean(test).simple())
     }
 
     /// Code for what `typeof` of an instance, or of what can be one, is, as a `&str`.
@@ -1686,7 +1690,10 @@ impl<'a> Lowerer<'_, 'a> {
         let left = if is_place {
             left
         } else {
-            Ex::value(left.owned())
+            Ex::value(
+                left.stored_path()
+                    .map_or_else(|| left.owned(), str::to_owned),
+            )
         };
         let method = if !is_strict {
             "is_nullish"
@@ -1755,8 +1762,25 @@ impl<'a> Lowerer<'_, 'a> {
                         .map(|text| (left, text))
                         .or_else(|| left.text.as_ref().map(|text| (right, text)))
                 {
-                    let test = format!("{not}js::is_text({}, {text})", value.by_ref());
+                    let test = match value.stored_path() {
+                        Some(path) => format!("{not}{path}.is_text({text})"),
+                        None => format!("{not}js::is_text({}, {text})", value.by_ref()),
+                    };
                     return Ex::boolean(test);
+                }
+                // The other operand runs no code, so it can come after.
+                if is_strict
+                    && let Some((path, other)) = left
+                        .stored_path()
+                        .filter(|_| right.is_pure)
+                        .map(|path| (path, right))
+                        .or_else(|| {
+                            let path = right.stored_path().filter(|_| left.is_pure);
+                            path.map(|path| (path, left))
+                        })
+                {
+                    let other = other.by_ref();
+                    return Ex::boolean(format!("{not}{path}.is_strictly_equal({other})"));
                 }
                 return Ex::boolean(if is_strict {
                     format!(
@@ -1918,6 +1942,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_pure: true,
             boxed: None,
             tag: None,
+            path: None,
             ..bound
         };
         let tag = left.tag.as_ref().zip(right.as_tag());

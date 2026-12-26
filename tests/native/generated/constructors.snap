@@ -73,7 +73,7 @@ fn box_new(
     )
 }
 fn pick_direct(first: bool) -> js::Completion {
-    Ok(if first { POINT.value() } else { BOX.value() })
+    Ok(if first { POINT.lasting().clone() } else { BOX.lasting().clone() })
 }
 /// Creates the module's functions.
 pub fn instantiate() {}
@@ -136,7 +136,7 @@ pub fn evaluate() -> js::Completion<()> {
     let child = {
         let (constructor_4, prototype_4) = js::class_create(
             &js::key!("Child"),
-            Some(POINT.value()),
+            Some(POINT.lasting().clone()),
             0,
             [],
             |call| {
@@ -173,7 +173,7 @@ pub fn evaluate() -> js::Completion<()> {
     let shapes = js::Value::Object(
         js::create_array_from_list([
             self::point_new(
-                &POINT.value(),
+                POINT.lasting(),
                 &js::Value::number((x as f64)),
                 &js::Value::number(
                     (({
@@ -184,11 +184,11 @@ pub fn evaluate() -> js::Completion<()> {
                 ),
             )?,
             self::box_new(
-                &BOX.value(),
+                BOX.lasting(),
                 &js::Value::number((x as f64)),
                 &js::string!("a"),
             )?,
-            self::box_new(&BOX.value(), &js::Value::Null, &js::Value::Undefined)?,
+            self::box_new(BOX.lasting(), &js::Value::Null, &js::Value::Undefined)?,
         ]),
     );
     js::Method::member(&js::global_at(js::site!("console"))?, js::site!("log"))?

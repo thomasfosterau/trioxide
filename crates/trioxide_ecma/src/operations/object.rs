@@ -58,12 +58,8 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
 /// `value[property]`.
 #[inline]
 pub fn get_element(value: &Value, property: &Value) -> Completion {
-    if let (Value::Object(object), Value::Number(index)) = (value, property)
-        && let Some(array) = object.as_array()
-        && let Some(index) = exact_index(index.get())
-        && let Some(element) = array.get(index)
-    {
-        return Ok(element);
+    if let Some(element) = peek_element(value, property) {
+        return Ok(element.clone());
     }
     if value.is_nullish() {
         let name = match property {
@@ -74,6 +70,17 @@ pub fn get_element(value: &Value, property: &Value) -> Completion {
         return get_v(value, &PropertyKey::from(name.as_str()));
     }
     get_v(value, &to_property_key(property)?)
+}
+
+/// An element of an array where it is stored, if it has it. Nothing may change the array while
+/// the reference is used.
+#[inline]
+pub(crate) fn peek_element<'v>(value: &'v Value, property: &Value) -> Option<&'v Value> {
+    if let (Value::Object(object), Value::Number(index)) = (value, property) {
+        object.as_array()?.peek(exact_index(index.get())?)
+    } else {
+        None
+    }
 }
 
 /// A Number that is an array index.

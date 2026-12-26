@@ -316,6 +316,12 @@ pub(crate) fn validate_descriptor(
 }
 
 /// Creating objects, and what the runtime keeps in them.
+/// What an access found where a property is.
+enum Found<'o> {
+    Value(&'o Value),
+    Getter(&'o Value),
+}
+
 impl Object {
     /// `MakeBasicObject`, with internal slots.
     pub(crate) fn with_slots(prototype: Option<Self>, slots: Slots) -> Self {
@@ -1273,40 +1279,74 @@ impl Object {
     /// found so.
     #[inline]
     pub(crate) fn get_at(&self, site: &Site, receiver: &Value) -> Option<Completion> {
+        if let Some(value) = self.peek_method(site) {
+            return Some(Ok(value.clone()));
+        }
+        let getter = match self.find_value(site)? {
+            Found::Value(value) => return Some(Ok(value.clone())),
+            Found::Getter(getter) => getter.clone(),
+        };
+        Some(match getter {
+            Value::Undefined => Ok(Value::Undefined),
+            getter => crate::call(&getter, receiver, &[]),
+        })
+    }
+
+    /// The value of a data property where it is stored, or `undefined` if there is none. `None`
+    /// if `site` can't find that.
+    ///
+    /// Nothing may change any object while the reference is used, as anything that runs or frees
+    /// can.
+    #[inline]
+    pub(crate) fn peek_at(&self, site: &Site) -> Option<&Value> {
+        if let Some(value) = self.peek_own(site) {
+            return Some(value);
+        }
+        self.peek_further(site)
+    }
+
+    #[inline(never)]
+    fn peek_further(&self, site: &Site) -> Option<&Value> {
+        match self.find_value(site)? {
+            Found::Value(value) => Some(value),
+            Found::Getter(_) => None,
+        }
+    }
+
+    /// The value of the property in the prototype chain that `site` first found, if it is there.
+    /// Most are methods of one class.
+    #[inline]
+    fn peek_method(&self, site: &Site) -> Option<&Value> {
         if !self.is_plain(site) {
             return None;
         }
-        // SAFETY: neither looking for a property nor cloning a value changes any, and a getter
-        // runs after this was last used.
+        // SAFETY: looking for a property changes none, and callers don't either while they use it.
         let properties = unsafe { self.properties() };
-        // Most are methods of one class.
-        if let Some((holder, position)) = site.first_inherited(properties.layout(), || self.chain())
-        {
-            // SAFETY: the chain is as it was, so it still holds the object.
-            let holder = unsafe { &*holder };
-            // SAFETY: as above.
-            let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
-            if let Slot::Data(value) = properties.slot_at(position)? {
-                return Some(Ok(value.clone()));
-            }
+        let (holder, position) = site.first_inherited(properties.layout(), || self.chain())?;
+        // SAFETY: the chain is as it was, so it still holds the object.
+        let holder = unsafe { &*holder };
+        // SAFETY: as above.
+        let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
+        match properties.slot_at(position)? {
+            Slot::Data(value) => Some(value),
+            Slot::Accessor(_) => None,
         }
-        self.get_at_place(site, receiver)
     }
 
-    /// The rest of [`get_at`](Self::get_at).
+    /// What is where `site` expects the property, or finds it now.
     #[inline(never)]
-    fn get_at_place(&self, site: &Site, receiver: &Value) -> Option<Completion> {
-        // SAFETY: as in `get_at`.
+    fn find_value(&self, site: &Site) -> Option<Found<'_>> {
+        if !self.is_plain(site) {
+            return None;
+        }
+        // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
         let place = match site.find(properties.layout(), || self.chain()) {
             Some(place) => place,
             None => self.find_at(site, properties)?,
         };
-        let getter = match place {
-            Place::Own { position, .. } => match properties.slot_at(position)? {
-                Slot::Data(value) => return Some(Ok(value.clone())),
-                Slot::Accessor(accessor) => accessor.0.clone(),
-            },
+        let slot = match place {
+            Place::Own { position, .. } => properties.slot_at(position)?,
             Place::Inherited {
                 holder, position, ..
             } => {
@@ -1314,17 +1354,14 @@ impl Object {
                 let holder = unsafe { &*holder };
                 // SAFETY: as above.
                 let properties = unsafe { holder.properties.try_borrow_unguarded() }.ok()?;
-                match properties.slot_at(position)? {
-                    Slot::Data(value) => return Some(Ok(value.clone())),
-                    Slot::Accessor(accessor) => accessor.0.clone(),
-                }
+                properties.slot_at(position)?
             }
-            Place::Missing(_) => return Some(Ok(Value::Undefined)),
+            Place::Missing(_) => return Some(Found::Value(&Value::Undefined)),
             Place::Added { .. } => return None,
         };
-        Some(match getter {
-            Value::Undefined => Ok(Value::Undefined),
-            getter => crate::call(&getter, receiver, &[]),
+        Some(match slot {
+            Slot::Data(value) => Found::Value(value),
+            Slot::Accessor(accessor) => Found::Getter(&accessor.0),
         })
     }
 
@@ -1372,13 +1409,20 @@ impl Object {
     /// data property. Most are, so this comes before [`get_at`](Self::get_at).
     #[inline]
     pub(crate) fn own_at(&self, site: &Site) -> Option<Value> {
+        self.peek_own(site).cloned()
+    }
+
+    /// The same, where it is stored. As for [`peek_at`](Self::peek_at), nothing may change it
+    /// while the reference is used.
+    #[inline]
+    fn peek_own(&self, site: &Site) -> Option<&Value> {
         if self.0.special.get().0 & site.special.0 != 0 {
             return None;
         }
-        // SAFETY: cloning a value changes no object.
+        // SAFETY: as in `peek_method`.
         let properties = unsafe { self.properties() };
         match properties.slot_at(site.first_own(properties.layout())?)? {
-            Slot::Data(value) => Some(value.clone()),
+            Slot::Data(value) => Some(value),
             Slot::Accessor(_) => None,
         }
     }

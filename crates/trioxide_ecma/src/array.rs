@@ -68,6 +68,17 @@ impl Array {
         }
     }
 
+    /// The same, where it is stored. Nothing may change the array while the reference is used, as
+    /// anything that runs or frees can.
+    #[inline]
+    pub(crate) fn peek(&self, index: u32) -> Option<&Value> {
+        // SAFETY: callers keep to the above.
+        match unsafe { self.elements.try_borrow_unguarded() } {
+            Ok(Elements::Dense(elements)) => elements.get(index as usize)?.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Removes the last element, if it is here.
     pub(crate) fn pop(&self) -> Option<Value> {
         match &mut *self.elements.borrow_mut() {
