@@ -197,7 +197,7 @@ direct/gen-meth-no-pre-existing-arguments-bindings-are-present-declare-arguments
 direct/global-env-rec-catch.js | unsupported: eval can't be compiled ahead of time
 direct/global-env-rec-eval.js | unsupported: eval can't be compiled ahead of time
 direct/global-env-rec-fun.js | unsupported: eval can't be compiled ahead of time
-direct/global-env-rec-with.js | unsupported: with can't be compiled to Rust
+direct/global-env-rec-with.js | unsupported: eval can't be compiled ahead of time
 direct/global-env-rec.js | unsupported: eval can't be compiled ahead of time
 direct/import.js | unsupported: eval can't be compiled ahead of time
 direct/lex-env-distinct-cls.js | unsupported: eval can't be compiled ahead of time
@@ -301,7 +301,7 @@ indirect/export.js | wrong
 indirect/global-env-rec-catch.js | wrong
 indirect/global-env-rec-eval.js | unsupported: eval can't be compiled ahead of time
 indirect/global-env-rec-fun.js | wrong
-indirect/global-env-rec-with.js | unsupported: with can't be compiled to Rust
+indirect/global-env-rec-with.js | wrong
 indirect/global-env-rec.js | wrong
 indirect/import.js | wrong
 indirect/lex-env-distinct-cls.js | wrong

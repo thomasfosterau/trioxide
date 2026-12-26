@@ -396,6 +396,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/operations/operators.rs"),
     ),
     (
+        "operations/scope.rs",
+        include_str!("../../trioxide_ecma/src/operations/scope.rs"),
+    ),
+    (
         "operations/sloppy.rs",
         include_str!("../../trioxide_ecma/src/operations/sloppy.rs"),
     ),

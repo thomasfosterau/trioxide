@@ -30,6 +30,7 @@ use crate::{
     members::namespace_member,
     module::constant_specifier,
     structs::{Form, InstanceType, StructId, array_test, print_console},
+    with_statements::{ScopedName, with_object},
 };
 
 impl<'a> Lowerer<'_, 'a> {
@@ -195,6 +196,9 @@ impl<'a> Lowerer<'_, 'a> {
             Expression::AssignmentExpression(it) => self.assignment(it),
             Expression::UpdateExpression(it) => self.update(it, true),
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.read_scoped(&name);
+                }
                 if let Some(name) = self.class_name(it) {
                     return name;
                 }
@@ -456,7 +460,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    fn read_global(&mut self, name: &str) -> Ex {
+    pub(super) fn read_global(&mut self, name: &str) -> Ex {
         match name {
             "undefined" => Ex::undefined(),
             "NaN" => Ex::number("f64::NAN").simple().pure(),
@@ -720,6 +724,9 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn callee(&mut self, callee: &Expression<'a>) -> String {
         match callee {
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.scoped_callee(&name);
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     return self.super_callee(&format!("js::key!({})", quote(&it.property.name)));
                 }
@@ -821,6 +828,10 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn call(&mut self, it: &CallExpression<'a>) -> Ex {
         if let Some(call) = self.apply_arguments(it) {
             return call;
+        }
+        if let Some(object) = with_object(it) {
+            let object = self.expression(object).by_ref();
+            return Ex::value(format!("js::Value::Object(js::to_object({object})?)"));
         }
         if matches!(it.callee, Expression::Super(_)) {
             if let Some(call) = self.parent_call(it) {
@@ -1112,7 +1123,8 @@ impl<'a> Lowerer<'_, 'a> {
             it.arguments.iter().map(argument_expression).collect();
         match &it.callee {
             Expression::StaticMemberExpression(member)
-                if !matches!(member.object, Expression::Super(_)) =>
+                if !matches!(member.object, Expression::Super(_))
+                    && ScopedName::of(member).is_none() =>
             {
                 let mut object = self.object_of(&member.object, member.optional);
                 self.keep(&mut object, &arguments);
@@ -1738,17 +1750,26 @@ impl<'a> Lowerer<'_, 'a> {
         self.module.analysis.frames[self.frame.0].is_sloppy
     }
 
+    /// `delete name`.
+    pub(super) fn delete_variable(&self, id: &IdentifierReference<'a>) -> String {
+        match self.symbol(id) {
+            Some(_) => "false".to_owned(),
+            None if id.name == "arguments" && self.own_frame() != PROGRAM => "false".to_owned(),
+            None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
+        }
+    }
+
     fn delete(&mut self, argument: &Expression<'a>) -> Ex {
         if let Some(deleted) = self.delete_entry(argument) {
             return deleted;
         }
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
         match argument {
-            Expression::Identifier(id) => Ex::boolean(match self.symbol(id) {
-                Some(_) => "false".to_owned(),
-                None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
-            }),
+            Expression::Identifier(id) => Ex::boolean(self.delete_variable(id)),
             Expression::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.delete_scoped(&name);
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     return Ex::boolean(
                         "return Err(js::reference_error(\"Unsupported reference to 'super'\").into())",
@@ -1938,6 +1959,9 @@ impl<'a> Lowerer<'_, 'a> {
             && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
         {
             return None;
+        }
+        if let Some(name) = ScopedName::of_expression(argument) {
+            return Some(self.typeof_scoped(&name));
         }
         Some(self.expression(argument))
     }

@@ -956,7 +956,7 @@ fn find_global_at(global: &Object, site: &'static Site) -> Completion {
     Ok(value)
 }
 
-fn not_defined(key: &PropertyKey) -> crate::Throw {
+pub(super) fn not_defined(key: &PropertyKey) -> crate::Throw {
     error::reference_error(&format!("{} is not defined", key.to_js_string()))
 }
 

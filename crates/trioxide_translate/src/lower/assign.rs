@@ -29,6 +29,7 @@ use crate::{
     bigints::Width,
     statics::is_member,
     structs::{InstanceType, element_name},
+    with_statements::ScopedName,
 };
 
 /// A Reference Record: what an assignment assigns, with its parts evaluated.
@@ -50,6 +51,9 @@ pub(super) enum Place {
     ListElement(String, ElementAccess),
     /// The `length` of a list, by a reference to that.
     Length(String),
+    /// A name that an object of a `with` may have: the variable with that object, the name, and
+    /// what it is otherwise.
+    Scoped(String, String, Box<Place>),
     Unsupported,
 }
 
@@ -314,6 +318,9 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Place::Global(id.name.to_string()),
             },
             SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                if let Some(name) = ScopedName::of(it) {
+                    return self.scoped_place(&name, out);
+                }
                 if matches!(it.object, Expression::Super(_)) {
                     let key = format!("&js::key!({})", quote(&it.property.name));
                     let base = format!("&{}", self.super_base());
@@ -469,6 +476,10 @@ impl<'a> Lowerer<'_, 'a> {
             Place::Field(object, field) => field.get(object),
             Place::Accessor(object, accessor) => self.get_accessor(accessor, object),
             Place::ListElement(object, element) => element.get(object),
+            Place::Scoped(found, key, variable) => {
+                let variable = self.get(variable, Type::Any);
+                self.get_scoped(found, key, &variable)
+            }
             // Only assigned.
             Place::Length(_) | Place::Unsupported => Ex::undefined(),
         };
@@ -492,6 +503,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Place::Length(object) = place {
             let length = value.represented_as(Type::Number);
             return format!("{object}.set_length({length})?;");
+        }
+        if let Place::Scoped(found, key, variable) = place {
+            return self.put_scoped(found, key, variable, value);
         }
         let owned = value.owned();
         let js = if self.is_sloppy() { "js::sloppy" } else { "js" };
@@ -538,6 +552,7 @@ impl<'a> Lowerer<'_, 'a> {
             | Place::Accessor(..)
             | Place::ListElement(..)
             | Place::Length(_)
+            | Place::Scoped(..)
             | Place::Unsupported => String::new(),
         }
     }
@@ -612,6 +627,9 @@ impl<'a> Lowerer<'_, 'a> {
             return match target {
                 SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                     self.named(&it.right, &format!("js::key!({})", quote(&id.name)))
+                }
+                target if let Some(scoped) = ScopedName::of_target(target) => {
+                    self.named(&it.right, &format!("js::key!({})", quote(scoped.name)))
                 }
                 _ => self.expression(&it.right),
             };
@@ -958,8 +976,14 @@ impl<'a> Lowerer<'_, 'a> {
                 let has_rest = it.rest.is_some();
                 let mut keys = Vec::new();
                 for property in &it.properties {
-                    let value =
-                        self.property_value(&source, &property.key, has_rest, &mut keys, out);
+                    let value = self.property_value(
+                        &source,
+                        &property.key,
+                        has_rest,
+                        false,
+                        &mut keys,
+                        out,
+                    );
                     self.bind(&property.value, &value, out);
                 }
                 if let Some(rest) = &it.rest {
@@ -1072,21 +1096,24 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// The value of a property in an object pattern. With a rest element, `keys` collects the
-    /// keys taken.
+    /// keys taken. With `is_early`, the key is evaluated before what the value is assigned to.
     fn property_value(
         &mut self,
         source: &str,
         key: &AstPropertyKey<'a>,
         has_rest: bool,
+        is_early: bool,
         keys: &mut Vec<String>,
         out: &mut String,
     ) -> Ex {
         let is_static = Self::static_key(key).is_some();
         let mut key = self.key(key);
-        if has_rest && !is_static {
+        if (has_rest || is_early) && !is_static {
             let name = self.unique("key");
             let _ = writeln!(out, "let {name} = {key};");
-            keys.push(format!("{name}.clone()"));
+            if has_rest {
+                keys.push(format!("{name}.clone()"));
+            }
             key = name;
         } else if has_rest {
             keys.push(key.clone());
@@ -1166,6 +1193,7 @@ impl<'a> Lowerer<'_, 'a> {
                                 &source,
                                 &property.name,
                                 has_rest,
+                                has_object(&property.binding),
                                 &mut keys,
                                 out,
                             );
@@ -1205,6 +1233,11 @@ impl<'a> Lowerer<'_, 'a> {
                     AssignmentTarget::AssignmentTargetIdentifier(id) => {
                         format!("js::key!({})", quote(&id.name))
                     }
+                    AssignmentTarget::StaticMemberExpression(member)
+                        if let Some(scoped) = ScopedName::of(member) =>
+                    {
+                        format!("js::key!({})", quote(scoped.name))
+                    }
                     _ => "js::key!(\"\")".to_owned(),
                 };
                 let value = self.with_default(value, &it.init, &key);
@@ -1213,6 +1246,15 @@ impl<'a> Lowerer<'_, 'a> {
             target => self.assign_target(target.to_assignment_target(), value, out),
         }
     }
+}
+
+/// Whether a pattern assigns a property here, whose object is evaluated before the value.
+fn has_object(it: &AssignmentTargetMaybeDefault<'_>) -> bool {
+    let target = match it {
+        AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(it) => &it.binding,
+        it => it.to_assignment_target(),
+    };
+    target.as_member_expression().is_some()
 }
 
 /// The value that a pattern takes from `source`. An access to a fixed name remembers where the
