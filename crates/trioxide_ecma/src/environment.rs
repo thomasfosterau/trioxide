@@ -30,6 +30,17 @@ struct Data {
     value: RefCell<Option<Held>>,
 }
 
+impl Data {
+    /// Replaces what the binding holds.
+    #[inline]
+    fn put(&self, held: Held) -> Option<Held> {
+        let mut value = self.value.borrow_mut();
+        // There can be references to its slots.
+        assert!(!matches!(*value, Some(Held::Scope(_))), "a scope is fixed");
+        value.replace(held)
+    }
+}
+
 /// What a binding holds.
 #[derive(Debug, Clone)]
 enum Held {
@@ -38,6 +49,8 @@ enum Held {
     Instance(Rc<dyn Any>),
     /// One that can.
     Cyclic(Rc<dyn Cyclic>),
+    /// The variables of a [`Binding::scope`].
+    Scope(Box<[RefCell<Option<Held>>]>),
 }
 
 impl Held {
@@ -46,7 +59,7 @@ impl Held {
     fn value(&self) -> &Value {
         match self {
             Self::Value(value) => value,
-            Self::Instance(_) | Self::Cyclic(_) => {
+            Self::Instance(_) | Self::Cyclic(_) | Self::Scope(_) => {
                 unreachable!("the compiler keeps instances out of values")
             }
         }
@@ -59,6 +72,7 @@ impl Trace for Held {
             Self::Value(value) => value.trace(tracer),
             Self::Instance(_) => {}
             Self::Cyclic(instance) => tracer.instance(instance),
+            Self::Scope(_) => unreachable!("the binding traces its slots"),
         }
     }
 }
@@ -99,6 +113,40 @@ impl Binding {
         }
     }
 
+    /// Notes that the binding is about to hold its first value.
+    fn will_initialize(&self, value: &Value) {
+        if self.strong_count() > 1 {
+            self.will_hold(value);
+        } else if self.0.header.is_older_than(value) {
+            // Nothing captured the binding yet.
+            self.0.header.renew();
+        }
+    }
+
+    /// One binding for `all` variables of a function, which functions capture together. The
+    /// first `undefined` of them start as that, and the others uninitialised.
+    pub fn scope(undefined: usize, all: usize) -> Self {
+        let slots = (0..all)
+            .map(|slot| RefCell::new((slot < undefined).then_some(Held::Value(Value::Undefined))));
+        let scope = Self::with(None);
+        scope.0.value.replace(Some(Held::Scope(slots.collect())));
+        scope
+    }
+
+    /// One of the variables of a [`Binding::scope`].
+    #[inline]
+    pub fn slot(&self, slot: usize) -> Slot<'_> {
+        // SAFETY: nothing replaces the slots. `Data::put` checks that, and what frees a cycle
+        // only empties them.
+        match unsafe { self.0.value.try_borrow_unguarded() } {
+            Ok(Some(Held::Scope(slots))) => Slot {
+                scope: self,
+                value: &slots[slot],
+            },
+            _ => disproved(),
+        }
+    }
+
     /// `CreateMutableBinding` or `CreateImmutableBinding`: a binding without a value, which
     /// can't be used until it is initialised.
     pub fn uninitialized() -> Self {
@@ -112,13 +160,8 @@ impl Binding {
 
     /// `InitializeBinding`, in the scope that declares the binding.
     pub fn initialize(&self, value: Value) {
-        if self.strong_count() > 1 {
-            self.will_hold(&value);
-        } else if self.0.header.is_older_than(&value) {
-            // Nothing captured the binding yet.
-            self.0.header.renew();
-        }
-        let _old = self.0.value.replace(Some(Held::Value(value)));
+        self.will_initialize(&value);
+        let _old = self.0.put(Held::Value(value));
     }
 
     /// Initialises or assigns a binding for instances of a class that can't lead back to it.
@@ -128,7 +171,7 @@ impl Binding {
         } else {
             Held::Value(value.nullish())
         };
-        let _old = self.0.value.replace(Some(held));
+        let _old = self.0.put(held);
     }
 
     /// Initialises or assigns a binding for instances of a class that can.
@@ -145,7 +188,7 @@ impl Binding {
         } else {
             Held::Value(value.nullish())
         };
-        let _old = self.0.value.replace(Some(held));
+        let _old = self.0.put(held);
     }
 
     /// A binding that starts with an instance, as `hold` holds it.
@@ -169,6 +212,7 @@ impl Binding {
             Some(Held::Value(value)) => return Nullable::from_nullish(value),
             Some(Held::Instance(instance)) => instance.clone(),
             Some(Held::Cyclic(instance)) => instance.clone(),
+            Some(Held::Scope(_)) => disproved(),
         };
         match instance.downcast() {
             Ok(instance) => Nullable::of(Instance::from_rc(instance)),
@@ -186,13 +230,13 @@ impl Binding {
     /// `GetBindingValue`: throws a `ReferenceError` before initialisation.
     #[inline]
     pub fn get(&self, name: &str) -> Completion {
-        self.path_of(name).map(Path::value)
+        checked(&self.0.value, name)
     }
 
     /// The value of a binding the compiler knows is initialised.
     #[inline]
     pub fn value(&self) -> Value {
-        self.peek().cloned().unwrap_or(Value::Undefined)
+        known(&self.0.value)
     }
 
     /// The start of a chain of property reads at the value, which the compiler knows is
@@ -224,43 +268,39 @@ impl Binding {
     /// while the reference is used.
     #[inline]
     fn peek(&self) -> Option<&Value> {
-        // SAFETY: callers keep to the above.
-        let held = unsafe { self.0.value.try_borrow_unguarded() };
-        let held = held.expect("nothing reads a binding while it changes");
-        held.as_ref().map(Held::value)
+        peek(&self.0.value)
     }
 
     /// The Number that the compiler knows it holds.
     #[inline]
     pub fn number(&self) -> f64 {
-        // SAFETY: copying a Number doesn't change any binding.
-        match unsafe { self.0.value.try_borrow_unguarded() } {
-            Ok(Some(Held::Value(Value::Number(number)))) => number.get(),
-            _ => disproved(),
-        }
+        known_number(&self.0.value)
     }
 
     /// Initialises or assigns a binding that only ever holds Numbers.
     #[inline]
     pub fn set_number(&self, number: f64) {
-        *self.0.value.borrow_mut() = Some(Held::Value(Value::number(number)));
+        let _old = self.0.put(Held::Value(Value::number(number)));
     }
 
     /// `SetMutableBinding`: throws a `ReferenceError` before initialisation.
     pub fn set(&self, name: &str, value: Value) -> Completion<()> {
         self.will_hold(&value);
-        let mut slot = self.0.value.borrow_mut();
-        if slot.is_none() {
+        if self.0.value.borrow().is_none() {
             return Err(uninitialized(name));
         }
-        let _old = slot.replace(Held::Value(value));
-        drop(slot);
+        let _old = self.0.put(Held::Value(value));
         Ok(())
     }
 
     /// Traces what the binding refers to.
     pub(crate) fn trace_contents(&self, tracer: &mut Tracer<'_>) {
-        tracer.cell(&self.0.value);
+        // SAFETY: nothing replaces the slots of a scope, see `slot`.
+        if let Ok(Some(Held::Scope(slots))) = unsafe { self.0.value.try_borrow_unguarded() } {
+            slots.iter().for_each(|slot| tracer.cell(slot));
+        } else {
+            tracer.cell(&self.0.value);
+        }
     }
 
     /// The private name this binding holds.
@@ -286,7 +326,7 @@ impl Binding {
         }
         // Not `initialize`: an arrow function that captured `this` can call `super`.
         self.will_hold(&this);
-        self.0.value.replace(Some(Held::Value(this.clone())));
+        let _old = self.0.put(Held::Value(this.clone()));
         Ok(this)
     }
 
@@ -300,6 +340,116 @@ impl Binding {
                  returning from derived constructor",
             )
         })
+    }
+}
+
+/// See [`Binding::value`].
+#[inline]
+fn known(value: &RefCell<Option<Held>>) -> Value {
+    // SAFETY: cloning a value doesn't change any binding.
+    match unsafe { value.try_borrow_unguarded() } {
+        Ok(Some(Held::Value(value))) => value.clone(),
+        Ok(None) => Value::Undefined,
+        _ => value.borrow().as_ref().expect("held").value().clone(),
+    }
+}
+
+/// See [`Binding::peek`].
+#[inline]
+fn peek(value: &RefCell<Option<Held>>) -> Option<&Value> {
+    // SAFETY: callers keep to what `Binding::peek` asks.
+    let held = unsafe { value.try_borrow_unguarded() };
+    let held = held.expect("nothing reads a binding while it changes");
+    held.as_ref().map(Held::value)
+}
+
+/// See [`Binding::number`].
+#[inline]
+fn known_number(value: &RefCell<Option<Held>>) -> f64 {
+    // SAFETY: copying a Number doesn't change any binding.
+    match unsafe { value.try_borrow_unguarded() } {
+        Ok(Some(Held::Value(Value::Number(number)))) => number.get(),
+        _ => disproved(),
+    }
+}
+
+/// See [`Binding::get`].
+fn checked(value: &RefCell<Option<Held>>, name: &str) -> Completion {
+    match &*value.borrow() {
+        Some(held) => Ok(held.value().clone()),
+        None => Err(uninitialized(name)),
+    }
+}
+
+/// A variable of a [`Binding::scope`]. Its methods are like those of a [`Binding`].
+#[derive(Clone, Copy)]
+pub struct Slot<'s> {
+    scope: &'s Binding,
+    value: &'s RefCell<Option<Held>>,
+}
+
+impl<'s> Slot<'s> {
+    /// See [`Binding::path`].
+    #[inline]
+    pub fn path(self) -> Path<'s> {
+        Path::At(self.lasting())
+    }
+
+    /// See [`Binding::path_of`].
+    #[inline]
+    pub fn path_of(self, name: &str) -> Completion<Path<'s>> {
+        self.lasting_of(name).map(Path::At)
+    }
+
+    /// See [`Binding::lasting`].
+    #[inline]
+    pub fn lasting(self) -> &'s Value {
+        peek(self.value).unwrap_or(&Value::Undefined)
+    }
+
+    /// See [`Binding::lasting_of`].
+    #[inline]
+    pub fn lasting_of(self, name: &str) -> Completion<&'s Value> {
+        peek(self.value).ok_or_else(|| uninitialized(name))
+    }
+
+    /// See [`Binding::initialize`].
+    pub fn initialize(self, value: Value) {
+        self.scope.will_initialize(&value);
+        let _old = self.value.replace(Some(Held::Value(value)));
+    }
+
+    /// See [`Binding::get`].
+    pub fn get(self, name: &str) -> Completion {
+        checked(self.value, name)
+    }
+
+    /// See [`Binding::value`].
+    #[inline]
+    pub fn value(self) -> Value {
+        known(self.value)
+    }
+
+    /// See [`Binding::number`].
+    #[inline]
+    pub fn number(self) -> f64 {
+        known_number(self.value)
+    }
+
+    /// See [`Binding::set_number`].
+    #[inline]
+    pub fn set_number(self, number: f64) {
+        let _old = self.value.replace(Some(Held::Value(Value::number(number))));
+    }
+
+    /// See [`Binding::set`].
+    pub fn set(self, name: &str, value: Value) -> Completion<()> {
+        if self.value.borrow().is_none() {
+            return Err(uninitialized(name));
+        }
+        self.scope.will_hold(&value);
+        let _old = self.value.replace(Some(Held::Value(value)));
+        Ok(())
     }
 }
 

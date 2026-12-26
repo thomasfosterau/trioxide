@@ -312,7 +312,11 @@ impl Project {
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
         let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        self.graph.leave_out_unreached();
         let (workers, warnings) = self.graph.add_workers();
+        if !workers.is_empty() {
+            self.graph.leave_out_unreached();
+        }
         let is_server = self.graph.modules().iter().any(|module| {
             module
                 .imports

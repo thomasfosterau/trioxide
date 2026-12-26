@@ -16,6 +16,13 @@ use crate::{
 
 thread_local! {
     static HAS_INSTANCE: RefCell<Option<Object>> = const { RefCell::new(None) };
+    static APPLY: RefCell<Option<Object>> = const { RefCell::new(None) };
+}
+
+/// Whether this is `Function.prototype.apply`.
+pub(crate) fn is_apply(value: &Value) -> bool {
+    matches!(value, Value::Object(object)
+        if APPLY.with_borrow(|own| own.as_ref() == Some(object)))
 }
 
 /// Whether this is `Function.prototype[Symbol.hasInstance]`.
@@ -113,6 +120,9 @@ pub(super) fn set_up(realm: &Intrinsics) {
             Ok(function_to_string(function).into())
         }),
     ]);
+    if let Ok(Value::Object(apply)) = prototype.read(site!("apply")) {
+        APPLY.with(|it| it.replace(Some(apply)));
+    }
     let has_instance = builtin(Symbol::has_instance(), 1, |call| {
         Ok(ordinary_has_instance(call.this, call.borrowed(0))?.into())
     });

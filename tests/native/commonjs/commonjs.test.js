@@ -27,17 +27,17 @@ function program(name) {
   }
   // Not what is above, which says that all files are ES modules.
   writeFileSync(path.join(directory, 'package.json'), '{}\n');
+  // They share a cache with the other native tests, so the runtime is compiled once.
+  writeFileSync(path.join(directory, 'trioxide.json'), '{ "cacheDir": "../../.cache" }\n');
   const entry = path.join(directory, readdirSync(directory).find((file) => /^main\.\w+$/.test(file)));
   const binary = path.join(directory, 'program');
   execFileSync(trioxide, ['native', entry, '--root', directory, '-o', binary], {
-    // The programs share what is compiled for them.
-    env: { ...process.env, CARGO_TARGET_DIR: path.join(outDir, 'target') },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   return { entry, binary };
 }
 
-for (const name of ['requires', 'imports', 'sloppy', 'entry', 'top-return']) {
+for (const name of ['requires', 'imports', 'sloppy', 'entry', 'top-return', 'unreached']) {
   test(name, () => {
     const { entry, binary } = program(name);
     const expected = execFileSync(process.execPath, [entry], { encoding: 'utf8' });

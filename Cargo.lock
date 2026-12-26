@@ -4366,10 +4366,12 @@ dependencies = [
 name = "trioxide_project"
 version = "0.0.0"
 dependencies = [
+ "fast-glob",
  "json-strip-comments",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
+ "oxc_ecmascript",
  "oxc_parser",
  "oxc_resolver",
  "oxc_semantic",
