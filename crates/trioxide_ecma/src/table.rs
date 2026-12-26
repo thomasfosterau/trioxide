@@ -55,7 +55,8 @@ impl<T: ListElement> TableValue for T {
 /// Mixes the bits of a hash, as the lowest ones choose the place.
 #[inline]
 pub(crate) fn mix(bits: u64) -> u32 {
-    (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
+    // Multiplying only carries bits upwards, and small integers only differ in a Number's highest.
+    ((bits ^ bits >> 32).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32
 }
 
 fn number_hash(number: f64) -> u32 {
@@ -205,6 +206,29 @@ struct Entry<K, V> {
     value: V,
 }
 
+/// Where an entry is, with its hash, so that others are passed over without reading them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    hash: u32,
+    /// The place in the list plus 1, or 0 if the slot is free.
+    next: u32,
+}
+
+impl Slot {
+    const FREE: Self = Self { hash: 0, next: 0 };
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a table with that many entries doesn't fit in memory"
+    )]
+    const fn new(hash: u32, place: usize) -> Self {
+        Self {
+            hash,
+            next: place as u32 + 1,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Entries<K, V> {
     /// In insertion order. Deleted entries stay as `None` until there are many.
@@ -213,9 +237,9 @@ pub(crate) struct Entries<K, V> {
     count: usize,
     /// How many deleted ones `list` starts with, at least.
     first: usize,
-    /// Once `list` is too long to search, a hash table of its indexes, each plus 1, with 0 where
-    /// there is none. It has room for more than `list` has, and for a power of 2.
-    index: Vec<u32>,
+    /// Once `list` is too long to search, a hash table of its entries that aren't deleted. Its
+    /// size is a power of 2, and at least three eighths of it are free.
+    index: Vec<Slot>,
     /// The deleted entries that were dropped each time, so that iterators can find their place.
     compactions: Vec<Vec<usize>>,
 }
@@ -251,13 +275,14 @@ impl<K: TableKey, V> Entries<K, V> {
             return self.list.iter().position(is_found);
         }
         let last = self.index.len() - 1;
-        let mut slot = hash as usize & last;
+        let mut at = hash as usize & last;
         loop {
-            let place = (self.index[slot] as usize).checked_sub(1)?;
-            if is_found(&self.list[place]) {
+            let slot = self.index[at];
+            let place = (slot.next as usize).checked_sub(1)?;
+            if slot.hash == hash && is_found(&self.list[place]) {
                 return Some(place);
             }
-            slot = (slot + 1) & last;
+            at = (at + 1) & last;
         }
     }
 
@@ -270,10 +295,10 @@ impl<K: TableKey, V> Entries<K, V> {
         if length <= MAX_SEARCH {
             return;
         }
-        if self.index.len() * 3 < length * 4 {
+        if self.index.len() * 5 < self.count * 8 {
             self.build_index();
         } else {
-            add_to_index(&mut self.index, hash, length - 1);
+            add_to_index(&mut self.index, Slot::new(hash, length - 1));
         }
     }
 
@@ -284,18 +309,23 @@ impl<K: TableKey, V> Entries<K, V> {
         if length <= MAX_SEARCH {
             return;
         }
-        self.index.resize((length * 2).next_power_of_two(), 0);
+        self.index
+            .resize((self.count * 2).next_power_of_two(), Slot::FREE);
         for (place, entry) in self.list.iter().enumerate() {
             if let Some(entry) = entry {
-                add_to_index(&mut self.index, entry.hash, place);
+                add_to_index(&mut self.index, Slot::new(entry.hash, place));
             }
         }
     }
 
     /// Takes a key's entry out.
     fn remove(&mut self, key: &K, is_iterated: bool) -> Option<Entry<K, V>> {
-        let place = self.find(key.hash(), key)?;
+        let hash = key.hash();
+        let place = self.find(hash, key)?;
         let entry = self.list[place].take();
+        if !self.index.is_empty() {
+            remove_from_index(&mut self.index, Slot::new(hash, place));
+        }
         self.count -= 1;
         while self.first < self.list.len() && self.list[self.first].is_none() {
             self.first += 1;
@@ -344,17 +374,36 @@ impl<K, V> Entries<K, V> {
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a table with that many entries doesn't fit in memory"
-)]
-fn add_to_index(index: &mut [u32], hash: u32, place: usize) {
+fn add_to_index(index: &mut [Slot], slot: Slot) {
     let last = index.len() - 1;
-    let mut slot = hash as usize & last;
-    while index[slot] != 0 {
-        slot = (slot + 1) & last;
+    let mut at = slot.hash as usize & last;
+    while index[at] != Slot::FREE {
+        at = (at + 1) & last;
     }
-    index[slot] = place as u32 + 1;
+    index[at] = slot;
+}
+
+/// Frees a slot, and moves those after it that are only there because it was taken.
+fn remove_from_index(index: &mut [Slot], slot: Slot) {
+    let last = index.len() - 1;
+    let mut free = slot.hash as usize & last;
+    while index[free] != slot {
+        free = (free + 1) & last;
+    }
+    let mut at = free;
+    loop {
+        at = (at + 1) & last;
+        let other = index[at];
+        if other == Slot::FREE {
+            break;
+        }
+        let distance = at.wrapping_sub(other.hash as usize) & last;
+        if distance >= at.wrapping_sub(free) & last {
+            index[free] = other;
+            free = at;
+        }
+    }
+    index[free] = Slot::FREE;
 }
 
 /// `[[MapData]]`, or `[[SetData]]` with `()` as values.
@@ -693,5 +742,67 @@ impl<C: Collection, F> Drop for TableIteration<C, F> {
         if let Some(collection) = &self.collection {
             collection.table().stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::JsString;
+
+    fn text(number: u32) -> OptionalString {
+        JsString::from(format!("item-{number}")).into()
+    }
+
+    #[test]
+    fn similar_keys_have_hashes_that_differ_in_the_lowest_bits() {
+        let spread = |hash: &dyn Fn(u32) -> u32| {
+            let places: HashSet<_> = (0..1024).map(|number| hash(number) & 1023).collect();
+            places.len()
+        };
+        // Of random hashes, 647 on average.
+        assert!(spread(&|number| OptionalNumber::from(f64::from(number)).hash()) > 550);
+        assert!(spread(&|number| OptionalNumber::from(f64::from(number) * 1e6).hash()) > 550);
+        assert!(spread(&|number| text(number).hash()) > 550);
+        assert!(spread(&|number| JsString::from(number.to_string()).content_hash()) > 550);
+    }
+
+    #[test]
+    fn finds_what_a_list_has_after_any_changes() {
+        let table = Table::<OptionalString, OptionalNumber>::default();
+        let mut expected: Vec<(u32, u32)> = Vec::new();
+        let mut random = 1_u32;
+        for step in 0..20_000 {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            // The number of keys grows, and shrinks again.
+            let number = (random >> 8) % 200;
+            let place = expected.iter().position(|it| it.0 == number);
+            if random % 100 < if step / 1000 % 2 == 0 { 60 } else { 35 } {
+                table.set(text(number), f64::from(step).into());
+                match place {
+                    Some(place) => expected[place].1 = step,
+                    None => expected.push((number, step)),
+                }
+            } else {
+                assert_eq!(table.delete(&text(number)), place.is_some());
+                if let Some(place) = place {
+                    expected.remove(place);
+                }
+            }
+            assert_eq!(table.len(), expected.len());
+            let other = random % 200;
+            let value = expected
+                .iter()
+                .find(|it| it.0 == other)
+                .map(|it| f64::from(it.1).into());
+            assert_eq!(table.get(&text(other)), value);
+        }
+        let entries = expected.into_iter();
+        let entries = entries.map(|(key, value)| (text(key), f64::from(value).into()));
+        assert_eq!(table.entries(), entries.collect::<Vec<_>>());
     }
 }

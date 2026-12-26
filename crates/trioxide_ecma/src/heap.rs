@@ -320,8 +320,10 @@ impl Heap {
 thread_local! {
     /// Stack addresses below this are deep. 0 where the stack's start isn't known.
     static DEEP_BELOW: Cell<usize> = const { Cell::new(0) };
-    /// The same for those where calls have no room.
+    /// The same for those where calls have no room, or where all calls have to look at more.
     static FULL_BELOW: Cell<usize> = const { Cell::new(0) };
+    /// Where calls really have no room.
+    static NO_ROOM_BELOW: Cell<usize> = const { Cell::new(0) };
     /// What is left to free, while something frees it.
     static FREEING: RefCell<Option<Vec<Freed>>> = const { RefCell::new(None) };
     static BIRTHS: Cell<u64> = const { Cell::new(0) };
@@ -361,6 +363,14 @@ pub(crate) fn start() {
     {
         set_limit(limit);
     }
+}
+
+/// Creates nodes that are never freed, as those of a realm are.
+pub(crate) fn outside<T>(create: impl FnOnce() -> T) -> T {
+    let births = BIRTHS.replace(0);
+    let created = create();
+    BIRTHS.set(births);
+    created
 }
 
 fn set_limit(limit: usize) {
@@ -431,6 +441,13 @@ pub(crate) fn set_stack_start() {
     let start = stack_address();
     DEEP_BELOW.set(start.saturating_sub(DEEP));
     FULL_BELOW.set(start.saturating_sub(FULL));
+    NO_ROOM_BELOW.set(start.saturating_sub(FULL));
+}
+
+/// Makes [`is_stack_full`] say so to every call, which then looks at [`has_no_room`], or stops
+/// that.
+pub(crate) fn check_calls(all: bool) {
+    FULL_BELOW.set(if all { usize::MAX } else { NO_ROOM_BELOW.get() });
 }
 
 /// Whether objects have to be freed with [`free_later`].
@@ -439,10 +456,16 @@ pub(crate) fn is_stack_deep() -> bool {
     stack_address() < DEEP_BELOW.get()
 }
 
-/// Whether calls have used the stack that they can.
+/// Whether calls may have used the stack that they can: [`has_no_room`] knows.
 #[inline]
 pub(crate) fn is_stack_full() -> bool {
     stack_address() < FULL_BELOW.get()
+}
+
+/// Whether calls have used the stack that they can.
+#[cold]
+pub(crate) fn has_no_room() -> bool {
+    stack_address() < NO_ROOM_BELOW.get()
 }
 
 /// What [`free_later`] frees.
@@ -524,6 +547,11 @@ impl Members {
         }
         true
     }
+}
+
+/// Frees every cycle that nothing refers to any more. This happens without asking, too.
+pub fn collect_garbage() {
+    collect(true);
 }
 
 /// Frees the cycles among the young candidates, or among all if `full`.

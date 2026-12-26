@@ -241,7 +241,7 @@ impl Cloner {
             Slots::String(own) => with(&realm.string_prototype, Slots::String(own.clone())),
             Slots::BigInt(own) => with(&realm.bigint_prototype, Slots::BigInt(own.clone())),
             Slots::Date(time) => date::create(time.get()),
-            Slots::RegExp(regexp) => match regexp::regexp_create(&regexp.borrow()) {
+            Slots::RegExp(regexp, _) => match regexp::regexp_create(&regexp.borrow()) {
                 Value::Object(copy) => copy,
                 _ => unreachable!("RegExpCreate returns an object"),
             },
