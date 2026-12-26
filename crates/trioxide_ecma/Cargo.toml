@@ -13,7 +13,7 @@ workspace = true
 
 [features]
 # On for the workspace's checks. A program gets only the features it uses.
-default = ["intl", "intl-dates", "intl-names", "temporal"]
+default = ["intl", "intl-dates", "intl-names", "interpret", "temporal"]
 # `Intl` and the methods that take a locale. Their data takes megabytes.
 intl = [
     "dep:icu_casemap",
@@ -28,6 +28,16 @@ intl = [
 intl-dates = ["intl", "dep:icu_calendar"]
 # `Intl.DisplayNames`.
 intl-names = ["intl"]
+# `eval` and functions made of strings, which need a parser.
+interpret = [
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_parser",
+    "dep:oxc_semantic",
+    "dep:oxc_span",
+    "dep:oxc_str",
+    "dep:oxc_syntax",
+]
 # `Temporal`, with the data of its calendars.
 temporal = ["dep:temporal_rs", "dep:timezone_provider"]
 
@@ -42,6 +52,13 @@ icu_locale = { version = "=2.3.1", optional = true }
 icu_segmenter = { version = "=2.3.0", optional = true }
 miniz_oxide = { version = "=0.9.1", optional = true }
 writeable = { version = "=0.6.4", optional = true }
+oxc_allocator = { version = "=0.164.0", optional = true }
+oxc_ast = { version = "=0.164.0", optional = true }
+oxc_parser = { version = "=0.164.0", optional = true }
+oxc_semantic = { version = "=0.164.0", optional = true }
+oxc_span = { version = "=0.164.0", optional = true }
+oxc_str = { version = "=0.164.0", optional = true }
+oxc_syntax = { version = "=0.164.0", optional = true }
 jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 memchr = "=2.8.3"
 num-bigint = "=0.4.8"

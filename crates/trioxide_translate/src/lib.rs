@@ -10,8 +10,6 @@
 //!
 //! Node's own modules are JavaScript too ([`library`]), and are translated with the program that
 //! imports them.
-//!
-//! What can't be compiled ahead of time (`eval`) is an error with its position.
 
 mod analysis;
 mod bigints;
@@ -24,6 +22,7 @@ mod commonjs;
 mod comparisons;
 mod declared;
 mod default_exports;
+mod direct_evals;
 mod environment;
 mod facts;
 mod features;
@@ -233,6 +232,8 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         });
         let requests = requests(&parsed, &library);
         let syntax = (parsed.required.clone(), parsed.has_export_assignment);
+        // With types in it, the text couldn't be run again.
+        let keeps_source = !parsed.is_library && !parsed.module.source_type.is_typescript();
         sources.push((parsed.module, syntax));
         features = features.union(Features::of(&parsed.nodes));
         has_commonjs |= parsed.has_export_assignment || !parsed.required.is_empty();
@@ -254,6 +255,7 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
             nodes: parsed.nodes,
             name,
             is_library: parsed.is_library,
+            keeps_source,
             imports: parsed.imports,
             helpers: parsed.helpers,
             block_assignments: parsed.block_assignments,
@@ -264,6 +266,10 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
     }
     if !diagnostics.is_empty() {
         return Err(diagnostics);
+    }
+    for module in &mut graph.0 {
+        // Only code that can make functions from texts is likely to use those of functions.
+        module.keeps_source &= features.interpret;
     }
     graph.resolve_required();
     let mut links = graph.links(&cyclic);

@@ -1,6 +1,9 @@
 //! Which optional parts of the runtime a program needs.
 
-use oxc_ast::{AstKind, ast::Expression};
+use oxc_ast::{
+    AstKind,
+    ast::{Argument, Expression, MemberExpression},
+};
 use oxc_semantic::AstNodes;
 use oxc_span::GetSpan;
 
@@ -10,6 +13,9 @@ pub struct Features {
     intl: bool,
     dates: bool,
     names: bool,
+    /// Running code from strings.
+    /// Whether it can run code from strings.
+    pub interpret: bool,
     temporal: bool,
     /// Whether `toLocaleString` is written, which formats what `Temporal` makes.
     locale_string: bool,
@@ -49,6 +55,10 @@ impl Features {
                 "localeCompare" => own.intl = true,
                 "DateTimeFormat" => own.dates = true,
                 "DisplayNames" => own.names = true,
+                "eval" => own.interpret = true,
+                "Function" => own.interpret |= can_make_functions(nodes, node),
+                // `AsyncFunction` and the like only have a name as this.
+                "constructor" => own.interpret |= is_constructor_of_functions(nodes, node),
                 "Temporal" | "toTemporalInstant" => own.temporal = true,
                 "Intl" => {
                     own.intl = true;
@@ -68,6 +78,7 @@ impl Features {
             intl: self.intl || other.intl,
             dates: self.dates || other.dates,
             names: self.names || other.names,
+            interpret: self.interpret || other.interpret,
             temporal: self.temporal || other.temporal,
             locale_string: self.locale_string || other.locale_string,
         }
@@ -86,10 +97,76 @@ impl Features {
                 list.push("intl-names");
             }
         }
+        if self.interpret {
+            list.push("interpret");
+        }
         if self.temporal {
             list.push("temporal");
         }
         list
+    }
+}
+
+/// Whether `Function` may be called, or used as a value that is called somewhere else.
+fn can_make_functions(nodes: &AstNodes<'_>, function: &oxc_semantic::AstNode<'_>) -> bool {
+    let span = function.kind().span();
+    if matches!(function.kind(), AstKind::StringLiteral(_)) {
+        // `typeof x === "Function"` and names of classes.
+        return matches!(
+            nodes.parent_kind(function.id()),
+            AstKind::ComputedMemberExpression(_)
+        );
+    }
+    match nodes.parent_kind(function.id()) {
+        // `x instanceof Function`, `Function === x`.
+        AstKind::BinaryExpression(_)
+        | AstKind::TSTypeReference(_)
+        | AstKind::UnaryExpression(_) => false,
+        // `{f: Function}`, but not `{Function: 1}`.
+        AstKind::ObjectProperty(it) => it.value.span() == span,
+        AstKind::StaticMemberExpression(member) if member.object.span() == span => {
+            member.property.name == "constructor"
+        }
+        // The runtime knows this one.
+        AstKind::CallExpression(call) => !returns_this(&call.arguments),
+        AstKind::NewExpression(it) => !returns_this(&it.arguments),
+        _ => true,
+    }
+}
+
+fn returns_this(arguments: &[Argument<'_>]) -> bool {
+    matches!(arguments, [Argument::StringLiteral(body)]
+    if body.value.as_str().is_some_and(|it| {
+        it.trim().trim_end_matches(';').trim_end() == "return this"
+    }))
+}
+
+/// Whether this is the `constructor` of a function, or of its prototype.
+fn is_constructor_of_functions(
+    nodes: &AstNodes<'_>,
+    constructor: &oxc_semantic::AstNode<'_>,
+) -> bool {
+    let AstKind::StaticMemberExpression(member) = nodes.parent_kind(constructor.id()) else {
+        return false;
+    };
+    match member.object.without_parentheses() {
+        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => true,
+        Expression::CallExpression(call) => {
+            let is_function = |it: &Argument<'_>| {
+                matches!(
+                    it.as_expression().map(Expression::without_parentheses),
+                    Some(
+                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                    )
+                )
+            };
+            let callee = call.callee.as_member_expression();
+            callee
+                .and_then(MemberExpression::static_property_name)
+                .is_some_and(|name| name == "getPrototypeOf")
+                && call.arguments.first().is_some_and(is_function)
+        }
+        _ => false,
     }
 }
 
