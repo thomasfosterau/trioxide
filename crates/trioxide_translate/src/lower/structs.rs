@@ -16,8 +16,8 @@ use oxc_syntax::{
 };
 
 use super::{
-    Body, Ex, Integer, Kind, Lowerer, Stored, argument_expressions, expression::returned, quote,
-    tag_of, undefined,
+    Body, Ex, Integer, Kind, Lender, Lowerer, Stored, argument_expressions, expression::returned,
+    quote, tag_of, undefined,
 };
 use crate::{
     analysis::{Capture, FrameId, Storage, Type},
@@ -1711,11 +1711,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let value = self.expression(object);
         let source = self.unique("source");
-        let _ = writeln!(
-            out,
-            "let {source} = {};",
-            value.represented_as(Type::Instance(ty))
-        );
+        // A variable that nothing changes still has it for as long as these are in scope.
+        let is_kept = value.ty == Type::Instance(ty)
+            && matches!(value.kind, Kind::Variable(Some(symbol)) if !self.module.scoping.symbol_is_mutated(symbol));
+        let (kept, known) = if is_kept {
+            (value.by_ref(), "known_ref")
+        } else {
+            (value.represented_as(Type::Instance(ty)), "known")
+        };
+        let _ = writeln!(out, "let {source} = {kept};");
         if is_array {
             if ty.is_nullable {
                 // V8 names what isn't iterable only if that is simple.
@@ -1728,7 +1732,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let _ = writeln!(
                     out,
                     "if {source}.is_nullish() {{ js::iterate(&{source}.nullish(), {})?; }}
-                    let {source} = {source}.known();",
+                    let {source} = {source}.{known}();",
                     quote(name)
                 );
             }
@@ -1741,7 +1745,7 @@ impl<'a> Lowerer<'_, 'a> {
                 "if {source}.is_nullish() {{
                     js::require_object_coercible(&{source}.nullish(), {}, {})?;
                 }}
-                let {source} = {source}.known();",
+                let {source} = {source}.{known}();",
                 quote(&self.describe(object)),
                 quote(taken[0].name)
             );
@@ -1752,8 +1756,12 @@ impl<'a> Lowerer<'_, 'a> {
             let Some(index) = fields.iter().position(|field| field.name == it.name) else {
                 continue;
             };
-            let access = self.field_access(ty.of, index);
+            let is_lasting = fields[index].is_lasting;
+            let mut access = self.field_access(ty.of, index);
+            access.is_lent = is_lasting && !access.is_fixed && !access.is_copied();
             let mut value = access.get(&source);
+            // The instance stays in its variable for as long as these are in scope.
+            value.borrows = is_lasting.then_some(Lender::Scope);
             if let Some(default) = it.default {
                 let key = format!("js::key!({})", quote(self.js_name(it.symbol)));
                 value = match access.ty {
