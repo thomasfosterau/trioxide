@@ -2815,6 +2815,7 @@ fn find_structs<'a>(
             collector.scoping,
             &imports,
             &private_id,
+            !changes.errors,
             |function| {
                 let frame = frame(function);
                 let shared = &frame.shared;
