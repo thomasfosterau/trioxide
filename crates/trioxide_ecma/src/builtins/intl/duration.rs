@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use icu_locale::Locale;
 
 use super::{
-    IntlSlots, Service, canonicalize_locale_list, data,
+    IntlSlots, Service, canonicalize_locale_list, construct, data,
     decimal::{Amount, Decimal, DigitOptions},
     define_class,
     list::ListFormat,
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     Call, Completion, JsString, Object, Value,
-    builtins::{Slots, create_from_constructor, incompatible_receiver},
+    builtins::{Slots, incompatible_receiver},
     create_array_from_list, error, get_v, to_number,
 };
 
@@ -522,12 +522,9 @@ fn this_format<'v>(call: &Call<'v>, method: &str) -> Completion<&'v DurationForm
 pub(super) fn set_up(intl: &Object) {
     let prototype = &prototypes().duration;
     let constructor = define_class(intl, "DurationFormat", prototype, |call| {
-        if call.new_target.is_none() {
-            return create_from_constructor(call, NAME, &prototypes().duration, Slots::Ordinary)
-                .map(Value::from);
-        }
-        let slots = Slots::Intl(Box::new(IntlSlots::Duration(Box::new(create(call)?))));
-        Ok(create_from_constructor(call, NAME, &prototypes().duration, slots)?.into())
+        construct(call, NAME, &prototypes().duration, || {
+            Ok(IntlSlots::Duration(Box::new(create(call)?)))
+        })
     });
     constructor.methods(&[("supportedLocalesOf", 1, |call| {
         supported_locales_of(call, Service::Any, NAME)
