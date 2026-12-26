@@ -69,8 +69,18 @@ struct Ex {
     unit: Option<Unit>,
     /// The code for the `js::Tag` that a String, or what may be `undefined`, is.
     tag: Option<String>,
-    /// The variable whose instance a reference points into.
-    borrows: Option<SymbolId>,
+    /// What a reference points into.
+    borrows: Option<Lender>,
+}
+
+/// What holds something that a reference points into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lender {
+    /// The instance in a variable.
+    Variable(SymbolId),
+    /// `this`, or the list that a loop goes through: what lasts longer than all that is declared
+    /// in its scope.
+    Scope,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -150,6 +160,14 @@ impl Ex {
             unit: None,
             tag: None,
             borrows: None,
+        }
+    }
+
+    /// What a reference into this value points into.
+    fn lender(&self) -> Option<Lender> {
+        match self.kind {
+            Kind::Variable(symbol) => symbol.map(Lender::Variable),
+            _ => self.borrows,
         }
     }
 
@@ -963,7 +981,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if variable.is_held() && is_reference {
             return Ex {
                 ty: variable.ty,
-                borrows: Some(symbol),
+                borrows: Some(Lender::Variable(symbol)),
                 ..Ex::reference(name)
             };
         }
@@ -1240,7 +1258,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         }
         let symbol = match operand.kind {
             Kind::Variable(symbol) => symbol,
-            _ => operand.borrows,
+            _ => match operand.borrows {
+                Some(Lender::Variable(symbol)) => Some(symbol),
+                _ => None,
+            },
         };
         if let Some(symbol) = symbol
             && !operand.ty.is_copied()

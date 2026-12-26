@@ -35,7 +35,7 @@ impl<T: ListElement> Contents<T> {
     }
 
     /// Makes it at least this long.
-    fn lengthen(&mut self, length: u32) {
+    pub(super) fn lengthen(&mut self, length: u32) {
         if self.length() < length {
             self.sparse_part().length = length;
         }
@@ -229,14 +229,15 @@ impl<L: List> Instance<L> {
         Ok(reduced)
     }
 
-    /// `list.sort(compare)`.
+    /// `list.sort(compare)`, which compares copies of the elements, so that the function can change
+    /// the list.
     pub fn sort(
         &self,
-        mut compare: impl FnMut(L::Element, L::Element) -> Completion<f64>,
+        mut compare: impl FnMut(&L::Element, &L::Element) -> Completion<f64>,
     ) -> Completion<Self> {
         self.sort_with(|values| {
             merge_sort(values, &mut |later: &L::Element, earlier: &L::Element| {
-                Ok(compare(later.clone(), earlier.clone())? < 0.0)
+                Ok(compare(later, earlier)? < 0.0)
             })
         })
     }
@@ -279,6 +280,6 @@ impl<L: List> Instance<L> {
 }
 
 #[cold]
-fn no_initial_value() -> crate::Throw {
+pub(super) fn no_initial_value() -> crate::Throw {
     error::type_error("Reduce of empty array with no initial value")
 }

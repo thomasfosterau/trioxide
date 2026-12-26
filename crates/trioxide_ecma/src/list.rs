@@ -7,6 +7,7 @@
 mod callbacks;
 mod changes;
 mod dense;
+mod lent;
 
 use std::{any::Any, cell::RefCell, mem, ops::Range, rc::Rc};
 
@@ -62,6 +63,9 @@ pub trait List: Sized + 'static {
 
 /// What lists can hold. The default stands for `undefined` and holes.
 pub trait ListElement: Clone + Default + 'static {
+    /// The default, where a reference to it is needed.
+    const MISSING: &'static Self;
+
     /// Drops it later, for elements of which that could overflow the stack.
     fn free_later(self) {}
 
@@ -91,6 +95,8 @@ pub trait ListElement: Clone + Default + 'static {
 }
 
 impl<T: 'static> ListElement for Nullable<T> {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn free_later(self) {
         if let Some(instance) = self.into_object() {
             heap::free_later(Freed::Instance(instance.into_rc() as Rc<dyn Any>));
@@ -103,6 +109,8 @@ impl<T: 'static> ListElement for Nullable<T> {
 }
 
 impl ListElement for Value {
+    const MISSING: &'static Self = &Self::Undefined;
+
     fn is_same(&self, other: &Self) -> bool {
         is_strictly_equal(self, other)
     }
@@ -221,6 +229,8 @@ impl Default for OptionalNumber {
 }
 
 impl ListElement for OptionalNumber {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -300,6 +310,8 @@ impl From<bool> for OptionalBoolean {
 }
 
 impl ListElement for OptionalBoolean {
+    const MISSING: &'static Self = &Self::Undefined;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -416,6 +428,8 @@ impl From<JsString> for OptionalString {
 }
 
 impl ListElement for OptionalString {
+    const MISSING: &'static Self = &Self::UNDEFINED;
+
     fn is_same(&self, other: &Self) -> bool {
         self == other
     }
@@ -724,15 +738,15 @@ impl<T: ListElement> Contents<T> {
         {
             return read(value);
         }
-        read(&self.other(key))
+        read(self.other(key))
     }
 
     /// An element or property that isn't in `dense`.
     #[cold]
-    fn other(&self, key: impl ListKey) -> T {
+    fn other(&self, key: impl ListKey) -> &T {
         let other = self.sparse.as_ref();
         let other = other.and_then(|sparse| sparse.others.get(&key.bits()));
-        other.cloned().unwrap_or_default()
+        other.unwrap_or(T::MISSING)
     }
 
     /// Changes an element, and returns the one it had.
@@ -843,6 +857,17 @@ impl<T: ListElement> Elements<T> {
     /// How many there are.
     pub(crate) fn length(&self) -> u32 {
         self.look(Contents::length)
+    }
+
+    /// The contents, for as long as the compiler knows that nothing changes the list.
+    #[inline]
+    fn lent(&self) -> &Contents<T> {
+        // SAFETY: the compiler found that nothing which runs while this is used changes the list,
+        // and the list lives that long.
+        match unsafe { self.0.try_borrow_unguarded() } {
+            Ok(contents) => contents,
+            Err(_) => unreachable!("nothing reads a list while it changes"),
+        }
     }
 
     /// What `look` gets of the contents. Unlike `borrow` this writes nothing, which would be most
@@ -1042,6 +1067,27 @@ impl<L: List> Instance<L> {
         self.elements().look(|it| it.read(key, read))
     }
 
+    /// `list[key]` where the list has it, which nothing may change while this is used. The compiler
+    /// proves that.
+    #[inline]
+    pub fn peek(&self, key: impl ListKey) -> &L::Element {
+        let elements = self.elements().lent();
+        match key.index().and_then(|index| elements.dense.at(index)) {
+            Some(value) => value,
+            None => elements.other(key),
+        }
+    }
+
+    /// Goes through the elements where the list has them. Nothing may change it until that is done,
+    /// as with [`Self::peek`].
+    #[inline]
+    pub fn lend(&self) -> impl Iterator<Item = &L::Element> {
+        let elements = self.elements().lent();
+        let others = elements.dense_length()..elements.length();
+        let others = others.map(|index| elements.other(f64::from(index)));
+        elements.dense.iter().chain(others)
+    }
+
     /// `list[key] = value`.
     #[inline]
     pub fn set_at(&self, key: impl ListKey, value: L::Element) {
@@ -1184,6 +1230,21 @@ impl<L: List> Nullable<L> {
         }
     }
 
+    /// `list[key]` where the list has it, as [`Instance::peek`].
+    #[inline]
+    pub fn peek(&self, key: impl ListKey) -> Completion<&L::Element> {
+        match self.object() {
+            Some(list) => Ok(list.peek(key)),
+            None => Err(self.no_property(&key_of(key), false)),
+        }
+    }
+
+    /// The list that a `for`-`of` loop over the expression `name` goes through.
+    #[inline]
+    pub fn iterated_list(&self, name: &str) -> Completion<&Instance<L>> {
+        self.object().ok_or_else(|| not_iterable(self, name))
+    }
+
     /// `list[key] = value`.
     #[inline]
     pub fn set_at(&self, key: impl ListKey, value: L::Element) -> Completion<()> {
@@ -1200,12 +1261,17 @@ impl<L: List> Nullable<L> {
     #[inline]
     pub fn iterate(self, name: &str) -> Completion<ListIteration<L>> {
         if !self.is_object() {
-            return match iterate(&self.nullish(), name) {
-                Err(error) => Err(error),
-                Ok(_) => unreachable!("null and undefined aren't iterable"),
-            };
+            return Err(not_iterable(&self, name));
         }
         Ok(self.known().iterate())
+    }
+}
+
+#[cold]
+fn not_iterable<T>(nullish: &Nullable<T>, name: &str) -> Throw {
+    match iterate(&nullish.nullish(), name) {
+        Err(error) => error,
+        Ok(_) => unreachable!("null and undefined aren't iterable"),
     }
 }
 

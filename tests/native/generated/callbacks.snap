@@ -131,11 +131,11 @@ pub fn evaluate() -> js::Completion<()> {
     let _ = {
         points
             .sort(|
-                argument_0: js::Nullable<Point>,
-                argument_1: js::Nullable<Point>,
+                argument_0: &js::Nullable<Point>,
+                argument_1: &js::Nullable<Point>,
             | -> js::Completion<f64> {
-                let a = argument_0.known();
-                let b = argument_1.known();
+                let a = argument_0.known_ref();
+                let b = argument_1.known_ref();
                 Ok(((a.x.get() - b.x.get()) as f64))
             })?
     };

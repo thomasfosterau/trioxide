@@ -19,7 +19,7 @@ use oxc_syntax::{
 };
 
 use super::{
-    Destructured, Ex, Kind, Lowerer, Unit, quote,
+    Destructured, Ex, Kind, Lender, Lowerer, Unit, quote,
     structs::{self, Accessor, ElementAccess, FieldAccess},
 };
 use crate::{
@@ -125,6 +125,13 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(variable) = self.variable(symbol) else {
             return;
         };
+        let found;
+        let value = if self.is_lasting(value) {
+            found = value.clone().found(variable.ty);
+            &found
+        } else {
+            value
+        };
         let scoping = &self.module.scoping;
         let name = self.name(Capture::Symbol(symbol));
         let _ = match variable.storage {
@@ -224,13 +231,15 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Whether this is a reference that is valid as long as what is in scope now. That is one to a
-    /// field that nothing changes, of the instance in a variable that nothing changes either.
+    /// field that nothing changes while that is, of the instance in a variable that nothing changes
+    /// either.
     pub(super) fn is_lasting(&self, value: &Ex) -> bool {
         value.kind == Kind::Reference
             && value.boxed.is_none()
-            && value
-                .borrows
-                .is_some_and(|from| !self.module.scoping.symbol_is_mutated(from))
+            && value.borrows.is_some_and(|from| match from {
+                Lender::Variable(symbol) => !self.module.scoping.symbol_is_mutated(symbol),
+                Lender::Scope => true,
+            })
     }
 
     /// Whether a variable is a `var`, which functions declare when they start.
