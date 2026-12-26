@@ -1002,6 +1002,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   There is room for 16 such steps; a class with more, one that extends a built-in and an object
   literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- A method that untyped code calls checks that `this` is an instance of its own class, not only of one
+  that shares the struct, so `Child.prototype.own.call(new Parent())` throws.
 - `it.#name` proves the class of any value `it`, since only instances have the name
   (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
   struct, after one test that throws what JavaScript does for other values.
@@ -1010,9 +1012,20 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
   calls its methods directly: classes that are values are objects if the program has a class that
   extends something it calculates (`Base => class extends Base`), or uses a `prototype` for more
-  than a property of it. So are those with static members. An assignment to a property with a
+  than a property of it, or changes the prototype of a class by name, as `super(…)` constructs what that is.
+  Static fields that nothing assigns again and static methods without `this` are also shown on the
+  class object, as constants, unless the program assigns properties of those names to other values,
+  or looks at property descriptors; a class with other static members that is a value is an object. An assignment to a property with a
   calculated name is fine if no member's name starts as that one does, as in
   `theClass.prototype['isMobX' + name] = true` (`structs/named_writes.rs`).
+- A constructor that only passes its arguments on, which TypeScript writes for targets before ES2022
+  (`constructor(..._args) { super(..._args); … }`), takes the parameters of the one it calls
+  (`trioxide_translate`'s `forwards.rs`).
+- A field that only code outside the class assigns, and that TypeScript erased, is a late field too.
+  If two classes that extend one have it, it moves to that one.
+- Functions among the arguments of `super(…)` may use `this`, which they see once it returns.
+- Functions that the program never calls don't keep a class an object.
+  Nor do calls of methods on a class that nothing makes instances of: they throw, as nothing gets there.
 - A field of an object literal's struct that nothing assigns once the object is made is a plain Rust
   field, not a cell (`Field::is_fixed` in `trioxide_translate`'s `structs.rs`), and so is the
   vector of a list that nothing adds to or removes from. What is in such a field is borrowed for as long as the

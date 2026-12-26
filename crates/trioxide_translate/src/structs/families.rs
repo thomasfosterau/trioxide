@@ -130,6 +130,22 @@ impl<'a> Families<'a> {
         })
     }
 
+    /// Gives a class a field that it doesn't declare.
+    pub(super) fn grow(&mut self, all: &mut [Candidate<'a>], class: usize, name: &'a str) {
+        let key = Key::Public(name);
+        if self.line(class).any(|it| all[it].field(key).is_some()) {
+            return;
+        }
+        for it in self.below(class) {
+            all[it].fields.retain(|field| field.key != key);
+        }
+        all[class].add_field(key, name);
+        let root = self.root(class);
+        if self.slot(root, key).is_none() {
+            self.fields[root].push((key, name));
+        }
+    }
+
     /// Makes one family of those of two classes. Returns whether that needed a candidate that
     /// stands for what they have in common.
     pub(super) fn unite(&mut self, all: &mut Vec<Candidate<'a>>, a: usize, b: usize) -> bool {
