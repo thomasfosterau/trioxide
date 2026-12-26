@@ -2326,6 +2326,7 @@ impl Object {
     fn find_at(&self, site: &Site, properties: &Properties) -> Option<Place> {
         let is_crowded = site.is_crowded();
         if is_crowded && let Some(place) = site.find_shared(properties.layout(), || self.chain()) {
+            site.note_repeated(properties.layout(), place);
             return Some(place);
         }
         let place = match properties.position(&site.key) {

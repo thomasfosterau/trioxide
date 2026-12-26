@@ -40,6 +40,8 @@ pub struct Site {
     next: Cell<usize>,
     /// How often it replaced what still held, up to `CROWDED`.
     replaced: Cell<u8>,
+    /// The layout of the last object, once it is crowded, for which it had to use what all share.
+    last: Cell<Option<Layout>>,
 }
 
 /// What accesses that see many kinds of objects found.
@@ -179,6 +181,15 @@ impl Entry {
         }
     }
 
+    fn copy(&self, other: &Self) {
+        self.layout.set(other.layout.get());
+        self.kind.set(other.kind.get());
+        self.position.set(other.position.get());
+        self.chain.set(other.chain.get());
+        self.holder.set(other.holder.get());
+        self.shape.set(other.shape.get());
+    }
+
     /// Whether this is empty, no longer holds, or is of the same objects as what was just found.
     fn is_replaced_by(&self, layout: Layout, place: &Place) -> bool {
         let Some(own) = self.layout.get() else {
@@ -264,6 +275,7 @@ impl Site {
             more: OnceCell::new(),
             next: Cell::new(0),
             replaced: Cell::new(0),
+            last: Cell::new(None),
         }
     }
 
@@ -334,6 +346,19 @@ impl Site {
     #[inline]
     pub(crate) fn is_crowded(&self) -> bool {
         self.replaced.get() >= CROWDED && !self.is_computed
+    }
+
+    /// Has a crowded access remember a place itself again, if it sees the same layout twice in a
+    /// row. A program that makes one large object after another uses each for a while.
+    pub(crate) fn note_repeated(&self, layout: Layout, place: Place) {
+        if self.last.replace(Some(layout)) != Some(layout) {
+            return;
+        }
+        let more = self.more.get_or_init(Box::default);
+        let next = self.next.get();
+        self.next.set((next + 1) % MORE);
+        more[next].copy(&self.first);
+        self.first.set(layout, place);
     }
 
     fn shared(&self, layout: Layout) -> Option<(&'static Shared, usize)> {
