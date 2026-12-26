@@ -740,6 +740,9 @@ pub struct Structs {
     /// The `instanceof`s, with the numbers of the classes for which they are `true`, if the
     /// instance's class makes a difference.
     pub tests: FxHashMap<NodeId, InstanceTest>,
+    /// The `instanceof`s, and the names that start inlined calls of static methods, for classes
+    /// that code can use before they are declared, with the struct and number of the class.
+    pub early: FxHashMap<NodeId, (StructId, usize)>,
     /// The `it.constructor.name`s and `new.target.name`s of instances, with the numbers of the classes that `it` can be
     /// of and their names.
     pub class_names: FxHashMap<NodeId, Vec<(usize, String)>>,
@@ -2338,6 +2341,8 @@ struct Walker<'w, 'c, 'a> {
     tests: Vec<(usize, NodeId, Option<usize>, usize)>,
     /// The `it.constructor.name`s, with the module and the class of `it`.
     class_names: Vec<(usize, NodeId, usize)>,
+    /// What [`Structs::early`] has, with the module and the class.
+    early: Vec<(usize, NodeId, usize)>,
     /// The calls of `Object.assign` that assign fields, by module, as in [`Structs::assigns`].
     assigns: Vec<(usize, NodeId, Vec<String>)>,
     /// The properties of kinds of objects that something gives `undefined`.
@@ -2437,6 +2442,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             super_calls: Vec::new(),
             tests: Vec::new(),
             class_names: Vec::new(),
+            early: Vec::new(),
             assigns: Vec::new(),
             undefined: FxHashSet::default(),
             dispatches: Vec::new(),
@@ -3417,6 +3423,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 InstanceTest::Never
             };
             found[module].0.tests.insert(node, test);
+        }
+        for &(module, node, class) in &self.early {
+            if let Some(of) = ids.get(&families.root(class)) {
+                found[module].0.early.insert(node, (*of, number(class)));
+            }
         }
         for (module, node, names) in std::mem::take(&mut self.assigns) {
             found[module].0.assigns.insert(node, names);
@@ -4911,6 +4922,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             }
             Expression::BinaryExpression(it) if let Some((left, right)) = self.test(it) => {
                 self.walk(&it.left);
+                self.note_named(it.node_id.get(), right);
                 if self.is_checking {
                     let ty = self.ty(&it.left);
                     if self.kept(ty).is_none() && left.is_some_and(|it| !self.is_boxable(it)) {
@@ -5029,12 +5041,20 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     fn walk_discarded(&mut self, expression: &Expression<'a>) {
         if let Expression::Identifier(id) = expression
             && let Some(symbol) = self.symbol(id)
-            && self.by_symbol.contains_key(&symbol)
+            && let Some(class) = self.by_symbol.get(&symbol)
         {
             // Inlined calls of static methods start with the class.
+            self.note_named(id.node_id.get(), *class);
             return;
         }
         self.walk(expression);
+    }
+
+    /// Notes that an expression throws if it runs before a class is declared.
+    fn note_named(&mut self, node: NodeId, class: usize) {
+        if self.is_checking && self.context.candidates[class].is_checked {
+            self.early.push((self.module, node, class));
+        }
     }
 
     /// Finds what an expression only makes sense for if it isn't of the type it has.

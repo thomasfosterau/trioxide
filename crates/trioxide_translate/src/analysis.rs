@@ -2864,9 +2864,8 @@ fn find_structs<'a>(
             let variable = &variables[&it.symbol];
             it.is_checked = variable.is_checked;
             let constructor = it.constructor.map(|it| it.node_id.get());
-            let is_initialised = !variable.is_checked || variable.is_only_early_in_cycle;
             let is_direct = constructor.is_none_or(|it| draft.direct.contains_key(&it));
-            (is_initialised && is_direct).then_some(it)
+            is_direct.then_some(it)
         }));
         let names = math_names::find(collector.scoping, collector.nodes);
         modules.push(structs::ModuleContext {
