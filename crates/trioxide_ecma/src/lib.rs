@@ -134,8 +134,9 @@ pub use self::{
         instance_behind, known_instance,
     },
     function::{
-        Call, Code, Depth, FunctionKind, Lent, OwnedCall, derived_constructor_result,
-        function_create, make_method, native_closure, native_function, shared_closure, with_values,
+        Call, Code, Depth, FunctionKind, Lent, LentText, OwnedCall, derived_constructor_result,
+        function_create, lent, make_method, native_closure, native_function, shared_closure,
+        with_values,
     },
     heap::Header,
     hooks::{bind_async_operation, end_operation, set_async_hook, set_hears_promises},
