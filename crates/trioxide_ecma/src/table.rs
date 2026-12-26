@@ -12,6 +12,7 @@ use crate::{
     Completion, Value, heap,
     instance::{Instance, Links, Nullable},
     list::{ListElement, OptionalBoolean, OptionalNumber, OptionalString},
+    mixed::Mixed,
     operations::iterate,
     record::Name,
     same_value_zero,
@@ -166,6 +167,33 @@ impl<T: 'static> TableKey for Nullable<T> {
     #[inline]
     fn is_same_key(&self, other: &Self) -> bool {
         self == other
+    }
+}
+
+impl<T: 'static> TableKey for Mixed<T> {
+    #[inline]
+    fn hash(&self) -> u32 {
+        match self {
+            Self::Text(text) => text.content_hash(),
+            Self::Object(instance) => instance.as_nullable().hash(),
+            _ => self.value().hash(),
+        }
+    }
+
+    #[inline]
+    fn is_same_key(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(_) | Self::Object(_), _) => self == other,
+            _ => !other.is_object() && same_value_zero(&self.value(), &other.value()),
+        }
+    }
+
+    #[inline]
+    fn stored(self) -> Self {
+        match self {
+            Self::Number(number) => Self::from(number.get() + 0.0),
+            other => other,
+        }
     }
 }
 

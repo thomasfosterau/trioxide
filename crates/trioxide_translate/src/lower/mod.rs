@@ -357,8 +357,12 @@ impl Ex {
             return value.by_ref();
         }
         match (self.ty, self.kind) {
-            (Type::Any | Type::Unknown | Type::Instance(_), Kind::Reference) => self.code.clone(),
-            (Type::Any | Type::Unknown | Type::Instance(_), _) => format!("&{}", self.code),
+            (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), Kind::Reference) => {
+                self.code.clone()
+            }
+            (Type::Any | Type::Unknown | Type::Instance(_) | Type::Mixed(_), _) => {
+                format!("&{}", self.code)
+            }
             _ => format!("&{}", self.owned()),
         }
     }
@@ -381,8 +385,10 @@ impl Ex {
                 format!("({code} != 0)")
             }
             Type::Number => format!("js::number_to_boolean({})", self.code),
-            ty if ty.is_optional() => format!("{}.is_true()", self.operand()),
             Type::BigInt(_) => format!("({} != 0)", self.operand()),
+            ty if ty.is_optional() || matches!(ty, Type::Mixed(_)) => {
+                format!("{}.is_true()", self.operand())
+            }
             Type::String => format!("!{}.is_empty()", self.operand()),
             Type::Instance(ty) if ty.is_nullable => format!("{}.is_object()", self.operand()),
             Type::Instance(_) if self.is_pure => "true".to_owned(),
@@ -437,6 +443,7 @@ impl Ex {
                 _ => format!("{}.known_text().clone()", self.operand()),
             },
             (Type::Instance(ty), _) => self.as_instance(ty),
+            (Type::Mixed(_), _) => self.as_mixed(),
             (Type::OptionalNumber, Type::OptionalNumber)
             | (Type::OptionalBoolean, Type::OptionalBoolean) => self.code.clone(),
             (Type::OptionalNumber | Type::OptionalBoolean | Type::OptionalString, _)
@@ -1020,6 +1027,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             Storage::Shared | Storage::Static if let Type::Instance(ty) = variable.ty => {
                 self.read_instance(&name, self.js_name(symbol), variable.storage, ty)
             }
+            Storage::Static if let ty @ Type::Mixed(_) = variable.ty => {
+                Ex::of(ty, format!("{name}.with(js::MixedVariable::get)"))
+            }
             Storage::Shared | Storage::Static
                 if variable.is_checked && !is_member(self.module.scoping.symbol_name(symbol)) =>
             {
@@ -1364,8 +1374,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .filter(|(capture, _)| match capture {
                 Capture::Symbol(symbol) => {
                     self.variable(*symbol).is_some_and(|variable| {
-                        variable.storage == Storage::Static
-                            && !matches!(variable.ty, Type::Instance(_))
+                        variable.storage == Storage::Static && variable.ty.structure().is_none()
                     }) && self.module.analysis.needs_object(*symbol)
                         && !self.module.analysis.structs.is_class(*symbol)
                 }
