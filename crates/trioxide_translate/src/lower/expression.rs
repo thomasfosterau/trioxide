@@ -207,14 +207,16 @@ impl<'a> Lowerer<'_, 'a> {
                 let is_length = it.property.name == "length"
                     && !it.optional
                     && self.elements(&it.object).is_some();
-                let object = self.object_of(&it.object, it.optional).by_ref();
+                let value = self.object_of(&it.object, it.optional);
+                let object = value.by_ref();
                 let site = super::site(&it.property.name);
                 if is_length {
                     let object = super::holder_of(&object);
                     let length = format!("js::get_numbers_length({object}, {site})?");
                     return Ex::number(length).simple();
                 }
-                Ex::property(&object, &site, self.type_of(expression))
+                let ty = self.type_of(expression);
+                Ex::read_property(value.read_at(&site), &object, &site, ty)
             }
             Expression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
@@ -591,11 +593,8 @@ impl<'a> Lowerer<'_, 'a> {
                 if let Some(length) = self.string_length(it) {
                     return length;
                 }
-                let object = self.object_of(&it.object, it.optional).by_ref();
-                Ex::value(format!(
-                    "js::get_v_at({object}, {})?",
-                    super::site(&it.property.name)
-                ))
+                let object = self.object_of(&it.object, it.optional);
+                Ex::value(object.read_at(&super::site(&it.property.name)))
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if let Some(element) = self.list_element(it) {
@@ -1901,11 +1900,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return Ex::boolean(test);
                 }
                 return Ex::boolean(if is_strict {
-                    format!(
-                        "{not}js::is_strictly_equal({}, {})",
-                        left.by_ref(),
-                        right.by_ref()
-                    )
+                    format!("{not}{}", left.strictly_equal(right))
                 } else {
                     format!("{not}{}", runtime("is_loosely_equal"))
                 });
@@ -1917,7 +1912,11 @@ impl<'a> Lowerer<'_, 'a> {
                     right.by_ref()
                 ));
             }
-            Op::Instanceof => return Ex::boolean(runtime("instanceof_operator")).simple(),
+            Op::Instanceof => {
+                let (left, right) = (left.by_ref(), right.by_ref());
+                let test = format!("js::instanceof_at({left}, {right}, js::instance_site!())?");
+                return Ex::boolean(test).simple();
+            }
             _ => {}
         }
         let ty = binary_type(operator, left.ty, right.ty);

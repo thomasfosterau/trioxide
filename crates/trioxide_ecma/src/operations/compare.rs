@@ -2,7 +2,7 @@
 
 use super::{Hint, string_to_bigint, string_to_number, to_number, to_primitive};
 use crate::{
-    BigInt, Completion, Object, Value,
+    BigInt, Completion, Holder, Object, Value,
     builtins::{Slots, is_has_instance},
     error,
     site::symbol_site,
@@ -22,6 +22,12 @@ pub fn same_value(x: &Value, y: &Value) -> bool {
 pub fn same_value_zero(x: &Value, y: &Value) -> bool {
     is_strictly_equal(x, y)
         || matches!((x, y), (Value::Number(x), Value::Number(y)) if x.get().is_nan() && y.get().is_nan())
+}
+
+/// [`is_strictly_equal`] of what variables or fields hold.
+#[inline]
+pub fn are_strictly_equal(x: impl Holder, y: impl Holder) -> bool {
+    x.look(|x| y.look(|y| is_strictly_equal(x, y)))
 }
 
 /// `IsStrictlyEqual`: `===`.
@@ -218,6 +224,20 @@ pub(crate) fn is_regexp(value: &Value) -> Completion<bool> {
 }
 
 /// `value instanceof target` (`InstanceofOperator`).
+pub fn instanceof_at(
+    value: &Value,
+    target: &Value,
+    site: &'static crate::InstanceSite,
+) -> Completion<bool> {
+    if let Value::Object(function) = target
+        && let Some(is_instance) = function.has_instance_at(value, site)
+    {
+        return Ok(is_instance);
+    }
+    instanceof_operator(value, target)
+}
+
+/// [`instanceof_at`] without a place in the program.
 pub fn instanceof_operator(value: &Value, target: &Value) -> Completion<bool> {
     let Value::Object(function) = target else {
         return Err(error::type_error(

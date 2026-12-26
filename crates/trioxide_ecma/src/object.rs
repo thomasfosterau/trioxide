@@ -22,7 +22,7 @@ use crate::{
     key,
     properties::{Properties, Shape, Slot},
     proxy,
-    site::{Chain, Place, Site},
+    site::{Chain, InstanceSite, Place, Site},
     trace::{Reference, Trace, Tracer},
     value::{Number, length_to_number},
 };
@@ -904,6 +904,37 @@ impl Object {
         }
     }
 
+    /// `value instanceof self` where `site` finds what that depends on. `None` if it can't, or if
+    /// the answer takes more than looking at prototypes.
+    pub(crate) fn has_instance_at(&self, value: &Value, site: &InstanceSite) -> Option<bool> {
+        if !matches!(self.slots(), Slots::Function(_)) || !self.is_plain(site.prototype) {
+            return None;
+        }
+        // SAFETY: looking for properties and at prototypes changes none.
+        let properties = unsafe { self.properties() };
+        let find = |site: &Site| {
+            let known = site.find(properties.layout(), || self.chain());
+            known.or_else(|| self.find_at(site, properties))
+        };
+        // `Function.prototype` can't lose or change its method.
+        let Place::Inherited { holder, .. } = find(site.test)? else {
+            return None;
+        };
+        if holder != Rc::as_ptr(&crate::realm::intrinsics().function_prototype.0) {
+            return None;
+        }
+        let Place::Own { position, .. } = find(site.prototype)? else {
+            return None;
+        };
+        let Slot::Data(Value::Object(prototype)) = properties.slot_at(position)? else {
+            return None;
+        };
+        match value {
+            Value::Object(object) => object.inherits(prototype, 32),
+            _ => Some(false),
+        }
+    }
+
     /// Whether only `Function.prototype` has the property `test`, which it can't lose or change.
     fn inherits_test(&self, test: &PropertyKey, depth: usize) -> bool {
         if *self == crate::realm::intrinsics().function_prototype {
@@ -1417,13 +1448,18 @@ impl Object {
             Place::Inherited {
                 holder, position, ..
             } => {
-                let base = &crate::realm::intrinsics().typed_array_prototype;
-                if site.is_length
+                if (site.is_length || site.is_byte_length)
                     && let Slots::TypedArray(array) = self.slots()
-                    && Rc::as_ptr(&base.0) == holder
-                    && base.is_as_set_up()
                 {
-                    return Some(Ok(array.length().unwrap_or(0).into()));
+                    let base = &crate::realm::intrinsics().typed_array_prototype;
+                    if Rc::as_ptr(&base.0) == holder && base.is_as_set_up() {
+                        let size = if site.is_length {
+                            1
+                        } else {
+                            array.element_size()
+                        };
+                        return Some(Ok((array.length().unwrap_or(0) * size).into()));
+                    }
                 }
                 // SAFETY: `find` checked the chain, so it still holds the object.
                 let holder = unsafe { &*holder };

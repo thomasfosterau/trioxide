@@ -430,11 +430,23 @@ pub trait ModuleBinding {
 impl Holder for &Binding {
     #[inline]
     fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
-        // SAFETY: `look` doesn't change the binding, which its callers promise.
-        match unsafe { self.0.value.try_borrow_unguarded() } {
-            Ok(Some(Held::Value(value))) => look(value),
-            _ => look(&self.value()),
-        }
+        look_at(&self.0.value, look)
+    }
+}
+
+impl Holder for &Slot<'_> {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        look_at(self.value, look)
+    }
+}
+
+#[inline]
+fn look_at<R>(value: &RefCell<Option<Held>>, look: impl FnOnce(&Value) -> R) -> R {
+    // SAFETY: `look` doesn't change the binding, which its callers promise.
+    match unsafe { value.try_borrow_unguarded() } {
+        Ok(Some(Held::Value(value))) => look(value),
+        _ => look(&known(value)),
     }
 }
 

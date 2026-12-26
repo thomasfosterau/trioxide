@@ -73,6 +73,8 @@ struct Ex {
     tag: Option<String>,
     /// The variable whose instance a reference points into.
     borrows: Option<SymbolId>,
+    /// The binding that the code copies a value of any type from.
+    binding: Option<String>,
 }
 
 /// Code for an `Option<u16>`, the code unit of `text[index]`.
@@ -169,6 +171,7 @@ impl Ex {
             unit: None,
             tag: None,
             borrows: None,
+            binding: None,
         }
     }
 
@@ -344,7 +347,12 @@ impl Ex {
 
     /// The property of `object` that `site` names, which is proven to be of type `ty`.
     fn property(object: &str, site: &str, ty: Type) -> Self {
-        let value = Self::value(format!("js::get_v_at({object}, {site})?"));
+        Self::read_property(format!("js::get_v_at({object}, {site})?"), object, site, ty)
+    }
+
+    /// The same, where `read` is the code for a property of any type.
+    fn read_property(read: String, object: &str, site: &str, ty: Type) -> Self {
+        let value = Self::value(read);
         if ty != Type::Number {
             return value.known(ty);
         }
@@ -401,6 +409,45 @@ impl Ex {
             (_, Kind::Owned) => self.code.clone(),
             (_, Kind::Variable(_) | Kind::Reference) => format!("{}.clone()", self.code),
         }
+    }
+
+    /// The value of a `js::Binding`, or of what has its methods, that can be of any type.
+    fn held(binding: &str) -> Self {
+        Self {
+            binding: Some(binding.to_owned()),
+            ..Self::value(format!("{binding}.value()"))
+        }
+    }
+
+    /// A reference to the binding, if that is where the value comes from.
+    fn holder(&self) -> Option<String> {
+        let binding = self.binding.as_ref()?;
+        let is_copy = self.ty == Type::Any && self.code.strip_suffix(".value()") == Some(binding);
+        is_copy.then(|| format!("&{binding}"))
+    }
+
+    /// Code that reads the property `site` of the value.
+    fn read_at(&self, site: &str) -> String {
+        match self.holder() {
+            Some(holder) => format!("js::get_held_at({holder}, {site})?"),
+            None => format!("js::get_v_at({}, {site})?", self.by_ref()),
+        }
+    }
+
+    /// Code for `self === right`, where `self` is evaluated first.
+    fn strictly_equal(&self, right: &Self) -> String {
+        let held_right = right.holder();
+        // What runs for the other side could change the variable.
+        let is_right_free = held_right.is_some() || right.is_pure || right.kind != Kind::Owned;
+        let held_left = self.holder().filter(|_| is_right_free);
+        let function = if held_left.is_none() && held_right.is_none() {
+            "is_strictly_equal"
+        } else {
+            "are_strictly_equal"
+        };
+        let left = held_left.unwrap_or_else(|| self.by_ref());
+        let right = held_right.unwrap_or_else(|| right.by_ref());
+        format!("js::{function}({left}, {right})")
     }
 
     /// As a `&js::Value`.
@@ -1114,6 +1161,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 unit: None,
                 tag: None,
                 borrows: None,
+                binding: None,
             },
             Storage::Cell => Ex {
                 ty: variable.ty,
@@ -1135,10 +1183,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 ..Ex::value(format!("{name}.number()"))
             },
             Storage::Shared | Storage::Static => {
-                let value = Ex::value(format!("{name}.value()"));
                 if variable.ty == Type::Any {
-                    return value;
+                    return Ex::held(&name);
                 }
+                let value = Ex::value(format!("{name}.value()"));
                 Ex {
                     ty: variable.ty,
                     ..Ex::value(value.represented_as(variable.ty))
@@ -1220,7 +1268,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if self.cyclic.contains(&id) {
             Ex::value(format!("crate::{module}::{binding}.get({})?", quote(name)))
         } else {
-            Ex::value(format!("crate::{module}::{binding}.value()"))
+            Ex::held(&format!("crate::{module}::{binding}"))
         }
     }
 

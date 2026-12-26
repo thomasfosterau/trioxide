@@ -221,6 +221,14 @@ pub trait Holder: Copy {
     }
 }
 
+/// Captured variables are already references where they are used.
+impl<H: Holder> Holder for &H {
+    #[inline]
+    fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {
+        (*self).look(look)
+    }
+}
+
 impl Holder for &Value {
     #[inline]
     fn look<R>(self, look: impl FnOnce(&Value) -> R) -> R {

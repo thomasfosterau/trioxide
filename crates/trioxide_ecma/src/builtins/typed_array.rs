@@ -583,6 +583,10 @@ impl TypedArray {
         buffer(&self.view.buffer).read(start + range.start * size..start + range.end * size)
     }
 
+    pub(crate) fn element_size(&self) -> usize {
+        self.element.size()
+    }
+
     /// Whether it is a `Uint8Array`.
     pub(super) fn is_bytes(&self) -> bool {
         self.element == Element::Uint8
