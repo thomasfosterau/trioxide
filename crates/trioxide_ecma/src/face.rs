@@ -144,6 +144,8 @@ pub struct FacedClass {
     shape: Option<&'static Shape>,
     /// When instances get each field, if they don't always have them all.
     given: Vec<Given>,
+    /// The names of the methods that an instance can have a property instead of.
+    replaceable: Vec<PropertyKey>,
 }
 
 impl FacedClass {
@@ -158,6 +160,17 @@ impl FacedClass {
             fields,
             shape,
             given: Vec::new(),
+            replaceable: Vec::new(),
+        }
+    }
+
+    /// The same for a class with methods that no code calls without looking whether the instance
+    /// has a property with that name, so that it can.
+    #[must_use]
+    pub fn with_replaceable(self, replaceable: Vec<PropertyKey>) -> Self {
+        Self {
+            replaceable,
+            ..self
         }
     }
 
@@ -247,9 +260,12 @@ impl FacedClass {
         &self.prototype
     }
 
-    /// Whether instances inherit a method or accessor with a name from the class or one that it
-    /// extends.
+    /// Whether instances inherit a method or accessor with a name, from the class or one that it
+    /// extends, that has to stay the one that they have.
     fn has_method(&self, key: &PropertyKey) -> bool {
+        if self.replaceable.contains(key) {
+            return false;
+        }
         let method = self.prototype.get_own_property(key);
         method.is_ok_and(|it| it.is_some()) && *key != key!("constructor")
             || self

@@ -992,14 +992,18 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   time. It is freed with its last use and made again when it is needed, unless it has something
   that would be lost, such as an added property. All other code uses the struct. Public methods can then
   be called with any arguments, and public fields can be assigned wherever the program assigns a
-  property of that name to an object it knows nothing of. Assigning a value that doesn't fit the
-  field's type, deleting a field or replacing a method through such an object throws. A
+  property of that name to an object it knows nothing of. A method with such a name can be replaced for one instance too, by a
+  property of the object, so calls of it go through the object. Assigning a value that doesn't fit the
+  field's type, deleting a field or replacing any other method throws. A
   class and those that extend it share a struct, and have this together or not at all. An instance
   notes the order in which it gets the public fields that a method assigns first, or that
   something could look for before (`js::Late`), so that its object only has those, in Node's order.
   There is room for 16 such steps; a class with more, one that extends a built-in and an object
   literal don't have this yet: their instances are objects as a whole then. Classes whose instances are thrown are put in
   objects as `structs/boxing.rs` describes, if that suffices.
+- `it.#name` proves the class of any value `it`, since only instances have the name
+  (`structs/claims.rs`). So a static method that gets its instance through untyped code uses the
+  struct, after one test that throws what JavaScript does for other values.
 - The class itself can be such a value too, as in `new Map([['circle', Circle]])`
   (`structs/class_values.rs`). It is the class object that goes with those objects, whose
   `[[Construct]]` makes a struct. It has to stay as it is declared, since code that knows the class
