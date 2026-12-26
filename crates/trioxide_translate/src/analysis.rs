@@ -21,12 +21,12 @@ use oxc_ast::{
         AssignmentPattern, AssignmentTarget, AssignmentTargetWithDefault, AwaitExpression,
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
-        ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
-        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
-        Super, SwitchCase, SwitchStatement, TaggedTemplateExpression, ThisExpression,
-        UnaryExpression, UpdateExpression, VariableDeclarationKind, VariableDeclarator,
-        YieldExpression,
+        ForOfStatement, ForStatementLeft, FormalParameters, Function, IdentifierReference,
+        NewExpression, NewTarget, ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier,
+        PropertyDefinition, ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock,
+        StaticMemberExpression, Super, SwitchCase, SwitchStatement, TaggedTemplateExpression,
+        ThisExpression, UnaryExpression, UpdateExpression, VariableDeclarationKind,
+        VariableDeclarator, YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -1887,7 +1887,7 @@ impl<'a> Collector<'_, 'a> {
     }
 
     /// The variables of a loop's head get values that aren't in the source.
-    fn for_left(&mut self, left: &oxc_ast::ast::ForStatementLeft<'a>) {
+    fn for_left(&mut self, left: &ForStatementLeft<'a>) {
         if let Some(target) = left.as_assignment_target() {
             self.assigns(target, Assigned::Anything);
         }
@@ -2813,6 +2813,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            regexps: globals::regexps(collector),
             narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
@@ -3673,9 +3674,14 @@ impl Analysis {
                             current
                         }
                         Assigned::Element(node) => match nodes.kind(*node) {
-                            AstKind::ForOfStatement(of) => {
-                                self.type_of_items(&of.right).unwrap_or(Type::Any)
-                            }
+                            AstKind::ForOfStatement(of) => match self.type_of_items(&of.right) {
+                                Some(ty) => ty,
+                                None if self.iterates_text(scoping, of) => Type::String,
+                                None if self.type_of(scoping, &of.right) == Type::Unknown => {
+                                    Type::Unknown
+                                }
+                                None => Type::Any,
+                            },
                             _ => Type::Any,
                         },
                         Assigned::Entry(node, is_key) => match nodes.kind(*node) {
@@ -4112,7 +4118,9 @@ impl Analysis {
             it if let Some(function) = self.global_call(scoping, it) => function.returns(),
             it if self.bigint_call(scoping, it).is_some() => Type::BigInt(Width::Unknown),
             it if let Some(function) = self.built_in(scoping, it) => function.returns,
-            it if self.to_fixed(scoping, it).is_some() => Type::String,
+            it if self.to_fixed(scoping, it).is_some() || self.to_radix(scoping, it).is_some() => {
+                Type::String
+            }
             it if let Some((list, method)) = self.list_call(it) => {
                 match method {
                     ListMethod::Push
@@ -4411,6 +4419,22 @@ impl Analysis {
         let (object, name) = structs::iterator_call(it)?;
         let (ty, ..) = self.collection(object)?;
         Some((ty, object, Items::named(name, form(ty))?))
+    }
+
+    /// Whether a loop goes through the characters of a String, each for a variable of its own.
+    pub fn iterates_text(&self, scoping: &Scoping, it: &ForOfStatement<'_>) -> bool {
+        let ForStatementLeft::VariableDeclaration(left) = &it.left else {
+            return false;
+        };
+        let is_plain = left
+            .declarations
+            .first()
+            .is_some_and(|it| matches!(it.id, BindingPattern::BindingIdentifier(_)));
+        is_plain
+            && !it.r#await
+            && !left.kind.is_using()
+            && !self.changes.strings
+            && self.type_of(scoping, &it.right) == Type::String
     }
 
     /// The type of the items that an expression gives, unless they are arrays with a key and a

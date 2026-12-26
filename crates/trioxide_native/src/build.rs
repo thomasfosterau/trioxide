@@ -220,6 +220,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         include_str!("../../trioxide_ecma/src/builtins/reflect.rs"),
     ),
     (
+        "builtins/regexp/backtracking.rs",
+        include_str!("../../trioxide_ecma/src/builtins/regexp/backtracking.rs"),
+    ),
+    (
         "builtins/regexp/simple.rs",
         include_str!("../../trioxide_ecma/src/builtins/regexp/simple.rs"),
     ),
@@ -394,6 +398,10 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
     (
         "string.rs",
         include_str!("../../trioxide_ecma/src/string.rs"),
+    ),
+    (
+        "string/block.rs",
+        include_str!("../../trioxide_ecma/src/string/block.rs"),
     ),
     ("tag.rs", include_str!("../../trioxide_ecma/src/tag.rs")),
     ("text.rs", include_str!("../../trioxide_ecma/src/text.rs")),

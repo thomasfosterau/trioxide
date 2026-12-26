@@ -155,12 +155,11 @@ fn longest_direct(text: &js::Value) -> js::Completion<js::OptionalString> {
     let words = self::list_new_2([js::OptionalString::from(js::text!("a"))]);
     let is_long = self::list_new_3([js::OptionalBoolean::from(false)]);
     {
-        let mut iterator = js::iterate(
-            &js::Value::String(js::concat(&[js::Part::text(&js::to_string(text)?)])?),
-            "(intermediate value)",
-        )?;
-        while let Some(value) = iterator.step_value()? {
-            let letter = js::into_string(value.clone());
+        let mut iterator = js::Characters::new(
+            js::concat(&[js::Part::text(&js::to_string(text)?)])?,
+        );
+        while let Some(value) = iterator.next() {
+            let letter = value;
             words
                 .push(
                     js::OptionalString::from(

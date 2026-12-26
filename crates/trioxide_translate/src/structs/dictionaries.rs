@@ -14,7 +14,8 @@ use oxc_ast_visit::{Visit as _, walk};
 use oxc_syntax::{node::NodeId, symbol::SymbolId};
 
 use super::{
-    Form, Given, Items, Key, Literals, Part, Property, Slot, Ty, Walker, is_inherited, parts,
+    Form, Given, Items, Key, Literals, Part, Primitive, Property, Slot, Ty, Walker, is_inherited,
+    parts,
 };
 use crate::globals::Pattern;
 
@@ -116,6 +117,61 @@ pub fn split_call<'e, 'a>(
     Some((&member.object, separator))
 }
 
+/// The parts of `text.match(pattern)`, `text.matchAll(pattern)` or `pattern.exec(text)`.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchCall<'e, 'a> {
+    pub text: &'e Expression<'a>,
+    pub pattern: &'e Expression<'a>,
+    pub method: MatchMethod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMethod {
+    Exec,
+    Match,
+    MatchAll,
+}
+
+/// Those of a call that looks like one.
+pub fn match_call<'e, 'a>(it: &'e CallExpression<'a>) -> Option<MatchCall<'e, 'a>> {
+    let Expression::StaticMemberExpression(member) = &it.callee else {
+        return None;
+    };
+    let [argument] = &it.arguments[..] else {
+        return None;
+    };
+    if it.optional || member.optional {
+        return None;
+    }
+    let argument = argument.as_expression()?;
+    let (text, pattern, method) = match member.property.name.as_str() {
+        "exec" => (argument, &member.object, MatchMethod::Exec),
+        "match" => (&member.object, argument, MatchMethod::Match),
+        "matchAll" => (&member.object, argument, MatchMethod::MatchAll),
+        _ => return None,
+    };
+    let is_pattern = matches!(
+        pattern,
+        Expression::RegExpLiteral(_) | Expression::Identifier(_)
+    );
+    is_pattern.then_some(MatchCall {
+        text,
+        pattern,
+        method,
+    })
+}
+
+/// See [`Walker::matched`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Matched {
+    pub ty: Ty,
+    /// The kind of the list of what one match and its groups are.
+    of: usize,
+    element: Ty,
+    /// Whether it isn't just the matches of a global one: then the array has properties too.
+    has_groups: bool,
+}
+
 /// The variable that a `for`-`in` loop gives names, if it declares it.
 pub fn name_variable(it: &ForInStatement<'_>) -> Option<SymbolId> {
     let ForStatementLeft::VariableDeclaration(declaration) = &it.left else {
@@ -157,6 +213,19 @@ impl Literals<'_> {
         self.add_part(Form::Tuple);
         self.records[tuple] = Some(self.element_numbers(2));
         self.entries.insert(list, tuple);
+    }
+
+    /// Numbers the lists of `text.matchAll(pattern)`, if `it` is that. It makes an iterator, so
+    /// this is only for what goes through all of it.
+    pub(super) fn add_matches(&mut self, it: &Expression<'_>) {
+        if let Expression::CallExpression(call) = it
+            && match_call(call).is_some_and(|it| it.method == MatchMethod::MatchAll)
+        {
+            self.add(call.node_id.get(), Form::List);
+            let list = self.forms.len() - 1;
+            self.entries.insert(list, self.forms.len());
+            self.add_part(Form::List);
+        }
     }
 
     /// The numbers of the names of a tuple's elements.
@@ -503,6 +572,88 @@ impl<'a> Walker<'_, '_, 'a> {
         it: &'e CallExpression<'a>,
     ) -> Option<(&'e Expression<'a>, &'e Expression<'a>)> {
         own_test(it).filter(|_| it.arguments.len() == 1 || self.is_global_call(it))
+    }
+
+    /// What a regular expression that a literal makes finds in a String, `null` or a list of
+    /// Strings, and the type of its elements. For `matchAll`, it is a list of such lists.
+    pub(super) fn matched(&self, it: &CallExpression<'a>) -> Option<Matched> {
+        let call = match_call(it)?;
+        let list = self.made(it.node_id.get())?;
+        let changes = self.context.changes;
+        let is_all = call.method == MatchMethod::MatchAll;
+        // It would only find each match when the loop gets there.
+        if changes.patterns || changes.strings || is_all && changes.last_match {
+            return None;
+        }
+        let pattern = match call.pattern {
+            Expression::RegExpLiteral(it) => Pattern::new(it),
+            Expression::Identifier(id) => {
+                let (module, symbol) = self.symbol(id)?;
+                self.context.modules[module].regexps.get(&symbol)?.clone()
+            }
+            _ => return None,
+        };
+        let is_global = pattern.flags.contains('g');
+        if is_all && !is_global {
+            return None;
+        }
+        let inside = is_all.then(|| {
+            let list = self
+                .literals
+                .by_node
+                .get(&(self.module, it.node_id.get()))?;
+            let inside = self.context.candidates.len() + self.literals.entries.get(list)?;
+            (!self.dropped[inside]).then(|| self.kind(inside))
+        });
+        let of = inside.unwrap_or(Some(list))?;
+        let text = self.ty(call.text);
+        if text == Ty::default() {
+            return Some(Matched {
+                ty: text,
+                of,
+                element: text,
+                has_groups: false,
+            });
+        }
+        let is_every = call.method == MatchMethod::Match && is_global;
+        let element = if is_every || !pattern.source.contains('(') {
+            Ty::STRING
+        } else {
+            Ty::STRING.join(Ty::UNDEFINED)
+        };
+        let is_text = text.primitive() == Some(Primitive::String);
+        let ty = if is_all {
+            Ty::instance(list)
+        } else {
+            Ty::instance(list).join(Ty::NULL)
+        };
+        is_text.then_some(Matched {
+            ty,
+            of,
+            element,
+            has_groups: !is_every,
+        })
+    }
+
+    /// Goes through a call that finds such lists.
+    pub(super) fn walk_matched(&mut self, it: &CallExpression<'a>, matched: &Matched) {
+        walk::walk_call_expression(self, it);
+        let Some(list) = matched.ty.class else {
+            return;
+        };
+        self.join(Slot::Element(matched.of), matched.element);
+        if matched.of != list {
+            self.join(Slot::Element(list), Ty::instance(matched.of));
+        }
+        if self.is_checking {
+            self.check_items(self.kind(matched.of));
+            if matched.of != list {
+                self.check_items(self.kind(list));
+            }
+            if matched.has_groups {
+                self.matches.push(matched.of);
+            }
+        }
     }
 
     /// The kind of list that splitting a String makes, and whether some of it can be `undefined`.

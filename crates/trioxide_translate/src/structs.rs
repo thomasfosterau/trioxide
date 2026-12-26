@@ -64,8 +64,8 @@ use self::{
 };
 pub use self::{
     dictionaries::{
-        INDEXES, Separator, element_name, name_variable, object_assign, object_items, own_test,
-        plain_name, split_call,
+        INDEXES, MatchMethod, Separator, element_name, match_call, name_variable, object_assign,
+        object_items, own_test, plain_name, split_call,
     },
     families::Families,
     functions::parameter_field,
@@ -76,6 +76,7 @@ use crate::{
     analysis::{Direct, Elements, FunctionPlace, Type, is_decorated},
     bound_methods::own_method,
     declared::{Declared, DeclaredShape, declared_primitive, json_parse},
+    globals::Pattern,
     integers::Range,
     intrinsics::Changes,
     module::Variable,
@@ -758,6 +759,8 @@ pub struct ModuleContext<'c, 'a> {
     pub primitive: Box<FindPrimitive<'c, 'a>>,
     /// Whether a call is one of a function of `Math` with the elements of an array.
     pub is_math_spread: Box<dyn Fn(&CallExpression<'a>) -> bool + 'c>,
+    /// The constants that a regular expression literal makes.
+    pub regexps: FxHashMap<SymbolId, Pattern>,
     /// What the program finds out about its variables.
     pub narrowing: Narrowing<'a>,
 }
@@ -1829,6 +1832,16 @@ impl<'a> Visit<'a> for Literals<'a> {
         walk::walk_array_expression(self, it);
     }
 
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.add_matches(&it.right);
+        walk::walk_for_of_statement(self, it);
+    }
+
+    fn visit_spread_element(&mut self, it: &SpreadElement<'a>) {
+        self.add_matches(&it.argument);
+        walk::walk_spread_element(self, it);
+    }
+
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         self.number(it.property.name.as_str());
         walk::walk_static_member_expression(self, it);
@@ -1847,9 +1860,15 @@ impl<'a> Visit<'a> for Literals<'a> {
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let is_map = Callback::of(it).is_some_and(|it| it.method == ListMethod::Map);
-        if is_map || split_call(it).is_some() {
+        if is_map
+            || split_call(it).is_some()
+            || match_call(it).is_some_and(|it| it.method != MatchMethod::MatchAll)
+        {
             self.add(it.node_id.get(), Form::List);
         } else if array_from(it).is_some() || object_items(it).is_some() {
+            if let Some(iterable) = array_from(it) {
+                self.add_matches(iterable);
+            }
             self.add(it.node_id.get(), Form::List);
             self.add_entries();
         } else if first_call(it).is_some() {
@@ -2028,6 +2047,8 @@ struct Walker<'w, 'c, 'a> {
     written: Vec<usize>,
     /// The kinds that `console` prints.
     shown: Vec<usize>,
+    /// The lists of what the groups of a regular expression matched.
+    matches: Vec<usize>,
     /// The lists that hold both instances and something else.
     mixed: Vec<usize>,
     /// Which candidates and literals turned out not to be structs.
@@ -2136,6 +2157,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             changed: FxHashSet::default(),
             written: Vec::new(),
             shown: Vec::new(),
+            matches: Vec::new(),
             mixed: Vec::new(),
             dropped,
             doubted,
@@ -2667,6 +2689,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         }
         done.push(kind);
+        if self.matches.iter().any(|it| self.kind(*it) == kind) {
+            return self.drop_class(Some(kind));
+        }
         let slots = match (self.form(kind), self.names(kind)) {
             (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             (Form::List | Form::Record, _) => vec![Slot::Element(kind)],
@@ -4404,6 +4429,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         if let Some((list, _)) = self.split_list(it) {
             return Ty::instance(list);
         }
+        if let Some(matched) = self.matched(it) {
+            return matched.ty;
+        }
         if self
             .own_test(it)
             .is_some_and(|(object, _)| self.record(object).is_some())
@@ -5392,6 +5420,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             if self.is_checking {
                 self.check_items(self.kind(list));
             }
+        } else if let Some(matched) = self.matched(it) {
+            self.walk_matched(it, &matched);
         } else if let Some((object, name)) = self.own_test(it)
             && let Some(record) = self.record(object)
             && self.names_entry(record, name)
