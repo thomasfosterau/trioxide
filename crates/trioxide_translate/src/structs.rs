@@ -2876,6 +2876,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.drop_class(Some(class));
             }
         }
+        if !self.mixed.is_empty() && !self.has_dropped {
+            // Without the classes that gain nothing from being structs, some aren't mixed.
+            self.check_opened();
+        }
         self.drop_mixed();
         self.drop_unknown();
         for (kind, name) in std::mem::take(&mut self.doubts) {
