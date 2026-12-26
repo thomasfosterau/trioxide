@@ -468,6 +468,15 @@ impl<'a> Lowerer<'_, 'a> {
         out.push_str(&self.function_structs());
         let all = self.module.analysis.structs.all.iter();
         for (index, (list, names)) in all.zip(&self.names.structs).enumerate() {
+            if list.module == self.place && list.form == Form::Class {
+                let id = StructId(index);
+                if list.is_written {
+                    out.push_str(&self.write_json(id));
+                }
+                if list.is_shown {
+                    out.push_str(&self.copy_object(id));
+                }
+            }
             if list.module == self.place && list.entry().is_some() {
                 out.push_str(&self.collection_struct(list, public(list), &names.name));
                 if list.form == Form::Record {
@@ -1320,6 +1329,20 @@ impl<'a> Lowerer<'_, 'a> {
             });
             fields.collect::<String>()
         };
+        if structure.form == Form::Class {
+            let made = structure.classes.iter().enumerate();
+            let made = made.filter(|(_, it)| it.is_constructed);
+            let mut arms = made.map(|(class, it)| {
+                let own = it.properties.iter().flatten();
+                (class, each(&mut own.copied()))
+            });
+            if !structure.is_family() {
+                return arms.next().map(|(_, code)| code).unwrap_or_default();
+            }
+            let arms = arms.map(|(class, code)| format!("{class} => {{ {code} }}"));
+            let arms: String = arms.collect();
+            return format!("match self.class {{ {arms} _ => {{}} }}");
+        }
         if structure.variants.is_empty() {
             return each(&mut (0..structure.fields.len()));
         }

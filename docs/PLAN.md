@@ -1048,6 +1048,10 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `parse` is (`trioxide_translate::named_callbacks`), which the next points then make a closure of.
 - An inlined method reads its receiver's name first, for the error if that isn't initialised, and
   then uses the name again instead of a temporary.
+- A class can be a struct if no code uses it before its declaration has run. A function written above
+  it that calls nothing until then doesn't count: neither do tables of functions, static members
+  that are functions, or what TypeScript makes of a namespace of functions (`is_quiet` in
+  `analysis.rs`).
 - `it.constructor.name` of an instance is the name of its class, as a text of the program.
 - A function with a rest parameter that the program does nothing with but call takes a list, which
   its callers make (`trioxide_translate`'s `rests.rs`): `sum(a, ...others)` is `sum([a, ...others])`,
@@ -1226,6 +1230,11 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
 - `JSON.stringify` of structs, lists, Strings and Numbers writes the text from their fields
   (`trioxide_ecma::json`), if the properties of each object have one known order and
   the only other arguments are `null` and a literal for the indentation.
+- An instance of a class can be printed, written as JSON and spread like an object if it always has
+  its public fields and gets them in one order: those of the class it extends, the declared ones,
+  then those the constructor assigns. Its copy for `console` has a constructor with the class's name.
+  A class with a `toJSON`, or whose instances can contain themselves, stays an object if JSON
+  needs it, and one with a `toString` does if `%s` could call it.
 - `JSON.parse` whose result has a declared type reads the text into structs and lists. The JS
   passes print no types, so `trioxide`'s `json_types.rs` first writes a description into the call
   (`JSON.parse(text, "trioxide:{id:n,tags:[s]}")`), which `trioxide_translate::declared` reads.

@@ -21,10 +21,11 @@ use oxc_ast::{
         BinaryExpression, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
         ClassElement, ComputedMemberExpression, ExportSpecifier, Expression, ForInStatement,
         ForOfStatement, FormalParameters, Function, IdentifierReference, NewExpression, NewTarget,
-        PrivateFieldExpression, PrivateIdentifier, PropertyDefinition, ReturnStatement,
-        SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, Super, SwitchCase,
-        SwitchStatement, TaggedTemplateExpression, ThisExpression, UnaryExpression,
-        UpdateExpression, VariableDeclarationKind, VariableDeclarator, YieldExpression,
+        ObjectPropertyKind, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
+        ReturnStatement, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
+        Super, SwitchCase, SwitchStatement, TaggedTemplateExpression, ThisExpression,
+        UnaryExpression, UpdateExpression, VariableDeclarationKind, VariableDeclarator,
+        YieldExpression,
     },
 };
 use oxc_ast_visit::{Visit, walk};
@@ -2134,7 +2135,10 @@ impl<'s, 'a> Draft<'s, 'a> {
                     };
                     let from = home(frames, reference.frame);
                     let home = frame_of_symbol(reference.symbol);
-                    let used = if from == home {
+                    let used = if from == home && home == PROGRAM {
+                        // A quiet statement only keeps it.
+                        first_run(reference.ordinal)
+                    } else if from == home {
                         reference.ordinal
                     } else {
                         let function = &frames[outermost(frames, from, home).0];
@@ -2815,7 +2819,10 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
                 .is_none_or(|it| is_class(&it.expression))
             && class.body.body.iter().all(|element| match element {
                 ClassElement::MethodDefinition(it) => !it.key.is_computed(),
-                ClassElement::PropertyDefinition(it) => !it.key.is_computed() && !it.r#static,
+                ClassElement::PropertyDefinition(it) => {
+                    let value = it.value.as_ref().filter(|_| it.r#static);
+                    !it.key.is_computed() && value.is_none_or(|it| is_quiet_value(scoping, it))
+                }
                 ClassElement::TSIndexSignature(_) => true,
                 ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => false,
             })
@@ -2827,7 +2834,7 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
                     && it
                         .init
                         .as_ref()
-                        .is_none_or(|init| init.is_literal() || init.is_function())
+                        .is_none_or(|init| is_quiet_value(scoping, init))
             })
     };
     match statement {
@@ -2840,8 +2847,83 @@ fn is_quiet(scoping: &Scoping, statement: &Statement<'_>) -> bool {
             oxc_ast::ast::Declaration::VariableDeclaration(it) => is_quiet_variable(it),
             _ => false,
         },
+        Statement::ExpressionStatement(it) => is_quiet_namespace(scoping, &it.expression),
         _ => false,
     }
+}
+
+/// Whether evaluating an expression runs no code of the program, and can't throw.
+fn is_quiet_value(scoping: &Scoping, it: &Expression<'_>) -> bool {
+    match it {
+        Expression::ObjectExpression(it) => it.properties.iter().all(|property| {
+            matches!(property, ObjectPropertyKind::ObjectProperty(it)
+                if !it.key.is_computed() && is_quiet_value(scoping, &it.value))
+        }),
+        Expression::ArrayExpression(it) => it.elements.iter().all(|element| {
+            let value = element.as_expression();
+            value.is_some_and(|it| is_quiet_value(scoping, it))
+        }),
+        Expression::Identifier(it) => {
+            let symbol = it.reference_id.get();
+            let symbol = symbol.and_then(|it| scoping.get_reference(it).symbol_id());
+            symbol.is_some_and(|it| scoping.symbol_flags(it).is_function())
+        }
+        it => it.is_literal() || it.is_function(),
+    }
+}
+
+/// Whether this is what TypeScript makes of a namespace that has nothing but functions:
+/// `(function(N) { function f() { … } N.f = f; })(N || (N = {}))`.
+fn is_quiet_namespace(scoping: &Scoping, it: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = it else {
+        return false;
+    };
+    let Expression::FunctionExpression(function) = call.callee.get_inner_expression() else {
+        return false;
+    };
+    let [BindingPattern::BindingIdentifier(parameter)] = &function
+        .params
+        .items
+        .iter()
+        .map(|it| &it.pattern)
+        .collect::<Vec<_>>()[..]
+    else {
+        return false;
+    };
+    let [Argument::LogicalExpression(argument)] = &call.arguments[..] else {
+        return false;
+    };
+    let Expression::AssignmentExpression(new) = argument.right.get_inner_expression() else {
+        return false;
+    };
+    // An object that this makes has no setters.
+    let is_new = argument.operator == LogicalOperator::Or
+        && matches!(&argument.left, Expression::Identifier(id)
+        if id.reference_id.get().is_some_and(|it| {
+            let symbol = scoping.get_reference(it).symbol_id();
+            symbol.is_some_and(|it| {
+                let flags = scoping.symbol_flags(it);
+                !flags.is_class() && !flags.is_function()
+            })
+        }))
+        && matches!(new.left, AssignmentTarget::AssignmentTargetIdentifier(_))
+        && matches!(&new.right, Expression::ObjectExpression(it) if it.properties.is_empty());
+    let is_export = |it: &Statement<'_>| {
+        let Statement::ExpressionStatement(it) = it else {
+            return matches!(it, Statement::FunctionDeclaration(_));
+        };
+        matches!(&it.expression, Expression::AssignmentExpression(it)
+            if it.operator.is_assign()
+                && is_quiet_value(scoping, &it.right)
+                && matches!(&it.left, AssignmentTarget::StaticMemberExpression(member)
+                    if matches!(&member.object, Expression::Identifier(id)
+                        if id.name == parameter.name)))
+    };
+    let body = function.body.as_ref();
+    is_new
+        && !function.r#async
+        && !function.generator
+        && body.is_some_and(|body| body.statements.iter().all(is_export))
 }
 
 /// The parameters of a function whose parameters are all just names.

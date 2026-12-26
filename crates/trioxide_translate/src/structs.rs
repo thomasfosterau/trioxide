@@ -178,6 +178,9 @@ pub struct StructClass {
     pub is_used: bool,
     /// Whether anything makes instances of exactly this class.
     pub is_constructed: bool,
+    /// The fields that are public in the order that its instances get them, by their numbers, if
+    /// that is always the same.
+    pub properties: Option<Vec<usize>>,
     /// The function of its constructor, if it has one.
     pub constructor: Option<NodeId>,
     /// That of the closest class it extends otherwise.
@@ -1602,6 +1605,10 @@ fn find_in<'a>(
         for &module in modules {
             literals.module = module;
             literals.visit_program(context.modules[module].program);
+            let own = context.candidates.iter().filter(|it| it.module == module);
+            for field in own.flat_map(|it| &it.fields) {
+                literals.number(field.name);
+            }
             literals.add_functions(context.modules[module].direct.iter());
         }
     }
@@ -2454,6 +2461,67 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     }
 
     /// Finds everything that `JSON.stringify` writes, and in what order. Drops what it can't.
+    /// The fields that are public of the instances of exactly `class`, in the order that they get
+    /// them, if they always have them all.
+    fn properties(&self, class: usize) -> Option<Vec<usize>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let root = families.root(class);
+        let mut line: Vec<usize> = families.line(class).collect();
+        line.reverse();
+        let mut all = Vec::new();
+        for candidate in line.into_iter().map(|it| &candidates[it]) {
+            for field in &candidate.fields {
+                let Key::Public(name) = field.key else {
+                    continue;
+                };
+                let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
+                if !is_there || !name.is_ascii() {
+                    return None;
+                }
+                let field = families.slot(root, field.key)?;
+                if !all.contains(&field) {
+                    all.push(field);
+                }
+            }
+        }
+        Some(all)
+    }
+
+    /// What JSON and `console` need of a class and all that share its struct: everything their
+    /// public fields hold. There is nothing if some have those in no fixed order, or have
+    /// a `toJSON`.
+    fn property_slots(&self, root: usize) -> Option<Vec<Slot>> {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let members = families.members(root).iter();
+        let mut made = members.filter(|it| self.constructed.contains(it));
+        let mut slots = Vec::new();
+        made.all(|class| {
+            let has_code = families
+                .line(*class)
+                .any(|it| candidates[it].has_code(Key::Public("toJSON")));
+            let name = candidates[*class].name();
+            let has_name = !name.is_empty() && !name.contains('.');
+            let Some(own) = self.properties(*class).filter(|_| !has_code && has_name) else {
+                return false;
+            };
+            slots.extend(own.into_iter().map(|field| Slot::Field(root, field)));
+            families.slot(root, Key::Public("toJSON")).is_none()
+        })
+        .then_some(slots)
+    }
+
+    /// Whether `%s` or `%d` in what `console` prints could call a method of an instance.
+    fn has_text_method(&self, class: usize) -> bool {
+        let (candidates, families) = (&self.context.candidates, &self.context.families);
+        let mut classes = families.below(class).flat_map(|it| families.line(it));
+        classes.any(|it| {
+            candidates[it].methods.iter().any(|(key, _)| {
+                matches!(key, Key::Public(name)
+                    if matches!(*name, "toString" | "valueOf"))
+            })
+        })
+    }
+
     fn check_written(&mut self) {
         let mut done = Vec::new();
         for kind in std::mem::take(&mut self.written) {
@@ -2469,12 +2537,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The same for what a value of one kind leads to. `path` leads to that.
     fn write(&mut self, kind: usize, path: &mut Vec<usize>, done: &mut Vec<usize>) {
+        let kind = self.context.families.root(kind);
         if done.contains(&kind) {
             return;
         }
         let names = self.names(kind);
         let slots = match (self.form(kind), &names) {
             (Form::List, _) => vec![Slot::Element(kind)],
+            (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             // Any value could be a function called `toJSON`.
             (Form::Record, _)
                 if let element = self.slot(Slot::Element(kind))
@@ -2522,7 +2592,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// made with is older than it, so that takes a change.
     fn can_have_cycles(&self, kinds: &[usize]) -> bool {
         let mut changed = self.changed.iter();
-        kinds.iter().any(|kind| self.form(*kind) == Form::Record)
+        kinds
+            .iter()
+            .any(|kind| matches!(self.form(*kind), Form::Record | Form::Class))
             || changed.any(|(of, name)| {
                 let kind = self.kind(*of);
                 let slot = if *name == ELEMENTS {
@@ -2536,11 +2608,13 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// Finds everything that `console` prints of a kind, and in what order. Drops what it can't.
     fn show(&mut self, kind: usize, done: &mut Vec<usize>) {
+        let kind = self.context.families.root(kind);
         if done.contains(&kind) {
             return;
         }
         done.push(kind);
         let slots = match (self.form(kind), self.names(kind)) {
+            (Form::Class, _) if let Some(slots) = self.property_slots(kind) => slots,
             (Form::List | Form::Record, _) => vec![Slot::Element(kind)],
             (Form::Object, Some(names)) => {
                 let mut all = names.iter();
@@ -2609,6 +2683,10 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
 
     /// The order that the properties of all objects of a kind are in, if there is one.
     fn order(&self, kind: usize, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        if self.form(kind) == Form::Class {
+            let slots = self.spread_slots(kind)?.into_iter();
+            return Some(slots.map(|(name, _)| name).collect());
+        }
         let mut open = self.names(kind)?;
         if path.contains(&kind) || self.unordered.iter().any(|(of, _)| self.kind(*of) == kind) {
             return None;
@@ -2652,7 +2730,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(value);
         let is_known = matches!(
             ty.only().map(|kind| self.form(kind)),
-            Some(Form::List | Form::Object | Form::Record)
+            Some(Form::Class | Form::List | Form::Object | Form::Record)
         );
         (is_known || ty == Ty::default()).then_some((ty.class, value))
     }
@@ -2958,8 +3036,12 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             found[module].0.class_names.insert(node, names);
         }
         for (module, node, classes) in &self.names_in {
+            // An instance doesn't say which class it is of if there is only one.
+            let is_only = |class: &usize| families.members(families.root(*class)).len() == 1;
             let test = if classes.is_empty() {
                 InstanceTest::Never
+            } else if classes.iter().all(is_only) {
+                InstanceTest::Always
             } else {
                 InstanceTest::Classes(classes.iter().copied().map(number).collect())
             };
@@ -3116,6 +3198,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 parent: parent.and_then(|it| members.iter().position(|other| *other == it)),
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
+                properties: self.properties(class),
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
@@ -3138,8 +3221,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             shapes: Vec::new(),
             variants: Vec::new(),
             is_cyclic: false,
-            is_written: false,
-            is_shown: false,
+            is_written: self.written.contains(&root),
+            is_shown: self.shown.contains(&root),
             is_captured: all.any(|it| {
                 let shares_this = &self.context.modules[it.module].shares_this;
                 it.frames().any(shares_this)
@@ -4947,6 +5030,24 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         }
     }
 
+    /// The names that spreading an object or instance gives, by their numbers, and what holds them.
+    fn spread_slots(&self, source: usize) -> Option<Vec<(usize, Slot)>> {
+        if let Some(names) = self.names(source) {
+            let slots = names.into_iter().map(|it| (it, Slot::Field(source, it)));
+            return Some(slots.collect());
+        }
+        let families = &self.context.families;
+        if self.form(source) != Form::Class || families.below(source).count() != 1 {
+            return None;
+        }
+        let root = families.root(source);
+        let own = self.properties(source)?.into_iter().map(|field| {
+            let (_, name) = families.fields(root)[field];
+            Some((*self.literals.by_name.get(name)?, Slot::Field(root, field)))
+        });
+        own.collect()
+    }
+
     /// Goes through `...from` in a literal of the kind `to`, which gets its properties.
     fn walk_spread_object(
         &mut self,
@@ -4957,10 +5058,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
         let ty = self.ty(from);
         // Spreading those gives no properties.
         let may_be_nothing = ty.undefined || ty.null;
-        let Some((source, names)) = ty.only().and_then(|source| {
-            let names = self.names(source)?;
-            Some((source, names))
-        }) else {
+        let Some(properties) = ty.only().and_then(|source| self.spread_slots(source)) else {
             // Something this knows nothing of, or that isn't such an object.
             if self.is_checking {
                 self.visit_expression(from);
@@ -4971,12 +5069,19 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             return;
         };
         self.walk(from);
-        for name in names {
+        for (name, from_slot) in properties {
             let to = self.kind(to);
             self.has_property(to, name);
-            let value = self.slot(Slot::Field(source, name));
+            let value = self.slot(from_slot);
             self.join(Slot::Field(to, name), value);
-            let may_lack = may_be_nothing || self.slot(Slot::Lacks(source, name)) != Ty::default();
+            // An instance has all of them.
+            let is_lacked = match from_slot {
+                Slot::Field(source, name) if source >= self.context.candidates.len() => {
+                    self.slot(Slot::Lacks(source, name)) != Ty::default()
+                }
+                _ => false,
+            };
+            let may_lack = may_be_nothing || is_lacked;
             if may_be_nothing {
                 self.join(Slot::Field(to, name), Ty::UNDEFINED);
                 self.value(to, name, Assigned::Undefined);
@@ -5156,6 +5261,14 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 self.written.push(kind);
             }
         } else if self.is_print(it) {
+            let first = it.arguments.first().and_then(Argument::as_expression);
+            let is_format = match first {
+                Some(Expression::StringLiteral(it)) => {
+                    it.value.as_str().is_none_or(|it| it.contains('%'))
+                }
+                Some(it) => self.ty(it).only().is_none(),
+                None => true,
+            };
             for argument in &it.arguments {
                 let Some(value) = argument.as_expression() else {
                     self.visit_argument(argument);
@@ -5163,7 +5276,11 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 };
                 let kind = self.ty(value).only();
                 match kind.map(|kind| (kind, self.form(kind))) {
-                    Some((kind, Form::List | Form::Object | Form::Record)) => {
+                    Some((kind, form))
+                        if matches!(form, Form::List | Form::Object | Form::Record)
+                            || form == Form::Class
+                                && !(is_format && self.has_text_method(kind)) =>
+                    {
                         self.walk(value);
                         if self.is_checking {
                             self.shown.push(kind);
