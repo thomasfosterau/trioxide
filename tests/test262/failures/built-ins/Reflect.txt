@@ -1,0 +1,2 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+apply/arguments-list-is-not-array-like-but-still-valid.js | wrong

@@ -204,13 +204,35 @@ jobs:
       - run: pnpm --filter trioxide-example-sveltekit-node check
       - run: pnpm --filter trioxide-example-sveltekit-node test
 
+  # Every 100th test of Test262. The Test262 workflow runs them all.
+  test262:
+    name: Test262 sample
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test262
+          workspaces: |
+            .
+            target/test262/runtime -> target
+      - run: cargo build --release -p trioxide_test262
+      - run: target/release/trioxide_test262 run --every 100
+
   # The one check rulesets require: it fails unless every other job passed, so adding a job never
   # means editing a ruleset. It has to run after a failure or a cancellation too, as GitHub takes a
   # required check that was skipped for one that passed. No job may have an `if`: leave out steps.
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [lint, test, differential, native, sveltekit-node]
+    needs: [lint, test, differential, native, sveltekit-node, test262]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

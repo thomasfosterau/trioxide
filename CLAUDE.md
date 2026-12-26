@@ -60,6 +60,9 @@ Also useful:
   `trustTypes`.
 - `TRIOXIDE_CONFORMANCE=1 pnpm --filter trioxide-conformance test` builds the vendored
   libraries in `tests/conformance/` and runs their own tests against the output.
+- `cargo run --release -p trioxide_test262 -- run language/statements/for-of` compiles and runs
+  tests of Test262 and compares them with the failures in `tests/test262/failures`; `--update`
+  records what changed, `--every 100` is what CI runs. See `tests/test262/README.md`.
 - `TRIOXIDE_EVERY_CLUSTER=1` makes the differential suite's auto leg turn every eligible
   cluster into an island.
 - `FIXTURE=enums pnpm --filter trioxide-differential test` runs one differential fixture.

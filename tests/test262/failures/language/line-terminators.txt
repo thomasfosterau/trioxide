@@ -1,0 +1,10 @@
+# Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
+S7.3_A5.4.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T1.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T2.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T3.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T4.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T5.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T6.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T7.js | unsupported: eval can't be compiled ahead of time
+S7.3_A7_T8.js | unsupported: eval can't be compiled ahead of time
