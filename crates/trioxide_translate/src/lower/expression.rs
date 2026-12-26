@@ -522,6 +522,16 @@ impl<'a> Lowerer<'_, 'a> {
                 None => Ex::reference("this"),
             };
         }
+        if own != self.frame {
+            return match self.receiver_of(own) {
+                Some(ty) => Ex {
+                    ty: Type::Instance(ty),
+                    borrows: Some(Lender::Scope),
+                    ..Ex::reference("this")
+                },
+                None => Ex::reference("this"),
+            };
+        }
         match self.body.receiver {
             Some(ty) => Ex {
                 ty,

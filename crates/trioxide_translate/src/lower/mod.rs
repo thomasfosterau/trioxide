@@ -1299,7 +1299,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     /// Whether `this`, `arguments` and so on are in a shared binding here.
     fn is_shared(&self, what: Capture) -> bool {
         let own = self.own_frame();
-        own != self.frame || self.module.analysis.frames[own.0].shared.contains(&what)
+        // Functions that are only called refer to `this`.
+        own != self.frame && what != Capture::This
+            || self.module.analysis.frames[own.0].shared.contains(&what)
     }
 
     /// Reads a variable.

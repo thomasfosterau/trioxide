@@ -205,6 +205,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 let ty = self.variable(symbol).map_or(Type::Any, |it| it.ty);
                 return self.callable_type(ty);
             }
+            Capture::This if !self.is_shared(capture) => {
+                let receiver = self.receiver_of(self.own_frame());
+                let ty = receiver.map_or(Type::Any, Type::Instance);
+                return format!("&{}", self.representation(ty));
+            }
             Capture::Symbol(symbol) => self.variable(symbol),
             _ => None,
         };
@@ -901,6 +906,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                         value.by_ref()
                     }
                 }
+                Capture::This if !self.is_shared(*capture) => self.this().by_ref(),
                 _ if self.is_fixed(*capture) => self.captured_name(*capture),
                 _ => format!("&{}", self.captured_name(*capture)),
             });

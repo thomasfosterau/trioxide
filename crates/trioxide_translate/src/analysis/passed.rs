@@ -279,6 +279,7 @@ impl Analysis {
         for function in &passed.functions {
             collector.frames[self.frame_of[function].0].is_called = true;
         }
+        collector.share_own();
         self.on_stack = passed;
         let frames = &collector.frames;
         // Those that functions with objects use too.

@@ -1002,11 +1002,15 @@ impl<'a> Collector<'_, 'a> {
         }
     }
 
-    /// The arrow functions that use the `this`, `arguments` and so on of the function around
-    /// them, and the functions that use private names of classes inside functions.
+    /// The arrow functions that use the `arguments` and so on of the function around them, and the
+    /// functions that use private names of classes inside functions.
     fn uses_of_others(&self) -> FxHashSet<FrameId> {
         let mut found = FxHashSet::default();
-        for &(_, mut frame) in &self.own_uses {
+        for &(what, mut frame) in &self.own_uses {
+            if what == Capture::This && !self.frames[self.owner_of(frame).0].is_derived_constructor
+            {
+                continue;
+            }
             while self.frames[frame.0].kind == FrameKind::Arrow {
                 found.insert(frame);
                 frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
@@ -1022,7 +1026,28 @@ impl<'a> Collector<'_, 'a> {
         found
     }
 
-    /// Finds which `this`, `arguments` and so on closures share.
+    /// The arrow functions that use the `this` of the function around them.
+    fn uses_of_this(&self) -> FxHashSet<FrameId> {
+        let mut found = FxHashSet::default();
+        for &(what, mut frame) in &self.own_uses {
+            while what == Capture::This && self.frames[frame.0].kind == FrameKind::Arrow {
+                found.insert(frame);
+                frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
+            }
+        }
+        found
+    }
+
+    /// The function whose `this` code in a frame uses.
+    fn owner_of(&self, mut frame: FrameId) -> FrameId {
+        while self.frames[frame.0].kind == FrameKind::Arrow {
+            frame = self.frames[frame.0].parent.unwrap_or(PROGRAM);
+        }
+        frame
+    }
+
+    /// Finds which `this`, `arguments` and so on closures share. Functions that are only called
+    /// refer to the `this` around them.
     fn share_own(&mut self) {
         let frames = &mut self.frames;
         for frame in frames.iter_mut() {
@@ -1039,7 +1064,12 @@ impl<'a> Collector<'_, 'a> {
             if passed.is_empty() || frames[frame.0].kind == FrameKind::Program {
                 continue;
             }
-            add(&mut frames[frame.0].shared, what);
+            let is_lent = what == Capture::This
+                && !frames[frame.0].is_derived_constructor
+                && passed.iter().all(|it| frames[it.0].is_called);
+            if !is_lent {
+                add(&mut frames[frame.0].shared, what);
+            }
             for frame in passed {
                 add(&mut frames[frame.0].captures, what);
             }
@@ -2286,9 +2316,20 @@ impl<'s, 'a> Draft<'s, 'a> {
     fn new(mut collector: Collector<'s, 'a>, links: &'s Links, known: Known) -> Self {
         let (uses, mut direct) = direct_functions(&mut collector);
         let own = collector.uses_of_others();
+        let of_this = collector.uses_of_this();
+        // What calls them has to have the same `this`.
+        let mut called_inside: FxHashSet<SymbolId> = FxHashSet::default();
+        for reference in &collector.references {
+            let scope = collector.scoping.symbol_scope_id(reference.symbol);
+            if collector.scope_frames.get(&scope) != Some(&reference.frame) {
+                called_inside.insert(reference.symbol);
+            }
+        }
         for (function, (frame, it)) in std::mem::take(&mut collector.locals) {
             let is_opaque = it.symbol.is_some_and(|it| links.opaque.contains(&it));
-            if !own.contains(&frame) && (!is_opaque || it.is_constant) {
+            let has_this = !of_this.contains(&frame)
+                || it.symbol.is_some_and(|it| !called_inside.contains(&it));
+            if !own.contains(&frame) && has_this && (!is_opaque || it.is_constant) {
                 collector.frames[frame.0].is_called = !is_opaque;
                 direct.insert(function, it);
             }
