@@ -250,7 +250,7 @@ pub fn parse<'a>(
         return None;
     }
     if is_script(module.source) {
-        scripts::lower(allocator, program);
+        scripts::lower(allocator, program, module.source);
     }
     with_statements::lower(allocator, program);
     keys::unquote(allocator, program);

@@ -25,6 +25,9 @@ impl<'a> Lowerer<'_, 'a> {
                 let (lexical, variables) = (list(lexical), list(variables));
                 format!("js::instantiate_script({lexical}, {variables}, [{functions}])?")
             }
+            ScriptCall::Share(variables) => {
+                format!("js::share_script_scope(&{})", self.list(variables))
+            }
             ScriptCall::Publish(name, function) => {
                 let function = self.expression(function).owned();
                 format!("js::sloppy::put_global(&{}, {function})?", key(name))

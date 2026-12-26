@@ -274,4 +274,3 @@ tagged-template/cache-identical-source-new-function.js | wrong
 tagged-template/tco-call.js | wrong
 tagged-template/tco-member.js | wrong
 tco-pos.js | wrong
-typeof/native-call.js | wrong

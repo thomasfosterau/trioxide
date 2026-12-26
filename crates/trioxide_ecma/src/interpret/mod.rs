@@ -24,7 +24,10 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{AstNodes, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
 
-pub(crate) use self::declarations::ScriptScope;
+pub use self::declarations::share_script_scope;
+pub(crate) use self::declarations::{
+    ScriptScope, assign_script_variable, is_script_variable, read_script_variable,
+};
 pub use self::outside::evaluate_in_scopes;
 use self::{
     code::{Compiled, FunctionScope, Layout},
