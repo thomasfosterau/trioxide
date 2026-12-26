@@ -122,6 +122,9 @@ impl Ex {
     pub(super) fn string_owned(&self) -> String {
         match self.kind {
             Kind::Owned => self.code.clone(),
+            _ if let Some(value) = self.boxed.as_ref().and_then(|it| it.taken()) => {
+                format!("js::into_string({value})")
+            }
             _ => format!("{}.clone()", self.operand()),
         }
     }
@@ -194,6 +197,23 @@ impl Ex {
         Some(Self::boolean(code))
     }
 
+    /// The code of a `js::Value` that is made here and that nothing else has.
+    fn taken(&self) -> Option<&str> {
+        let is_taken = self.kind == Kind::Owned
+            && self.boxed.is_none()
+            && matches!(self.ty, Type::Any | Type::Unknown);
+        is_taken.then_some(self.code.as_str())
+    }
+
+    /// What `convert`, a function of the runtime, makes a String of this. One that it already is
+    /// isn't counted if nothing else has the value.
+    pub(super) fn converted(&self, convert: &str) -> String {
+        match self.taken() {
+            Some(value) => format!("js::owned_{convert}({value})?"),
+            None => format!("js::{convert}({})?", self.by_ref()),
+        }
+    }
+
     /// The `js::Part`s that this adds to a String. `convert` is what converts a value that
     /// isn't primitive.
     pub(super) fn string_parts(&self, convert: &str) -> Vec<String> {
@@ -212,7 +232,7 @@ impl Ex {
             Type::Number => format!("js::Part::number({})", self.code),
             Type::Boolean => format!("js::Part::boolean({})", self.code),
             Type::OptionalString => format!("js::Part::optional({})", self.string_ref()),
-            _ => format!("js::Part::text(&js::{convert}({})?)", self.by_ref()),
+            _ => format!("js::Part::text(&{})", self.converted(convert)),
         }]
     }
 }

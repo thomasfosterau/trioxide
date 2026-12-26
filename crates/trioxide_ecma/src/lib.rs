@@ -212,7 +212,8 @@ pub use self::{
     text::{
         AsText, Characters, GrowingText, Part, TextPlace, append, append_to, appended, concat,
         concatenation_is, concatenation_length, grow, into_string, is_concatenation, is_string,
-        known_string, string_of, surround, to_text, unit_of,
+        known_string, owned_string_of, owned_to_string, owned_to_text, string_of, surround,
+        to_text, unit_of,
     },
     thread::{
         Inbox, Owner, Workers, has_workers, inbox, run_with_workers, set_waker, start_agent,
