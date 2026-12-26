@@ -185,16 +185,24 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             String::new()
         };
+        let is_async = function.is_async();
         let body = Body {
+            is_async,
+            is_started: is_async,
             is_passed: is_on_stack,
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
             ..Body::PLAIN
         };
         let mut signature = Vec::new();
+        // What an async function borrows, which has to last until it is done.
+        let mut borrowed = Vec::new();
         if let Some(ty) = receiver {
             let name = if uses_this { "this" } else { "_" };
             signature.push(format!("{name}: {}", self.passed_type(ty)));
+            if uses_this {
+                borrowed.push("this".to_owned());
+            }
         }
         let code = self.in_function(frame, body, |this| {
             let mut out = String::new();
@@ -207,7 +215,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let variable = this.variable(symbol);
                 let is_same = variable.is_some_and(|it| it.stored() == *given && it.is_held());
                 let is_reference = analysis.by_reference.contains(&symbol);
-                if is_same && is_reference != given.is_copied() {
+                if !is_async && is_same && is_reference != given.is_copied() {
                     let name = this.name(Capture::Symbol(symbol));
                     let is_mutated = scoping.symbol_is_mutated(symbol);
                     let mutable = if is_mutated { "mut " } else { "" };
@@ -216,6 +224,9 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 let name = this.temporary(&format!("argument_{index}"));
                 signature.push(format!("{name}: {}", this.passed_type(*given)));
+                if !given.is_copied() {
+                    borrowed.push(name.clone());
+                }
                 let value = if given.is_copied() {
                     returned(*given, name)
                 } else {
@@ -227,8 +238,13 @@ impl<'a> Lowerer<'_, 'a> {
                 this.declare_early(symbol, &mut out);
                 if is_reference && variable.is_some_and(Variable::is_held) {
                     let name = this.name(Capture::Symbol(symbol));
-                    let value = value.represented_as(variable.map_or(Type::Any, |it| it.ty));
-                    let _ = writeln!(out, "let {name} = &{value};");
+                    let value = if is_same && !given.is_copied() {
+                        value.code
+                    } else {
+                        let ty = variable.map_or(Type::Any, |it| it.ty);
+                        format!("&{}", value.represented_as(ty))
+                    };
+                    let _ = writeln!(out, "let {name} = {value};");
                 } else {
                     this.declare(symbol, &value.simple(), &mut out);
                 }
@@ -248,6 +264,14 @@ impl<'a> Lowerer<'_, 'a> {
             });
         }
         let captures = &analysis.frames[frame.0].captures;
+        let code = if is_async {
+            if !captures.is_empty() {
+                borrowed.push("call".to_owned());
+            }
+            started(&code, &borrowed)
+        } else {
+            code
+        };
         let name = self.type_name(ty.of);
         let mut header = String::new();
         if is_cyclic {
@@ -259,7 +283,10 @@ impl<'a> Lowerer<'_, 'a> {
                     function_kind(it, crate::methods::is_method(it)),
                     length(&it.params),
                 ),
-                Expression::ArrowFunctionExpression(it) => ("Method", length(&it.params)),
+                Expression::ArrowFunctionExpression(it) => {
+                    let kind = if it.r#async { "Async" } else { "Method" };
+                    (kind, length(&it.params))
+                }
                 _ => return None,
             };
             let _ = write!(
@@ -418,4 +445,17 @@ impl<'a> Lowerer<'_, 'a> {
         let function = field.get(&name);
         Some((name, self.narrowed(function, member.node_id.get())))
     }
+}
+
+/// Starts the code of an async function, which uses the references `borrowed`.
+fn started(code: &str, borrowed: &[String]) -> String {
+    if !code.contains("coroutine") {
+        return format!("js::async_function_run(async {{ {code} }})");
+    }
+    let (mut kept, mut lent) = (String::new(), String::new());
+    for name in borrowed {
+        let _ = write!(kept, "let {name} = {name}.clone(); ");
+        let _ = write!(lent, "let {name} = &{name}; ");
+    }
+    format!("{kept} js::async_function_start(move |coroutine| async move {{ {lent} {code} }})")
 }

@@ -103,6 +103,7 @@ impl<T> Deref for Lending<'_, T> {
 }
 
 /// The variables around a function that it uses.
+#[derive(Clone)]
 pub struct Captures {
     bindings: Box<[Binding]>,
     /// Those that keep the value they had when the function was made.

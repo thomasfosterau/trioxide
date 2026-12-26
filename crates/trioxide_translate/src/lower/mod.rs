@@ -815,6 +815,8 @@ struct Body {
     is_direct: bool,
     /// Whether it is on the stack of the code around it, whose variables it refers to.
     is_passed: bool,
+    /// Whether it is async, and something else starts it.
+    is_started: bool,
     /// What the caller does with it.
     results: crate::structs::Results,
     /// The type of `this`, for a method that is called directly, with `this` as a parameter.
@@ -829,6 +831,7 @@ impl Body {
         returns: Type::Any,
         is_direct: false,
         is_passed: false,
+        is_started: false,
         results: crate::structs::Results::Value,
         receiver: None,
     };

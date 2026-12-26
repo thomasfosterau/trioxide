@@ -1105,6 +1105,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   mentions `constructor` as a property only to compare it or read its `name`.
   `static { this.count = 0; }` and `C.count = 0;` right after the class, which TypeScript makes of
   static fields for targets before ES2022, count as such members.
+  So does a field that only assignments in the class's module make, as `static instance?: C` is for
+  those targets: it is `undefined` until then.
   `C.count` is then a variable called `C.count`, which no other can be, and `this` in static code
   is `C`. Other modules import the functions, and read a field through a function that returns it.
   Fields are `undefined` before the class gives them a value, not in a dead zone: a variable
@@ -1327,6 +1329,8 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   the result, joined over all functions that can be there (`trioxide_translate`'s
   `structs/functions.rs` and `lower/closures.rs`). Reading its `name`, `typeof`, `call` and passing
   it to something unknown need an object, as does `this`.
+  An async one is such a struct too: its parameters keep their types, the coroutine holds what it
+  borrows, and the result is the promise.
 - `await f(…)` of an async function that can be called directly runs its body as part of the
   caller's coroutine (`Coroutine::call`), and then waits for the one turn of the microtask queue
   that the promise would take. So there is no promise and no second coroutine, and other code runs

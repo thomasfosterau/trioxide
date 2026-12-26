@@ -421,7 +421,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
         }
         match (self.body.is_async, self.body.is_generator) {
-            _ if self.body.is_direct => start + &run,
+            _ if self.body.is_direct || self.body.is_started => start + &run,
             (false, false) => format!("{start}{run}"),
             // An error in an async function's parameters rejects its promise.
             (true, false) => format!(
