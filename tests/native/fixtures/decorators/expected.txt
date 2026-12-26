@@ -74,6 +74,7 @@ classes:
   registered Second with v2
 [Object: null prototype] { field: 1, class: 'Base' } Object <[Object: null prototype]> { method: 2 } 1 true
 true undefined null
+Plain { first: 1 }
 receivers:
   member second
   member first
