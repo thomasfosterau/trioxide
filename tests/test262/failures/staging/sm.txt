@@ -1,6 +1,5 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 Date/non-iso.js | wrong
-Function/function-caller.js strict | wrong
 JSON/parse-with-source.js | wrong
 PrivateName/unicode-names.js | wrong
 Proxy/revoked-get-function-realm-typeerror.js | wrong
@@ -28,13 +27,6 @@ extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
 extensions/newer-type-functions-caller-arguments.js | wrong
 lexical-environment/for-loop.js | wrong
-regress/regress-577648-1.js | wrong
-regress/regress-577648-2.js | wrong
-regress/regress-584355.js | wrong
-regress/regress-586482-1.js | wrong
-regress/regress-586482-2.js | wrong
-regress/regress-586482-3.js | wrong
-regress/regress-586482-4.js | wrong
 strict/10.6.js | unsupported: eval can't be compiled ahead of time
 strict/11.1.5.js | unsupported: eval can't be compiled ahead of time
 strict/11.4.1.js | unsupported: eval can't be compiled ahead of time

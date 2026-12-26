@@ -1,9 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-eval-code/direct/script-decl-lex-no-collision.js | wrong
-expressions/assignment/dstr/array-pattern-emulates-undefined.js | wrong
-expressions/assignment/dstr/object-pattern-emulates-undefined.js | wrong
-statements/class/subclass/superclass-emulates-undefined.js | wrong
-statements/class/subclass/superclass-prototype-emulates-undefined.js | wrong
 statements/for-in/nonstrict-initializer.js | wrong
 statements/try/catch-redeclared-for-in-var.js strict | wrong
 statements/try/catch-redeclared-for-of-var.js strict | wrong
