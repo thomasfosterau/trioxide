@@ -1,6 +1,9 @@
 //! `native:url`: the WHATWG URL Standard, by the `url` crate.
 
-use trioxide_ecma::{self as js, Call, Completion, Value};
+mod ordinary;
+
+use ordinary::Places;
+use trioxide_ecma::{self as js, Call, Completion, JsString, Value};
 use url::{Url, form_urlencoded, quirks};
 
 /// The parts of a URL in the order `node:url` keeps them.
@@ -21,12 +24,62 @@ fn parts(url: &Url) -> Value {
     .into()
 }
 
+/// The same of a URL whose parts are parts of its text.
+fn ordinary_parts(url: &JsString) -> Option<Value> {
+    let places = Places::of(url.as_ascii()?)?;
+    let [
+        origin,
+        protocol,
+        username,
+        password,
+        host,
+        hostname,
+        port,
+        pathname,
+        search,
+        hash,
+    ] = places.parts().map(|it| url.substring(it.start, it.end));
+    let parts = [
+        url.clone(),
+        origin,
+        protocol,
+        username,
+        password,
+        host,
+        hostname,
+        port,
+        pathname,
+        search,
+        hash,
+    ];
+    Some(js::create_array_from_list(parts.map(Value::String)).into())
+}
+
+/// The same of a path on the site of an ordinary URL.
+fn ordinary_parts_on(base: &JsString, path: &JsString) -> Option<Value> {
+    let (base, path) = (base.as_ascii()?, path.as_ascii()?);
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let origin = &base[..Places::of(base)?.origin_end()];
+    ordinary_parts(&JsString::from([origin, path].concat()))
+}
+
 /// `parse(input, base?)`: the parts, or `undefined` if it isn't a URL.
 pub fn parse(call: &Call<'_>) -> Completion {
-    let input = crate::text(call, 0)?.to_string();
+    let input = crate::text(call, 0)?;
     let url = match call.argument(1) {
-        Value::Undefined => Url::parse(&input),
-        base => Url::parse(&js::to_string(&base)?.to_string()).and_then(|base| base.join(&input)),
+        Value::Undefined => match ordinary_parts(&input) {
+            Some(parts) => return Ok(parts),
+            None => Url::parse(&input.to_string()),
+        },
+        base => {
+            let base = js::to_string(&base)?;
+            if let Some(parts) = ordinary_parts_on(&base, &input) {
+                return Ok(parts);
+            }
+            Url::parse(&base.to_string()).and_then(|base| base.join(&input.to_string()))
+        }
     };
     Ok(url.as_ref().map_or(Value::Undefined, parts))
 }
