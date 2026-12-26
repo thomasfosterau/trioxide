@@ -689,8 +689,9 @@ impl<C: Collection<Value = ()>> Instance<C> {
     }
 }
 
-/// What the module does with a `Map` or `Set` that can be `null` or `undefined`.
-impl<C: Collection> Nullable<C> {
+/// What the module does with a `Map` or `Set`, or an instance of a class that extends one, that can
+/// be `null` or `undefined`.
+impl<C> Nullable<C> {
     /// The collection, for going through it with a `for`-`of` loop or a spread of the expression
     /// `name`.
     #[inline]
