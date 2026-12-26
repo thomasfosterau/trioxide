@@ -1,0 +1,433 @@
+//! Classes whose instances also go where any value can be.
+//!
+//! Code that doesn't know the class gets an object that stands for the instance, with its public
+//! fields as properties and a prototype with its methods. So the class is a struct for all other
+//! code. What such code could do with an instance counts as done:
+//!
+//! - It can call all public methods, with any arguments, and gets what they return.
+//! - It reads all public fields.
+//! - It assigns the public fields that have the name of a property that the program assigns to an
+//!   object it knows nothing of. If the program assigns properties whose names it calculates,
+//!   those are all fields.
+
+use oxc_ast::ast::{
+    CallExpression, Expression, Function, PrivateFieldExpression, PrivateIdentifier,
+    SimpleAssignmentTarget, StaticMemberExpression, UnaryExpression,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::operator::UnaryOperator;
+use rustc_hash::FxHashSet;
+
+use super::{Assigned, Direct, Key, ModuleContext, Property, Slot, Ty, Walker};
+use crate::analysis::Type;
+
+impl<'a> Walker<'_, '_, 'a> {
+    /// The value of `expression`, of type `ty`, goes where any value can be.
+    pub(super) fn escape(&mut self, expression: &Expression<'a>, ty: Ty) {
+        let Some(class) = ty.class else {
+            return;
+        };
+        if !self.open(class) {
+            self.drop_class(Some(class));
+        } else if self.kept(ty).is_some() {
+            self.faced.insert((self.module, expression.node_id()));
+        }
+    }
+
+    /// The same for a value that no expression has.
+    pub(super) fn hand_out(&mut self, ty: Ty) {
+        if let Some(class) = ty.class
+            && !self.open(class)
+        {
+            self.drop_class(Some(class));
+        }
+    }
+
+    /// Whether instances of a class can be in any value.
+    pub(super) fn is_opened(&self, class: usize) -> bool {
+        self.opened.contains(&self.context.families.root(class))
+    }
+
+    /// Lets instances of a class and those that share its struct be in any value, and returns
+    /// whether that works.
+    fn open(&mut self, class: usize) -> bool {
+        if self.is_opened(class) {
+            return true;
+        }
+        if class >= self.context.candidates.len() {
+            return false;
+        }
+        let root = self.context.families.root(class);
+        if !self.can_open(root) {
+            return false;
+        }
+        self.opened.insert(root);
+        self.has_dropped = true;
+        true
+    }
+
+    fn can_open(&self, root: usize) -> bool {
+        let is_callable = |class: usize, key: Key<'_>, function| match key.property() {
+            Key::Public(name) => {
+                self.direct(self.place(class, function)).is_some() && !is_symbol(name)
+            }
+            _ => true,
+        };
+        self.context.families.members(root).iter().all(|&class| {
+            let candidate = &self.context.candidates[class];
+            let mut methods = candidate.methods.iter();
+            // Errors are more than objects with these properties.
+            candidate.native.is_none()
+                && self.properties(class).is_some()
+                && methods.all(|(key, function)| is_callable(class, *key, function))
+        })
+    }
+
+    /// The public methods, getters and setters that instances of a family can have.
+    pub(super) fn public_methods(&self, root: usize) -> Vec<(usize, &'a Function<'a>)> {
+        let members = self.context.families.members(root).iter();
+        let used = members.filter(|it| self.used.contains(it));
+        used.flat_map(|class| {
+            let methods = self.context.candidates[*class].methods.iter();
+            let methods = methods.filter(|(key, _)| matches!(key.property(), Key::Public(_)));
+            methods.map(|(_, function)| (*class, *function))
+        })
+        .collect()
+    }
+
+    /// Goes through what code that doesn't know the classes could do with their instances.
+    pub(super) fn expose(&mut self) {
+        let is_made = |root: &usize| {
+            let mut members = self.context.families.members(*root).iter();
+            members.any(|it| self.constructed.contains(it))
+        };
+        let opened: Vec<usize> = self.opened.iter().copied().filter(is_made).collect();
+        for root in opened {
+            for (class, function) in self.public_methods(root) {
+                self.expose_method(class, function);
+            }
+            let members = self.context.families.members(root).iter().copied();
+            let used: Vec<usize> = members.filter(|it| self.used.contains(it)).collect();
+            for class in used {
+                self.expose_fields(root, class);
+                if self.is_checking && self.may_replace(class) {
+                    self.drop_class(Some(root));
+                }
+            }
+        }
+    }
+
+    fn expose_method(&mut self, class: usize, function: &'a Function<'a>) {
+        let place = self.place(class, function);
+        let mut called = self.called.iter();
+        if !called.any(|(owner, it)| self.place(*owner, it) == place) {
+            self.called.push((class, function));
+            self.has_changed = true;
+        }
+        let parameters = self.direct(place).map_or(&[][..], Direct::parameters);
+        for parameter in parameters {
+            self.join(Slot::Variable((place.0, *parameter)), Ty::OTHER);
+        }
+        if self.is_checking {
+            self.hand_out(self.slot(Slot::Result(place)));
+        }
+    }
+
+    fn expose_fields(&mut self, root: usize, class: usize) {
+        for field in self.properties(class).unwrap_or_default() {
+            let slot = Slot::Field(root, field);
+            let (key, _) = self.context.families.fields(root)[field];
+            if let Key::Public(name) = key
+                && let Some(ty) = self.written_names.get(name).copied()
+            {
+                self.join(slot, ty);
+            }
+            if self.writes_any {
+                self.join(slot, Ty::OTHER);
+            }
+            if self.is_checking {
+                let ty = self.slot(slot);
+                self.hand_out(ty);
+                // Which of those it is isn't known.
+                let ty = if ty.is_nullish() || ty == Ty::default() {
+                    Type::Any
+                } else {
+                    ty.item_type()
+                };
+                self.module = self.context.candidates[class].module;
+                self.value(root, field, Assigned::Known(ty));
+            }
+        }
+    }
+
+    /// Whether code that doesn't know a class may replace a method of it or delete a field.
+    fn may_replace(&self, class: usize) -> bool {
+        let candidate = &self.context.candidates[class];
+        let is_deleted =
+            |key: Key<'_>| matches!(key, Key::Public(name) if self.deleted.contains(name));
+        let mut methods = candidate.methods.iter();
+        methods.any(|(key, _)| {
+            matches!(*key, Key::Public(name) if self.written_names.contains_key(name))
+                || is_deleted(key.property())
+        }) || candidate.fields.iter().any(|field| is_deleted(field.key))
+    }
+
+    /// Notes that code uses a property of `object` as a struct's, if it isn't its own.
+    pub(super) fn note_known_use(&mut self, object: &Expression<'a>) {
+        let class = self.ty(object).class;
+        if class != self.this && !matches!(object, Expression::Super(_)) {
+            self.known_uses
+                .extend(class.map(|it| self.context.families.root(it)));
+        }
+    }
+
+    /// Drops open classes that can't be structs, or gain nothing from it: all code that uses instances gets
+    /// them as objects then, which cost more than ordinary ones.
+    pub(super) fn check_opened(&mut self) {
+        let is_unused = |root: &usize| !self.known_uses.contains(root);
+        let opened = self.opened.iter().copied();
+        let given_up: Vec<usize> = opened
+            .filter(|it| is_unused(it) || self.is_frozen_but_assigned(*it))
+            .collect();
+        for class in given_up {
+            self.drop_class(Some(class));
+        }
+    }
+
+    /// Whether the program makes fields of instances read-only and also assigns to some. A
+    /// struct's field can't throw then.
+    fn is_frozen_but_assigned(&self, root: usize) -> bool {
+        self.frozen.contains(&root) && self.reassigned.iter().any(|(class, _)| *class == root)
+    }
+
+    /// Notes a call that can make fields of an instance read-only.
+    pub(super) fn note_frozen(&mut self, it: &CallExpression<'a>) {
+        if self.is_checking
+            && self.is_global_call(it)
+            && let Expression::StaticMemberExpression(member) = &it.callee
+            && matches!(
+                member.property.name.as_str(),
+                "freeze" | "defineProperty" | "defineProperties"
+            )
+            && let Some(object) = it.arguments.first().and_then(|it| it.as_expression())
+            && let Some(class) = self.ty(object).class
+            && class < self.context.candidates.len()
+        {
+            self.frozen.insert(self.context.families.root(class));
+        }
+    }
+
+    /// Notes an assignment of a field, unless it is one of a constructor to its own instance.
+    pub(super) fn note_reassigned(&mut self, it: Property<'_, 'a>, class: usize, field: usize) {
+        let own = self.this.map(|class| &self.context.candidates[class]);
+        let constructor = own.and_then(|it| it.constructor);
+        let is_constructor = constructor.is_some_and(|it| Some(it.node_id.get()) == self.function);
+        if !(is_constructor && matches!(it.object, Expression::ThisExpression(_))) {
+            self.reassigned.insert((class, field));
+        }
+    }
+
+    /// Whether code uses an object without knowing what it is.
+    fn is_unknown_object(&self, object: &Expression<'a>) -> bool {
+        let ty = self.ty(object);
+        let is_candidate = |class| class < self.context.candidates.len();
+        ty.has_others() || ty.class.is_some_and(is_candidate)
+    }
+
+    /// Something of type `ty` is assigned to `name` of an object that this doesn't know.
+    pub(super) fn note_written(&mut self, name: &str, ty: Ty) {
+        // Only those of classes matter, whose names live as long as the program.
+        let candidates = self.context.candidates.iter();
+        let mut keys = candidates.flat_map(|it| {
+            let methods = it.methods.iter().map(|(key, _)| key.property());
+            methods.chain(it.fields.iter().map(|field| field.key))
+        });
+        let known = keys.find_map(|key| match key {
+            Key::Public(it) if it == name => Some(it),
+            _ => None,
+        });
+        let Some(name) = known else {
+            return;
+        };
+        let current = self.written_names.get(name).copied().unwrap_or_default();
+        let joined = self.either(current, ty);
+        if joined != current || !self.written_names.contains_key(name) {
+            self.written_names.insert(name, joined);
+            self.has_changed = true;
+        }
+    }
+
+    fn may_write_any(&mut self) {
+        self.has_changed |= !std::mem::replace(&mut self.writes_any, true);
+    }
+
+    /// Something of type `given` is assigned to `it`.
+    pub(super) fn note_target(&mut self, it: &SimpleAssignmentTarget<'a>, given: Ty) {
+        match it {
+            SimpleAssignmentTarget::StaticMemberExpression(it)
+                if self.is_unknown_object(&it.object) =>
+            {
+                self.note_written(&it.property.name, given);
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(it)
+                if self.is_unknown_object(&it.object) =>
+            {
+                if let Expression::StringLiteral(name) = &it.expression {
+                    self.note_written(name.value.as_str().unwrap_or_default(), given);
+                    return;
+                }
+                let key = self.ty(&it.expression);
+                if key != Ty::default() && !key.is_number() {
+                    self.may_write_any();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `delete` removes a property. One that isn't named throws when it is a field.
+    pub(super) fn note_deleted(&mut self, it: &Expression<'a>) {
+        if let Expression::StaticMemberExpression(it) = it {
+            let name = it.property.name.as_str();
+            if self.is_unknown_object(&it.object) && !self.deleted.contains(name) {
+                self.deleted.insert(name.to_owned());
+                self.has_changed = true;
+            }
+        }
+    }
+
+    /// Notes a use of a function of `Object` or `Reflect` that assigns or defines properties.
+    pub(super) fn note_function(&mut self, it: &StaticMemberExpression<'a>) {
+        if is_writer(it)
+            && matches!(&it.object, Expression::Identifier(id) if self.symbol(id).is_none())
+        {
+            self.may_write_any();
+        }
+    }
+
+    /// Notes what modules do that this doesn't go through.
+    pub(super) fn add_writes(&mut self, writes: &Writes<'a>) {
+        for name in &writes.assigned {
+            self.note_written(name, Ty::OTHER);
+        }
+        self.deleted
+            .extend(writes.deleted.iter().map(|it| (*it).to_owned()));
+        self.writes_any |= writes.any;
+    }
+
+    /// Whether a call is `Object.assign` with a new object as its target.
+    pub(super) fn is_fresh_assign(&self, it: &CallExpression<'a>) -> bool {
+        self.is_global_call(it)
+            && matches!(&it.callee, Expression::StaticMemberExpression(member)
+                if member.property.name == "assign"
+                    && matches!(&member.object, Expression::Identifier(id) if id.name == "Object"))
+            && matches!(
+                it.arguments.first().and_then(|it| it.as_expression()),
+                Some(Expression::ObjectExpression(_))
+            )
+    }
+
+    /// Whether this is a private field that the program calls, of an instance that it knows. The
+    /// call gets the object that stands for the instance, but not the field from there.
+    pub(super) fn is_field_of_opened(&self, it: &PrivateFieldExpression<'a>) -> bool {
+        let ty = self.ty(&it.object);
+        ty.only().is_some_and(|class| !self.is_boxable(class))
+            && !ty.undefined
+            && !ty.null
+            && self.private(it).is_some_and(|it| self.field(it).is_some())
+    }
+
+    /// Something looks for a private name in an object that this doesn't know. The object that
+    /// stands for an instance has none.
+    pub(super) fn checks_private(&mut self, it: &PrivateIdentifier<'a>) {
+        if !self.is_checking {
+            return;
+        }
+        let Some(id) = (self.here().private_id)(it.node_id.get()) else {
+            return;
+        };
+        let candidates = self.context.candidates.iter().enumerate();
+        let owners = candidates.filter(|(_, it)| {
+            let mut methods = it.methods.iter();
+            methods.any(|(key, _)| key.property() == Key::Private(id))
+                || it.field(Key::Private(id)).is_some()
+        });
+        let owners: Vec<usize> = owners.map(|(index, _)| index).collect();
+        for owner in owners {
+            self.drop_class(Some(owner));
+        }
+    }
+}
+
+/// Whether the name of a method stands for a well-known symbol, as `structs/iterables.rs` has them.
+pub(super) fn is_symbol(name: &str) -> bool {
+    name.starts_with("Symbol(")
+}
+
+/// Whether this is a function of `Object` or `Reflect` that assigns or defines properties, if the
+/// name stands for the global.
+fn is_writer(it: &StaticMemberExpression<'_>) -> bool {
+    let name = it.property.name.as_str();
+    match &it.object {
+        Expression::Identifier(object) if object.name == "Object" => {
+            matches!(name, "assign" | "defineProperty" | "defineProperties")
+        }
+        Expression::Identifier(object) if object.name == "Reflect" => {
+            matches!(name, "set" | "defineProperty")
+        }
+        _ => false,
+    }
+}
+
+/// What code does with properties of whatever objects it has.
+#[derive(Default)]
+pub(super) struct Writes<'a> {
+    assigned: FxHashSet<&'a str>,
+    deleted: FxHashSet<&'a str>,
+    /// It assigns some whose names it calculates.
+    any: bool,
+}
+
+impl<'a> Writes<'a> {
+    /// What all other modules than `inside` do. Values can get there without an import.
+    pub(super) fn outside(modules: &[ModuleContext<'_, 'a>], inside: &[usize]) -> Self {
+        let mut writes = Self::default();
+        for (place, module) in modules.iter().enumerate() {
+            if !inside.contains(&place) {
+                writes.visit_program(module.program);
+            }
+        }
+        writes
+    }
+}
+
+impl<'a> Visit<'a> for Writes<'a> {
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        match it {
+            SimpleAssignmentTarget::StaticMemberExpression(it) => {
+                self.assigned.insert(it.property.name.as_str());
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(it) => match &it.expression {
+                Expression::NumericLiteral(_) => {}
+                Expression::StringLiteral(name) => self.assigned.extend(name.value.as_str()),
+                _ => self.any = true,
+            },
+            _ => {}
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        self.any |= is_writer(it);
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete
+            && let Expression::StaticMemberExpression(member) = &it.argument
+        {
+            self.deleted.insert(member.property.name.as_str());
+        }
+        walk::walk_unary_expression(self, it);
+    }
+}

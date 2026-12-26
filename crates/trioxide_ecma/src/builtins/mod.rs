@@ -54,6 +54,7 @@ use crate::{
     array::Array,
     coroutine::{AsyncGenerator, Suspended},
     create_data_property_or_throw, error,
+    face::FacedInstance,
     function::{BoundFunction, Function, get_prototype_from_constructor},
     promise::Promise,
     proxy::Proxy,
@@ -89,6 +90,8 @@ pub(crate) enum Slots {
     Generator(Suspended),
     /// What a library made of Rust keeps in it, which refers to no objects.
     Host(Box<dyn Any>),
+    /// The object is the face of an instance (`face.rs`).
+    Instance(FacedInstance),
     #[cfg(feature = "intl")]
     Intl(Box<intl::IntlSlots>),
     Iterator(Box<iterator::BuiltinIterator>),
@@ -131,6 +134,7 @@ impl Trace for Slots {
             Self::Event(event) => event.trace(tracer),
             Self::EventTarget(target) => target.trace(tracer),
             Self::Function(function) => function.trace(tracer),
+            Self::Instance(instance) => instance.trace(tracer),
             #[cfg(feature = "intl")]
             Self::Intl(slots) => slots.trace(tracer),
             Self::Iterator(iterator) => iterator.trace(tracer),

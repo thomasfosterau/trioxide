@@ -9,6 +9,7 @@ mod class;
 mod closures;
 mod collections;
 mod expression;
+mod faces;
 mod function;
 mod globals;
 mod integers;
@@ -803,6 +804,8 @@ struct Lowerer<'g, 'a> {
     disposables: Vec<String>,
     /// The calls that an `await` is of, which are lowered as a part of that.
     awaited: FxHashSet<NodeId>,
+    /// The expression being lowered whose value goes where any can be, though it is an instance.
+    own: Option<NodeId>,
     next_id: u32,
     /// Functions and constants at the top level of the module.
     items: String,
@@ -1021,6 +1024,7 @@ pub fn program(
             chains: Vec::new(),
             disposables: Vec::new(),
             awaited: FxHashSet::default(),
+            own: None,
             next_id: 0,
             items: String::new(),
             constants: FxHashSet::default(),
@@ -1086,6 +1090,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let Module {
             analysis, scoping, ..
         } = &self.module;
+        if self.own == Some(expression.node_id())
+            && let Some(ty) = analysis.structs.faced.get(&expression.node_id())
+        {
+            return *ty;
+        }
         match analysis.type_of(scoping, expression) {
             // They are kept as any value.
             Type::Numbers(_) => Type::Any,

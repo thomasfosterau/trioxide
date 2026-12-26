@@ -265,6 +265,7 @@ impl Cloner {
             }
             Slots::Ordinary
             | Slots::Boxed(_)
+            | Slots::Instance(_)
             | Slots::Event(_)
             | Slots::EventTarget(_)
             | Slots::AbortController(_)

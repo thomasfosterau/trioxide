@@ -1,0 +1,8 @@
+alone 0
+parents 0
+itself 0
+its own object 0
+a closure 0
+an added property 0
+a weak map 0
+kept attached
