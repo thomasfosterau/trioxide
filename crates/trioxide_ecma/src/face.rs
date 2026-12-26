@@ -26,7 +26,7 @@ use crate::{
     heap::{self, Header},
     instance::{Counted, Cyclic, Instance, Links, Nullable},
     key,
-    list::{OptionalBoolean, OptionalNumber, OptionalString},
+    list::{OptionalBoolean, OptionalNumber, OptionalString, wrong_type},
     mixed::Mixed,
     object::WeakObject,
     properties::Shape,
@@ -554,12 +554,29 @@ pub fn face<T: Faced>(instance: &Instance<T>) -> Object {
 
 /// The instance that a value stands for, if it is one of this class.
 #[must_use]
-pub fn instance_behind<T: Faced>(value: &Value) -> Option<Instance<T>> {
+pub fn instance_behind<T: 'static>(value: &Value) -> Option<Instance<T>> {
     let Slots::Instance(instance) = value.as_object()?.slots() else {
         return None;
     };
     let instance: Rc<dyn Any> = instance.behind.clone();
     instance.downcast().ok().map(Instance::from_rc)
+}
+
+impl<T: 'static> Nullable<T> {
+    /// The instance behind a value that the program declares to be one, `null` or `undefined`.
+    ///
+    /// # Errors
+    ///
+    /// If it is anything else.
+    pub fn declared(value: &Value) -> Completion<Self> {
+        match value {
+            Value::Undefined => Ok(Self::UNDEFINED),
+            Value::Null => Ok(Self::NULL),
+            value => instance_behind(value)
+                .map(Self::of)
+                .ok_or_else(|| wrong_type(value, "class that is compiled to a struct")),
+        }
+    }
 }
 
 /// The instance that a value has to stand for, as `this` in a method that untyped code calls.

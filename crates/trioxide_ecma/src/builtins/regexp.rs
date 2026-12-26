@@ -6,7 +6,7 @@ mod pattern;
 mod simple;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{OnceCell, RefCell},
     fmt,
     rc::Rc,
 };
@@ -44,6 +44,18 @@ use crate::{
 pub struct RegExp {
     pub(crate) source: JsString,
     pub(crate) flags: JsString,
+    /// What the compiler wrote for texts of one byte for each code unit. It runs instead of
+    /// `engines`, which are made for the first other text then.
+    matcher: Option<Matcher>,
+    engines: OnceCell<Engines>,
+    names: Option<Names>,
+    /// The flags `g` and `y`.
+    is_global: bool,
+    is_sticky: bool,
+}
+
+/// What can match a pattern at run time.
+struct Engines {
     regex: Regex,
     /// What runs instead of `regex`, if the pattern is that simple.
     simple: Option<Simple>,
@@ -51,18 +63,31 @@ pub struct RegExp {
     program: Option<Program>,
     /// What the text has to start with, if a match is only possible there.
     first: Option<First>,
-    /// What runs instead of all of these for texts of one byte for each code unit.
-    matcher: Cell<Option<Matcher>>,
     is_ascii_safe: bool,
-    /// The flags `g` and `y`.
-    is_global: bool,
-    is_sticky: bool,
 }
 
-/// What the compiler writes for a pattern in a program: finds the first match at or after an index,
-/// or only one there if the third argument is true, and sets where each group starts and ends if
-/// there is room for that.
-pub type Matcher = fn(&[u8], usize, bool, &mut [usize]) -> Option<(usize, usize)>;
+/// What the compiler writes for a pattern in a program.
+#[derive(Clone, Copy)]
+pub struct Matcher {
+    find: Find,
+    groups: usize,
+    names: &'static [(&'static str, usize)],
+}
+
+/// Finds the first match at or after an index, or only one there if the third argument is true, and
+/// sets where each group starts and ends if there is room for that.
+pub type Find = fn(&[u8], usize, bool, &mut [usize]) -> Option<(usize, usize)>;
+
+impl Matcher {
+    /// One for a pattern with this many groups, some of which have names.
+    pub const fn new(find: Find, groups: usize, names: &'static [(&'static str, usize)]) -> Self {
+        Self {
+            find,
+            groups,
+            names,
+        }
+    }
+}
 
 impl fmt::Debug for RegExp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -140,6 +165,49 @@ impl Found {
     }
 }
 
+impl Engines {
+    fn new(source: &JsString, flags: &str) -> Completion<Self> {
+        let is_unicode = flags.contains(['u', 'v']);
+        let points: Vec<u32> = if is_unicode {
+            let mut index = 0;
+            std::iter::from_fn(|| {
+                let (point, width) = source.code_point_at(index)?;
+                index += width;
+                Some(point)
+            })
+            .collect()
+        } else {
+            source.to_units().into_iter().map(u32::from).collect()
+        };
+        let regex = Regex::from_unicode(points.into_iter(), flags).map_err(|problem| {
+            error::syntax_error(&format!(
+                "Invalid regular expression: /{source}/{flags}: {}",
+                problem.text
+            ))
+        })?;
+        let simple = Simple::new(source, flags);
+        Ok(Self {
+            // Under these flags some characters outside ASCII match ones in it.
+            is_ascii_safe: !(is_unicode && flags.contains('i')),
+            program: match simple {
+                Some(_) => None,
+                None => Program::new(source, flags),
+            },
+            simple,
+            first: First::new(source, flags),
+            regex,
+        })
+    }
+
+    /// The program that can match `text`.
+    fn program(&self, text: &JsString) -> Option<&Program> {
+        let is_wide = matches!(text.units(), Units::Utf16(_));
+        self.program
+            .as_ref()
+            .filter(|it| !is_wide || it.matches_wide())
+    }
+}
+
 impl RegExp {
     /// The part of `RegExpInitialize` that only depends on the pattern. Programs often make the same
     /// one again.
@@ -170,44 +238,46 @@ impl RegExp {
                 "Invalid flags supplied to RegExp constructor '{text}'"
             )));
         }
-        let is_unicode = text.contains(['u', 'v']);
-        let points: Vec<u32> = if is_unicode {
-            let mut index = 0;
-            std::iter::from_fn(|| {
-                let (point, width) = source.code_point_at(index)?;
-                index += width;
-                Some(point)
-            })
-            .collect()
-        } else {
-            source.to_units().into_iter().map(u32::from).collect()
-        };
-        let regex = Regex::from_unicode(points.into_iter(), text.as_str()).map_err(|problem| {
-            error::syntax_error(&format!(
-                "Invalid regular expression: /{source}/{text}: {}",
-                problem.text
-            ))
-        })?;
+        let engines = Engines::new(source, &text)?;
+        let names = engines.program.as_ref().and_then(|it| it.names.clone());
+        Ok(Self::with_flags(
+            source.clone(),
+            &text,
+            None,
+            engines.into(),
+            names,
+        ))
+    }
+
+    fn with_flags(
+        source: JsString,
+        flags: &str,
+        matcher: Option<Matcher>,
+        engines: OnceCell<Engines>,
+        names: Option<Names>,
+    ) -> Rc<Self> {
         // As they are shown, whatever order they came in.
-        let mut shown: Vec<char> = text.chars().collect();
+        let mut shown: Vec<char> = flags.chars().collect();
         shown.sort_unstable();
-        let simple = Simple::new(source, &text);
-        Ok(Rc::new(Self {
-            source: source.clone(),
-            is_global: text.contains('g'),
-            is_sticky: text.contains('y'),
+        Rc::new(Self {
+            source,
+            is_global: flags.contains('g'),
+            is_sticky: flags.contains('y'),
             flags: String::from_iter(shown).into(),
-            // Under these flags some characters outside ASCII match ones in it.
-            is_ascii_safe: !(is_unicode && text.contains('i')),
-            program: match simple {
-                Some(_) => None,
-                None => Program::new(source, &text),
-            },
-            simple,
-            first: First::new(source, &text),
-            matcher: Cell::new(None),
-            regex,
-        }))
+            matcher,
+            engines,
+            names,
+        })
+    }
+
+    /// What matches the texts that the compiler's matcher can't.
+    fn engines(&self) -> &Engines {
+        self.engines.get_or_init(|| {
+            let engines = Engines::new(&self.source, &self.flags.to_string());
+            engines.unwrap_or_else(|_| {
+                unreachable!("the compiler has read /{}/{}", self.source, self.flags)
+            })
+        })
     }
 
     fn has(&self, flag: char) -> bool {
@@ -228,7 +298,7 @@ impl RegExp {
     /// Whether one that isn't global or sticky matches anywhere.
     pub fn test(&self, text: &JsString, is_remembered: bool) -> bool {
         if !is_remembered && let Some((matcher, units)) = self.matcher(text) {
-            return matcher(units, 0, false, &mut []).is_some();
+            return (matcher.find)(units, 0, false, &mut []).is_some();
         }
         let found = self.find(text, 0);
         if is_remembered && let Some(found) = &found {
@@ -369,7 +439,7 @@ impl RegExp {
             return self.run_matcher(matcher, units, start, self.is_sticky);
         }
         if self.is_sticky
-            && let Some(program) = self.program(text)
+            && let Some(program) = self.engines().program(text)
         {
             return run(program, text, start, true);
         }
@@ -384,7 +454,7 @@ impl RegExp {
     /// The matcher that the compiler wrote, if it can match `text`.
     #[inline]
     fn matcher<'t>(&self, text: &'t JsString) -> Option<(Matcher, &'t [u8])> {
-        match (self.matcher.get(), text.units()) {
+        match (self.matcher, text.units()) {
             (Some(matcher), Units::Latin1(units)) => Some((matcher, units)),
             _ => None,
         }
@@ -398,21 +468,13 @@ impl RegExp {
         start: usize,
         is_sticky: bool,
     ) -> Option<Found> {
-        let Some(program) = &self.program else {
-            let (from, to) = matcher(text, start, is_sticky, &mut [])?;
+        if matcher.groups == 0 {
+            let (from, to) = (matcher.find)(text, start, is_sticky, &mut [])?;
             return Some(Found::Simple(from..to));
-        };
-        let mut slots = Groups::from_elem(UNSET, program.group_slots());
-        let (from, to) = matcher(text, start, is_sticky, &mut slots)?;
-        Some(Found::Own(from..to, slots, program.names.clone()))
-    }
-
-    /// The program that can match `text`.
-    fn program(&self, text: &JsString) -> Option<&Program> {
-        let is_wide = matches!(text.units(), Units::Utf16(_));
-        self.program
-            .as_ref()
-            .filter(|it| !is_wide || it.matches_wide())
+        }
+        let mut slots = Groups::from_elem(UNSET, 2 * matcher.groups);
+        let (from, to) = (matcher.find)(text, start, is_sticky, &mut slots)?;
+        Some(Found::Own(from..to, slots, self.names.clone()))
     }
 
     /// Passes the matches at or after `start` to `take`, until it returns false. As when
@@ -425,12 +487,12 @@ impl RegExp {
                 }
             }
         }
-        if self.program.is_none()
-            && let Some((matcher, units)) = self.matcher(text)
+        if let Some((matcher, units)) = self.matcher(text)
+            && matcher.groups == 0
         {
             let mut next = start;
             while next <= units.len()
-                && let Some((from, to)) = matcher(units, next, false, &mut [])
+                && let Some((from, to)) = (matcher.find)(units, next, false, &mut [])
             {
                 next = to + usize::from(from == to);
                 if !take(Found::Simple(from..to)) {
@@ -451,12 +513,13 @@ impl RegExp {
             }
             return;
         }
-        if let Some(first) = &self.first
+        let engines = self.engines();
+        if let Some(first) = &engines.first
             && (start > 0 || !first.is_in(text))
         {
             return;
         }
-        if let Some(simple) = &self.simple {
+        if let Some(simple) = &engines.simple {
             let mut next = start;
             while next <= text.len()
                 && let Some(range) = match text.units() {
@@ -471,7 +534,7 @@ impl RegExp {
             }
             return;
         }
-        if let Some(program) = self.program(text) {
+        if let Some(program) = engines.program(text) {
             let mut next = start;
             while next <= text.len()
                 && let Some(found) = run(program, text, next, false)
@@ -483,17 +546,17 @@ impl RegExp {
             }
             return;
         }
-        if self.is_ascii_safe
+        if engines.is_ascii_safe
             && let Some(text) = text.as_ascii()
         {
-            each(self.regex.find_from_ascii(text, start), take);
+            each(engines.regex.find_from_ascii(text, start), take);
             return;
         }
         let units = units_of(text);
         if self.is_unicode() || text.as_ascii().is_some() {
-            each(self.regex.find_from_utf16(&units, start), take);
+            each(engines.regex.find_from_utf16(&units, start), take);
         } else {
-            each(self.regex.find_from_ucs2(&units, start), take);
+            each(engines.regex.find_from_ucs2(&units, start), take);
         }
     }
 }
@@ -561,11 +624,21 @@ pub fn regexp_literal(
     flags: &str,
     matcher: Option<Matcher>,
 ) -> Completion<Rc<RegExp>> {
-    let regexp = RegExp::compile(&source.into(), &flags.into())?;
-    if matcher.is_some() {
-        regexp.matcher.set(matcher);
-    }
-    Ok(regexp)
+    let Some(it) = &matcher else {
+        return RegExp::compile(&source.into(), &flags.into());
+    };
+    let names = it
+        .names
+        .iter()
+        .map(|(name, group)| ((*name).into(), *group));
+    let names = (!it.names.is_empty()).then(|| names.collect());
+    Ok(RegExp::with_flags(
+        source.into(),
+        flags,
+        matcher,
+        OnceCell::new(),
+        names,
+    ))
 }
 
 /// The next `unit` at or after `start`.
@@ -1182,7 +1255,7 @@ fn exec(object: &Object, text: &JsString) -> Completion {
     }
 }
 
-thread_local!(static ORIGINAL_EXEC: std::cell::OnceCell<Object> = const { std::cell::OnceCell::new() });
+thread_local!(static ORIGINAL_EXEC: OnceCell<Object> = const { OnceCell::new() });
 
 fn is_original_exec(method: &Value) -> bool {
     ORIGINAL_EXEC.with(|exec| match (exec.get(), method) {
