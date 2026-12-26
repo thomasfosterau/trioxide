@@ -1121,6 +1121,9 @@ struct FieldSource<'a> {
     initializer: Option<(NodeId, &'a Expression<'a>)>,
     /// Whether nothing can read it before it is assigned.
     is_definite: bool,
+    /// Whether its declaration gives it to an instance before anything else can see that. It can
+    /// still be `undefined` then.
+    is_present: bool,
 }
 
 /// Finds what an expression always evaluates to.
@@ -1624,6 +1627,7 @@ impl<'a> Candidate<'a> {
                         is_declared: true,
                         initializer: it.value.as_ref().map(|value| (it.node_id.get(), value)),
                         is_definite: false,
+                        is_present: false,
                     });
                 }
                 ClassElement::TSIndexSignature(_) => {}
@@ -1703,9 +1707,9 @@ impl<'a> Candidate<'a> {
             is_held = exposes.found;
             statements = &statements[index + 1..];
         }
-        let mut definite: Vec<(Key<'a>, &'a str)> = Vec::new();
+        let mut definite: Vec<Definite<'a>> = Vec::new();
         if is_error {
-            definite.push((Key::Public(errors::MESSAGE), errors::MESSAGE));
+            definite.push(Definite::new(Key::Public(errors::MESSAGE), errors::MESSAGE));
             let mut others = statements.iter();
             let others = others.by_ref();
             for it in others.filter_map(|it| ErrorStatement::of(scoping, it)) {
@@ -1720,6 +1724,7 @@ impl<'a> Candidate<'a> {
         }
         let is_code = |key: Key<'_>| self.has_code(key);
         let mut is_hidden = !is_held && parent.is_none_or(|it| it.is_hidden);
+        let mut present = 0;
         for (index, field) in self.fields.iter().enumerate() {
             if let Some((_, initializer)) = field.initializer {
                 let later = self.fields[index..].iter();
@@ -1729,15 +1734,22 @@ impl<'a> Candidate<'a> {
                     // It throws, as there is no such field yet.
                     return false;
                 }
-                is_hidden =
-                    is_hidden && initialize(initializer, private_id, &is_code, &mut definite);
+                let holds_this =
+                    is_hidden && is_held_function(field.key, initializer, private_id, &definite);
+                is_hidden = is_hidden
+                    && (holds_this || initialize(initializer, private_id, &is_code, &mut definite));
                 if is_hidden {
-                    definite.push((field.key, field.name));
+                    definite.push(Definite {
+                        key: field.key,
+                        name: field.name,
+                        holds_this,
+                    });
                 }
             }
             if !is_hidden && matches!(field.key, Key::Private(_)) {
                 return false;
             }
+            present += usize::from(is_hidden);
         }
         for statement in statements {
             if !is_hidden {
@@ -1749,7 +1761,7 @@ impl<'a> Candidate<'a> {
             is_hidden = if let Statement::ExpressionStatement(it) = statement {
                 let own = own_method(&it.expression);
                 if let Some(name) = own.filter(|it| is_code(Key::Public(it))) {
-                    definite.push((Key::Bound(name), name));
+                    definite.push(Definite::new(Key::Bound(name), name));
                     continue;
                 }
                 initialize(&it.expression, private_id, &is_code, &mut definite)
@@ -1760,7 +1772,10 @@ impl<'a> Candidate<'a> {
             };
         }
         self.is_hidden = is_hidden;
-        for (key, name) in definite {
+        for field in &mut self.fields[..present] {
+            field.is_present = true;
+        }
+        for Definite { key, name, .. } in definite {
             if is_error && key == Key::Public(errors::MESSAGE) {
                 continue;
             }
@@ -1774,6 +1789,7 @@ impl<'a> Candidate<'a> {
                     is_declared: false,
                     initializer: None,
                     is_definite: true,
+                    is_present: false,
                 }),
             }
         }
@@ -1822,6 +1838,7 @@ impl<'a> Candidate<'a> {
             is_declared: false,
             initializer: None,
             is_definite: false,
+            is_present: false,
         });
     }
 
@@ -1883,18 +1900,57 @@ impl<'a> Visit<'a> for AssignedFields<'a> {
     fn visit_class(&mut self, _: &Class<'a>) {}
 }
 
+/// A field that an instance gets before anything else can see it.
+#[derive(Clone, Copy)]
+struct Definite<'a> {
+    key: Key<'a>,
+    name: &'a str,
+    /// Whether it is a function that uses `this`. What reads the field while the instance is made
+    /// can call that, and so sees the instance.
+    holds_this: bool,
+}
+
+impl<'a> Definite<'a> {
+    fn new(key: Key<'a>, name: &'a str) -> Self {
+        Self {
+            key,
+            name,
+            holds_this: false,
+        }
+    }
+}
+
+/// Whether the value of a new field is a function that uses an instance that isn't complete yet.
+/// Nothing calls that before something reads the field.
+fn is_held_function<'a>(
+    key: Key<'_>,
+    value: &Expression<'a>,
+    private_id: PrivateIds<'_>,
+    definite: &[Definite<'a>],
+) -> bool {
+    let value = value.get_inner_expression();
+    // Functions that use the field can be elsewhere if it had another value before.
+    let is_new = definite.iter().all(|it| it.key != key);
+    if !is_new || !matches!(value, Expression::ArrowFunctionExpression(_)) {
+        return false;
+    }
+    let mut exposes = Exposes::new(definite, private_id);
+    exposes.visit_expression(value);
+    exposes.found
+}
+
 /// Finds out whether code of a constructor lets something else see `this`, other than fields that
 /// it already has, or leaves the constructor without throwing.
 struct Exposes<'d, 'a> {
     /// The fields.
-    definite: &'d [(Key<'a>, &'a str)],
+    definite: &'d [Definite<'a>],
     private_id: PrivateIds<'d>,
     is_in_arrow: bool,
     found: bool,
 }
 
 impl<'d, 'a> Exposes<'d, 'a> {
-    fn new(definite: &'d [(Key<'a>, &'a str)], private_id: PrivateIds<'d>) -> Self {
+    fn new(definite: &'d [Definite<'a>], private_id: PrivateIds<'d>) -> Self {
         Self {
             definite,
             private_id,
@@ -1905,7 +1961,10 @@ impl<'d, 'a> Exposes<'d, 'a> {
 
     fn is_definite(&self, object: &Expression<'_>, key: Key<'_>) -> bool {
         matches!(object, Expression::ThisExpression(_))
-            && self.definite.iter().any(|(other, _)| *other == key)
+            && self
+                .definite
+                .iter()
+                .any(|it| it.key == key && !it.holds_this)
     }
 }
 
@@ -1966,7 +2025,7 @@ fn initialize<'a>(
     expression: &'a Expression<'a>,
     private_id: PrivateIds<'_>,
     is_code: &dyn Fn(Key<'_>) -> bool,
-    definite: &mut Vec<(Key<'a>, &'a str)>,
+    definite: &mut Vec<Definite<'a>>,
 ) -> bool {
     if let Expression::AssignmentExpression(it) = expression
         && it.operator == AssignmentOperator::Assign
@@ -1985,9 +2044,17 @@ fn initialize<'a>(
         if let Some((Expression::ThisExpression(_), key, name)) = target
             && !is_code(key)
         {
-            let is_hidden = initialize(&it.right, private_id, is_code, definite);
+            let is_held = is_held_function(key, &it.right, private_id, definite);
+            let count = definite.len();
+            let is_hidden = is_held || initialize(&it.right, private_id, is_code, definite);
+            // `this.a = this.b = () => this.c`
+            let is_shared = definite[count..].iter().any(|it| it.holds_this);
             if is_hidden {
-                definite.push((key, name));
+                definite.push(Definite {
+                    key,
+                    name,
+                    holds_this: is_held || is_shared,
+                });
             }
             return is_hidden;
         }
@@ -3226,7 +3293,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 if is_error && name == errors::MESSAGE {
                     continue;
                 }
-                let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
+                let is_there = field.is_definite || field.is_present;
                 if !is_there || !name.is_ascii() {
                     return None;
                 }
@@ -6120,9 +6187,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             for candidate in line {
                 let field = candidate.field(key).map(|field| &candidate.fields[field]);
                 // It could be looked for before the instance has it.
-                if field
-                    .is_some_and(|it| !(it.is_definite || it.is_declared && candidate.is_hidden))
-                {
+                if field.is_some_and(|it| !(it.is_definite || it.is_present)) {
                     return None;
                 }
                 if field.is_some() || candidate.has_code(key) {
@@ -6600,7 +6665,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             self.join(Slot::Field(kind, field), value);
             if self.is_checking {
                 if !self.fits(value, self.slot(Slot::Field(kind, field))) {
-                    self.drop_class(value.class);
+                    self.hand_out(value);
                 }
                 let expression = self.alloc(source);
                 let property = Assigned::Property(expression, self.literals.names[it.name]);
@@ -6662,7 +6727,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             let before = given.iter().position(|(other, _)| *other == name);
             if self.is_checking {
                 if !self.fits(value, self.slot(Slot::Field(to, name))) {
-                    self.drop_class(value.class);
+                    self.hand_out(value);
                 }
                 if may_lack && before.is_some() {
                     // Which of the two values it gets isn't known.
@@ -7678,9 +7743,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 }
                 self.may_lack(property);
                 let is_same = is_tracked && self.fits(value, self.slot(slot));
-                // What can also be something else already is an object that stands for the instance.
-                if self.is_checking && !is_same && self.kept(value).is_some() {
-                    self.drop_class(value.class);
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
                 }
             } else if let Some(class) = class {
                 if self.is_checking {
@@ -7731,9 +7795,8 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                     self.join(slot, value);
                 }
                 let is_same = is_tracked && self.fits(value, self.slot(slot));
-                // What can also be something else already is an object that stands for the instance.
-                if self.is_checking && !is_same && self.kept(value).is_some() {
-                    self.drop_class(value.class);
+                if self.is_checking && !is_same {
+                    self.hand_out(value);
                 }
                 debug_assert!(!matches!(from, Slot::Variable(_)));
             } else if ty != Ty::default() {

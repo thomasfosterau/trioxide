@@ -763,6 +763,7 @@ impl Ex {
             (Type::OptionalString, _) => {
                 format!("js::OptionalString::declared({})?", self.owned())
             }
+            (Type::Any, Type::Instance(_) | Type::Mixed(_)) => self.clone().handed().code,
             _ => self.owned(),
         }
     }

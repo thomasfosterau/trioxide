@@ -174,7 +174,7 @@ impl<'a> Walker<'_, '_, 'a> {
                 if !name.is_ascii() {
                     return None;
                 }
-                let is_there = field.is_definite || field.is_declared && candidate.is_hidden;
+                let is_there = field.is_definite || field.is_present;
                 let given = Shown {
                     field: families.slot(root, field.key)?,
                     class: is_there.then_some(above),
