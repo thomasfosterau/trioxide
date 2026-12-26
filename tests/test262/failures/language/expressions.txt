@@ -474,7 +474,6 @@ modulus/S11.5.3_A1.js | unsupported: eval can't be compiled ahead of time
 multiplication/S11.5.1_A1.js | unsupported: eval can't be compiled ahead of time
 new/S11.2.2_A1.1.js | unsupported: eval can't be compiled ahead of time
 new/S11.2.2_A1.2.js | unsupported: eval can't be compiled ahead of time
-new/non-ctor-err-realm.js | wrong
 object/11.1.5-0-1.js | unsupported: eval can't be compiled ahead of time
 object/11.1.5-0-2.js | unsupported: eval can't be compiled ahead of time
 object/11.1.5_4-4-a-3.js | unsupported: eval can't be compiled ahead of time

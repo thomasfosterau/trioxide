@@ -17,6 +17,7 @@ use super::{
     collections::Iteration,
     expression::returned,
     quote,
+    shared_rounds::SharedRounds,
     strings::unit_as,
     structs::{lent, tag_as},
 };
@@ -498,6 +499,10 @@ impl<'a> Lowerer<'_, 'a> {
         shared: &[String],
         out: &mut String,
     ) {
+        // If other threads help with a loop, those in it are too small for that.
+        let rounds = self.shared_rounds(it);
+        let is_shared = self.is_shared;
+        self.is_shared |= rounds.is_some();
         let id = self.id();
         let test = it.test.as_ref().map(|test| self.condition(test));
         let mut update = String::new();
@@ -517,10 +522,28 @@ impl<'a> Lowerer<'_, 'a> {
             format!("{{ {body} }}")
         };
         let label = label(id, is_labelled);
+        let mut on_one_thread = String::new();
         let _ = match test {
-            Some(test) => writeln!(out, "{label}while {test} {{ {body} {update} }}"),
-            None => writeln!(out, "{label}loop {{ {body} {update} }}"),
+            Some(test) => {
+                writeln!(on_one_thread, "{label}while {test} {{ {body} {update} }}")
+            }
+            None => writeln!(on_one_thread, "{label}loop {{ {body} {update} }}"),
         };
+        self.is_shared = is_shared;
+        match rounds {
+            Some(SharedRounds {
+                open,
+                variable,
+                end,
+            }) => {
+                let _ = writeln!(
+                    out,
+                    "if !{open} {label}while {variable} < {end} {{ {body} {update} }} Ok(()) }}) }}) \
+                     {{ {on_one_thread} }}"
+                );
+            }
+            None => out.push_str(&on_one_thread),
+        }
     }
 
     /// Declares the variables of a loop's head that something uses before they have a value,

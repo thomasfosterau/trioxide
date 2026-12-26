@@ -12,7 +12,7 @@ use crate::{
     builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
-    function::{Code, Lent, get_prototype_from_constructor},
+    function::{Code, Lent, function_realm, get_prototype_from_constructor},
     get_element, get_iterator_from_method, get_v_at, invoke, is_array, is_strictly_equal, key,
     length_of_array_like,
     operations::{get_method_at, object_for},
@@ -731,6 +731,12 @@ fn array_species_create(original: &Object, length: usize) -> Completion<Object> 
     let mut constructor = original.read(site!("constructor"))?;
     if constructor == intrinsics.array() {
         return array_create(length_to_number(length), None);
+    }
+    if let Some(object) = constructor.as_constructor() {
+        let realm = function_realm(object)?;
+        if !std::ptr::eq(realm, intrinsics) && *object == realm.array() {
+            return array_create(length_to_number(length), None);
+        }
     }
     if matches!(constructor, Value::Object(_)) {
         constructor = get_v_at(&constructor, symbol_site!(species))?;

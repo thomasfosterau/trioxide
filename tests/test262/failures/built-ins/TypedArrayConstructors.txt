@@ -11,15 +11,3 @@ ctors/length-arg/proto-from-ctor-realm.js | wrong
 ctors/no-args/proto-from-ctor-realm.js | wrong
 ctors/object-arg/proto-from-ctor-realm.js | wrong
 ctors/typedarray-arg/proto-from-ctor-realm.js | wrong
-internals/DefineOwnProperty/BigInt/detached-buffer-throws-realm.js | wrong
-internals/DefineOwnProperty/detached-buffer-throws-realm.js | wrong
-internals/Delete/BigInt/detached-buffer-realm.js | wrong
-internals/Delete/detached-buffer-realm.js | wrong
-internals/Get/BigInt/detached-buffer-realm.js | wrong
-internals/Get/detached-buffer-realm.js | wrong
-internals/GetOwnProperty/BigInt/detached-buffer-realm.js | wrong
-internals/GetOwnProperty/detached-buffer-realm.js | wrong
-internals/HasProperty/BigInt/detached-buffer-realm.js | wrong
-internals/HasProperty/detached-buffer-realm.js | wrong
-internals/Set/BigInt/detached-buffer-realm.js | wrong
-internals/Set/detached-buffer-realm.js | wrong

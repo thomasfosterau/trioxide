@@ -1,7 +1,7 @@
 //! `ArrayBuffer`, `DataView` and the typed arrays (ECMA-262 §23.2, §25.1, §25.3).
 
 use std::{
-    cell::{Cell, OnceCell, RefCell, RefMut},
+    cell::{Cell, RefCell, RefMut},
     ops::{Deref, DerefMut, Range},
     ptr::{self, NonNull},
     sync::{Arc, atomic::Ordering},
@@ -16,7 +16,7 @@ use crate::{
     length_of_array_like, number_to_uint32,
     object::version,
     operations::{Method, get_method_at},
-    realm::{Intrinsics, intrinsics},
+    realm::{Intrinsics, intrinsics, is_original},
     relative_index, site,
     site::{Site, symbol_site},
     species_constructor, string_to_number, to_bigint, to_boolean, to_index, to_integer_or_infinity,
@@ -478,7 +478,11 @@ impl TypedArray {
             buffer: NonNull::from(buffer(&view.buffer)),
             count,
             end,
-            home: kind(element).0.address(),
+            home: if intrinsics().is_first() {
+                kind(element).0.address()
+            } else {
+                0
+            },
             view,
         }))
     }
@@ -756,22 +760,20 @@ pub(crate) fn numeric_index(key: &PropertyKey) -> Option<usize> {
 }
 
 thread_local! {
-    /// Each element type's prototype and constructor.
-    static KINDS: OnceCell<Vec<(Object, Object)>> = const { OnceCell::new() };
-    /// The getter that every typed array inherits its `length` from.
-    static LENGTH: OnceCell<Object> = const { OnceCell::new() };
-    /// For each element type, the `version` when its arrays were last known to inherit that.
+    /// For each element type, the `version` when its arrays of the first realm were last known to
+    /// inherit the `length` that the language gives them.
     static LENGTHS: [Cell<u64>; 12] = const { [const { Cell::new(u64::MAX) }; 12] };
 }
 
 /// Whether a getter is the one that every typed array inherits its `length` from.
 #[inline]
 pub(crate) fn is_length_getter(getter: &Value) -> bool {
-    matches!(getter, Value::Object(getter) if LENGTH.with(|it| it.get() == Some(getter)))
+    is_original(&intrinsics().originals.typed_array_length, getter)
 }
 
 fn kind(element: Element) -> (Object, Object) {
-    KINDS.with(|kinds| kinds.get().expect("set up with the realm")[element as usize].clone())
+    let kinds = intrinsics().typed_arrays.get();
+    kinds.expect("set up with the realm")[element as usize].clone()
 }
 
 /// The most bytes a buffer can have.
@@ -1583,8 +1585,6 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
         }
         kinds.push((prototype, constructor));
     }
-    KINDS.with(|cell| cell.set(kinds).expect("set up once"));
-
     base.methods(&[
         ("from", 1, |call| {
             let Some(constructor) = call.this.as_constructor() else {
@@ -1660,14 +1660,13 @@ fn set_up_typed_arrays(realm: &Intrinsics) {
         .get(&key!("toString"), &Value::Undefined)
         .expect("just defined");
     base_prototype.define(key!("toString"), to_string, Attributes::HIDDEN);
-    set_up_own_methods(base_prototype);
+    set_up_own_methods(realm);
     base.settle();
-    KINDS.with(|kinds| {
-        for (prototype, constructor) in kinds.get().expect("set above") {
-            prototype.settle();
-            constructor.settle();
-        }
-    });
+    for (prototype, constructor) in &kinds {
+        prototype.settle();
+        constructor.settle();
+    }
+    realm.typed_arrays.set(kinds).expect("set up once");
 }
 
 /// A typed array that `ValidateTypedArray` finds nothing wrong with.
@@ -1699,13 +1698,14 @@ impl array::Receiver for Validated {
 }
 
 /// The element type and prototype methods that differ from arrays'.
-fn set_up_own_methods(prototype: &Object) {
+fn set_up_own_methods(realm: &Intrinsics) {
     fn this<'v>(call: &Call<'v>) -> Completion<&'v TypedArray> {
         match call.this.as_object().map(Object::slots) {
             Some(Slots::TypedArray(array)) => Ok(array),
             _ => Err(incompatible_receiver("TypedArray.prototype", call.this)),
         }
     }
+    let prototype = &realm.typed_array_prototype;
     prototype.getter(key!("buffer"), |call| Ok((&this(call)?.view.buffer).into()));
     prototype.getter(key!("byteLength"), |call| {
         let array = this(call)?;
@@ -1719,7 +1719,7 @@ fn set_up_own_methods(prototype: &Object) {
         Ok(this(call)?.length().unwrap_or(0).into())
     });
     let length = prototype.own_getter(&key!("length"));
-    LENGTH.with(|cell| cell.set(length).expect("set up once"));
+    let _ = realm.originals.typed_array_length.set(length);
     prototype.getter(Symbol::to_string_tag(), |call| {
         Ok(this(call).ok().map(|array| array.element.name()).into())
     });
@@ -2142,10 +2142,92 @@ pub fn view_bytes<const N: usize>(value: &Value, index: impl ListKey) -> Option<
         .then_some(bytes)
 }
 
+/// Where the bytes of a `DataView` are, for a loop that runs no code but its own.
+///
+/// The compiler only makes one of these where, until the loop ends, nothing can detach or resize a
+/// buffer, and what holds the view keeps it.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewBytes {
+    first: *const u8,
+    /// How many bytes there are, or 0 if that isn't known.
+    count: usize,
+    is_known: bool,
+}
+
+impl ViewBytes {
+    /// Looks at what the program declares to be a `DataView`.
+    pub fn of(value: &Value) -> Self {
+        let found = if let Value::Object(object) = value
+            && let Slots::DataView(view) = object.slots()
+            && !buffer(&view.buffer).is_shared()
+            && object.has_only_inherited(&intrinsics().data_view_prototype)
+        {
+            view.byte_length().map(|count| (view, count))
+        } else {
+            None
+        };
+        let Some((view, count)) = found else {
+            return Self {
+                first: ptr::null(),
+                count: 0,
+                is_known: false,
+            };
+        };
+        let first = buffer(&view.buffer).first.get();
+        Self {
+            // SAFETY: the view is inside the buffer, as it has a length.
+            first: unsafe { first.add(view.offset) },
+            count,
+            is_known: true,
+        }
+    }
+
+    /// Whether it is such a view, of memory that isn't shared, whose methods are the language's.
+    #[inline]
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.is_known
+    }
+
+    /// Makes all of this look at the view again each time, because using something else that isn't
+    /// known can run code.
+    #[inline]
+    pub fn forget(&mut self) {
+        self.count = 0;
+        self.is_known = false;
+    }
+
+    /// The bytes at `index`, if they are known to be there.
+    #[expect(
+        clippy::inline_always,
+        reason = "loops are only fast if this check is part of them"
+    )]
+    #[inline(always)]
+    pub fn read<const N: usize>(&self, index: impl ListKey) -> Option<[u8; N]> {
+        let index = index.place()?;
+        if self.count.checked_sub(index)? < N {
+            return None;
+        }
+        // SAFETY: there are `N` bytes from there on, and any are such an array.
+        Some(unsafe { self.first.add(index).cast::<[u8; N]>().read() })
+    }
+}
+
 /// `value.getInt32(index, is_little_endian)` or another method that reads a Rust number, whose
 /// type and the method's names follow.
 #[macro_export]
 macro_rules! view_read {
+    ($bytes:ident of $value:expr, $index:expr, $is_little_endian:expr, $number:ident, $($method:tt)*) => {
+        match ($index, $is_little_endian) {
+            (index, is_little_endian) => match $bytes.read(index) {
+                Some(bytes) if is_little_endian => Ok($number::from_le_bytes(bytes).into()),
+                Some(bytes) => Ok($number::from_be_bytes(bytes).into()),
+                None => {
+                    $crate::view_read!($value, index, is_little_endian, $number, $($method)*)
+                }
+            },
+        }
+    };
     ($value:expr, $index:expr, $is_little_endian:expr, $number:ident, $read:ident, $method:literal, $code:literal) => {
         match ($value, $index, $is_little_endian) {
             (value, index, is_little_endian) => match $crate::view_bytes(value, index) {

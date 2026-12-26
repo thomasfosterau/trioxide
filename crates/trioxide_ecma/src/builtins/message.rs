@@ -168,7 +168,7 @@ impl Packer {
             Slots::String(own) => Packed::Primitive(Part::String(own.to_flat())),
             Slots::BigInt(own) => Packed::Primitive(Part::BigInt(own.large().into_owned())),
             Slots::Date(time) => Packed::Date(time.get()),
-            Slots::RegExp(regexp) => {
+            Slots::RegExp(regexp, _) => {
                 let regexp = regexp.borrow();
                 Packed::RegExp(regexp.source.to_flat(), regexp.flags.to_flat())
             }

@@ -44,6 +44,7 @@ mod reads;
 mod regexps;
 mod rests;
 mod scripts;
+mod slices;
 mod stack;
 mod statics;
 mod strings;
@@ -74,7 +75,7 @@ use crate::{
     statics::Statics,
 };
 pub use crate::{
-    declared::{instance_name, letter_of, typed_name},
+    declared::{instance_name, instance_result, letter_of, typed_name},
     environment::{CustomEnvironment, Environment, EnvironmentPreset},
     target::Target,
 };
@@ -111,6 +112,9 @@ pub struct Input<'s> {
     pub facts: Option<&'s Facts>,
     /// What there is besides the language where it runs.
     pub environment: &'s Environment,
+    /// How many threads run copies of a server, with 0 for one on each core. `None` for the usual
+    /// one thread.
+    pub server_threads: Option<usize>,
     /// What runs it.
     pub target: Target,
 }
@@ -332,13 +336,26 @@ pub fn translate(input: &Input<'_>) -> Result<Program, Vec<Diagnostic>> {
         let others = input.workers.iter().filter(|id| **id != input.entry);
         processes.extend(others);
     }
+    let own_copies = match input.target {
+        Target::Workers => Some("Cloudflare starts copies of a Worker itself"),
+        Target::Native => {
+            cluster.map(|_| "the program starts copies of itself with `node:cluster`")
+        }
+    };
+    let server_threads = input.server_threads.filter(|_| own_copies.is_none());
+    if let (Some(reason), Some(_)) = (own_copies, input.server_threads) {
+        warnings.push(Diagnostic::warning(format!(
+            "`serverThreads` is ignored, because {reason}"
+        )));
+    }
     let program = lower::program(
         &mut graph,
         input.entry,
         threads.as_ref(),
-        &lower::Processes {
-            modules: &processes,
+        &lower::Copies {
+            processes: &processes,
             cluster,
+            server_threads,
         },
         &cyclic,
         &missing.globals,

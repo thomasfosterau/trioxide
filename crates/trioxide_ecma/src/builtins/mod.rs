@@ -106,7 +106,8 @@ pub(crate) enum Slots {
     Promise(Promise),
     Proxy(Proxy),
     RawJson,
-    RegExp(RefCell<Rc<regexp::RegExp>>),
+    /// With the realm whose `RegExp.prototype.compile` can change it, if one can.
+    RegExp(RefCell<Rc<regexp::RegExp>>, Option<&'static Intrinsics>),
     Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
@@ -179,7 +180,7 @@ impl Slots {
             | Self::Error(_)
             | Self::Number(_)
             | Self::RawJson
-            | Self::RegExp(_)
+            | Self::RegExp(..)
             | Self::String(_)
             | Self::Symbol(_)
             | Self::TextDecoder(_) => {}

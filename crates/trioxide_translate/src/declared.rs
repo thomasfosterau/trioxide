@@ -7,8 +7,9 @@
 //! `true` or this object, `*` for anything, then `~` if it can be `null` and `?` if a property can be
 //! left out. The names of variables end in one of the first three after [`TYPE`], or in one of
 //! [`TYPED_ARRAYS`], or in `k_` and the name of a class. Those of private fields can end in the last.
+//! A directive says it for what a function returns, see [`instance_result`].
 
-use oxc_ast::ast::{Argument, CallExpression, Expression};
+use oxc_ast::ast::{Argument, CallExpression, Directive, Expression};
 
 use trioxide_types::TypedArrayKind;
 
@@ -38,6 +39,21 @@ pub fn declared_class(name: &str) -> Option<(&str, Option<&str>)> {
         .rsplit_once('_')
         .filter(|(_, number)| !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit()));
     Some((class, of_copy.map(|(name, _)| name)))
+}
+
+/// The start of a directive that says what a function returns.
+const RESULT: &str = "trioxide:returns ";
+
+/// The directive for a function that is declared to return instances of a class, `null` or
+/// `undefined`.
+pub fn instance_result(class: &str) -> String {
+    format!("\"{RESULT}{class}\";")
+}
+
+/// The class whose instances a function with these directives is declared to return.
+pub fn declared_result(directives: &[Directive<'_>]) -> Option<String> {
+    let mut texts = directives.iter().map(|it| it.directive.as_str());
+    texts.find_map(|it| it.strip_prefix(RESULT).map(str::to_owned))
 }
 
 /// A variable's name without its type.

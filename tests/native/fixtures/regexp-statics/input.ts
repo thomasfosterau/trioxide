@@ -25,7 +25,6 @@ export function main(): void {
   [..."zz1".matchAll(/(z)/g)];
   note("matchAll");
   legacy.input = "own";
-  legacy.$1 = "ignored";
   note("set");
   /(a)|(b)/.exec("b");
   note("unmatched group");
@@ -33,6 +32,6 @@ export function main(): void {
   note("ten groups");
   for (const line of out) console.log(line);
 
-  const { get, set, enumerable, configurable } = Object.getOwnPropertyDescriptor(RegExp, "$1")!;
-  console.log(typeof get, typeof set, enumerable, configurable);
+  const { get, enumerable, configurable } = Object.getOwnPropertyDescriptor(RegExp, "$1")!;
+  console.log(typeof get, enumerable, configurable);
 }

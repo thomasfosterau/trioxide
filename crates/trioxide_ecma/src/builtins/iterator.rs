@@ -302,41 +302,42 @@ fn step(iterator: &BuiltinIterator) -> Completion {
     Ok(create_iter_result_object(value.into(), done))
 }
 
-thread_local!(static ORIGINAL_NEXT: [OnceCell<Object>; Brand::Helper as usize + 1] =
-    const { [const { OnceCell::new() }; Brand::Helper as usize + 1] });
-
 impl Brand {
+    /// How many there are.
+    pub(crate) const COUNT: usize = Self::Helper as usize + 1;
+
     /// Whether a function is the original `next` of iterators of this kind.
     pub(crate) fn is_original_next(self, function: &Object) -> bool {
-        ORIGINAL_NEXT.with(|all| all.get(self as usize)?.get().map(|next| next == function))
-            == Some(true)
+        let next = intrinsics().originals.iterators.get(self as usize);
+        next.and_then(OnceCell::get) == Some(function)
     }
 
     /// Defines `next` of such iterators.
-    fn define_next(self, prototype: &Object, code: function::Code) {
+    fn define_next(self, realm: &Intrinsics, prototype: &Object, code: function::Code) {
         let next = function::builtin("next", 0, code);
         prototype.define(key!("next"), (&next).into(), Attributes::HIDDEN);
-        ORIGINAL_NEXT.with(|all| all[self as usize].set(next).expect("set up once"));
+        let original = realm.originals.iterators[self as usize].set(next);
+        original.expect("set up once");
     }
 }
 
 pub(super) fn set_up(realm: &Intrinsics) {
-    Brand::Array.define_next(&realm.array_iterator_prototype, |call| {
+    Brand::Array.define_next(realm, &realm.array_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::Array)?)
     });
-    Brand::String.define_next(&realm.string_iterator_prototype, |call| {
+    Brand::String.define_next(realm, &realm.string_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::String)?)
     });
-    Brand::Map.define_next(&realm.map_iterator_prototype, |call| {
+    Brand::Map.define_next(realm, &realm.map_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::Map)?)
     });
-    Brand::Set.define_next(&realm.set_iterator_prototype, |call| {
+    Brand::Set.define_next(realm, &realm.set_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::Set)?)
     });
-    Brand::RegExpString.define_next(&realm.regexp_string_iterator_prototype, |call| {
+    Brand::RegExpString.define_next(realm, &realm.regexp_string_iterator_prototype, |call| {
         step(this_iterator(call.this, Brand::RegExpString)?)
     });
-    Brand::Helper.define_next(&realm.iterator_helper_prototype, |call| {
+    Brand::Helper.define_next(realm, &realm.iterator_helper_prototype, |call| {
         step(this_iterator(call.this, Brand::Helper)?)
     });
     for (prototype, tag) in [

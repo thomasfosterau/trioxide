@@ -18,6 +18,7 @@ use tokio::net::{UnixListener, UnixStream};
 use super::descriptor::Descriptor;
 #[cfg(not(unix))]
 use super::descriptor::Reading;
+use super::shared::{Load, Share};
 
 pub(super) enum Connection {
     Tcp(TcpStream),
@@ -34,6 +35,8 @@ pub(super) enum Listener {
     Tcp(TcpListener),
     #[cfg(unix)]
     Unix(UnixListener),
+    /// Of several copies of the program.
+    Shared(Share),
 }
 
 impl Connection {
@@ -199,12 +202,15 @@ impl Connection {
 }
 
 impl Listener {
-    pub(super) async fn accept(&self) -> io::Result<Connection> {
-        Ok(match self {
+    /// The next connection, and what to keep for as long as it is open.
+    pub(super) async fn accept(&self) -> io::Result<(Connection, Option<Load>)> {
+        let connection = match self {
             Self::Tcp(listener) => Connection::Tcp(listener.accept().await?.0),
             #[cfg(unix)]
             Self::Unix(listener) => Connection::Unix(listener.accept().await?.0),
-        })
+            Self::Shared(share) => return share.accept().await,
+        };
+        Ok((connection, None))
     }
 
     /// Makes a Unix socket at a path. One that starts with a null byte is a name that has no file,
