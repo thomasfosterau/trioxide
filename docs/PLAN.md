@@ -929,6 +929,12 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   `bool`, and closures hold a copy of a variable that never changes. Only one that changes and
   that closures share is a counted `Binding`. The check for use before initialisation is emitted
   only where it can fail. 32-bit integers stay integers from one bitwise operation to the next.
+- What compilers for older engines and bundlers make of functions gets three things more. A `var`
+  that is only used after its declaration in the block of that is a `let`
+  (`trioxide_translate/src/block_variables.rs`). Eight or more captured variables of a function share
+  one `Binding` (`Binding::scope`), so that a function captures one thing instead of dozens. And
+  `arguments[i]` and `f.apply(x, arguments)` read what was passed, so the object for `arguments`
+  is only made if something else uses it, or sloppy code assigns a parameter.
 - `--train <command>` builds twice (`trioxide_native::training`): first with LLVM's counters, then,
   after the command has used that binary, with the profile. The counters are mapped into the
   profile's file, so a killed server leaves them too. The default build needs no training, and

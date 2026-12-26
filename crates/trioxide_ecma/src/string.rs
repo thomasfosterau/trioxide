@@ -1,6 +1,7 @@
 //! The String type: immutable sequences of UTF-16 code units.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, UnsafeCell},
     cmp::Ordering,
     fmt,
@@ -512,6 +513,18 @@ impl JsString {
             }
     }
 
+    /// The string's code units as bytes, for comparing it with ASCII texts. `None` if it isn't
+    /// equal to any.
+    pub fn case_text(&self) -> Option<Cow<'_, [u8]>> {
+        match self.units() {
+            Units::Latin1(units) => Some(Cow::Borrowed(units)),
+            Units::Utf16(units) => {
+                let units = units.iter().map(|unit| u8::try_from(*unit).ok());
+                units.collect::<Option<Vec<u8>>>().map(Cow::Owned)
+            }
+        }
+    }
+
     /// The string's bytes, if every code unit is ASCII.
     pub fn as_ascii(&self) -> Option<&str> {
         let Units::Latin1(units) = self.units() else {
@@ -575,6 +588,15 @@ impl Drop for JsString {
             // SAFETY: it is from `Rc::into_raw`, and this gives back the count of `self`.
             unsafe { Rc::decrement_strong_count(self.0.as_ptr().cast::<Inner>()) }
         }
+    }
+}
+
+/// [`JsString::case_text`] of a value, which is `None` if that isn't a String.
+#[inline]
+pub fn case_text(value: &crate::Value) -> Option<Cow<'_, [u8]>> {
+    match value {
+        crate::Value::String(text) => text.case_text(),
+        _ => None,
     }
 }
 

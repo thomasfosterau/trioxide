@@ -424,6 +424,67 @@ impl<'v> Method<'v> {
             _ => Err(not_a_function(source)),
         }
     }
+
+    /// Calls it as `apply` with `arguments`, for which `object` makes the object if anything
+    /// but the language's own `apply` needs it.
+    pub fn apply(
+        &self,
+        this: &Value,
+        arguments: &[Value],
+        object: impl FnOnce() -> Object,
+        source: &str,
+    ) -> Completion {
+        if let Value::Object(function) = self.this
+            && crate::builtins::is_apply(&self.function)
+            && function.is_callable()
+        {
+            return function.call(this, arguments);
+        }
+        self.call(&[this.clone(), object().into()], source)
+    }
+}
+
+/// `arguments[index]` in a function that has no object for `arguments`. `object` makes one, for
+/// what the object would inherit.
+#[inline]
+pub fn argument_at(arguments: &[Value], index: f64, object: impl FnOnce() -> Object) -> Completion {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "what doesn't fit is another number then"
+    )]
+    let place = index as usize;
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::float_cmp,
+        reason = "only whole numbers are places, and arguments are few"
+    )]
+    let is_place = place as f64 == index;
+    match arguments.get(place) {
+        Some(argument) if is_place => Ok(argument.clone()),
+        None if is_place && !has_inherited(place)? => Ok(Value::Undefined),
+        _ => get_element(&object().into(), &Value::number(index)),
+    }
+}
+
+/// Whether a program gave `Object.prototype` such a property.
+fn has_inherited(index: usize) -> Completion<bool> {
+    let prototype = &intrinsics().object_prototype;
+    let property = prototype.get_own_property(&PropertyKey::from_index(index))?;
+    Ok(property.is_some())
+}
+
+/// The same for any value as the index.
+#[inline]
+pub fn argument_element(
+    arguments: &[Value],
+    index: &Value,
+    object: impl FnOnce() -> Object,
+) -> Completion {
+    match index {
+        Value::Number(index) => argument_at(arguments, index.get(), object),
+        _ => get_element(&object().into(), index),
+    }
 }
 
 #[cold]
