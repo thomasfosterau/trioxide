@@ -54,6 +54,7 @@ const REQUESTS = [
   '/timers',
   '/environment',
   '/date',
+  '/now',
   '/deep',
   '/text',
   '/error',

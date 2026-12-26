@@ -43,6 +43,12 @@ export const runtime: Record<string, Route> = {
     return Response.json([date, new Intl.DateTimeFormat("en-US", { timeZone: "UTC" }).format(date), date.getTimezoneOffset()]);
   },
 
+  "/now": () => {
+    const { Temporal } = globalThis as unknown as { Temporal: any };
+    const age = Date.now() - Temporal.Now.instant().epochMilliseconds;
+    return Response.json([Math.abs(age) < 1000, Temporal.Now.timeZoneId()]);
+  },
+
   "/deep": () => {
     try {
       return new Response(String(depth(0)));
