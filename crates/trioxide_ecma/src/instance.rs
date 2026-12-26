@@ -19,6 +19,7 @@ use crate::{
     error::type_error,
     heap::{self, Freed, Header},
     list::Elements,
+    mixed::{Mixed, is_newer_mixed},
     operations::{get_v, put_value},
     trace::{Reference, Trace as _, Tracer},
 };
@@ -377,6 +378,39 @@ impl<T> Drop for Link<T> {
     }
 }
 
+/// A field for a union with an instance that can lead back to the one the field is in.
+pub struct MixedLink<T: 'static>(Cell<Mixed<T>>);
+
+impl<T> Default for MixedLink<T> {
+    fn default() -> Self {
+        Self(Cell::new(Mixed::Undefined))
+    }
+}
+
+impl<T> MixedLink<T> {
+    /// [`Link::new`].
+    #[inline]
+    pub const fn new(value: Mixed<T>) -> Self {
+        Self(Cell::new(value))
+    }
+
+    /// Its value.
+    #[inline]
+    pub fn get(&self) -> Mixed<T> {
+        copy_of(&self.0)
+    }
+}
+
+impl<T> Drop for MixedLink<T> {
+    #[inline]
+    fn drop(&mut self) {
+        // A long chain would overflow the stack.
+        if heap::is_stack_deep() {
+            Nests::free_later(self.0.take());
+        }
+    }
+}
+
 /// What a [`Nested`] field can hold.
 pub trait Nests {
     /// Drops it later, where that could overflow the stack.
@@ -463,6 +497,40 @@ impl<T> InstanceVariable<T> {
     }
 }
 
+/// A top-level variable that holds instances or primitive values.
+pub struct MixedVariable<T>(ManuallyDrop<Cell<Mixed<T>>>);
+
+impl<T> MixedVariable<T> {
+    /// [`InstanceVariable::new`].
+    #[expect(clippy::new_without_default, reason = "`Default` can't be `const`")]
+    pub const fn new() -> Self {
+        Self(ManuallyDrop::new(Cell::new(Mixed::Undefined)))
+    }
+
+    /// Its value, or `undefined` before it has one.
+    #[inline]
+    pub fn get(&self) -> Mixed<T> {
+        copy_of(&self.0)
+    }
+
+    /// Changes its value.
+    #[inline]
+    pub fn set(&self, value: Mixed<T>) {
+        self.0.set(value);
+    }
+}
+
+/// Declares a module's top-level variables that hold instances or primitive values.
+#[macro_export]
+macro_rules! mixed_environment {
+    ($($name:ident: $of:ty),* $(,)?) => {
+        ::std::thread_local! {
+            $(static $name: $crate::MixedVariable<$of> =
+                const { $crate::MixedVariable::new() };)*
+        }
+    };
+}
+
 /// Declares a module's top-level variables that hold instances.
 #[macro_export]
 macro_rules! instance_environment {
@@ -502,6 +570,33 @@ impl Links<'_, '_> {
     pub fn instance<T: Cyclic>(&mut self, value: &Nullable<T>) {
         if let (Tracer::Visit(visit), Some(instance)) = (&mut *self.0, value.object()) {
             visit(Reference::Instance(instance));
+        }
+    }
+
+    /// Reports a union that a table refers to.
+    pub fn mixed<T: Cyclic>(&mut self, value: &Mixed<T>) {
+        if let (Tracer::Visit(visit), Mixed::Object(instance)) = (&mut *self.0, value) {
+            visit(Reference::Instance(instance));
+        }
+    }
+
+    /// Reports what a field for unions refers to, or clears it.
+    pub fn mixed_link<T: Cyclic>(&mut self, link: &MixedLink<T>) {
+        let value = link.0.take();
+        if self.is_visiting() {
+            self.mixed(&value);
+            link.0.set(value);
+        }
+    }
+
+    /// Reports what a list of unions refers to, or clears it.
+    pub fn mixed_elements<T: Cyclic>(&mut self, elements: &Elements<Mixed<T>>) {
+        if self.is_visiting() {
+            for value in elements.0.borrow().values() {
+                self.mixed(value);
+            }
+        } else {
+            let _contents = elements.0.take();
         }
     }
 
@@ -568,6 +663,16 @@ impl<T: Cyclic> Instance<T> {
         let is_newer = matches!(value.object(), Some(other)
             if self.header().is_older_than_node(other.header()));
         // Dropped once the field has its new value.
+        let _old = field(self).0.replace(value);
+        if is_newer {
+            heap::add_candidate(Reference::Instance(self));
+        }
+    }
+
+    /// Assigns one of the instance's own fields for unions.
+    #[inline]
+    pub fn link_mixed<U: Cyclic>(&self, field: impl FnOnce(&T) -> &MixedLink<U>, value: Mixed<U>) {
+        let is_newer = is_newer_mixed(&**self, &value);
         let _old = field(self).0.replace(value);
         if is_newer {
             heap::add_candidate(Reference::Instance(self));

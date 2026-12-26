@@ -223,6 +223,10 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if !is_left {
                         run.push_str("Ok(js::Nullable::UNDEFINED)");
                     }
+                } else if matches!(self.body.returns, Type::Mixed(_)) {
+                    if !is_left {
+                        run.push_str("Ok(js::Mixed::Undefined)");
+                    }
                 } else if self.body.returns.is_optional() || self.body.returns == Type::OptionalTag
                 {
                     if !is_left {
@@ -493,7 +497,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 // One for instances is empty until its first declaration, which runs before
                 // anything uses it.
                 (Storage::Constant | Storage::Cell | Storage::Fixed, _)
-                | (Storage::Static, Type::Instance(_)) => Ok(()),
+                | (Storage::Static, Type::Instance(_) | Type::Mixed(_)) => Ok(()),
                 (Storage::Static, _) => {
                     writeln!(statics, "{name}.initialize(js::Value::Undefined);")
                 }
@@ -516,7 +520,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     writeln!(out, "let mut {name} = js::JsString::empty();")
                 }
                 // Its first declaration always runs before anything uses it.
-                (Storage::Local, ty @ Type::Instance(_)) => {
+                (Storage::Local, ty @ (Type::Instance(_) | Type::Mixed(_))) => {
                     writeln!(out, "let mut {name}: {};", self.representation(ty))
                 }
                 (Storage::Local, _) => writeln!(out, "let mut {name} = js::Value::Undefined;"),
@@ -697,6 +701,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         if analysis.by_reference.contains(&symbol) {
             match (ty, argument.ty) {
                 (Type::Instance(to), Type::Instance(from)) if to == from => argument.by_ref(),
+                (Type::Mixed(to), Type::Mixed(from)) if to == from => argument.by_ref(),
                 (Type::Instance(to), Type::Instance(_)) if argument.kind != Kind::Owned => {
                     let convert = if to.is_nullable {
                         "as_nullable"
@@ -708,7 +713,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 (Type::String, Type::String) | (Type::OptionalString, Type::OptionalString) => {
                     argument.string_ref()
                 }
-                (Type::Instance(_) | Type::OptionalString, _) => {
+                (Type::Instance(_) | Type::Mixed(_) | Type::OptionalString, _) => {
                     format!("&{}", argument.represented_as(ty))
                 }
                 (Type::String, _) => format!("js::known_string({})", argument.by_ref()),

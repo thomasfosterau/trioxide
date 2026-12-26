@@ -81,7 +81,7 @@ impl<'a> Lowerer<'_, 'a> {
     ) {
         let returns = function.result();
         // The promise can't be for an instance.
-        if matches!(returns, Type::Instance(_)) {
+        if returns.structure().is_some() {
             return;
         }
         let (mut signature, mut kept, mut passed) = (String::new(), String::new(), String::new());

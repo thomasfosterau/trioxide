@@ -216,6 +216,8 @@ pub enum Type {
     Instance(InstanceType),
     /// A `BigInt` that a Rust integer of this width holds. While types are inferred, any `BigInt`.
     BigInt(Width),
+    /// An instance of this struct, `null`, `undefined`, a Boolean, a Number or a String.
+    Mixed(StructId),
     /// Any ECMAScript language value.
     Any,
     /// How what only holds texts that are literals keeps a String. No value has this type.
@@ -248,7 +250,17 @@ impl Type {
             Self::String | Self::OptionalString | Self::Tag | Self::OptionalTag => {
                 Self::OptionalString
             }
-            Self::Instance(_) | Self::BigInt(_) | Self::Any | Self::Integer => Self::Any,
+            Self::Instance(_) | Self::Mixed(_) | Self::BigInt(_) | Self::Any | Self::Integer => {
+                Self::Any
+            }
+        }
+    }
+
+    /// The struct of the instances that it has.
+    pub fn structure(self) -> Option<StructId> {
+        match self {
+            Self::Instance(InstanceType { of, .. }) | Self::Mixed(of) => Some(of),
+            _ => None,
         }
     }
 
@@ -2391,7 +2403,7 @@ impl Analysis {
         for variable in self.variables.values_mut() {
             let is_shared = match variable.storage {
                 Storage::Cell => !variable.stored().is_copied(),
-                Storage::Fixed => matches!(variable.ty, Type::Instance(_)),
+                Storage::Fixed => matches!(variable.ty, Type::Instance(_) | Type::Mixed(_)),
                 _ => false,
             };
             if is_shared {
@@ -2402,7 +2414,11 @@ impl Analysis {
         for symbol in functions.flat_map(|direct| &direct.parameters) {
             if matches!(
                 self.variables[symbol].stored(),
-                Type::Any | Type::String | Type::OptionalString | Type::Instance(_)
+                Type::Any
+                    | Type::String
+                    | Type::OptionalString
+                    | Type::Instance(_)
+                    | Type::Mixed(_)
             ) && !scoping.symbol_is_mutated(*symbol)
                 && scoping.symbol_redeclarations(*symbol).is_empty()
             {
@@ -2532,6 +2548,7 @@ fn find_structs<'a>(
             is_math_spread: Box::new(|call| {
                 math_spread(collector.math_is_intrinsic, collector.scoping, call).is_some()
             }),
+            narrowing: structs::Narrowing::find(module.program, collector.scoping),
             private_id: Box::new(private_id),
             first_private: first,
         });
@@ -2652,12 +2669,12 @@ fn use_structs(drafts: &mut [Draft<'_, '_>], found: &[(Structs, FieldValues<'_>)
         }
         for (symbol, ty) in &structs.variables {
             if let Some(variable) = draft.variables.get_mut(symbol) {
-                variable.ty = Type::Instance(*ty);
+                variable.ty = *ty;
             }
         }
         for (function, ty) in &structs.returns {
             if let Some(direct) = draft.direct.get_mut(function) {
-                direct.returns = Type::Instance(*ty);
+                direct.returns = *ty;
             }
         }
     }
@@ -3204,7 +3221,7 @@ impl Analysis {
                         }
                         Storage::Constant => false,
                     };
-                    can_be_typed && !matches!(variable.ty, Type::Instance(_))
+                    can_be_typed && variable.ty.structure().is_none()
                 }) && (self.known.symbol(**symbol) != Type::Any
                     || declared_type(scoping, **symbol).is_some()
                     || !assignments
@@ -3330,7 +3347,9 @@ impl Analysis {
             let results: Vec<(NodeId, Type)> = self
                 .direct
                 .iter()
-                .filter(|(_, function)| !matches!(function.returns, Type::Any | Type::Instance(_)))
+                .filter(|(_, function)| {
+                    function.returns != Type::Any && function.returns.structure().is_none()
+                })
                 .map(|(id, function)| {
                     let ty = |node: &NodeId| match nodes.kind(*node) {
                         AstKind::ReturnStatement(statement) => statement
@@ -3358,7 +3377,7 @@ impl Analysis {
             }
             for &(of, field, value) in &parts.field_values {
                 let current = self.structs.all[of.0].fields[field].ty;
-                if matches!(current, Type::Any | Type::Instance(_)) {
+                if current == Type::Any || current.structure().is_some() {
                     continue;
                 }
                 let ty = current.join(match value {
@@ -3559,6 +3578,9 @@ impl Analysis {
         if self.structs.class_names.contains_key(&expression.node_id()) {
             return Type::String;
         }
+        if let Some(ty) = self.structs.mixed.get(&expression.node_id()) {
+            return *ty;
+        }
         match self.type_of_syntax(scoping, expression) {
             Type::Any => self.known.node(expression.node_id()),
             // The program may have found out that it isn't `undefined`.
@@ -3671,7 +3693,7 @@ impl Analysis {
                 }
                 // Awaiting a primitive value gives that.
                 None => match ty(&it.argument) {
-                    Type::Instance(_) => Type::Any,
+                    Type::Instance(_) | Type::Mixed(_) => Type::Any,
                     ty => ty,
                 },
             },

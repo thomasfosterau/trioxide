@@ -44,14 +44,14 @@ impl<'a> Lowerer<'_, 'a> {
         // The collector follows only what can lead back to the collection.
         let links: Vec<_> = it.fields.iter().zip(["key", "value"]).collect();
         let links = links.into_iter().filter(|(field, _)| field.is_link);
-        let is_instance = |ty: Type| matches!(ty, Type::Instance(_));
         let notes = if it.is_cyclic {
             let is_newer = links.clone().map(|(field, name)| {
-                if is_instance(field.ty) {
-                    format!("js::is_newer(self, {name})")
-                } else {
-                    format!("js::is_newer_value(self, {name})")
-                }
+                let is_newer = match field.ty {
+                    Type::Instance(_) => "is_newer",
+                    Type::Mixed(_) => "is_newer_mixed",
+                    _ => "is_newer_value",
+                };
+                format!("js::{is_newer}(self, {name})")
             });
             format!(
                 "fn is_older_than(&self, key: &{key}, value: &{value}) -> bool {{ {} }}
@@ -77,10 +77,10 @@ impl<'a> Lowerer<'_, 'a> {
         );
         if it.is_cyclic {
             let links = links.map(|(field, name)| {
-                let method = if is_instance(field.ty) {
-                    "instance"
-                } else {
-                    "any"
+                let method = match field.ty {
+                    Type::Instance(_) => "instance",
+                    Type::Mixed(_) => "mixed",
+                    _ => "any",
                 };
                 format!("links.{method}({name});")
             });

@@ -45,6 +45,7 @@ mod key;
 mod lasting;
 mod list;
 mod literal;
+mod mixed;
 mod module;
 mod object;
 mod operations;
@@ -130,7 +131,8 @@ pub use self::{
         set_inspect_defaults, set_inspect_function, string_width,
     },
     instance::{
-        Cyclic, Field, Instance, InstanceVariable, Link, Links, Nested, Nests, Nullable, ValueLink,
+        Cyclic, Field, Instance, InstanceVariable, Link, Links, MixedLink, MixedVariable, Nested,
+        Nests, Nullable, ValueLink,
     },
     items::Items,
     json::{
@@ -143,6 +145,7 @@ pub use self::{
         OptionalString, added, array_length, is_newer, is_newer_value,
     },
     literal::{Literal, object_literal},
+    mixed::{Mixed, is_newer_mixed},
     module::{
         KnownModule, ModuleEvaluation, ModuleRecord, ModuleStatus, evaluate_module,
         has_process_module, import_call, import_meta, import_module, process_module,
