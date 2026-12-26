@@ -1528,8 +1528,11 @@ impl<'a> Lowerer<'_, 'a> {
         let symbol = function.constant()?;
         let home = &self.graph.0[place];
         let binding = if place != self.place {
-            let is_cyclic = self.cyclic.contains(&home.id);
-            let binding = is_cyclic.then(|| &home.analysis.statics[&Capture::Symbol(symbol)])?;
+            // Modules that the other one doesn't import run after it.
+            let is_early = [self.module.id, home.id]
+                .iter()
+                .all(|it| self.cyclic.contains(it));
+            let binding = is_early.then(|| &home.analysis.statics[&Capture::Symbol(symbol)])?;
             self.item(place, binding)
         } else if self.variable(symbol)?.is_checked {
             self.name(Capture::Symbol(symbol))

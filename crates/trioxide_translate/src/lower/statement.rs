@@ -330,6 +330,12 @@ impl<'a> Lowerer<'_, 'a> {
                 .as_ref()
                 .is_some_and(|it| self.local_function(it))
             {
+                if let Some(symbol) = id
+                    && self.module.analysis.is_called_early(symbol)
+                {
+                    let name = self.name(Capture::Symbol(symbol));
+                    let _ = writeln!(out, "{name}.initialize(js::Value::Undefined);");
+                }
                 continue;
             }
             let Some(init) = &declarator.init else {
