@@ -28,15 +28,6 @@ const HOST: &str = include_str!("host.js");
 const PRINT: &str = "function print(value) { console.log(String(value)); }\n";
 /// What a test prints when it ends, unless it says itself how it ended.
 pub const FINISHED: &str = "Test262:Finished";
-/// Where the harness makes functions from strings, which compiled programs can't, and code that
-/// does the same. Tests of anything else shouldn't fail for lack of `Function`.
-const REPLACED: [(&str, &str); 2] = [
-    ("Function(\"return this;\")()", "globalThis"),
-    (
-        "new Function('return class My' + type + ' extends ' + type + ' {}')()",
-        "Object.defineProperty(class extends globalThis[type] {}, 'name', { value: 'My' + type })",
-    ),
-];
 
 /// How the code of a test is run. Most tests are run as sloppy and as strict code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -103,11 +94,7 @@ impl Harness {
         files.extend(metadata.includes.iter().map(String::as_str));
         let mut code = PRINT.to_owned();
         for file in files {
-            let text = fs::read_to_string(self.directory.join(file))?;
-            let replaced = REPLACED
-                .iter()
-                .fold(text, |text, (from, to)| text.replace(from, to));
-            code.push_str(&replaced);
+            code.push_str(&fs::read_to_string(self.directory.join(file))?);
             code.push('\n');
         }
         if test.contains("$262") || code.contains("$262") {

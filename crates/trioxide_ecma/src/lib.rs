@@ -41,6 +41,8 @@ mod hooks;
 mod host;
 mod inspect;
 mod instance;
+#[cfg(feature = "interpret")]
+mod interpret;
 mod items;
 mod json;
 mod key;
@@ -73,6 +75,8 @@ static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub use allocator::{MemoryUsage, memory_usage};
+#[cfg(feature = "interpret")]
+pub use interpret::evaluate_script;
 pub use trioxide_rt::math;
 
 pub use self::{

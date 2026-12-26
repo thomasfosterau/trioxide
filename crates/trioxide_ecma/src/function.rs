@@ -102,10 +102,15 @@ impl Call<'_> {
 
     /// The function's `[[HomeObject]]`, which `super` starts from.
     pub fn home_object(&self) -> Value {
-        match self.function.slots() {
-            Slots::Function(function) => function.home_object.borrow().as_ref().into(),
-            _ => Value::Undefined,
-        }
+        home_object(self.function)
+    }
+}
+
+/// The object that `super` in a function starts from.
+pub(crate) fn home_object(function: &Object) -> Value {
+    match function.slots() {
+        Slots::Function(function) => function.home_object.borrow().as_ref().into(),
+        _ => Value::Undefined,
     }
 }
 
@@ -403,6 +408,18 @@ pub fn function_create<const N: usize>(
     captures: [&Binding; N],
     code: Code,
 ) -> Object {
+    let captures = captures.into_iter().cloned().collect();
+    function_create_with(kind, name, length, captures, code)
+}
+
+/// [`function_create`] with any number of bindings.
+pub(crate) fn function_create_with(
+    kind: FunctionKind,
+    name: &PropertyKey,
+    length: u32,
+    captures: Box<[Binding]>,
+    code: Code,
+) -> Object {
     let intrinsics = intrinsics();
     let prototype = match kind {
         FunctionKind::Async => &intrinsics.async_function_prototype,
@@ -411,7 +428,7 @@ pub fn function_create<const N: usize>(
         _ => &intrinsics.function_prototype,
     };
     let mut function = Function::new(Behaviour::Compiled(kind, code), name.clone(), length);
-    function.captures = captures.into_iter().cloned().collect();
+    function.captures = captures;
     Object::with_slots(Some(prototype.clone()), Slots::Function(Box::new(function)))
 }
 
@@ -512,6 +529,15 @@ pub(crate) fn function_prototype(object_prototype: Object) -> Object {
     )
 }
 
+/// What a compiled function captured.
+#[cfg(feature = "interpret")]
+pub(crate) fn captures_of(function: &Object) -> Option<&[Binding]> {
+    match function.slots() {
+        Slots::Function(function) if function.kind().is_some() => Some(&function.captures),
+        _ => None,
+    }
+}
+
 /// `MakeMethod`: gives a function the object `super` starts from.
 pub fn make_method(function: &Object, home_object: &Object) {
     if let Slots::Function(slots) = function.slots() {
@@ -567,8 +593,12 @@ pub(crate) fn function_name(function: &Object) -> String {
 }
 
 /// `Function.prototype.toString`. The source text isn't available
-/// (`HostHasSourceTextAvailable`).
+/// (`HostHasSourceTextAvailable`), except of functions made at run time.
 pub(crate) fn function_to_string(function: &Object) -> JsString {
+    #[cfg(feature = "interpret")]
+    if let Some(source) = crate::interpret::source_of(function) {
+        return source;
+    }
     format!("function {}() {{ [native code] }}", function_name(function)).into()
 }
 

@@ -1468,7 +1468,7 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   (`trioxide_common`'s `sloppy.rs`): it is parsed as CommonJS, and its functions call the operations in
   `trioxide_ecma`'s `operations/sloppy.rs`, for what strict code does otherwise: `this`, assignments and `delete`s that
   fail, new global variables, `arguments` that is tied to parameters, and functions in blocks. The passes and
-  the whole-program analysis leave such files alone, so strict ones are faster. `with`, `eval` and a function's `caller` and `arguments`
+  the whole-program analysis leave such files alone, so strict ones are faster. `with`, direct `eval` and a function's `caller` and `arguments`
   are missing. `node:module` lacks what loads or
   changes code: `register`, `registerHooks`, `stripTypeScriptTypes` and
   `syncBuiltinESMExports`.
@@ -1524,8 +1524,14 @@ a binary through Rust; `--emit=rust` prints the Rust. The program is translated 
   output (`trioxide_js::lower_namespace_variables`, which the JS output uses too). `export =` is
   the module's default export, and `import x = require()` an import.
 - What can't be translated is a compile error, since the binary has no JS engine to fall back
-  to. Not supported yet: `eval` and `new Function`, `with`,
+  to. Not supported yet: direct calls of `eval`, `with`,
   Node's other modules, and npm packages without source.
+- Functions made of strings (`new Function`) and `eval` called indirectly run in an interpreter that
+  is part of the runtime (`trioxide_ecma/src/interpret`): oxc parses the text and checks it for early
+  errors, and a compiler turns it into instructions for a stack machine. Its functions, scopes and
+  classes are the ones that compiled code uses, and it calls the same abstract operations, so each side can
+  use what the other makes. It adds about 1.9 MB, so it is a feature, `interpret`, for programs that name
+  `eval`, or use `Function` for more than `instanceof` and its prototype (`features.rs`).
 - `Intl` has `Collator`, `ListFormat`, `Segmenter` and `Locale` on ICU4X. The rest is on CLDR's
   own data (`trioxide_ecma/data`), since ICU4X can't write all that ECMA-402 asks for, and lacks
   the plural rules of 71 languages. `Intl.DateTimeFormat` is a port of ICU's

@@ -1,0 +1,9 @@
+{
+  // A program of its own, as only this one has the interpreter.
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "strict": true,
+    "noEmit": true
+  }
+}

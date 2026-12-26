@@ -55,8 +55,6 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
   that is rejected without a handler ends a program in Node, but Test262 doesn't mind.
 - `$262` has `global` and `detachArrayBuffer`. Its other functions throw: they need `eval`,
   several realms or threads.
-- Where the harness makes functions from strings for tests of something else, that is replaced
-  (`REPLACED` in `crates/trioxide_test262/src/program.rs`).
 - A test that must be rejected early passes if trioxide's parser rejects it as it is, or if trioxide
   finds an error in the program.
 
