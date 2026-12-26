@@ -3,7 +3,8 @@
 use std::{
     cell::RefCell,
     hash::{Hash, Hasher},
-    rc::Rc,
+    mem::ManuallyDrop,
+    ptr,
 };
 
 use rustc_hash::FxHashSet;
@@ -22,13 +23,14 @@ pub enum PropertyKey {
     Symbol(Symbol),
 }
 
-/// An interned string.
+/// An interned string: the only one with its code units that is marked as such.
 #[derive(Debug, Clone)]
-pub struct Atom(Rc<JsString>);
+pub struct Atom(JsString);
 
 impl PartialEq for Atom {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        self.0.is_same(&other.0)
     }
 }
 
@@ -36,7 +38,7 @@ impl Eq for Atom {}
 
 impl Hash for Atom {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_usize(Rc::as_ptr(&self.0).addr());
+        state.write_usize(self.0.address());
     }
 }
 
@@ -47,7 +49,7 @@ impl Hash for Symbol {
 }
 
 /// The interner's table, by content.
-struct ByContent(Rc<JsString>);
+struct ByContent(JsString);
 
 impl PartialEq for ByContent {
     fn eq(&self, other: &Self) -> bool {
@@ -69,8 +71,16 @@ impl std::borrow::Borrow<JsString> for ByContent {
     }
 }
 
+/// How many atoms that were used lately can be found without searching the table.
+const RECENT: usize = 256;
+
+/// Longer ones aren't kept for that, as they would stay in memory.
+const MAX_RECENT: usize = 64;
+
 #[derive(Default)]
 struct Interner {
+    /// Atoms that were used lately, each at the place that its hash gives.
+    recent: Vec<Option<Atom>>,
     atoms: FxHashSet<ByContent>,
     /// Unused atoms are dropped when the table grows to this.
     sweep_at: usize,
@@ -78,17 +88,46 @@ struct Interner {
 
 thread_local!(static INTERNER: RefCell<Interner> = RefCell::default());
 
+/// The place of a text in [`Interner::recent`].
+#[inline]
+fn place(text: &JsString) -> usize {
+    text.content_hash() as usize % RECENT
+}
+
+/// The atom with the text, if it was used lately.
+#[inline]
+fn recent(text: &JsString) -> Option<Atom> {
+    let place = place(text);
+    INTERNER.with_borrow(|interner| {
+        let atom = interner.recent.get(place)?.as_ref();
+        atom.filter(|atom| atom.0 == *text).cloned()
+    })
+}
+
+/// The atom with the text, which [`recent`] finds from now on.
 fn intern(text: &JsString) -> Atom {
+    let atom = find_or_add(text);
+    if text.len() <= MAX_RECENT {
+        INTERNER.with_borrow_mut(|interner| {
+            interner.recent.resize(RECENT, None);
+            interner.recent[place(text)] = Some(atom.clone());
+        });
+    }
+    atom
+}
+
+fn find_or_add(text: &JsString) -> Atom {
     INTERNER.with_borrow_mut(|interner| {
         if let Some(atom) = interner.atoms.get(text) {
-            return Atom(Rc::clone(&atom.0));
+            return Atom(atom.0.clone());
         }
         if interner.atoms.len() >= interner.sweep_at.max(1024) {
-            interner.atoms.retain(|atom| Rc::strong_count(&atom.0) > 1);
+            interner.recent.clear();
+            interner.atoms.retain(|atom| !atom.0.is_unique());
             interner.sweep_at = interner.atoms.len() * 2;
         }
-        let atom = Rc::new(text.clone());
-        interner.atoms.insert(ByContent(Rc::clone(&atom)));
+        let atom = text.to_interned();
+        interner.atoms.insert(ByContent(atom.clone()));
         Atom(atom)
     })
 }
@@ -110,6 +149,17 @@ pub(crate) fn array_index(text: &JsString) -> Option<u32> {
 }
 
 impl PropertyKey {
+    /// Lends the key of a String. That of an interned one is made without counting.
+    #[inline]
+    pub(crate) fn lend<T>(text: &JsString, read: impl FnOnce(&Self) -> T) -> T {
+        if !text.is_interned() {
+            return read(&Self::from(text));
+        }
+        // SAFETY: the copy is never dropped, and `text` outlives it.
+        let atom = Atom(unsafe { ptr::read(text) });
+        read(&ManuallyDrop::new(Self::String(atom)))
+    }
+
     /// The key for an integer index, which may be past the array indices.
     pub fn from_index(index: usize) -> Self {
         match u32::try_from(index) {
@@ -126,11 +176,26 @@ impl PropertyKey {
         }
     }
 
+    /// [`to_value`](Self::to_value) of a key that nothing else needs.
+    pub(crate) fn into_value(self) -> Value {
+        match self {
+            Self::String(atom) => Value::String(atom.0),
+            key => key.to_value(),
+        }
+    }
+
+    /// Whether it is `"length"`.
+    #[inline]
+    pub(crate) fn is_length(&self) -> bool {
+        thread_local!(static LENGTH: PropertyKey = PropertyKey::from("length"));
+        matches!(self, Self::String(_)) && LENGTH.with(|length| self == length)
+    }
+
     /// The key's text; for a Symbol, its descriptive string.
     pub fn to_js_string(&self) -> JsString {
         match self {
             Self::Index(index) => index.to_string().into(),
-            Self::String(atom) => (*atom.0).clone(),
+            Self::String(atom) => atom.0.clone(),
             Self::Symbol(symbol) => symbol.descriptive_string().into(),
         }
     }
@@ -154,7 +219,23 @@ impl PropertyKey {
 }
 
 impl From<&JsString> for PropertyKey {
+    #[inline]
     fn from(text: &JsString) -> Self {
+        // Array indices never are.
+        if text.is_interned() {
+            return Self::String(Atom(text.clone()));
+        }
+        Self::of_other(text)
+    }
+}
+
+impl PropertyKey {
+    /// The key of a String that isn't interned.
+    #[inline(never)]
+    fn of_other(text: &JsString) -> Self {
+        if let Some(atom) = recent(text) {
+            return Self::String(atom);
+        }
         array_index(text).map_or_else(|| Self::String(intern(text)), Self::Index)
     }
 }
@@ -305,5 +386,31 @@ impl Property {
             value: PropertyValue::Data(value),
             attributes,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PropertyKey;
+    use crate::JsString;
+
+    #[test]
+    fn keys_of_the_same_text_are_the_same() {
+        let literal = crate::text!("name");
+        let made = JsString::from("name".to_owned().as_str());
+        let key = PropertyKey::from(&literal);
+        assert_eq!(key, PropertyKey::from(&made));
+        // The text of a key leads to the key directly.
+        assert!(key.to_js_string().is_interned() && !literal.is_interned());
+        assert!(PropertyKey::lend(&made, |lent| *lent == key));
+        assert!(PropertyKey::lend(&key.to_js_string(), |lent| *lent == key));
+
+        // So many keys that unused ones are dropped, but not this one.
+        for index in 0..5000 {
+            let _ = PropertyKey::from(format!("key {index}").as_str());
+        }
+        assert_eq!(key, PropertyKey::from(&made));
+        assert_eq!(PropertyKey::from("12"), PropertyKey::Index(12));
+        assert_ne!(PropertyKey::from("012"), PropertyKey::Index(12));
     }
 }

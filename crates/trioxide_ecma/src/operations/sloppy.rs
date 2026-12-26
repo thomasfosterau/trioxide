@@ -53,7 +53,7 @@ pub fn put_element(value: &Value, property: impl Operand, new: Value) -> Complet
     }
     match super::object::replace_element(value, property, new) {
         Ok(()) => Ok(()),
-        Err(new) => put_value(value, &property.to_key()?, new),
+        Err(new) => property.with_key(|key| put_value(value, key, new)),
     }
 }
 
