@@ -84,7 +84,10 @@ impl<'a> Compiler<'a, '_> {
             is_arrow: false,
             is_async: it.r#async,
             is_generator: it.generator,
-            scope: FunctionScope::default(),
+            scope: FunctionScope {
+                has_target: true,
+                ..FunctionScope::default()
+            },
             span,
         };
         self.code(shape, name, &it.params, Body::of(it))
@@ -125,6 +128,7 @@ impl<'a> Compiler<'a, '_> {
             is_async: it.r#async,
             is_generator: it.generator,
             scope: FunctionScope {
+                has_target: true,
                 has_super: true,
                 ..FunctionScope::default()
             },
@@ -153,6 +157,7 @@ impl<'a> Compiler<'a, '_> {
             is_async: false,
             is_generator: false,
             scope: FunctionScope {
+                has_target: true,
                 has_super: true,
                 is_derived,
                 is_initializer: false,
@@ -201,6 +206,7 @@ impl<'a> Compiler<'a, '_> {
             is_async: false,
             is_generator: false,
             scope: FunctionScope {
+                has_target: true,
                 has_super: true,
                 is_derived: false,
                 is_initializer: true,
@@ -252,7 +258,7 @@ impl<'a> Compiler<'a, '_> {
             Ok(code) => code,
             Err(error) => {
                 self.error = Some(error);
-                let empty = Compiler::new("", Vec::new());
+                let empty = Compiler::new(self.source, Vec::new());
                 let code = empty.finish(name, shape.kind, length, Span::empty(0));
                 code.unwrap_or_else(|_| unreachable!("there is nothing in it"))
             }

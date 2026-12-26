@@ -1,6 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-S15.10.4.1_A5_T3.js | unsupported: eval can't be compiled ahead of time
-S15.10.4.1_A8_T11.js | unsupported: eval can't be compiled ahead of time
 buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-u-mode.js | wrong
 buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-v-mode.js | wrong
 buffer-boundaries/slash-upper-case-a-matches-start-of-buffer-u-mode.js | wrong
@@ -27,11 +25,6 @@ prototype/hasIndices/cross-realm.js | wrong
 prototype/ignoreCase/cross-realm.js | wrong
 prototype/multiline/cross-realm.js | wrong
 prototype/source/cross-realm.js | wrong
-prototype/source/value-empty.js | unsupported: eval can't be compiled ahead of time
-prototype/source/value-line-terminator.js | unsupported: eval can't be compiled ahead of time
-prototype/source/value-slash.js | unsupported: eval can't be compiled ahead of time
-prototype/source/value-u.js | unsupported: eval can't be compiled ahead of time
-prototype/source/value.js | unsupported: eval can't be compiled ahead of time
 prototype/sticky/cross-realm.js | wrong
 prototype/unicode/cross-realm.js | wrong
 prototype/unicodeSets/cross-realm.js | wrong

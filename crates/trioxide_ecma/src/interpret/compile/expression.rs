@@ -11,8 +11,8 @@ use oxc_syntax::operator::{
 };
 
 use super::{
-    super::code::{BinaryOp, MethodKind, Op, Prefix, Template},
-    Compiler, FUNCTION, Found, NEW_TARGET, THIS, js_string,
+    super::code::{BinaryOp, MethodKind, Op, Prefix, SuperBase, Template},
+    CONSTRUCT, Compiler, FUNCTION, Found, NEW_TARGET, THIS,
     pattern::Target,
 };
 use crate::{JsString, PropertyKey, builtins::regexp::RegExp, error};
@@ -30,7 +30,7 @@ impl<'a> Compiler<'a, '_> {
             }
             Expression::StringLiteral(it) => self.string(it),
             Expression::RegExpLiteral(it) => {
-                let pattern = it.regex.pattern.text.as_str().into();
+                let pattern = self.source.string(it.regex.pattern.text.as_str());
                 match RegExp::compile(&pattern, &(&*it.regex.flags.to_string()).into()) {
                     Ok(regexp) => {
                         self.regexps.push(regexp);
@@ -200,15 +200,21 @@ impl<'a> Compiler<'a, '_> {
     }
 
     /// Pushes `this`, the base of `super` and a key.
-    pub(super) fn super_reference(&mut self, key: impl FnOnce(&mut Self)) {
+    pub(super) fn super_reference(&mut self, key: impl FnOnce(&mut Self)) -> SuperBase {
         self.this();
         key(self);
+        if let Some(place) = self.outside(FUNCTION) {
+            self.emit(Op::GetSlot(place));
+            self.emit(Op::Pull(1));
+            return SuperBase::Outside;
+        }
         match self.context(FUNCTION) {
             Some(place) => self.emit(Op::GetSlot(place)),
             None => self.emit(Op::Undefined),
         }
         self.emit(Op::SuperBase);
         self.emit(Op::Pull(1));
+        SuperBase::Object
     }
 
     pub(super) fn private_name(&mut self, name: &str) {
@@ -228,7 +234,10 @@ impl<'a> Compiler<'a, '_> {
     fn template(&mut self, it: &TemplateLiteral<'a>) {
         let mut count = 0;
         for (index, quasi) in it.quasis.iter().enumerate() {
-            let text = quasi.value.cooked.map_or_else(JsString::empty, js_string);
+            let text = quasi
+                .value
+                .cooked
+                .map_or_else(JsString::empty, |it| self.js_string(it));
             let value = self.value(text.into());
             self.emit(Op::Value(value));
             count += 1;
@@ -244,8 +253,8 @@ impl<'a> Compiler<'a, '_> {
     fn tagged_template(&mut self, it: &TaggedTemplateExpression<'a>) {
         self.callee(&it.tag);
         let strings = it.quasi.quasis.iter().map(|quasi| {
-            let cooked = quasi.value.cooked.map(js_string);
-            (cooked, quasi.value.raw.as_str().into())
+            let cooked = quasi.value.cooked.map(|it| self.js_string(it));
+            (cooked, self.source.string(quasi.value.raw.as_str()))
         });
         self.templates.push(Template {
             strings: strings.collect(),
@@ -281,7 +290,7 @@ impl<'a> Compiler<'a, '_> {
                     self.emit(Op::DefineMethod(kind, true));
                 }
                 ObjectPropertyKind::ObjectProperty(it) => {
-                    let key = Self::static_key(&it.key);
+                    let key = self.static_key(&it.key);
                     match key {
                         Some(key) if key == "__proto__".into() && !it.shorthand => {
                             self.expression(&it.value);
@@ -519,8 +528,9 @@ impl<'a> Compiler<'a, '_> {
 
     fn member(&mut self, member: &MemberExpression<'a>) {
         if matches!(member.object(), Expression::Super(_)) {
-            self.member_target(member);
-            self.emit(Op::GetSuper);
+            if let Target::Super(base) = self.member_target(member) {
+                self.emit(Op::GetSuper(base));
+            }
             return;
         }
         self.expression(member.object());
@@ -644,6 +654,14 @@ impl<'a> Compiler<'a, '_> {
 
     fn call(&mut self, it: &CallExpression<'a>) {
         if matches!(it.callee, Expression::Super(_)) {
+            if let Some(place) = self.outside(CONSTRUCT) {
+                self.emit(Op::Undefined);
+                self.emit(Op::GetSlot(place));
+                self.argument_list(&it.arguments);
+                let source = self.text_of(&it.callee);
+                self.emit(Op::CallList(source));
+                return;
+            }
             let places = [FUNCTION, NEW_TARGET, THIS].map(|name| self.context(name));
             let [Some(function), Some(target), Some(this)] = places else {
                 return self.unsupported();

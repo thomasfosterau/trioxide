@@ -7,7 +7,7 @@ use oxc_ast::ast::{
 };
 
 use super::{
-    super::code::{HandlerKind, Op, VariableKind},
+    super::code::{HandlerKind, Op, SuperBase, VariableKind},
     Compiler, Found,
 };
 
@@ -18,7 +18,7 @@ pub(super) enum Target {
     Reference,
     Named(u32),
     Element,
-    Super,
+    Super(SuperBase),
     Private,
 }
 
@@ -29,7 +29,7 @@ impl Target {
             Self::Slot(..) | Self::Reference => 0,
             Self::Named(_) => 1,
             Self::Element | Self::Private => 2,
-            Self::Super => 3,
+            Self::Super(_) => 3,
         }
     }
 }
@@ -60,16 +60,16 @@ impl<'a> Compiler<'a, '_> {
             MemberExpression::StaticMemberExpression(it) => {
                 let key = self.name(it.property.name.as_str());
                 if matches!(it.object, Expression::Super(_)) {
-                    self.super_reference(|compiler| compiler.emit(Op::Key(key)));
-                    return Target::Super;
+                    let base = self.super_reference(|compiler| compiler.emit(Op::Key(key)));
+                    return Target::Super(base);
                 }
                 self.expression(&it.object);
                 Target::Named(key)
             }
             MemberExpression::ComputedMemberExpression(it) => {
                 if matches!(it.object, Expression::Super(_)) {
-                    self.super_reference(|compiler| compiler.expression(&it.expression));
-                    return Target::Super;
+                    let base = self.super_reference(|compiler| compiler.expression(&it.expression));
+                    return Target::Super(base);
                 }
                 self.expression(&it.object);
                 self.expression(&it.expression);
@@ -102,7 +102,7 @@ impl<'a> Compiler<'a, '_> {
             Target::Reference => self.emit(Op::PutReference),
             Target::Named(key) => self.emit(Op::PutNamed(key)),
             Target::Element => self.emit(Op::PutElement),
-            Target::Super => self.emit(Op::PutSuper),
+            Target::Super(base) => self.emit(Op::PutSuper(base)),
             Target::Private => self.emit(Op::PutPrivate),
         }
     }
@@ -122,12 +122,12 @@ impl<'a> Compiler<'a, '_> {
                 self.emit(Op::Pick(1));
                 self.emit(Op::GetElement);
             }
-            Target::Super => {
+            Target::Super(base) => {
                 self.emit(Op::ToPropertyKey);
                 for _ in 0..3 {
                     self.emit(Op::Pick(2));
                 }
-                self.emit(Op::GetSuper);
+                self.emit(Op::GetSuper(base));
             }
             Target::Private => {
                 self.emit(Op::Pick(1));

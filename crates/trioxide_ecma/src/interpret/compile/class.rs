@@ -155,7 +155,7 @@ impl<'a> Compiler<'a, '_> {
             self.private_name(id.name.as_str());
             Some(format!("#{}", id.name).as_str().into())
         } else {
-            let name = Self::static_key(key);
+            let name = self.static_key(key);
             self.property_key(key);
             if name.is_none() && value.is_some_and(Self::is_anonymous) {
                 // Its initialiser needs the key later, to name the function.

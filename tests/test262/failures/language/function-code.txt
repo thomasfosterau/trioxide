@@ -7,24 +7,15 @@
 10.4.3-1-15gs.js | wrong
 10.4.3-1-16-s.js | wrong
 10.4.3-1-16gs.js | wrong
-10.4.3-1-17-s.js | unsupported: eval can't be compiled ahead of time
-10.4.3-1-17gs.js | unsupported: eval can't be compiled ahead of time
-10.4.3-1-18gs.js | unsupported: eval can't be compiled ahead of time
 10.4.3-1-19-s.js | wrong
 10.4.3-1-19gs.js | wrong
 10.4.3-1-20-s.js | wrong
 10.4.3-1-20gs.js | wrong
-10.4.3-1-63-s.js | unsupported: eval can't be compiled ahead of time
-10.4.3-1-63gs.js | unsupported: eval can't be compiled ahead of time
 10.4.3-1-64-s.js | wrong
 10.4.3-1-64gs.js | wrong
 10.4.3-1-65-s.js | wrong
 10.4.3-1-65gs.js | wrong
-10.4.3-1-82-s.js | unsupported: eval can't be compiled ahead of time
-10.4.3-1-82gs.js | unsupported: eval can't be compiled ahead of time
 10.4.3-1-83-s.js | wrong
 10.4.3-1-83gs.js | wrong
 10.4.3-1-84-s.js | wrong
 10.4.3-1-84gs.js | wrong
-eval-param-env-with-computed-key.js | unsupported: eval can't be compiled ahead of time
-eval-param-env-with-prop-initializer.js | unsupported: eval can't be compiled ahead of time

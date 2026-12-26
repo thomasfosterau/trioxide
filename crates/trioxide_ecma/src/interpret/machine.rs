@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::{
     code::{
         BinaryOp, Code, Compiled, HandlerKind, Layout, LayoutKind, MethodKind, Op, Place, Prefix,
-        Target, Template, VariableKind,
+        SuperBase, Target, Template, VariableKind,
     },
     declarations, evaluate_directly, is_eval,
 };
@@ -21,6 +21,48 @@ use crate::{
 pub(super) struct Scope {
     pub(super) binding: Binding,
     pub(super) layout: Rc<Layout>,
+}
+
+impl Scope {
+    fn name(&self, slot: u16) -> Rc<str> {
+        self.layout.variables.borrow()[usize::from(slot)]
+            .name
+            .clone()
+    }
+
+    /// The value of a variable.
+    fn get(&self, slot: u16) -> Completion {
+        match self.layout.kind {
+            LayoutKind::Single => self.binding.get(&self.name(slot)),
+            LayoutKind::Outside => crate::call(&self.accessor(slot, 0), &Value::Undefined, &[]),
+            _ => match self.binding.slot(slot.into()).initialized() {
+                Some(value) => Ok(value),
+                None => self.binding.slot(slot.into()).get(&self.name(slot)),
+            },
+        }
+    }
+
+    /// Assigns a variable that isn't constant.
+    pub(super) fn set(&self, slot: u16, value: Value) -> Completion<()> {
+        match self.layout.kind {
+            LayoutKind::Single => self.binding.set(&self.name(slot), value),
+            LayoutKind::Outside => {
+                crate::call(&self.accessor(slot, 1), &Value::Undefined, &[value]).map(drop)
+            }
+            _ => {
+                let own = self.binding.slot(slot.into());
+                if own.initialized().is_none() {
+                    return own.set(&self.name(slot), value);
+                }
+                own.set("", value)
+            }
+        }
+    }
+
+    /// One of the functions of a compiled function's variable.
+    fn accessor(&self, slot: u16, which: usize) -> Value {
+        self.binding.slot(usize::from(slot) * 2 + which).value()
+    }
 }
 
 /// Why the code stopped running for now.
@@ -94,7 +136,7 @@ struct Depths {
 /// A variable that was found by its name.
 #[derive(Debug, Clone)]
 pub(super) enum Reference {
-    Slot(Binding, u16, VariableKind),
+    Slot(Scope, u16, VariableKind),
     Single(Binding, VariableKind),
     /// A property of the object of a `with` statement.
     With(Value),
@@ -378,14 +420,6 @@ impl Machine {
         }
     }
 
-    fn name_of(&self, place: Place) -> Rc<str> {
-        let variables = self.scopes[usize::from(place.scope)]
-            .layout
-            .variables
-            .borrow();
-        variables[usize::from(place.slot)].name.clone()
-    }
-
     /// A new scope for a layout.
     fn slots(layout: Rc<Layout>) -> Scope {
         let variables = layout.variables.borrow();
@@ -400,32 +434,11 @@ impl Machine {
     }
 
     fn slot(&self, place: Place) -> Slot<'_> {
-        let scope = &self.scopes[usize::from(place.scope)];
-        scope.binding.slot(place.slot.into())
+        self.scope(place).binding.slot(place.slot.into())
     }
 
-    fn get_slot(&self, place: Place) -> Completion {
-        let scope = &self.scopes[usize::from(place.scope)];
-        if scope.layout.kind == LayoutKind::Single {
-            return scope.binding.get(&self.name_of(place));
-        }
-        let slot = scope.binding.slot(place.slot.into());
-        if let Some(value) = slot.initialized() {
-            return Ok(value);
-        }
-        slot.get(&self.name_of(place))
-    }
-
-    fn set_slot(&self, place: Place, value: Value) -> Completion<()> {
-        let scope = &self.scopes[usize::from(place.scope)];
-        if scope.layout.kind == LayoutKind::Single {
-            return scope.binding.set(&self.name_of(place), value);
-        }
-        let slot = scope.binding.slot(place.slot.into());
-        if slot.initialized().is_none() {
-            return slot.set(&self.name_of(place), value);
-        }
-        slot.set("", value)
+    fn scope(&self, place: Place) -> &Scope {
+        &self.scopes[usize::from(place.scope)]
     }
 
     /// `ResolveBinding`.
@@ -433,14 +446,9 @@ impl Machine {
         let name = key.to_js_string().to_string();
         for scope in self.scopes.iter().rev() {
             match scope.layout.kind {
-                LayoutKind::Slots => {
+                LayoutKind::Slots | LayoutKind::Single | LayoutKind::Outside => {
                     if let Some((slot, kind)) = scope.layout.position(&name) {
-                        return Ok(Reference::Slot(scope.binding.clone(), slot, kind));
-                    }
-                }
-                LayoutKind::Single => {
-                    if let Some((_, kind)) = scope.layout.position(&name) {
-                        return Ok(Reference::Single(scope.binding.clone(), kind));
+                        return Ok(Reference::Slot(scope.clone(), slot, kind));
                     }
                 }
                 LayoutKind::With => {
@@ -467,7 +475,7 @@ impl Machine {
     fn get(&self, reference: &Reference, key: &PropertyKey) -> Completion {
         let name = || key.to_js_string().to_string();
         match reference {
-            Reference::Slot(binding, slot, _) => binding.slot((*slot).into()).get(&name()),
+            Reference::Slot(scope, slot, _) => scope.get(*slot),
             Reference::Single(binding, _) => binding.get(&name()),
             Reference::With(object) => {
                 if !crate::has_property(object, &key.to_value())? {
@@ -499,9 +507,7 @@ impl Machine {
         }
         let global;
         let object = match reference {
-            Reference::Slot(binding, slot, _) => {
-                return binding.slot((*slot).into()).set(&name(), value);
-            }
+            Reference::Slot(scope, slot, _) => return scope.set(*slot, value),
             Reference::Single(binding, _) => return binding.set(&name(), value),
             Reference::With(object) | Reference::Evaluated(object) => object,
             Reference::Global(exists) => {
@@ -600,21 +606,21 @@ impl Machine {
                 }
 
                 Op::GetSlot(place) => {
-                    let value = self.get_slot(place)?;
+                    let value = self.scope(place).get(place.slot)?;
                     self.stack.push(value);
                 }
-                Op::SetSlot(place) => self.set_slot(place, self.top().clone())?,
+                Op::SetSlot(place) => self.scope(place).set(place.slot, self.top().clone())?,
                 Op::InitializeSlot(place) => {
                     let value = self.pop();
-                    if self.scopes[usize::from(place.scope)].layout.kind == LayoutKind::Single {
-                        let scope = &self.scopes[usize::from(place.scope)];
+                    let scope = self.scope(place);
+                    if scope.layout.kind == LayoutKind::Single {
                         scope.binding.initialize(value);
                     } else {
                         self.slot(place).initialize(value);
                     }
                 }
                 Op::AssignConstant(place) => {
-                    self.get_slot(place)?;
+                    self.scope(place).get(place.slot)?;
                     crate::assign_to_constant::<()>()?;
                 }
                 Op::Resolve(name) => {
@@ -705,11 +711,15 @@ impl Machine {
                 }
 
                 Op::ThisSlot(place) => {
-                    let value = self.slot(place).initialized();
-                    self.stack.push(match value {
-                        Some(value) => value,
-                        None => Binding::uninitialized().this()?,
-                    });
+                    let scope = self.scope(place);
+                    let value = if scope.layout.kind == LayoutKind::Outside {
+                        scope.get(place.slot)?
+                    } else if let Some(value) = self.slot(place).initialized() {
+                        value
+                    } else {
+                        Binding::uninitialized().this()?
+                    };
+                    self.stack.push(value);
                 }
                 Op::GlobalThis => self.stack.push((&intrinsics().global).into()),
                 Op::KeepContext => self.keep_context(),
@@ -852,17 +862,27 @@ impl Machine {
                     let home = home.unwrap_or_default();
                     self.stack.push(crate::super_base(&home)?);
                 }
-                Op::GetSuper => {
+                Op::GetSuper(kind) => {
                     let key = self.pop_key()?;
                     let base = self.pop();
                     let this = self.pop();
+                    if kind == SuperBase::Outside {
+                        let value = call_outside(&base, 0, &[key.to_value()])?;
+                        self.stack.push(value);
+                        continue;
+                    }
                     self.stack.push(crate::get_super(&base, &key, &this)?);
                 }
-                Op::PutSuper => {
+                Op::PutSuper(kind) => {
                     let value = self.pop();
                     let key = self.pop_key()?;
                     let base = self.pop();
                     let this = self.pop();
+                    if kind == SuperBase::Outside {
+                        call_outside(&base, 1, &[key.to_value(), value.clone()])?;
+                        self.stack.push(value);
+                        continue;
+                    }
                     if code.is_strict {
                         crate::put_super(&base, &key, value.clone(), &this)?;
                     } else {
@@ -871,21 +891,32 @@ impl Machine {
                     self.stack.push(value);
                 }
                 Op::GetPrivate => {
-                    let name = PrivateName::from_value(self.pop());
+                    let name = self.pop();
                     let object = self.pop();
-                    self.stack.push(crate::private_get(&object, &name)?);
+                    self.stack.push(match name {
+                        Value::Object(_) => call_outside(&name, 0, &[object])?,
+                        name => crate::private_get(&object, &PrivateName::from_value(name))?,
+                    });
                 }
                 Op::PutPrivate => {
                     let value = self.pop();
-                    let name = PrivateName::from_value(self.pop());
+                    let name = self.pop();
                     let object = self.pop();
-                    crate::private_set(&object, &name, value.clone())?;
+                    if matches!(name, Value::Object(_)) {
+                        call_outside(&name, 1, &[object, value.clone()])?;
+                    } else {
+                        let name = PrivateName::from_value(name);
+                        crate::private_set(&object, &name, value.clone())?;
+                    }
                     self.stack.push(value);
                 }
                 Op::InPrivate => {
                     let object = self.pop();
-                    let name = PrivateName::from_value(self.pop());
-                    self.stack.push(crate::private_in(&name, &object)?.into());
+                    let name = self.pop();
+                    self.stack.push(match name {
+                        Value::Object(_) => call_outside(&name, 2, &[object])?,
+                        name => crate::private_in(&PrivateName::from_value(name), &object)?.into(),
+                    });
                 }
                 Op::NewPrivateName(text) => {
                     let name = PrivateName::new(&self.text(text));
@@ -1374,6 +1405,12 @@ fn leave(exit: Exit) -> Completion<Exit> {
         Exit::Throw(throw) => Err(throw),
         exit => Ok(exit),
     }
+}
+
+/// Calls one of a list of functions that compiled code made for what only it can do.
+fn call_outside(functions: &Value, which: usize, arguments: &[Value]) -> Completion {
+    let function = crate::get_v(functions, &PropertyKey::from(&*which.to_string()))?;
+    crate::call(&function, &Value::Undefined, arguments)
 }
 
 fn not_defined(key: &PropertyKey) -> Throw {

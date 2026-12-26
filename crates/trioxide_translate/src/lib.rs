@@ -10,8 +10,6 @@
 //!
 //! Node's own modules are JavaScript too ([`library`]), and are translated with the program that
 //! imports them.
-//!
-//! What isn't supported yet (direct `eval`) is an error with its position.
 
 mod analysis;
 mod bigints;
@@ -24,6 +22,7 @@ mod commonjs;
 mod comparisons;
 mod declared;
 mod default_exports;
+mod direct_evals;
 mod environment;
 mod facts;
 mod features;

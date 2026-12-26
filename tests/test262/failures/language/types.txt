@@ -1,9 +1,4 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 object/S8.6.2_A5_T3.js | wrong
-reference/8.7.2-1-s.js | unsupported: eval can't be compiled ahead of time
 reference/get-value-prop-base-primitive-realm.js | wrong
 reference/put-value-prop-base-primitive-realm.js | wrong
-string/S8.4_A7.1.js | unsupported: eval can't be compiled ahead of time
-string/S8.4_A7.2.js | unsupported: eval can't be compiled ahead of time
-string/S8.4_A7.3.js | unsupported: eval can't be compiled ahead of time
-string/S8.4_A7.4.js | unsupported: eval can't be compiled ahead of time

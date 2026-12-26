@@ -5,18 +5,22 @@
 //! runs, where a class would throw: [`had_no_dead_zone`] tells those apart. This is only done where
 //! nothing else can tell the difference.
 
-use oxc_allocator::{Allocator, ArenaVec, GetAllocator as _, TakeIn as _};
+use oxc_allocator::{Allocator, ArenaBox, ArenaVec, GetAllocator as _, TakeIn as _};
 use oxc_ast::{
     ast::{
-        ArrowFunctionExpression, BindingPattern, Class, ClassElement, ClassType, Declaration,
-        Expression, Function, IdentifierReference, Program, Statement, VariableDeclaration,
+        ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BindingPattern, Class,
+        ClassElement, ClassType, Declaration, Expression, Function, IdentifierReference, Program,
+        SimpleAssignmentTarget, Statement, VariableDeclaration, VariableDeclarationKind,
         VariableDeclarator,
     },
     builder::AstBuilder,
 };
-use oxc_ast_visit::{Visit, walk};
+use oxc_ast_visit::{Visit, VisitMut, walk, walk_mut};
 use oxc_semantic::Scoping;
-use oxc_syntax::{scope::ScopeFlags, symbol::SymbolId};
+use oxc_span::SPAN;
+use oxc_str::Ident;
+use oxc_syntax::{reference::Reference, scope::ScopeFlags, symbol::SymbolId};
+use rustc_hash::FxHashSet;
 
 /// Whether a class was the value of a `var`. No class is abstract without its types.
 pub fn had_no_dead_zone(it: &Class<'_>) -> bool {
@@ -75,6 +79,118 @@ pub fn declare<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
         }
     }
     program.body = ArenaVec::from_iter_in(body, &ast.allocator());
+}
+
+/// Gives classes that are assigned something else a variable of their own, as `let C = class C { … }`
+/// has: inside of a class its name always means the class (ECMA-262 §15.7.14).
+pub fn separate<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
+    let mut found = FindAssigned::default();
+    found.visit_program(program);
+    if !found.is_found {
+        return;
+    }
+    let scoping = trioxide_js::rebuild_scoping(program);
+    let ast = AstBuilder::from_program(allocator, program);
+    Separate { scoping, ast }.visit_program(program);
+}
+
+/// Finds out whether a class may be assigned something, by the names alone.
+#[derive(Default)]
+struct FindAssigned<'a> {
+    classes: FxHashSet<Ident<'a>>,
+    assigned: FxHashSet<Ident<'a>>,
+    is_found: bool,
+}
+
+impl<'a> Visit<'a> for FindAssigned<'a> {
+    fn visit_program(&mut self, it: &Program<'a>) {
+        walk::walk_program(self, it);
+        self.is_found = !self.classes.is_disjoint(&self.assigned);
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if it.r#type == ClassType::ClassDeclaration {
+            self.classes.extend(it.id.as_ref().map(|id| id.name));
+        }
+        walk::walk_class(self, it);
+    }
+
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+            self.assigned.insert(id.name);
+        }
+        walk::walk_simple_assignment_target(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.assigned.insert(it.binding.name);
+        walk::walk_assignment_target_property_identifier(self, it);
+    }
+}
+
+struct Separate<'a> {
+    scoping: Scoping,
+    ast: AstBuilder<'a>,
+}
+
+impl<'a> Separate<'a> {
+    /// Whether code outside of a class assigns its variable, and code in it uses that.
+    fn is_separate(&self, class: &Class<'a>) -> bool {
+        let symbol = class.id.as_ref().and_then(|id| id.symbol_id.get());
+        let (Some(symbol), Some(scope)) = (symbol, class.scope_id.get()) else {
+            return false;
+        };
+        let is_inside = |reference: &Reference| {
+            let mut around = self.scoping.scope_ancestors(reference.scope_id());
+            around.any(|it| it == scope)
+        };
+        let mut references = self.scoping.get_resolved_references(symbol);
+        class.decorators.is_empty()
+            && references.any(|it| it.is_write() && !is_inside(it))
+            && self.scoping.get_resolved_references(symbol).any(is_inside)
+    }
+
+    fn variable(&self, mut class: ArenaBox<'a, Class<'a>>) -> Option<Declaration<'a>> {
+        class.r#type = ClassType::ClassExpression;
+        let name = class.id.as_ref()?.name;
+        let (span, ast) = (class.span, &self.ast);
+        let id = BindingPattern::new_binding_identifier(SPAN, name, ast);
+        let value = Some(Expression::ClassExpression(class));
+        let variable = VariableDeclarator::new(span, id, None, value, false, ast);
+        let kind = VariableDeclarationKind::Let;
+        Some(Declaration::new_variable_declaration(
+            span,
+            kind,
+            [variable],
+            false,
+            ast,
+        ))
+    }
+}
+
+impl<'a> VisitMut<'a> for Separate<'a> {
+    fn visit_declaration(&mut self, it: &mut Declaration<'a>) {
+        walk_mut::walk_declaration(self, it);
+        if matches!(it, Declaration::ClassDeclaration(class) if self.is_separate(class))
+            && let Declaration::ClassDeclaration(class) = it.take_in(&self.ast)
+            && let Some(variable) = self.variable(class)
+        {
+            *it = variable;
+        }
+    }
+
+    fn visit_statement(&mut self, it: &mut Statement<'a>) {
+        walk_mut::walk_statement(self, it);
+        if matches!(it, Statement::ClassDeclaration(class) if self.is_separate(class))
+            && let Statement::ClassDeclaration(class) = it.take_in(&self.ast)
+            && let Some(variable) = self.variable(class)
+        {
+            *it = Statement::from(variable);
+        }
+    }
 }
 
 /// The variables that a statement at the top of a program declares.

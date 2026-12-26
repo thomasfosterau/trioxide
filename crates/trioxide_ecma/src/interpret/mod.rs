@@ -10,6 +10,8 @@ mod compile;
 mod declarations;
 mod machine;
 mod names;
+mod outside;
+mod text;
 
 use std::rc::Rc;
 
@@ -23,11 +25,13 @@ use oxc_semantic::{AstNodes, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
 
 pub(crate) use self::declarations::ScriptScope;
+pub use self::outside::evaluate_in_scopes;
 use self::{
     code::{Compiled, FunctionScope, Layout},
     compile::Start,
     declarations::Destination,
     machine::{Machine, Scope},
+    text::SourceText,
 };
 use crate::{
     Call, Completion, FunctionKind, JsString, Object, Throw, Value, error,
@@ -60,7 +64,7 @@ impl Surroundings {
         let Some(function) = self.function else {
             return self.allows_private(message);
         };
-        message == "Unexpected new.target expression"
+        function.has_target && message == "Unexpected new.target expression"
             || function.has_super && message.contains("'super' can only be referenced in")
             || function.is_derived && message.contains("Super calls are not permitted outside")
             || self.allows_private(message)
@@ -120,28 +124,28 @@ fn uses_arguments(nodes: &AstNodes<'_>) -> bool {
     })
 }
 
-/// Source text as the parser takes it. Halves of surrogate pairs are replaced.
-fn text_of(source: &JsString) -> String {
-    source.to_string()
-}
-
 /// `ScriptEvaluation`: runs a script. Its variables are global.
 pub fn evaluate_script(source: &JsString) -> Completion {
-    let source = text_of(source);
-    parse(&source, &Surroundings::default(), |program| {
+    let source = SourceText::new(source);
+    parse(&source.text, &Surroundings::default(), |program| {
         run(&source, program, Kind::Script, false, Vec::new())
     })
 }
 
 /// `PerformEval` for a string. Without scopes it is indirect.
 fn evaluate_directly(source: &JsString, is_strict: bool, scopes: Vec<Scope>) -> Completion {
-    let mut text = text_of(source);
+    let mut source = SourceText::new(source);
+    let text = &mut source.text;
     if is_strict {
+        // A comment at the start of the code would be an error later on.
+        if text.starts_with("#!") {
+            text.replace_range(..2, "//");
+        }
         text.insert_str(0, "\"use strict\";");
     }
     let layouts: Vec<_> = scopes.iter().map(|it| it.layout.clone()).collect();
-    parse(&text, &Surroundings::of(&layouts), |program| {
-        run(&text, program, Kind::Eval, is_strict, scopes)
+    parse(&source.text, &Surroundings::of(&layouts), |program| {
+        run(&source, program, Kind::Eval, is_strict, scopes)
     })
 }
 
@@ -166,7 +170,7 @@ enum Kind {
 }
 
 fn run(
-    source: &str,
+    source: &SourceText,
     program: &Program<'_>,
     kind: Kind,
     in_strict_code: bool,
@@ -202,17 +206,17 @@ fn run(
 
 /// `CreateDynamicFunction`: a function whose parameters and body are strings.
 pub(crate) fn create_function(call: &Call<'_>, kind: FunctionKind) -> Completion {
-    let mut parameters = String::new();
-    let mut body = String::new();
+    let mut parameters = SourceText::default();
+    let mut body = SourceText::default();
     for (index, argument) in call.arguments.iter().enumerate() {
-        let text = text_of(&to_string(argument)?);
+        let text = SourceText::new(&to_string(argument)?);
         if index + 1 == call.arguments.len() {
             body = text;
         } else {
             if index > 0 {
-                parameters.push(',');
+                parameters.text.push(',');
             }
-            parameters.push_str(&text);
+            parameters.push(&text);
         }
     }
     let realm = intrinsics();
@@ -228,15 +232,17 @@ pub(crate) fn create_function(call: &Call<'_>, kind: FunctionKind) -> Completion
         format!("({prefix} anonymous({parameters}\n) {{\n{body}\n}})")
     };
     // Each has to be complete, so that they can't end the function together.
-    for source in [text(&parameters, ""), text("", &body)] {
+    for source in [text(&parameters.text, ""), text("", &body.text)] {
         parse(&source, &Surroundings::default(), |program| {
             only_function(program).map(|_| ())
         })?;
     }
-    let source = text(&parameters, &body);
-    let compiled = parse(&source, &Surroundings::default(), |program| {
+    let all = text(&parameters.text, &body.text);
+    parameters.push(&body);
+    let source = parameters.with(all);
+    let compiled = parse(&source.text, &Surroundings::default(), |program| {
         let function = only_function(program)?;
-        compile::function(&source, function, &source[1..source.len() - 1])
+        compile::function(&source, function, &source.text[1..source.text.len() - 1])
     })?;
     let function = machine::make_function(&compiled, None, &[]);
     if let Some(target) = call.new_target {
@@ -522,6 +528,39 @@ mod tests {
         );
         check("eval('{ function h() { return 1 } }'); h()", "1");
         check("eval(5) + eval('') + eval('1;;;')", "NaN");
+    }
+
+    #[test]
+    fn eval_uses_the_scopes_of_compiled_code() {
+        let make = "{ let x = 1; let made = Object.create(null); \
+            [eval, 'scope', 'let x', () => x, (v) => x = v, 'const c', () => 5, undefined, \
+            'evaluated', made, 'function super', 'let %this', () => ({x}), undefined, \
+            'let %function', () => [(k) => k + '!', (k, v) => x = k + v], undefined, \
+            'var a', () => made.a, (v) => made.a = v, 'scope', 'let x', () => 'hidden', undefined] }";
+        let eval = |code: &str| {
+            let list = evaluate_script(&make.into()).unwrap_or_else(|_| panic!("it is valid"));
+            let list = crate::create_list_from_array_like(&list).unwrap_or_default();
+            let (eval, scopes) = list.split_first().expect("it has scopes");
+            let callee = crate::Callee {
+                function: eval.clone(),
+                this: Value::Undefined,
+            };
+            let value = evaluate_in_scopes(&callee, &[code.into()], "eval", false, scopes);
+            to_string(&value.unwrap_or_else(Throw::into_value))
+                .map_or_else(|_| "?".into(), |text| text.to_string())
+        };
+        assert_eq!(eval("x += c; x + this.x"), "12");
+        assert_eq!(eval("c = 1"), "TypeError: Assignment to constant variable.");
+        assert_eq!(
+            eval("var y = 2; (() => delete y)() + typeof y"),
+            "trueundefined"
+        );
+        assert_eq!(eval("var a = 3; a + 1"), "4");
+        assert_eq!(eval("super.m + (super.n = 1) + x"), "m!1n1");
+        assert_eq!(
+            eval("super()"),
+            "SyntaxError: Super calls are not permitted outside constructors or in nested functions inside constructors."
+        );
     }
 
     #[test]

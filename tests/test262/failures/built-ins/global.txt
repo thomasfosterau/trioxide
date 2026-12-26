@@ -1,10 +1,2 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-S10.2.3_A1.3_T1.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A1.3_T2.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A1.3_T3.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A1.3_T4.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A2.3_T1.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A2.3_T2.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A2.3_T3.js | unsupported: eval can't be compiled ahead of time
-S10.2.3_A2.3_T4.js | unsupported: eval can't be compiled ahead of time
 global-object.js | wrong

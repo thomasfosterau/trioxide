@@ -234,13 +234,11 @@ pub fn parse<'a>(
     ) {
         return None;
     }
-    // Strict code has none.
-    if is_sloppy(module.source) {
-        with_statements::lower(allocator, program);
-    }
+    with_statements::lower(allocator, program);
     keys::unquote(allocator, program);
     comparisons::turn(program);
     methods::lower(allocator, program);
+    class_variables::separate(allocator, program);
     class_variables::declare(allocator, program);
     let methods = assigned.map_or_else(Methods::default, |assigned| {
         bound_methods::lower(allocator, program, assigned)

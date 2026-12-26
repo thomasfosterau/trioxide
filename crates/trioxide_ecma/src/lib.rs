@@ -76,7 +76,7 @@ static ALLOCATOR: allocator::Allocator = allocator::Allocator;
 /// `Math`'s functions on `f64`s, for calls the compiler resolves.
 pub use allocator::{MemoryUsage, memory_usage};
 #[cfg(feature = "interpret")]
-pub use interpret::evaluate_script;
+pub use interpret::{evaluate_in_scopes, evaluate_script};
 pub use trioxide_rt::math;
 
 pub use self::{

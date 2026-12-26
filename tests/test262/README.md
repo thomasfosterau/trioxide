@@ -32,7 +32,7 @@ reported, so that a fix doesn't need the whole suite; `--update` takes it out.
 
 | | |
 |---|---|
-| `unsupported` | trioxide says it can't compile the program, as with `eval`; or the runner lacks `trioxide_host` |
+| `unsupported` | trioxide says it can't compile the program, as with source phase imports; or the runner lacks `trioxide_host` |
 | `rejected` | trioxide says a correct program is wrong |
 | `accepted` | trioxide compiles what should be a syntax error |
 | `panic` | trioxide panics |

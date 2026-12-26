@@ -100,6 +100,9 @@ pub(super) enum LayoutKind {
     Slots,
     /// One variable that is a binding of its own.
     Single,
+    /// The variables of a compiled function: two slots for each, with the functions that read and
+    /// assign it.
+    Outside,
     /// The object of a `with` statement.
     With,
     /// An object with the variables that direct `eval`s in the body of a sloppy function declare.
@@ -111,6 +114,8 @@ pub(super) enum LayoutKind {
 /// What code directly in a function can use besides variables.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct FunctionScope {
+    /// `new.target`.
+    pub(super) has_target: bool,
     /// `super.x`.
     pub(super) has_super: bool,
     /// `super()`.
@@ -288,9 +293,9 @@ pub(super) enum Op {
     /// function → base
     SuperBase,
     /// this base key → value
-    GetSuper,
+    GetSuper(SuperBase),
     /// this base key value → value
-    PutSuper,
+    PutSuper(SuperBase),
     /// object name → value
     GetPrivate,
     /// object name value → value
@@ -483,6 +488,14 @@ pub(super) enum MethodKind {
     Method,
     Getter,
     Setter,
+}
+
+/// What `super` starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuperBase {
+    Object,
+    /// Functions of compiled code that read and assign what its `super` has.
+    Outside,
 }
 
 /// What comes before a property's key in the name of its function.

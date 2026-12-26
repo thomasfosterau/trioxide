@@ -6,43 +6,25 @@ Array/isArray.js | wrong
 Array/set-with-indexed-property-on-prototype-chain.js | wrong
 Array/sort-delete-ascending-order.js | wrong
 Array/sort-typedarray-with-own-length.js | wrong
-Array/species.js | unsupported: eval can't be compiled ahead of time
+Array/species.js | wrong
 ArrayBuffer/slice-species.js | wrong
-AsyncGenerators/for-await-bad-syntax.js | unsupported: eval can't be compiled ahead of time
-AsyncGenerators/for-await-of-error.js | unsupported: eval can't be compiled ahead of time
 Atomics/cross-compartment.js | wrong
 Date/constructor-one-Date-argument.js | wrong
 Date/defaultvalue.js | wrong
 Date/non-iso.js | wrong
 Error/AggregateError.js | wrong
 Function/Function-prototype.js | wrong
-Function/Function-with-eval.js | wrong
 Function/arguments-iterator.js | wrong
 Function/arguments-parameter-shadowing.js | wrong
-Function/arrow-has-duplicated.js | unsupported: eval can't be compiled ahead of time
 Function/builtin-no-construct.js | wrong
 Function/builtin-no-prototype.js | wrong
 Function/configurable-length-builtins.js | wrong
-Function/constructor-binding.js | wrong
 Function/function-bind.js | wrong
 Function/function-caller-restrictions.js | wrong
 Function/function-caller.js | wrong
 Function/function-constructor-toString-arguments-before-parsing-params.js | wrong
-Function/function-name-assignment.js | unsupported: eval can't be compiled ahead of time
-Function/function-name-binding.js | unsupported: eval can't be compiled ahead of time
-Function/function-name-for.js | unsupported: eval can't be compiled ahead of time
-Function/function-name-method.js | unsupported: eval can't be compiled ahead of time
-Function/function-name-property.js | unsupported: eval can't be compiled ahead of time
 Function/function-toString-builtin-name.js | wrong
 Function/function-toString-builtin.js | wrong
-Function/implicit-this-in-parameter-expression.js | unsupported: eval can't be compiled ahead of time
-Function/invalid-parameter-list.js | unsupported: eval can't be compiled ahead of time
-Function/line-terminator-before-arrow.js | unsupported: eval can't be compiled ahead of time
-Function/method-has-duplicated.js | unsupported: eval can't be compiled ahead of time
-Function/parameter-redeclaration.js | unsupported: eval can't be compiled ahead of time
-Function/rest-has-duplicated.js | unsupported: eval can't be compiled ahead of time
-Function/rest-parameter-names.js | unsupported: eval can't be compiled ahead of time
-Function/strict-arguments.js | unsupported: eval can't be compiled ahead of time
 Function/throw-type-error.js | wrong
 Iterator/from/wrap-functions-on-other-global.js | wrong
 Iterator/from/wrap-new-global.js | wrong
@@ -56,17 +38,8 @@ Iterator/prototype/some/error-from-correct-realm.js | wrong
 Iterator/prototype/toArray/create-in-current-realm.js | wrong
 JSON/cyclic-stringify.js | wrong
 JSON/parse-with-source.js | wrong
-JSON/regress-459293.js | unsupported: eval can't be compiled ahead of time
 Math/f16round.js | wrong
-Number/0x-without-following-hexdigits.js | unsupported: eval can't be compiled ahead of time
-Number/numericSeparator.js | unsupported: eval can't be compiled ahead of time
-PrivateName/error-outside-class.js | unsupported: eval can't be compiled ahead of time
-PrivateName/illegal-in-class-context.js | unsupported: eval can't be compiled ahead of time
-PrivateName/illegal-in-identifier-context.js | unsupported: eval can't be compiled ahead of time
-PrivateName/illegal-in-object-context.js | unsupported: eval can't be compiled ahead of time
-PrivateName/lexical-presence.js | unsupported: eval can't be compiled ahead of time
 PrivateName/modify-non-extensible.js | wrong
-PrivateName/read-private-eval.js | unsupported: eval can't be compiled ahead of time
 PrivateName/unicode-names.js | wrong
 Promise/bug-1289040.js | wrong
 Proxy/proxy-with-revoked-arguments.js | wrong
@@ -75,12 +48,10 @@ Reflect/apply.js | wrong
 Reflect/construct.js | wrong
 Reflect/ownKeys.js | wrong
 Reflect/set.js | wrong
-RegExp/7.8.5-01.js | unsupported: eval can't be compiled ahead of time
 RegExp/constructor-constructor.js | wrong
 RegExp/constructor-ordering-2.js | wrong
 RegExp/constructor-regexp.js | wrong
 RegExp/cross-compartment-getter.js | wrong
-RegExp/escape.js | unsupported: eval can't be compiled ahead of time
 RegExp/flags-param-handling.js | wrong
 RegExp/instance-property-storage-introspection.js | wrong
 RegExp/match-local-tolength-recompilation.js | wrong
@@ -88,23 +59,18 @@ RegExp/prototype-different-global.js | wrong
 RegExp/replace-local-tolength-recompilation.js | wrong
 RegExp/split-trace.js | wrong
 RegExp/unicode-back-reference.js | wrong
-RegExp/unicode-braced.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-class-braced.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-class-lead-trail.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-class-range.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-class-raw.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-disallow-extended.js | unsupported: eval can't be compiled ahead of time
+RegExp/unicode-braced.js | wrong
+RegExp/unicode-class-lead-trail.js | wrong
+RegExp/unicode-class-raw.js | wrong
 RegExp/unicode-ignoreCase-escape.js | wrong
-RegExp/unicode-lead-trail.js | unsupported: eval can't be compiled ahead of time
-RegExp/unicode-raw.js | unsupported: eval can't be compiled ahead of time
+RegExp/unicode-lead-trail.js | wrong
+RegExp/unicode-raw.js | wrong
 Set/difference.js | wrong
 String/iterator_edge_cases.js | wrong
 String/matchAll.js | wrong
 String/replace-math.js | crash
 String/replaceAll.js | wrong
-String/split-xregexp.js | unsupported: eval can't be compiled ahead of time
 String/string-upper-lower-mapping.js | rust
-String/unicode-braced.js | unsupported: eval can't be compiled ahead of time
 Symbol/comparisons.js | wrong
 Symbol/realms.js | wrong
 Symbol/toPrimitive.js | wrong
@@ -142,80 +108,40 @@ TypedArray/sort_globals.js | wrong
 TypedArray/toLocaleString.js | wrong
 TypedArray/toStringTag-cross-compartment.js | wrong
 TypedArray/values.js | wrong
-argumentsLengthOpt.js | unsupported: eval can't be compiled ahead of time
-async-functions/async-contains-unicode-escape.js | unsupported: eval can't be compiled ahead of time
-async-functions/async-property-name-error.js | unsupported: eval can't be compiled ahead of time
-async-functions/await-error.js | unsupported: eval can't be compiled ahead of time
-async-functions/await-in-arrow-parameters.js | unsupported: eval can't be compiled ahead of time
-async-functions/await-in-parameters-of-async-func.js | unsupported: eval can't be compiled ahead of time
 async-functions/constructor.js | wrong
 async-functions/inner-caller.js | wrong
-async-functions/no-expression-closure.js | unsupported: eval can't be compiled ahead of time
 async-functions/toString.js | wrong
 class/boundFunctionSubclassing.js | wrong
-class/classHeritage.js | unsupported: eval can't be compiled ahead of time
-class/classPrototype.js | unsupported: eval can't be compiled ahead of time
-class/compPropNames.js | unsupported: eval can't be compiled ahead of time
 class/derivedConstructorArrowEvalClosed.js strict | wrong
 class/derivedConstructorArrowEvalEscapeUninitialized.js strict | wrong
-class/derivedConstructorArrowEvalGetThis.js | unsupported: eval can't be compiled ahead of time
-class/derivedConstructorArrowEvalNestedSuperCall.js | unsupported: eval can't be compiled ahead of time
-class/derivedConstructorArrowEvalSuperCall.js | unsupported: eval can't be compiled ahead of time
 class/derivedConstructorTDZExplicitThis.js strict | wrong
-class/derivedConstructorTDZReturnAliasedTry.js | unsupported: eval can't be compiled ahead of time
+class/derivedConstructorTDZReturnAliasedTry.js sloppy | rust
+class/derivedConstructorTDZReturnAliasedTry.js strict | rejected
 class/extendBuiltinConstructors.js | wrong
-class/fields-instance-class-name-binding-eval.js | unsupported: eval can't be compiled ahead of time
+class/fields-instance-class-name-binding-eval.js | wrong
 class/fields-instance-class-name-binding.js | wrong
-class/fields-static-class-name-binding-eval.js | unsupported: eval can't be compiled ahead of time
+class/fields-static-class-name-binding-eval.js | wrong
 class/fields-static-class-name-binding.js | wrong
-class/geterNoExprClosure.js | unsupported: eval can't be compiled ahead of time
-class/innerBinding.js | unsupported: eval can't be compiled ahead of time
-class/methDefn.js | unsupported: eval can't be compiled ahead of time
+class/innerBinding.js | wrong
 class/methodOverwrites.js | wrong
-class/newTargetArrow.js | unsupported: eval can't be compiled ahead of time
+class/newTargetArrow.js sloppy | wrong
 class/newTargetCCW.js | wrong
-class/newTargetDefaults.js | unsupported: eval can't be compiled ahead of time
+class/newTargetDefaults.js | wrong
 class/newTargetDirectInvoke.js | wrong
-class/newTargetEval.js | unsupported: eval can't be compiled ahead of time
-class/newTargetGenerators.js | unsupported: eval can't be compiled ahead of time
+class/newTargetEval.js sloppy | wrong
 class/parenExprToString.js | wrong
 class/strictExecution.js sloppy | wrong
-class/superCallIllegal.js | unsupported: eval can't be compiled ahead of time
 class/superCallOrder.js | wrong
 class/superElemDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropBasicGetter.js | unsupported: eval can't be compiled ahead of time
 class/superPropDelete.js | unsupported: this syntax can't be compiled to Rust
-class/superPropDerivedCalls.js | unsupported: eval can't be compiled ahead of time
-class/superPropEvalInsideArrow.js | unsupported: eval can't be compiled ahead of time
-class/superPropEvalInsideNested.js | unsupported: eval can't be compiled ahead of time
-class/superPropHeavyweightArrow.js | unsupported: eval can't be compiled ahead of time
+class/superPropEvalInsideNested.js strict | rejected
 class/superPropOrdering.js | wrong
 class/superPropProxies.js | wrong
-class/uninitializedThisError.js | unsupported: eval can't be compiled ahead of time
 destructuring/bug1396261.js | wrong
-destructuring/constant-folding.js | unsupported: eval can't be compiled ahead of time
-eval/exhaustive-fun-normalcaller-direct-normalcode.js | unsupported: eval can't be compiled ahead of time
-eval/exhaustive-fun-normalcaller-direct-strictcode.js | unsupported: eval can't be compiled ahead of time
 eval/exhaustive-fun-normalcaller-indirect-normalcode.js | wrong
-eval/exhaustive-fun-normalcaller-indirect-strictcode.js | wrong
-eval/exhaustive-fun-strictcaller-direct-normalcode.js | unsupported: eval can't be compiled ahead of time
-eval/exhaustive-fun-strictcaller-direct-strictcode.js | unsupported: eval can't be compiled ahead of time
 eval/exhaustive-fun-strictcaller-indirect-normalcode.js | wrong
-eval/exhaustive-fun-strictcaller-indirect-strictcode.js | wrong
-eval/exhaustive-global-normalcaller-direct-normalcode.js | unsupported: eval can't be compiled ahead of time
-eval/exhaustive-global-normalcaller-direct-strictcode.js | unsupported: eval can't be compiled ahead of time
 eval/exhaustive-global-normalcaller-indirect-normalcode.js | wrong
-eval/exhaustive-global-normalcaller-indirect-strictcode.js | wrong
-eval/exhaustive-global-strictcaller-direct-normalcode.js | unsupported: eval can't be compiled ahead of time
-eval/exhaustive-global-strictcaller-direct-strictcode.js | unsupported: eval can't be compiled ahead of time
 eval/exhaustive-global-strictcaller-indirect-normalcode.js | wrong
-eval/exhaustive-global-strictcaller-indirect-strictcode.js | wrong
-eval/line-terminator-paragraph-terminator.js | unsupported: eval can't be compiled ahead of time
-eval/redeclared-arguments-in-param-expression-eval.js | unsupported: eval can't be compiled ahead of time
-eval/regress-531682.js | unsupported: eval can't be compiled ahead of time
-eval/undeclared-name-in-nested-strict-eval.js | unsupported: eval can't be compiled ahead of time
-expressions/11.1.5-01.js | unsupported: eval can't be compiled ahead of time
-expressions/binary-literals.js | unsupported: eval can't be compiled ahead of time
 expressions/delete-name-parenthesized-early-error-strict-mode.js | wrong
 expressions/destructuring-array-default-call.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-array-default-class.js | unsupported: eval can't be compiled ahead of time
@@ -225,16 +151,10 @@ expressions/destructuring-array-default-simple.js | unsupported: eval can't be c
 expressions/destructuring-array-default-yield.js | unsupported: eval can't be compiled ahead of time
 expressions/destructuring-pattern-parenthesized.js | wrong
 expressions/exponentiation-unparenthesised-unary.js | wrong
-expressions/named-accessor-function.js | unsupported: eval can't be compiled ahead of time
-expressions/nested-delete-name-in-evalcode.js | unsupported: eval can't be compiled ahead of time
-expressions/nullish-coalescing.js | unsupported: eval can't be compiled ahead of time
+expressions/nullish-coalescing.js | wrong
 expressions/object-literal-__proto__.js | wrong
-expressions/object-literal-accessor-arguments.js | unsupported: eval can't be compiled ahead of time
-expressions/octal-literals.js | unsupported: eval can't be compiled ahead of time
-expressions/optional-chain.js | unsupported: eval can't be compiled ahead of time
+expressions/optional-chain.js | wrong
 expressions/short-circuit-compound-assignment-anon-fns.js | wrong
-expressions/short-circuit-compound-assignment.js | unsupported: eval can't be compiled ahead of time
-expressions/string-literal-escape-sequences.js | unsupported: eval can't be compiled ahead of time
 expressions/tagged-template-constant-folding.js | wrong
 extensions/ArrayBuffer-slice-arguments-detaching.js | wrong
 extensions/DataView-construct-arguments-detaching.js | wrong
@@ -243,91 +163,40 @@ extensions/TypedArray-set-object-funky-length-detaches.js | wrong
 extensions/arguments-property-access-in-function.js | wrong
 extensions/builtin-function-arguments-caller.js | wrong
 extensions/censor-strict-caller.js | wrong
-extensions/cross-global-eval-is-indirect.js | unsupported: eval can't be compiled ahead of time
+extensions/cross-global-eval-is-indirect.js | wrong
 extensions/dataview.js | wrong
-extensions/decompile-for-of.js | unsupported: eval can't be compiled ahead of time
-extensions/destructure-accessor.js | unsupported: eval can't be compiled ahead of time
-extensions/eval-native-callback-is-indirect.js | wrong
-extensions/expression-closure-syntax.js | unsupported: eval can't be compiled ahead of time
-extensions/for-loop-with-lexical-declaration-and-nested-function-statement.js | unsupported: eval can't be compiled ahead of time
-extensions/function-caller-skips-eval-frames.js | unsupported: eval can't be compiled ahead of time
+extensions/function-caller-skips-eval-frames.js | wrong
 extensions/function-properties.js | wrong
-extensions/nested-delete-name-in-evalcode.js | unsupported: eval can't be compiled ahead of time
 extensions/new-cross-compartment.js | wrong
-extensions/new-parenthesization.js | unsupported: eval can't be compiled ahead of time
-extensions/newer-type-functions-caller-arguments.js | unsupported: eval can't be compiled ahead of time
+extensions/newer-type-functions-caller-arguments.js | wrong
 extensions/recursion.js | wrong
 extensions/regress-650753.js | wrong
-extensions/string-literal-getter-setter-decompilation.js | unsupported: eval can't be compiled ahead of time
 extensions/typedarray-copyWithin-arguments-detaching.js | wrong
 extensions/typedarray-set-detach.js | wrong
 extensions/weakmap.js | wrong
-fields/await-identifier-script.js | unsupported: eval can't be compiled ahead of time
-fields/bug1587574.js | unsupported: eval can't be compiled ahead of time
 generators/gen-with-call-obj.js | wrong
 generators/iteration.js | wrong
-generators/regress-366941.js | unsupported: eval can't be compiled ahead of time
 generators/runtime.js | wrong
 generators/syntax.js | wrong
-generators/yield-error.js | unsupported: eval can't be compiled ahead of time
 generators/yield-star-throw-htmldda.js | wrong
-global/adding-global-var-nonextensible-error.js | unsupported: eval can't be compiled ahead of time
-global/bug-320887.js | unsupported: eval can't be compiled ahead of time
-global/eval-01.js | unsupported: eval can't be compiled ahead of time
-global/eval-02.js | unsupported: eval can't be compiled ahead of time
-global/eval-in-strict-eval-in-normal-function.js | unsupported: eval can't be compiled ahead of time
-global/eval-inside-with-is-direct.js | unsupported: eval can't be compiled ahead of time
+global/adding-global-var-nonextensible-error.js | wrong
+global/bug-320887.js sloppy | wrong
+global/eval-01.js | wrong
 global/eval-native-callback-is-indirect.js | wrong
 global/parenthesized-eval-is-direct.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-arguments.js | wrong
-lexical-environment/block-scoped-functions-annex-b-eval.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/block-scoped-functions-annex-b-generators.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/block-scoped-functions-annex-b-if.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/block-scoped-functions-annex-b-label.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/block-scoped-functions-annex-b-with.js | wrong
-lexical-environment/block-scoped-functions-deprecated-redecl.js | unsupported: eval can't be compiled ahead of time
+lexical-environment/block-scoped-functions-deprecated-redecl.js | wrong
 lexical-environment/const-declaration-in-for-loop.js | wrong
-lexical-environment/eval-has-lexical-environment.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/for-loop-with-bindings-added-at-runtime.js | unsupported: eval can't be compiled ahead of time
 lexical-environment/for-loop.js | wrong
-lexical-environment/unscopables-closures.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/unscopables-delete.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/unscopables-global.js | unsupported: eval can't be compiled ahead of time
-lexical-environment/var-in-catch-body-annex-b-eval.js | unsupported: eval can't be compiled ahead of time
-literals/numeric/idstart-after-numeric.js | unsupported: eval can't be compiled ahead of time
-misc/function-definition-eval.js | unsupported: eval can't be compiled ahead of time
-misc/future-reserved-words.js | unsupported: eval can't be compiled ahead of time
-misc/line-paragraph-separator-parse-as-lineterminator.js | unsupported: eval can't be compiled ahead of time
-misc/unicode-escaped-keyword.js | unsupported: eval can't be compiled ahead of time
-misc/unicode-identifier-1d17.js | unsupported: eval can't be compiled ahead of time
-misc/unicode-identifier-82f1.js | unsupported: eval can't be compiled ahead of time
-object/accessor-arguments-rest.js | unsupported: eval can't be compiled ahead of time
+misc/function-definition-eval.js | wrong
 object/clear-dictionary-accessor-getset.js | wrong
-object/propertyIsEnumerable.js | unsupported: eval can't be compiled ahead of time
+object/propertyIsEnumerable.js | wrong
 object/setPrototypeOf-cross-realm-cycle.js | wrong
-regress/regress-10278.js | unsupported: eval can't be compiled ahead of time
 regress/regress-1507322-deep-weakmap.js | crash
-regress/regress-162392.js | unsupported: eval can't be compiled ahead of time
-regress/regress-306794.js | unsupported: eval can't be compiled ahead of time
-regress/regress-383682.js | wrong
-regress/regress-383902.js | unsupported: eval can't be compiled ahead of time
-regress/regress-410852.js | unsupported: eval can't be compiled ahead of time
 regress/regress-428366.js | wrong
-regress/regress-452498-051.js | unsupported: eval can't be compiled ahead of time
-regress/regress-470758-01.js | unsupported: eval can't be compiled ahead of time
-regress/regress-470758-02.js | unsupported: eval can't be compiled ahead of time
-regress/regress-499524.js | unsupported: eval can't be compiled ahead of time
-regress/regress-541255-3.js | unsupported: eval can't be compiled ahead of time
-regress/regress-541455.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-1.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-2.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-3.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-4.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-5.js | unsupported: eval can't be compiled ahead of time
-regress/regress-554955-6.js | unsupported: eval can't be compiled ahead of time
-regress/regress-559402-1.js | unsupported: eval can't be compiled ahead of time
-regress/regress-559438.js | unsupported: eval can't be compiled ahead of time
-regress/regress-563221.js | unsupported: eval can't be compiled ahead of time
+regress/regress-541455.js | wrong
+regress/regress-559438.js | wrong
 regress/regress-569306.js | wrong
 regress/regress-577648-1.js | wrong
 regress/regress-577648-2.js | wrong
@@ -336,26 +205,10 @@ regress/regress-586482-1.js | wrong
 regress/regress-586482-2.js | wrong
 regress/regress-586482-3.js | wrong
 regress/regress-586482-4.js | wrong
-regress/regress-588339.js | unsupported: eval can't be compiled ahead of time
 regress/regress-592556-c35.js | wrong
-regress/regress-593256.js | unsupported: eval can't be compiled ahead of time
 regress/regress-596103.js | wrong
-regress/regress-602621.js | unsupported: eval can't be compiled ahead of time
-regress/regress-610026.js | unsupported: eval can't be compiled ahead of time
-regress/regress-618572.js | unsupported: eval can't be compiled ahead of time
-regress/regress-619003-1.js | unsupported: eval can't be compiled ahead of time
 regress/regress-636364.js | wrong
-regress/regress-640075.js | unsupported: eval can't be compiled ahead of time
-regress/regress-643222.js | unsupported: eval can't be compiled ahead of time
-regress/regress-694306.js | unsupported: eval can't be compiled ahead of time
-regress/regress-698028-1.js | unsupported: eval can't be compiled ahead of time
-regress/regress-699682.js | unsupported: eval can't be compiled ahead of time
-regress/regress-810525.js | unsupported: eval can't be compiled ahead of time
 statements/for-in-with-gc-and-unvisited-deletion.js | wrong
-statements/property-reference-self-assignment.js | unsupported: eval can't be compiled ahead of time
-statements/regress-642975.js | unsupported: eval can't be compiled ahead of time
-statements/try-completion.js | unsupported: eval can't be compiled ahead of time
-strict/10.4.2.js | unsupported: eval can't be compiled ahead of time
 strict/10.6.js | unsupported: eval can't be compiled ahead of time
 strict/11.1.5.js | unsupported: eval can't be compiled ahead of time
 strict/11.13.1.js | unsupported: eval can't be compiled ahead of time
@@ -369,7 +222,6 @@ strict/12.10.1.js | unsupported: eval can't be compiled ahead of time
 strict/12.14.1.js | unsupported: eval can't be compiled ahead of time
 strict/12.2.1-01.js | unsupported: eval can't be compiled ahead of time
 strict/12.2.1.js | unsupported: eval can't be compiled ahead of time
-strict/13.1.js | unsupported: eval can't be compiled ahead of time
 strict/15.10.7.js | unsupported: eval can't be compiled ahead of time
 strict/15.3.5.1.js | unsupported: eval can't be compiled ahead of time
 strict/15.3.5.2.js | unsupported: eval can't be compiled ahead of time
@@ -387,18 +239,8 @@ strict/8.12.7.js | unsupported: eval can't be compiled ahead of time
 strict/8.7.2.js | unsupported: eval can't be compiled ahead of time
 strict/B.1.1.js | unsupported: eval can't be compiled ahead of time
 strict/B.1.2.js | unsupported: eval can't be compiled ahead of time
-strict/deprecated-octal-noctal-tokens.js | unsupported: eval can't be compiled ahead of time
-strict/directive-prologue-01.js | unsupported: eval can't be compiled ahead of time
-strict/eval-variable-environment.js | unsupported: eval can't be compiled ahead of time
-strict/rebind-eval-should-fail-in-strict-mode.js | unsupported: eval can't be compiled ahead of time
 strict/regress-532254.js | unsupported: eval can't be compiled ahead of time
 strict/strict-function-statements.js | unsupported: eval can't be compiled ahead of time
-syntax/bug1863308.js | unsupported: eval can't be compiled ahead of time
-syntax/class-error.js | unsupported: eval can't be compiled ahead of time
 syntax/declaration-forbidden-in-label.js | wrong
 syntax/escaped-let-static-identifier.js | wrong
-syntax/let-as-label.js | unsupported: eval can't be compiled ahead of time
-syntax/linefeed-at-eof-in-unterminated-string-or-template.js | unsupported: eval can't be compiled ahead of time
-syntax/syntax-parsed-arrow-then-bigint.js | unsupported: eval can't be compiled ahead of time
-syntax/syntax-parsed-arrow-then-directive.js | unsupported: eval can't be compiled ahead of time
 syntax/yield-as-identifier.js | wrong

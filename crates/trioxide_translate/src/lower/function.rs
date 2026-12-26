@@ -19,6 +19,7 @@ use crate::{
     },
     bound_methods::bound_name,
     class_variables::had_no_dead_zone,
+    direct_evals,
     names::Names,
     stack::is_leaf,
     statics::function_name,
@@ -239,6 +240,16 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         });
         if has_expressions {
             self.create_arguments(&mut start);
+        }
+        let mut code = code;
+        if let Code::Statements(statements) = code {
+            let made = statements.iter().take_while(|it| makes_scope(it)).count();
+            let (scopes, rest) = statements.split_at(made);
+            if !scopes.is_empty() {
+                self.hoist_block(scopes, &mut start, None);
+                self.scoped_statements(scopes, &mut start);
+                code = Code::Statements(rest);
+            }
         }
         if let Some(params) = params {
             self.parameters(params, &mut start);
@@ -1185,4 +1196,13 @@ fn rest_array(operands: &[Ex], list: &str) -> Ex {
         "js::Value::Object(js::create_array_from_list({list})) }}"
     );
     Ex::value(code)
+}
+
+/// Whether a statement makes the object for what `eval` declares, which parameters use too.
+fn makes_scope(it: &Statement<'_>) -> bool {
+    let Statement::VariableDeclaration(it) = it else {
+        return false;
+    };
+    let value = it.declarations.first().and_then(|it| it.init.as_ref());
+    matches!(value, Some(Expression::CallExpression(call)) if direct_evals::makes_scope(call))
 }

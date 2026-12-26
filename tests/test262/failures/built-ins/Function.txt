@@ -2,8 +2,7 @@
 15.3.5-1gs.js | wrong
 15.3.5-2gs.js | wrong
 15.3.5.4_2-10gs.js | wrong
-15.3.5.4_2-11gs.js | unsupported: eval can't be compiled ahead of time
-15.3.5.4_2-12gs.js | unsupported: eval can't be compiled ahead of time
+15.3.5.4_2-11gs.js | wrong
 15.3.5.4_2-13gs.js | wrong
 15.3.5.4_2-14gs.js | wrong
 15.3.5.4_2-15gs.js | wrong
@@ -24,11 +23,9 @@
 15.3.5.4_2-50gs.js | wrong
 15.3.5.4_2-52gs.js | wrong
 15.3.5.4_2-54gs.js | wrong
-15.3.5.4_2-57gs.js | unsupported: eval can't be compiled ahead of time
 15.3.5.4_2-58gs.js | wrong
 15.3.5.4_2-59gs.js | wrong
 15.3.5.4_2-5gs.js | wrong
-15.3.5.4_2-76gs.js | unsupported: eval can't be compiled ahead of time
 15.3.5.4_2-77gs.js | wrong
 15.3.5.4_2-78gs.js | wrong
 15.3.5.4_2-7gs.js | wrong
@@ -50,8 +47,6 @@ internals/Construct/derived-return-val-realm.js | wrong
 internals/Construct/derived-this-uninitialized-realm.js | wrong
 proto-from-ctor-realm-prototype.js | wrong
 proto-from-ctor-realm.js | wrong
-prototype/apply/S15.3.4.3_A3_T10.js | unsupported: eval can't be compiled ahead of time
-prototype/apply/S15.3.4.3_A3_T9.js | unsupported: eval can't be compiled ahead of time
 prototype/apply/argarray-not-object-realm.js | wrong
 prototype/apply/this-not-callable-realm.js | wrong
 prototype/arguments/prop-desc.js | wrong
@@ -65,8 +60,6 @@ prototype/bind/S15.3.4.5_A2.js | wrong
 prototype/bind/get-fn-realm-recursive.js | wrong
 prototype/bind/get-fn-realm.js | wrong
 prototype/bind/proto-from-ctor-realm.js | wrong
-prototype/call/S15.3.4.4_A3_T10.js | unsupported: eval can't be compiled ahead of time
-prototype/call/S15.3.4.4_A3_T9.js | unsupported: eval can't be compiled ahead of time
 prototype/caller-arguments/accessor-properties.js | wrong
 prototype/caller/prop-desc.js | wrong
 prototype/toString/built-in-function-object.js | wrong

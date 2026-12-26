@@ -21,6 +21,7 @@ use super::{
     },
     declarations::Destination,
     names::{Lexical, Variables},
+    text::SourceText,
 };
 use crate::{
     FunctionKind, JsString, PropertyKey, Throw, Value, builtins::regexp::RegExp, number_to_string,
@@ -28,13 +29,16 @@ use crate::{
 
 /// The names of a function's own `this`, `new.target` and function object, among the variables
 /// of its first scope.
-const THIS: &str = "%this";
-const NEW_TARGET: &str = "%target";
-const FUNCTION: &str = "%function";
+pub(super) const THIS: &str = "%this";
+pub(super) const NEW_TARGET: &str = "%target";
+pub(super) const FUNCTION: &str = "%function";
+
+/// A function of compiled code that calls the parent's constructor.
+pub(super) const CONSTRUCT: &str = "%construct";
 
 /// Compiles one function, script or `eval`.
 pub(super) struct Compiler<'a, 's> {
-    source: &'s str,
+    source: &'s SourceText,
     ops: Vec<Op>,
     keys: Vec<PropertyKey>,
     key_indices: FxHashMap<PropertyKey, u32>,
@@ -99,7 +103,7 @@ pub(super) struct Start<'a, 'p> {
 }
 
 /// Compiles a script or `eval`.
-pub(super) fn script(source: &str, start: &Start<'_, '_>) -> Result<Rc<Code>, Throw> {
+pub(super) fn script(source: &SourceText, start: &Start<'_, '_>) -> Result<Rc<Code>, Throw> {
     let mut compiler = Compiler::new(source, start.outer.to_vec());
     compiler.is_strict = start.is_strict;
     compiler.is_arrow = true;
@@ -144,7 +148,7 @@ pub(super) fn script(source: &str, start: &Start<'_, '_>) -> Result<Rc<Code>, Th
 
 /// Compiles a function on its own, outside of any scope.
 pub(super) fn function(
-    source: &str,
+    source: &SourceText,
     function: &oxc_ast::ast::Function<'_>,
     text: &str,
 ) -> Result<Compiled, Throw> {
@@ -154,7 +158,7 @@ pub(super) fn function(
     if let Some(error) = compiler.error {
         return Err(error);
     }
-    code.source = text.into();
+    code.source = source.string(text);
     Ok(Compiled::new(code))
 }
 
@@ -173,7 +177,7 @@ enum Found {
 }
 
 impl<'a, 's> Compiler<'a, 's> {
-    fn new(source: &'s str, scopes: Vec<Rc<Layout>>) -> Self {
+    fn new(source: &'s SourceText, scopes: Vec<Rc<Layout>>) -> Self {
         Self {
             source,
             ops: Vec::new(),
@@ -229,7 +233,7 @@ impl<'a, 's> Compiler<'a, 's> {
             is_arrow: self.is_arrow,
             is_async: self.is_async,
             is_generator: self.is_generator,
-            source: text(self.source, span).into(),
+            source: self.source.string(text(self.source, span)),
             ops: self.ops,
             keys: self.keys,
             values: self.values,
@@ -373,7 +377,7 @@ impl<'a, 's> Compiler<'a, 's> {
     fn find_below(&self, name: &str, end: usize) -> Found {
         for (scope, layout) in self.scopes[..end].iter().enumerate().rev() {
             match layout.kind {
-                LayoutKind::Slots | LayoutKind::Single => {
+                LayoutKind::Slots | LayoutKind::Single | LayoutKind::Outside => {
                     if let Some((slot, kind)) = layout.position(name) {
                         let scope = index(scope);
                         return Found::Slot(Place { scope, slot }, kind);
@@ -401,12 +405,22 @@ impl<'a, 's> Compiler<'a, 's> {
     fn context(&self, name: &str) -> Option<Place> {
         let mut scopes = self.scopes.iter().enumerate().rev();
         let (scope, layout) = scopes.find(|(_, layout)| layout.function.is_some())?;
-        // A scope that exists already has it, as there is an `eval` in its function.
-        let slot = layout.declare(name, VariableKind::Let);
+        let slot = match layout.kind {
+            LayoutKind::Outside => layout.position(name)?.0,
+            // A scope that exists already has it, as there is an `eval` in its function.
+            _ => layout.declare(name, VariableKind::Let),
+        };
         Some(Place {
             scope: index(scope),
             slot,
         })
+    }
+
+    /// The same if that function is a compiled one.
+    fn outside(&self, name: &str) -> Option<Place> {
+        let mut layouts = self.scopes.iter().rev();
+        let layout = layouts.find(|layout| layout.function.is_some())?;
+        (layout.kind == LayoutKind::Outside).then(|| self.context(name))?
     }
 
     fn load(&mut self, name: &str) {
@@ -432,15 +446,15 @@ impl<'a, 's> Compiler<'a, 's> {
     }
 
     fn string(&mut self, literal: &StringLiteral<'_>) {
-        let value = self.value(js_string(literal.value).into());
+        let value = self.value(self.js_string(literal.value).into());
         self.emit(Op::Value(value));
     }
 
     /// The key that a property name is, if it isn't computed.
-    fn static_key(key: &AstPropertyKey<'_>) -> Option<PropertyKey> {
+    fn static_key(&self, key: &AstPropertyKey<'_>) -> Option<PropertyKey> {
         Some(match key {
             AstPropertyKey::StaticIdentifier(id) => id.name.as_str().into(),
-            AstPropertyKey::StaticStringLiteral(text) => (&js_string(text.value)).into(),
+            AstPropertyKey::StaticStringLiteral(text) => (&self.js_string(text.value)).into(),
             AstPropertyKey::StaticNumericLiteral(number) => number_key(number),
             AstPropertyKey::StaticBigIntLiteral(digits) => digits.value.as_str().into(),
             _ => return None,
@@ -449,12 +463,19 @@ impl<'a, 's> Compiler<'a, 's> {
 
     /// Pushes a property name's key.
     fn property_key(&mut self, key: &AstPropertyKey<'a>) {
-        if let Some(key) = Self::static_key(key) {
+        if let Some(key) = self.static_key(key) {
             let key = self.key(key);
             self.emit(Op::Key(key));
         } else if let Some(expression) = key.as_expression() {
             self.expression(expression);
             self.emit(Op::ToPropertyKey);
+        }
+    }
+
+    fn js_string(&self, value: oxc_str::JSStr<'_>) -> JsString {
+        match value.as_str() {
+            Some(text) => self.source.string(text),
+            None => JsString::from_utf16(&value.encode_utf16().collect::<Vec<_>>()),
         }
     }
 
@@ -468,15 +489,9 @@ fn number_key(number: &NumericLiteral<'_>) -> PropertyKey {
     (&number_to_string(number.value)).into()
 }
 
-fn text(source: &str, span: Span) -> &str {
+fn text(source: &SourceText, span: Span) -> &str {
     source
+        .text
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
-}
-
-fn js_string(value: oxc_str::JSStr<'_>) -> JsString {
-    match value.as_str() {
-        Some(text) => text.into(),
-        None => JsString::from_utf16(&value.encode_utf16().collect::<Vec<_>>()),
-    }
 }

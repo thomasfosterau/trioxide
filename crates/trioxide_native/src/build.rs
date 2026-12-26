@@ -421,6 +421,14 @@ const ECMA_SOURCES: &[(&str, &str)] = &[
         "interpret/names.rs",
         include_str!("../../trioxide_ecma/src/interpret/names.rs"),
     ),
+    (
+        "interpret/outside.rs",
+        include_str!("../../trioxide_ecma/src/interpret/outside.rs"),
+    ),
+    (
+        "interpret/text.rs",
+        include_str!("../../trioxide_ecma/src/interpret/text.rs"),
+    ),
     ("items.rs", include_str!("../../trioxide_ecma/src/items.rs")),
     ("boxed.rs", include_str!("../../trioxide_ecma/src/boxed.rs")),
     ("copy.rs", include_str!("../../trioxide_ecma/src/copy.rs")),

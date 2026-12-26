@@ -1,4 +1,3 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
-S9.2_A1_T1.js | unsupported: eval can't be compiled ahead of time
 S9.2_A6_T1.js | wrong
 proto-from-ctor-realm.js | wrong

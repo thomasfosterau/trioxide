@@ -200,7 +200,7 @@ pub(super) fn declare(
         Destination::Function(scope) => {
             if let Some((scope, slot)) = own_variable(key, scope, scopes) {
                 if let Some(function) = function {
-                    put_own(scope, slot, function)?;
+                    scope.set(slot, function)?;
                 }
                 return Ok(());
             }
@@ -238,14 +238,6 @@ fn own_variable<'s>(
     None
 }
 
-fn put_own(scope: &Scope, slot: u16, value: Value) -> Completion<()> {
-    if scope.layout.kind == LayoutKind::Single {
-        scope.binding.set("", value)
-    } else {
-        scope.binding.slot(slot.into()).set("", value)
-    }
-}
-
 /// Gives the variable for a function in a block that function.
 pub(super) fn put(
     key: &PropertyKey,
@@ -261,7 +253,7 @@ pub(super) fn put(
         }
         Destination::Function(evaluated) => {
             if let Some((scope, slot)) = own_variable(key, evaluated, scopes) {
-                return put_own(scope, slot, value);
+                return scope.set(slot, value);
             }
             crate::sloppy::put_value(&scopes[evaluated].binding.value(), key, value)
         }

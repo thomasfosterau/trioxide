@@ -10,7 +10,7 @@ script-decl-func.js | wrong
 script-decl-lex-deletion.js | wrong
 script-decl-lex-lex.js | wrong
 script-decl-lex-restricted-global.js | wrong
-script-decl-lex-var-declared-via-eval.js | unsupported: eval can't be compiled ahead of time
+script-decl-lex-var-declared-via-eval.js | wrong
 script-decl-lex-var.js | wrong
 script-decl-lex.js | wrong
 script-decl-var-collision.js | wrong
