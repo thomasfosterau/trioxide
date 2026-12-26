@@ -1799,6 +1799,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                 is_slice: true,
                 ..Ex::value(slice)
             },
+            Argument::SpreadElement(it) if self.module.analysis.list(&it.argument).is_some() => {
+                let is_last = arguments
+                    .last()
+                    .is_some_and(|last| last.span().end == it.span.end);
+                self.spread_operand(&it.argument, is_last)
+            }
             Argument::SpreadElement(it) => {
                 let iterable = self.iterable(&it.argument, false).by_ref();
                 let name = quote(&self.describe(&it.argument));

@@ -800,6 +800,63 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// A list that is spread in the arguments of a direct call. Evaluating those after it can
+    /// change it, unless it is the last.
+    pub(super) fn spread_operand(&mut self, it: &Expression<'a>, is_last: bool) -> Ex {
+        let list = self.expression(it);
+        let Type::Instance(ty) = list.ty else {
+            return list;
+        };
+        let mut code = self.spread_list(it, &list);
+        if !is_last {
+            let name = self.type_name(ty.of);
+            code = format!("js::Instance::<{name}>::collected({code}.iterate().collect())");
+        }
+        let ty = InstanceType {
+            is_nullable: false,
+            ..ty
+        };
+        Ex {
+            is_spread: true,
+            ..Ex::instance(code, ty)
+        }
+    }
+
+    /// The list for a rest parameter. `list` is a name for a temporary.
+    pub(super) fn rest_instance(&self, ty: InstanceType, operands: &[Ex], list: &str) -> Ex {
+        let stored = stored_element(self.element_type(ty).unwrap_or(Type::Any));
+        if !operands.iter().any(|it| it.is_spread) {
+            let values = operands.iter().map(|it| it.represented_as(stored));
+            let values: Vec<_> = values.collect();
+            let code = format!("{}([{}])", self.maker(ty.of), values.join(", "));
+            return Ex::instance(code, ty);
+        }
+        let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new(); ");
+        for it in operands {
+            let _ = if it.is_spread {
+                write!(code, "{list}.extend({}.iterate()); ", it.operand())
+            } else {
+                write!(code, "{list}.push({}); ", it.represented_as(stored))
+            };
+        }
+        let name = self.type_name(ty.of);
+        let code = format!("{code} js::Instance::<{name}>::collected({list}) }}");
+        Ex::instance(code, ty)
+    }
+
+    /// The same for a call of the function's object.
+    pub(super) fn rest_from_call(&self, ty: InstanceType, index: usize) -> Ex {
+        let stored = stored_element(self.element_type(ty).unwrap_or(Type::Any));
+        let item = Ex::reference("item".to_owned()).represented_as(stored);
+        let name = self.type_name(ty.of);
+        Ex::instance(
+            format!(
+                "js::Instance::<{name}>::collected(call.rest_slice({index}).iter().map(|item| Ok({item})).collect::<js::Completion<Vec<_>>>()?)"
+            ),
+            ty,
+        )
+    }
+
     /// The call that starts to go through a list.
     pub(super) fn iterate_list(&self, it: &Expression<'a>, list: &Ex) -> String {
         match list.ty {
