@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use trioxide_common::{Diagnostic, ModuleId};
 
 use crate::{
-    SourceModule,
+    SourceModule, Target,
     environment::Missing,
     module::{ExportEntry, Graph, ImportName, Parsed, parse},
 };
@@ -215,6 +215,11 @@ const MODULES: &[Source] = sources![
     "internal/websocket/events",
     "internal/worker/errors",
     "internal/worker/stdio",
+    "internal/workers/bridge",
+    "internal/workers/crypto",
+    "internal/workers/entry",
+    "internal/workers/fetch",
+    "internal/workers/globals",
     "internal/x509",
     "internal/zlib/base",
     "internal/zlib/brotli",
@@ -699,6 +704,7 @@ const PROCESS: &[&str] = &[
 pub struct Library<'m> {
     ids: FxHashMap<&'static str, ModuleId>,
     missing: &'m Missing,
+    target: Target,
 }
 
 impl Library<'_> {
@@ -735,7 +741,11 @@ impl Library<'_> {
     /// rest.
     fn request_globals(&self, module: &mut Parsed<'_>) {
         let unresolved = module.scoping.root_unresolved_references();
-        for (global, specifier) in GLOBALS {
+        let own = self.target.globals();
+        let others = GLOBALS
+            .iter()
+            .filter(|(global, _)| !own.iter().any(|(name, _)| name == global));
+        for (global, specifier) in own.iter().chain(others) {
             if !module.is_library && self.missing.has_global(global) {
                 continue;
             }
@@ -890,11 +900,13 @@ pub fn add<'a, 'm>(
     has_workers: bool,
     parsed: &mut FxHashMap<ModuleId, Parsed<'a>>,
     missing: &'m Missing,
+    target: Target,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Library<'m> {
     let mut library = Library {
         ids: FxHashMap::default(),
         missing,
+        target,
     };
     let mut wanted = Vec::new();
     let mut next = 0;

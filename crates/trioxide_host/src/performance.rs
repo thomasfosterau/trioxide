@@ -1,8 +1,9 @@
 //! `native:performance`: clocks, and what the event loop has done.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use trioxide_ecma::{self as js, Call, Completion, Value};
+use trioxide_ecma::{
+    self as js, Call, Completion, Value,
+    clock::{SystemTime, UNIX_EPOCH},
+};
 
 /// `now()`: milliseconds since the program started.
 pub fn now(_: &Call<'_>) -> Completion {

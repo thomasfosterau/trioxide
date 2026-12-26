@@ -13,6 +13,7 @@ use trioxide_project::{
     find_tsconfig, source_type_of,
 };
 use trioxide_svelte::SvelteProgram;
+use trioxide_translate::Target;
 use trioxide_types::{SourceText, TypeOracle, default_oracle};
 use trioxide_wasm::{IslandBuilder, IslandSource};
 
@@ -46,6 +47,8 @@ pub struct Project {
     compiler: ModuleCompiler,
     /// How modules are stripped before they are compiled to Rust.
     native_transform: oxc_transformer::TransformOptions,
+    /// What programs are compiled to Rust for.
+    native_target: Target,
     options_hash: ContentHash,
     outputs: ContentCache<ModuleOutput>,
     logs: Vec<ModuleLog>,
@@ -71,6 +74,9 @@ pub struct Project {
 
 /// How often the passes run over a program before it is compiled to Rust.
 const NATIVE_ROUNDS: usize = 3;
+
+/// The file name of the module that starts a program whose target calls it.
+const START_MODULE: &str = ".trioxide-start.mjs";
 
 impl std::fmt::Debug for Project {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -151,6 +157,7 @@ impl Project {
             analysis,
             compiler,
             native_transform,
+            native_target: Target::default(),
             options_hash,
             outputs: ContentCache::default(),
             logs: Vec::new(),
@@ -282,6 +289,15 @@ impl Project {
         Ok(self.island_sources())
     }
 
+    /// Sets what [`native_program`](Self::native_program) compiles for. By default that is a binary
+    /// for this machine.
+    ///
+    /// The [environment](crate::Options::environment) stays what the options say, so a caller
+    /// may want to set [the target's](Target::environment).
+    pub fn set_native_target(&mut self, target: Target) {
+        self.native_target = target;
+    }
+
     /// Compiles the program `entry` starts to Rust, without building it (experimental).
     ///
     /// `node:http` servers that keep to the subset of [`trioxide_native`] become typed Rust.
@@ -311,7 +327,8 @@ impl Project {
         &mut self,
         entry: &Path,
     ) -> Result<std::result::Result<NativeProgram, Vec<Diagnostic>>> {
-        let entry = self.graph.add_entries(&[entry.to_path_buf()])?[0];
+        let entry = self.start_module(entry)?;
+        let entry = self.graph.add_entries(&[entry])?[0];
         self.graph.leave_out_unreached();
         let (workers, warnings) = self.graph.add_workers();
         if !workers.is_empty() {
@@ -331,7 +348,8 @@ impl Project {
                     .and_then(|()| self.translate(entry, &workers, None))
                     .is_ok_and(|program| program.warnings.is_empty())
         };
-        let untyped_because = if is_server && fits_environment() {
+        let is_binary = self.native_target == Target::Native;
+        let untyped_because = if is_server && is_binary && fits_environment() {
             match self.typed_server(entry) {
                 Ok(program) => return Ok(Ok(program)),
                 Err(reasons) => reasons,
@@ -350,6 +368,23 @@ impl Project {
                 ..program
             }
         }))
+    }
+
+    /// The module that starts the program: `entry`, or one that isn't on disk and gives `entry` to
+    /// what calls it. That one is part of the graph so that the analysis sees it.
+    fn start_module(&mut self, entry: &Path) -> Result<PathBuf> {
+        let path = self.root.join(entry);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let Some(source) = self.native_target.entry(&format!("./{name}")) else {
+            return Ok(entry.to_path_buf());
+        };
+        if !path.is_file() {
+            // The error for a missing entry, not for a missing import.
+            self.graph.add_entries(std::slice::from_ref(&path))?;
+        }
+        let start = path.with_file_name(START_MODULE);
+        self.graph.set_source(&start, Some(source));
+        Ok(start)
     }
 
     /// Compiles a `node:http` server with its types, if it keeps to the subset that allows.
@@ -431,6 +466,7 @@ impl Project {
         // Overriding the target can't change how the program's own settings read.
         project.compiler.emit.transform = self.native_transform.clone();
         project.native_transform = self.native_transform.clone();
+        project.native_target = self.native_target;
         project.compiler.passes.is_native = true;
         project.graph.include_packages();
         for module in self.graph.modules() {
@@ -572,6 +608,7 @@ impl Project {
             transform: &self.native_transform,
             facts,
             environment: &self.options.environment,
+            target: self.native_target,
         })
     }
 
@@ -681,6 +718,18 @@ impl Project {
             path: out.to_path_buf(),
             source: std::io::Error::other(error.to_string()),
         })
+    }
+
+    /// Writes a [`native_program`](Self::native_program) for [`Target::Workers`] as a `workers-rs`
+    /// project to the directory `out`, which has to be new, empty or an earlier such project.
+    pub fn write_worker(&self, program: &NativeProgram, out: &Path) -> Result<()> {
+        let name = self.root.file_name().unwrap_or_default().to_string_lossy();
+        trioxide_native::write_worker(program, &name, &self.island_runtime_dir()?, out).map_err(
+            |error| Error::Io {
+                path: out.to_path_buf(),
+                source: std::io::Error::other(error.to_string()),
+            },
+        )
     }
 
     /// Each module's import specifiers, with the graph modules they resolve to.

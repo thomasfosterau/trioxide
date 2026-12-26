@@ -49,11 +49,14 @@ const LIMIT_VARIABLE: &str = "TRIOXIDE_COLLECT_EVERY";
 
 /// How much stack can be in use before freeing an object no longer recurses into those it
 /// referred to.
-const DEEP: usize = 1 << 24;
+const DEEP: usize = if IS_SMALL { 1 << 17 } else { 1 << 24 };
 
 /// How much stack calls can use. Node's have less than 1 MiB, but frames of compiled programs can
 /// be larger. What endless recursion touches stays in memory, so this isn't all there is.
-const FULL: usize = 1 << 25;
+const FULL: usize = if IS_SMALL { 1 << 18 } else { 1 << 25 };
+
+/// Whether the stack is that of a WebAssembly module: a megabyte, besides what the engine keeps.
+const IS_SMALL: bool = cfg!(target_family = "wasm");
 
 /// What the collector keeps in each node.
 #[derive(Debug)]

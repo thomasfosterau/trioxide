@@ -186,6 +186,30 @@ impl Fields {
             .with_optional_day(self.day.map(|it| it as u8))
     }
 
+    /// The fields of a whole date, or of a month without a day. ECMA-262 looks for those that are
+    /// missing before it looks at how large the others are, but `temporal_rs` checks the year first.
+    pub fn whole(&self, has_day: bool) -> Completion<CalendarFields> {
+        let missing = if self.month.is_none() && self.month_code.is_none() {
+            "month or monthCode"
+        } else if has_day && self.day.is_none() {
+            "day"
+        } else {
+            return Ok(self.calendar());
+        };
+        Err(error::type_error(&format!(
+            "Property {missing} is required"
+        )))
+    }
+
+    /// For a month and day: in the ISO calendar, the year only says if it is a leap year, so any
+    /// year is allowed.
+    pub fn with_any_year(mut self, calendar: &Calendar) -> Self {
+        if calendar.is_iso() {
+            self.year = self.year.map(|year| 2000.0 + year.rem_euclid(400.0));
+        }
+        self
+    }
+
     /// The fields of a time. The records of `temporal_rs` have no negative numbers, so those are
     /// checked here.
     #[expect(

@@ -3,11 +3,11 @@
 use std::rc::Rc;
 
 use crate::{
-    Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers,
-    FunctionKind, JsString, Object, Property, PropertyDescriptor, PropertyKey, PropertyValue,
-    Symbol, Value,
+    Attributes, Binding, Call, ClassDecoration, Code, Completion, ElementInitializers, Faced,
+    FunctionKind, Instance, JsString, Nullable, Object, Property, PropertyDescriptor, PropertyKey,
+    PropertyValue, Symbol, Throw, Value,
     builtins::Slots,
-    error, function_create, key, make_method,
+    error, function_create, instance_behind, key, make_method,
     properties::Shape,
     realm::intrinsics,
     trace::{Trace, Tracer},
@@ -603,31 +603,63 @@ fn find_private(
     value
         .as_object()
         .and_then(|object| Some((object.clone(), object.private_element(name)?)))
-        .ok_or_else(|| {
-            let receiver = name.receiver();
-            // V8 finds methods by a property that is called like the class.
-            let class = receiver
-                .as_deref()
-                .map(|it| it.strip_prefix("an instance of class "));
-            if value.is_nullish()
-                && let Some(key) = class.unwrap_or(Some(&name.text()))
-            {
-                let value = error::describe(value);
-                return error::type_error(&if action == "write" && receiver.is_none() {
-                    format!("Cannot set properties of {value} (setting '{key}')")
-                } else {
-                    format!("Cannot read properties of {value} (reading '{key}')")
-                });
-            }
-            if let Some(receiver) = receiver {
-                return error::type_error(&format!("Receiver must be {receiver}"));
-            }
-            let preposition = if action == "write" { "to" } else { "from" };
-            error::type_error(&format!(
-                "Cannot {action} private member {} {preposition} an object whose class did not declare it",
-                name.text()
-            ))
-        })
+        .ok_or_else(|| lacks_private(value, name, action))
+}
+
+/// The error for a use of a private name on a value that doesn't have it.
+#[cold]
+fn lacks_private(value: &Value, name: &PrivateName, action: &str) -> Throw {
+    let receiver = name.receiver();
+    // V8 finds methods by a property that is called like the class.
+    let class = receiver
+        .as_deref()
+        .map(|it| it.strip_prefix("an instance of class "));
+    if value.is_nullish()
+        && let Some(key) = class.unwrap_or(Some(&name.text()))
+    {
+        let value = error::describe(value);
+        return error::type_error(&if action == "write" && receiver.is_none() {
+            format!("Cannot set properties of {value} (setting '{key}')")
+        } else {
+            format!("Cannot read properties of {value} (reading '{key}')")
+        });
+    }
+    if let Some(receiver) = receiver {
+        return error::type_error(&format!("Receiver must be {receiver}"));
+    }
+    let preposition = if action == "write" { "to" } else { "from" };
+    error::type_error(&format!(
+        "Cannot {action} private member {} {preposition} an object whose class did not declare it",
+        name.text()
+    ))
+}
+
+/// The instance of a class that is a struct and declares a private name, where code uses that on
+/// any value. `has_name` is whether the class of an instance does.
+#[inline]
+pub fn instance_with<T: Faced>(
+    value: &Value,
+    name: &PrivateName,
+    action: &str,
+    has_name: impl FnOnce(&T) -> bool,
+) -> Completion<Instance<T>> {
+    match instance_behind::<T>(value).filter(|it| has_name(it)) {
+        Some(instance) => Ok(instance),
+        None => Err(lacks_private(value, name, action)),
+    }
+}
+
+/// The same where `?.` precedes the name.
+pub fn nullable_with<T: Faced>(
+    value: &Value,
+    name: &PrivateName,
+    action: &str,
+    has_name: impl FnOnce(&T) -> bool,
+) -> Completion<Nullable<T>> {
+    if value.is_nullish() {
+        return Ok(Nullable::UNDEFINED);
+    }
+    instance_with(value, name, action, has_name).map(Nullable::of)
 }
 
 /// `PrivateGet`.

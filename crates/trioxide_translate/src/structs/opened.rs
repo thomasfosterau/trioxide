@@ -9,6 +9,8 @@
 //! - It assigns the public fields that have the name of a property that the program assigns to an
 //!   object it knows nothing of. If the program assigns properties whose names it calculates,
 //!   those are all fields.
+//! - It gives an instance a property instead of a method with a name that the program assigns to
+//!   such an object. Code that knows the class then looks for that before it calls the method.
 
 use oxc_ast::ast::{
     CallExpression, Expression, Function, ObjectPropertyKind, PrivateFieldExpression,
@@ -19,7 +21,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::operator::UnaryOperator;
 use rustc_hash::FxHashSet;
 
-use super::{Assigned, Direct, Key, ModuleContext, Property, Shown, Slot, Ty, Walker};
+use super::{Assigned, Direct, Key, Kinds, ModuleContext, Property, Shown, Slot, Ty, Walker};
 use crate::analysis::Type;
 
 /// How many steps `js::Late` has room for.
@@ -179,7 +181,7 @@ impl<'a> Walker<'_, '_, 'a> {
             let used: Vec<usize> = members.filter(|it| self.used.contains(it)).collect();
             for class in used {
                 self.expose_fields(root, class);
-                if self.is_checking && self.may_replace(class) {
+                if self.is_checking && self.may_delete(class) {
                     self.drop_class(Some(root));
                 }
             }
@@ -237,19 +239,34 @@ impl<'a> Walker<'_, '_, 'a> {
         self.context.modules[self.context.candidates[class].module].vouches
     }
 
-    /// Whether code that doesn't know a class may replace a method of it or delete a field.
-    fn may_replace(&self, class: usize) -> bool {
-        if self.is_vouched_for(class) {
-            return false;
+    /// Whether code that doesn't know a class may give an instance a property that takes the place
+    /// of a method. Then only the object that stands for the instance knows what a call runs.
+    pub(super) fn may_replace(&self, class: usize, key: Key<'_>) -> bool {
+        matches!(key, Key::Public(name) if self.written_names.contains_key(name))
+            && self.is_opened(class)
+    }
+
+    /// The names of all methods of an instance for which that holds.
+    pub(super) fn replaceable(&self, class: usize) -> Vec<String> {
+        let mut names = Vec::new();
+        for of in self.context.families.line(class) {
+            for (key, _) in &self.context.candidates[of].methods {
+                if let Key::Public(name) = *key
+                    && self.may_replace(class, *key)
+                    && !names.iter().any(|it| it == name)
+                {
+                    names.push(name.to_owned());
+                }
+            }
         }
-        let candidate = &self.context.candidates[class];
-        let is_deleted =
-            |key: Key<'_>| matches!(key, Key::Public(name) if self.deleted.contains(name));
-        let mut methods = candidate.methods.iter();
-        methods.any(|(key, _)| {
-            matches!(*key, Key::Public(name) if self.written_names.contains_key(name))
-                || is_deleted(key.property())
-        }) || candidate.fields.iter().any(|field| is_deleted(field.key))
+        names
+    }
+
+    /// Whether code that doesn't know a class may delete a field of it.
+    fn may_delete(&self, class: usize) -> bool {
+        let mut fields = self.context.candidates[class].fields.iter();
+        !self.is_vouched_for(class)
+            && fields.any(|it| matches!(it.key, Key::Public(name) if self.deleted.contains(name)))
     }
 
     /// Notes that code uses a property of `object` as a struct's, if it isn't its own.
@@ -318,7 +335,7 @@ impl<'a> Walker<'_, '_, 'a> {
     fn is_unknown_object(&self, object: &Expression<'a>) -> bool {
         let ty = self.ty(object);
         let is_candidate = |class| class < self.context.candidates.len();
-        ty.has_others() || ty.class.is_some_and(is_candidate)
+        ty.others.has(Kinds::FACE) || ty.class.is_some_and(is_candidate)
     }
 
     /// Something of type `ty` is assigned to `name` of an object that this doesn't know.
@@ -395,7 +412,8 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Notes the properties that a call of a function of `Object` or `Reflect` gives an object, if
     /// it names them.
     pub(super) fn note_given(&mut self, it: &CallExpression<'a>) {
-        if self.is_global_call(it) && !self.is_fresh_assign(it) {
+        let object = it.arguments.first().and_then(|it| it.as_expression());
+        if self.is_global_call(it) && object.is_some_and(|it| self.is_unknown_object(it)) {
             for name in given_names(it) {
                 self.note_written(name, Ty::OTHER);
             }
