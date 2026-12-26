@@ -11,4 +11,10 @@ function half(n: number): number {
   return n / 2;
 }
 
+// Passes its arguments on, so they stay where they are.
+function forward(callee: (...all: unknown[]) => unknown, ...values: unknown[]): unknown {
+  return callee(...values);
+}
+
+console.log(forward(JSON.parse('null') ?? String, 'a', 1));
 console.log(isShort('four'), half(3), [1, 2].map(half));

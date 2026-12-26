@@ -62,7 +62,7 @@ use crate::{
     function::{BoundFunction, Function, get_prototype_from_constructor},
     promise::Promise,
     proxy::Proxy,
-    realm::{Intrinsics, intrinsics},
+    realm::Intrinsics,
     trace::{Trace, Tracer},
 };
 
@@ -107,7 +107,8 @@ pub(crate) enum Slots {
     Promise(Promise),
     Proxy(Proxy),
     RawJson,
-    RegExp(RefCell<Rc<regexp::RegExp>>),
+    /// With the realm whose `RegExp.prototype.compile` can change it, if one can.
+    RegExp(RefCell<Rc<regexp::RegExp>>, Option<&'static Intrinsics>),
     Set(collections::Table),
     String(JsString),
     Symbol(Symbol),
@@ -127,6 +128,8 @@ type FirstArguments = (Box<[Value]>, Option<Object>);
 /// The internal slots of a function's `arguments`.
 #[derive(Debug)]
 pub(crate) struct Arguments {
+    /// The one of the function.
+    pub(crate) realm: &'static Intrinsics,
     /// The parameters that sloppy code ties to its elements.
     pub(crate) mapped: RefCell<Vec<Option<Binding>>>,
     /// The elements and `callee`, whose getter throws if there is none, until they become
@@ -177,13 +180,13 @@ impl Arguments {
         for (index, value) in elements.into_iter().enumerate() {
             define(&PropertyKey::from_index(index), value, Attributes::ALL);
         }
-        let values = intrinsics().array_values().into();
+        let values = self.realm.array_values().into();
         define(&Symbol::iterator().into(), values, Attributes::HIDDEN);
         let key = crate::key!("callee");
         if let Some(callee) = callee {
             define(&key, callee.into(), Attributes::HIDDEN);
         } else {
-            let thrower = Value::from(&intrinsics().throw_type_error);
+            let thrower = Value::from(&self.realm.throw_type_error);
             object.define_on_map(
                 &key,
                 Property {
@@ -248,7 +251,7 @@ impl Slots {
             | Self::Error(_)
             | Self::Number(_)
             | Self::RawJson
-            | Self::RegExp(_)
+            | Self::RegExp(..)
             | Self::String(_)
             | Self::Symbol(_)
             | Self::TextDecoder(_) => {}

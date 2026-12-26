@@ -8,7 +8,7 @@ use crate::{
     builtins::{Slots, callback, iterator},
     call, check_length, create_array_from_list, create_data_property_or_throw,
     delete_property_or_throw, error,
-    function::{Code, Lent, get_prototype_from_constructor},
+    function::{Code, Lent, function_realm, get_prototype_from_constructor},
     get_element, get_v_at, invoke, is_array, is_strictly_equal, key, length_of_array_like,
     operations::{get_iterator_with, get_method_at, object_for},
     push_dense,
@@ -250,18 +250,25 @@ pub(super) fn set_up(realm: &Intrinsics) {
         ("splice", 2, splice),
         ("toReversed", 0, |call| {
             let (object, length) = this_array_like(call)?;
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).rev().map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(values?).into())
         }),
         ("toSorted", 1, |call| {
             let comparator = comparator(call)?;
             let (object, length) = this_array_like(call)?;
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
             Ok(create_array_from_list(sort(values?, &comparator)?).into())
         }),
         ("toSpliced", 2, |call| {
             let (object, length) = this_array_like(call)?;
             let (start, skip) = splice_range(call, length)?;
+            let new_length = length + call.arguments.len().saturating_sub(2) - skip;
+            if new_length as u64 > MAX_LENGTH {
+                return Err(error::type_error("Invalid array length"));
+            }
+            check_length(new_length)?;
             let mut values = Vec::new();
             for index in 0..start {
                 values.push(at(&object, index)?);
@@ -315,6 +322,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
                     crate::number_to_string(relative)
                 )));
             }
+            check_length(length)?;
             let values: Completion<Vec<_>> = (0..length).map(|i| at(&object, i)).collect();
             let mut values = values?;
             values[crate::number_to_index(index)] = call.argument(1);
@@ -725,6 +733,12 @@ fn array_species(original: &Object) -> Completion<Option<Value>> {
     let mut constructor = original.read(site!("constructor"))?;
     if constructor == intrinsics.array() {
         return Ok(None);
+    }
+    if let Some(object) = constructor.as_constructor() {
+        let realm = function_realm(object)?;
+        if !std::ptr::eq(realm, intrinsics) && *object == realm.array() {
+            return Ok(None);
+        }
     }
     if matches!(constructor, Value::Object(_)) {
         constructor = get_v_at(&constructor, symbol_site!(species))?;

@@ -1,41 +1,32 @@
 //! `Function` (ECMA-262 §20.2) and the prototypes of the other kinds of functions
 //! (§27.3-27.7).
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use crate::{
     Abrupt, Attributes, Completion, JsString, Object, Symbol, Value,
     builtins::Slots,
-    coroutine::{async_generator_enqueue, generator_resume, set_original_next},
+    coroutine::{async_generator_enqueue, generator_resume},
     create_list_from_array_like, error,
     function::{BoundFunction, builtin, builtin_constructor, function_to_string},
     get_v_at, key, ordinary_has_instance,
-    realm::Intrinsics,
+    realm::{Intrinsics, intrinsics, is_original},
     site,
 };
 
-thread_local! {
-    static HAS_INSTANCE: RefCell<Option<Object>> = const { RefCell::new(None) };
-    static APPLY: RefCell<Option<Object>> = const { RefCell::new(None) };
-    static CALL: RefCell<Option<Object>> = const { RefCell::new(None) };
-}
-
 /// Whether this is `Function.prototype.apply`.
 pub(crate) fn is_apply(value: &Value) -> bool {
-    matches!(value, Value::Object(object)
-        if APPLY.with_borrow(|own| own.as_ref() == Some(object)))
+    is_original(&intrinsics().originals.apply, value)
 }
 
 /// Whether this is `Function.prototype.call`.
 pub(crate) fn is_call(value: &Value) -> bool {
-    matches!(value, Value::Object(object)
-        if CALL.with_borrow(|own| own.as_ref() == Some(object)))
+    is_original(&intrinsics().originals.call, value)
 }
 
 /// Whether this is `Function.prototype[Symbol.hasInstance]`.
 pub(crate) fn is_has_instance(value: &Value) -> bool {
-    matches!(value, Value::Object(object)
-        if HAS_INSTANCE.with_borrow(|own| own.as_ref() == Some(object)))
+    is_original(&intrinsics().originals.has_instance, value)
 }
 
 pub(super) fn set_up(realm: &Intrinsics) {
@@ -48,9 +39,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
         {
             return Ok(builtin("anonymous", 0, |call| {
                 Ok(match call.this {
-                    Value::Undefined | Value::Null => {
-                        crate::realm::intrinsics().global.clone().into()
-                    }
+                    Value::Undefined | Value::Null => intrinsics().global.clone().into(),
                     this => crate::to_object(this)?.into(),
                 })
             })
@@ -99,15 +88,15 @@ pub(super) fn set_up(realm: &Intrinsics) {
         }),
     ]);
     if let Ok(Value::Object(apply)) = prototype.read(site!("apply")) {
-        APPLY.with(|it| it.replace(Some(apply)));
+        let _ = realm.originals.apply.set(apply);
     }
     if let Ok(Value::Object(call)) = prototype.read(site!("call")) {
-        CALL.with(|it| it.replace(Some(call)));
+        let _ = realm.originals.call.set(call);
     }
     let has_instance = builtin(Symbol::has_instance(), 1, |call| {
         Ok(ordinary_has_instance(call.this, call.borrowed(0))?.into())
     });
-    HAS_INSTANCE.with(|it| it.replace(Some(has_instance.clone())));
+    let _ = realm.originals.has_instance.set(has_instance.clone());
     prototype.define(
         Symbol::has_instance(),
         has_instance.into(),
@@ -149,7 +138,7 @@ pub(super) fn set_up(realm: &Intrinsics) {
     });
     let prototype = &realm.generator_prototype;
     prototype.define(key!("next"), (&next).into(), Attributes::HIDDEN);
-    set_original_next(next);
+    let _ = realm.originals.generator_next.set(next);
     prototype.methods(&[
         ("return", 1, |call| {
             generator_resume(call.this, Err(Abrupt::Return(call.argument(0))), "return")

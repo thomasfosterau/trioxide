@@ -500,9 +500,20 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             self.bind(&item.pattern, &value, out);
         }
         for rest in rest {
+            if let Some(name) = self.rest_slice(rest) {
+                let _ = writeln!(out, "let {name} = call.rest_slice({});", params.items.len());
+                continue;
+            }
             let value = Ex::value(format!("call.rest({})", params.items.len()));
             self.bind(rest, &value, out);
         }
+    }
+
+    /// The name of a rest parameter that is a reference to the arguments, see `slices`.
+    fn rest_slice(&self, rest: &oxc_ast::ast::BindingPattern<'a>) -> Option<String> {
+        let symbol = rest.get_binding_identifier()?.symbol_id.get()?;
+        let is_slice = self.module.analysis.slices.contains(&symbol);
+        is_slice.then(|| self.name(Capture::Symbol(symbol)))
     }
 
     /// Whether a parameter can be a reference to the argument, which lasts as long as the call.
@@ -779,11 +790,6 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         passed
     }
 
-    /// Code for an argument of a direct call.
-    pub(super) fn passed(&self, function: &Direct, index: usize, argument: &Ex) -> String {
-        self.passed_to(self.place, function, index, argument)
-    }
-
     /// Code for all arguments of a direct call of a function in the module at `place`.
     pub(super) fn all_passed(
         &self,
@@ -795,13 +801,25 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             .map(|index| {
                 let argument = if function.rest() == Some(index) {
                     let rest = operands.get(index..).unwrap_or_default();
-                    rest_array(rest, &self.temporary("rest"))
+                    let list = self.temporary("rest");
+                    if self.takes_slice(place, function, index) {
+                        return rest_list(rest, &list);
+                    }
+                    rest_array(rest, &list)
                 } else {
                     operands.get(index).cloned().unwrap_or_else(Ex::undefined)
                 };
                 self.passed_to(place, function, index, &argument)
             })
             .collect()
+    }
+
+    /// Whether the parameter at `index` of a function in the module at `place` is a reference to
+    /// the arguments, see `slices`.
+    fn takes_slice(&self, place: usize, function: &Direct, index: usize) -> bool {
+        let analysis = &self.graph.0[place].analysis;
+        let symbol = function.parameters()[index];
+        analysis.slices.contains(&symbol)
     }
 
     /// Code for an argument of a direct call of a function in the module at `place`.
@@ -863,6 +881,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         let analysis = &self.graph.0[place].analysis;
         (0..function.count())
             .map(|index| {
+                if self.takes_slice(place, function, index) {
+                    return SLICE.to_owned();
+                }
                 let (symbol, ty) = analysis.parameter(function, index);
                 self.parameter_type(ty, analysis.by_reference.contains(&symbol))
             })
@@ -929,6 +950,12 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             }
             for index in 0..function.count() {
                 let (symbol, ty) = analysis.parameter(function, index);
+                if this.takes_slice(this.place, function, index) {
+                    let name = this.name(Capture::Symbol(symbol));
+                    signature.push(format!("{name}: {SLICE}"));
+                    types.push(SLICE.to_owned());
+                    continue;
+                }
                 let is_reference = analysis.by_reference.contains(&symbol);
                 let representation = this.parameter_type(ty, is_reference);
                 types.push(representation.clone());
@@ -1024,6 +1051,19 @@ impl<'g, 'a> Lowerer<'g, 'a> {
         );
     }
 
+    /// What the code of a function's object passes to the function that direct calls call.
+    pub(super) fn passed_from_call(&self, place: usize, function: &Direct, index: usize) -> String {
+        if self.takes_slice(place, function, index) {
+            return format!("call.rest_slice({index})");
+        }
+        let argument = if function.rest() == Some(index) {
+            Ex::value(format!("call.rest({index})"))
+        } else {
+            Ex::reference(format!("call.borrowed({index})"))
+        };
+        self.passed_to(place, function, index, &argument)
+    }
+
     /// The body of the object of a function that direct calls call too.
     /// `this` is code for the argument that a method gets for that.
     pub(super) fn direct_object_code(&self, id: NodeId, function: &Direct, this: &str) -> String {
@@ -1033,7 +1073,7 @@ impl<'g, 'a> Lowerer<'g, 'a> {
             arguments.push(this.to_owned());
         }
         for index in 0..function.count() {
-            arguments.push(self.passed(function, index, &called_argument(function, index)));
+            arguments.push(self.passed_from_call(self.place, function, index));
         }
         let arguments = arguments.join(", ");
         if function.is_coroutine() {
@@ -1096,6 +1136,9 @@ impl<'g, 'a> Lowerer<'g, 'a> {
     }
 }
 
+/// The Rust type of a rest parameter that is a reference to the arguments.
+const SLICE: &str = "&[js::Value]";
+
 pub(super) fn function_kind(it: &Function<'_>, is_method: bool) -> &'static str {
     match (it.r#async, it.generator) {
         (true, true) => "AsyncGenerator",
@@ -1143,19 +1186,11 @@ pub(super) fn direct_names(
     (direct, new)
 }
 
-/// What the code of a function's object passes to the function that direct calls call.
-pub(super) fn called_argument(function: &Direct, index: usize) -> Ex {
-    if function.rest() == Some(index) {
-        Ex::value(format!("call.rest({index})"))
-    } else {
-        Ex::reference(format!("call.borrowed({index})"))
-    }
-}
-
 /// The array for a rest parameter. `list` is a name for a temporary.
 fn rest_array(operands: &[Ex], list: &str) -> Ex {
     if let [operand] = operands
         && operand.is_spread
+        && !operand.is_slice
     {
         return operand.clone();
     }
@@ -1167,9 +1202,36 @@ fn rest_array(operands: &[Ex], list: &str) -> Ex {
             "js::Value::Object(js::create_array_from_list([{values}]))"
         ));
     }
+    let list = extended(operands, list);
+    Ex::value(format!(
+        "js::Value::Object(js::create_array_from_list({list}))"
+    ))
+}
+
+/// The arguments for a rest parameter that is a reference to them.
+fn rest_list(operands: &[Ex], list: &str) -> String {
+    match operands {
+        [operand] if operand.is_slice => operand.code.clone(),
+        [] => "&[]".to_owned(),
+        _ if operands.iter().any(|it| it.is_spread) => {
+            format!("&{}", extended(operands, list))
+        }
+        _ => {
+            let values = operands.iter().map(|it| it.clone().handed().by_ref());
+            let values: Vec<_> = values.collect();
+            format!("&js::Lent::new([{}])", values.join(", "))
+        }
+    }
+}
+
+/// A `Vec` of values of which some are spread.
+fn extended(operands: &[Ex], list: &str) -> String {
     let mut code = format!("{{ let mut {list} = ::std::vec::Vec::new();");
-    for (operand, value) in operands.iter().zip(values) {
-        let _ = if operand.is_spread {
+    for operand in operands {
+        let value = operand.clone().handed().owned();
+        let _ = if operand.is_slice {
+            write!(code, "{list}.extend({value}.iter().cloned());")
+        } else if operand.is_spread {
             write!(
                 code,
                 "{list}.extend(js::create_list_from_array_like(&{value})?);"
@@ -1178,9 +1240,6 @@ fn rest_array(operands: &[Ex], list: &str) -> Ex {
             write!(code, "{list}.push({value});")
         };
     }
-    let _ = write!(
-        code,
-        "js::Value::Object(js::create_array_from_list({list})) }}"
-    );
-    Ex::value(code)
+    let _ = write!(code, "{list} }}");
+    code
 }

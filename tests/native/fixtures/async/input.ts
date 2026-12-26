@@ -35,7 +35,32 @@ class Loader {
   private async fetch(key: string) { log("fetch", key); await sleep(1); return key.toUpperCase(); }
   async all(...keys: string[]) { return Promise.all(keys.map((k) => this.load(k))); }
 }
+// Calls whose results replace what they get.
+async function verified(response: any, note: string): Promise<any> {
+  await sleep(1);
+  return response.verified ? response : { ...response, verified: true, note };
+}
+
+async function halved(list: any): Promise<any> {
+  if (list.length < 2) return list;
+  await sleep(0);
+  list = list.slice(list.length / 2);
+  list = await halved(list);
+  return list;
+}
+
+async function replacing() {
+  let response: any = { status: 200 };
+  let note = "first";
+  response = await verified(response, note);
+  note = String((await verified(response, note)).note);
+  let list: any = [1, 2, 3, 4, 5];
+  list = await halved(list);
+  log(response, note, list);
+}
+
 export async function main() {
+  await replacing();
   await order();
   await sleep(5);
   for await (const t of ticks(3)) log("tick", t);

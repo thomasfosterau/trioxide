@@ -88,7 +88,11 @@ pub const SMALL: usize = 40;
 pub const LARGE: usize = 400;
 
 /// PLAN §4 pass 5 (`"inline-fn"`), last in the foundation group.
-pub struct InlineFn;
+pub struct InlineFn {
+    /// Whether functions that pass on their rest parameter are left alone, as compiled Rust then
+    /// needs no array for it (see [`PassOptions::is_native`](crate::PassOptions::is_native)).
+    pub is_native: bool,
+}
 
 impl Pass for InlineFn {
     fn name(&self) -> &'static str {
@@ -117,6 +121,7 @@ impl Pass for InlineFn {
             query,
             ctx.keep,
             &tagged,
+            self.is_native,
             ctx.allocator,
         );
         if index.callees.is_empty() {
@@ -225,6 +230,7 @@ impl<'a> Index<'a> {
         query: Query<'_>,
         keep: &Keep,
         tagged: &FxHashSet<u32>,
+        is_native: bool,
         allocator: &'a Allocator,
     ) -> Self {
         let mut recursive = FxHashSet::default();
@@ -266,6 +272,7 @@ impl<'a> Index<'a> {
             query: Query<'c>,
             keep: &'c Keep,
             tagged: &'c FxHashSet<u32>,
+            is_native: bool,
             exported: FxHashSet<NodeId>,
             export_starts: FxHashMap<NodeId, u32>,
             allocator: &'a Allocator,
@@ -380,6 +387,7 @@ impl<'a> Index<'a> {
                     scoping: self.scoping,
                     scope,
                     own: symbol,
+                    rest: rest_of(function).filter(|_| self.is_native),
                     method: method.is_some(),
                     problem: None,
                     size: 0,
@@ -400,7 +408,7 @@ impl<'a> Index<'a> {
                         Some("is async".into())
                     } else if function.declare || body.is_none() {
                         Some("has no body".into())
-                    } else if body.is_some_and(|body| !body.directives.is_empty()) {
+                    } else if body.is_some_and(|body| super::has_directives(body)) {
                         Some("has directives".into())
                     } else if self
                         .query
@@ -451,6 +459,7 @@ impl<'a> Index<'a> {
             query,
             keep,
             tagged,
+            is_native,
             exported,
             export_starts,
             allocator,
@@ -479,11 +488,19 @@ fn simple_parameters(function: &Function<'_>) -> bool {
             .is_none_or(|rest| matches!(rest.rest.argument, BindingPattern::BindingIdentifier(_)))
 }
 
+fn rest_of(function: &Function<'_>) -> Option<SymbolId> {
+    let rest = function.params.rest.as_ref()?;
+    let id = rest.rest.argument.get_binding_identifier()?;
+    id.symbol_id.get()
+}
+
 /// Walks a callee: what stops inlining it, its size, its returns and free references.
 struct Scan<'s> {
     scoping: &'s Scoping,
     scope: ScopeId,
     own: Option<SymbolId>,
+    /// The rest parameter, if passing it on stops inlining.
+    rest: Option<SymbolId>,
     /// A method, whose `this` is its receiver.
     method: bool,
     problem: Option<String>,
@@ -499,6 +516,15 @@ impl Scan<'_> {
             self.problem = Some(why.to_string());
         }
     }
+
+    fn is_rest(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Identifier(ident) = expression else {
+            return false;
+        };
+        let reference = ident.reference_id.get();
+        let symbol = reference.and_then(|it| self.scoping.get_reference(it).symbol_id());
+        symbol.is_some() && symbol == self.rest
+    }
 }
 
 impl<'a> Visit<'a> for Scan<'_> {
@@ -508,6 +534,9 @@ impl<'a> Visit<'a> for Scan<'_> {
             AstKind::ThisExpression(_) if !self.method => self.stop("uses `this`"),
             AstKind::PrivateIdentifier(_) => self.stop("uses private names"),
             AstKind::Super(_) => self.stop("uses `super`"),
+            AstKind::SpreadElement(it) if self.is_rest(&it.argument) => {
+                self.stop("passes its rest parameter on (which needs no array where it is)");
+            }
             AstKind::NewTarget(_) => self.stop("uses `new.target`"),
             AstKind::TaggedTemplateExpression(_) => {
                 self.stop(
@@ -554,6 +583,15 @@ impl<'a> Visit<'a> for Scan<'_> {
             && ident.name == "eval"
         {
             self.stop("calls `eval`");
+        }
+        if let Expression::StaticMemberExpression(member) = &call.callee
+            && member.property.name == "apply"
+            && let [_, Argument::Identifier(_)] = call.arguments.as_slice()
+            && call.arguments[1]
+                .as_expression()
+                .is_some_and(|it| self.is_rest(it))
+        {
+            self.stop("passes its rest parameter on (which needs no array where it is)");
         }
         walk::walk_call_expression(self, call);
     }

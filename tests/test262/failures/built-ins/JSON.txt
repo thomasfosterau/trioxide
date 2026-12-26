@@ -5,5 +5,3 @@ parse/reviver-context-source-object-literal.js | wrong
 parse/reviver-context-source-primitive-literal.js | wrong
 parse/reviver-forward-modifies-object.js | wrong
 rawJSON/bigint-raw-json-can-be-stringified.js | wrong
-stringify/replacer-array-proxy-revoked-realm.js | wrong
-stringify/value-bigint-cross-realm.js | wrong
