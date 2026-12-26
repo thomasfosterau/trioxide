@@ -5,7 +5,7 @@ use std::any::Any;
 use super::Operand;
 use crate::{
     Attributes, Completion, Object, OptionalNumber, Property, PropertyDescriptor, PropertyKey,
-    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, key, name,
+    PropertyValue, Site, Value, array::Elements, builtins::Slots, error, get_v_at, name,
     put_value_at, realm::intrinsics, site, site::symbol_site, to_length, to_object,
     to_property_key,
 };
@@ -43,7 +43,7 @@ fn get_v_primitive(value: &Value, key: &PropertyKey) -> Completion {
                     return Ok(crate::JsString::from_unit(unit).into());
                 }
             }
-            _ if *key == key!("length") => return Ok(text.len().into()),
+            _ if key.is_length() => return Ok(text.len().into()),
             _ => {}
         }
     }
@@ -94,7 +94,7 @@ fn get_other_element(value: &Value, property: impl Operand) -> Completion {
     if value.is_nullish() {
         return property.with(|property| get_element_of_nothing(value, property));
     }
-    get_v(value, &property.to_key()?)
+    property.with_key(|key| get_v(value, key))
 }
 
 /// The error for reading a property of `undefined` or `null`.
@@ -276,7 +276,7 @@ pub(super) fn put_other_element(
         })?;
         return put_value(value, &name, new);
     }
-    put_value(value, &property.to_key()?, new)
+    property.with_key(|key| put_value(value, key, new))
 }
 
 fn set_with_receiver(
@@ -896,7 +896,7 @@ pub fn has_property(value: &Value, key: impl Operand) -> Completion<bool> {
     {
         return Ok(found);
     }
-    object.has_property(&to_property_key(key)?)
+    key.with_key(|key| object.has_property(key))
 }
 
 /// Appends to an array without holes or changed attributes, as `push` would.

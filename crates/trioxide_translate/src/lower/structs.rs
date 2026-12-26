@@ -1157,7 +1157,7 @@ impl<'a> Lowerer<'_, 'a> {
                 Type::Integer | Type::BigInt(_) => "0",
                 Type::Boolean => "false",
                 Type::Tag => "js::Tag::UNDEFINED",
-                ty => super::undefined(*ty),
+                ty => undefined(*ty),
             };
             let ty = self.representation(*ty);
             let _ = write!(
