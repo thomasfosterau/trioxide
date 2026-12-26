@@ -152,7 +152,7 @@ const UNDEFINED: u64 = 0x7ff8_0000_756e_6465;
 /// The error for a value that isn't of the type which the program declares it to be.
 #[cold]
 #[inline(never)]
-fn wrong_type(value: &Value, ty: &str) -> Throw {
+pub(crate) fn wrong_type(value: &Value, ty: &str) -> Throw {
     let found = match value {
         Value::Object(_) => "an object".to_owned(),
         value => error::describe(value),

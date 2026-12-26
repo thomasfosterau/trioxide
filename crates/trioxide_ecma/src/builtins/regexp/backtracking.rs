@@ -447,11 +447,6 @@ impl Program {
         })
     }
 
-    /// How many slots its groups have.
-    pub(super) fn group_slots(&self) -> usize {
-        self.group_slots
-    }
-
     /// Whether it can match texts with characters above U+00FF too.
     pub(super) fn matches_wide(&self) -> bool {
         !self.is_narrow
@@ -715,8 +710,7 @@ impl Program {
     }
 
     fn is_same(&self, unit: u16, other: u16) -> bool {
-        let upper = |unit: u16| upper_case()[usize::from(unit)];
-        unit == other || self.ignores_case && upper(unit) == upper(other)
+        unit == other || self.ignores_case && upper_case(unit) == upper_case(other)
     }
 
     /// What has to follow the loop at `op`.

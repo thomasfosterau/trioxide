@@ -1,9 +1,10 @@
-//! Names that are looked up in the objects of `with` statements: Object Environment Records
-//! (ECMA-262 §9.1.1.2).
+//! Names that are properties of objects: those of `with` statements (Object Environment Records,
+//! ECMA-262 §9.1.1.2), and the global object for the variables of scripts (§9.1.1.4).
 
 use super::{object::not_defined, sloppy};
 use crate::{
-    Completion, Object, PropertyKey, Symbol, Value, put_value, realm::intrinsics, to_boolean,
+    Attributes, Completion, Object, PropertyDescriptor, PropertyKey, PropertyValue, Symbol, Value,
+    define_property_or_throw, error, put_value, realm::intrinsics, to_boolean,
 };
 
 /// `ResolveBinding`: the first of `objects`, innermost first, that has a name.
@@ -69,4 +70,78 @@ pub fn set_mutable_binding(
 pub fn global_or_undefined(key: &PropertyKey) -> Completion {
     let global = &intrinsics().global;
     global.get(key, &global.into())
+}
+
+/// `GlobalDeclarationInstantiation`: declares what a script does, before it runs. `lexical` are the
+/// names of its `let`s, `const`s and classes, which aren't properties of the global object.
+pub fn instantiate_script<const N: usize>(
+    lexical: &[PropertyKey],
+    variables: &[PropertyKey],
+    functions: [(PropertyKey, Value); N],
+) -> Completion<()> {
+    let global = &intrinsics().global;
+    for key in lexical {
+        // `HasRestrictedGlobalProperty`
+        let own = global.get_own_property(key)?;
+        if own.is_some_and(|it| !it.attributes.configurable) {
+            return Err(error::syntax_error(&format!(
+                "Identifier '{}' has already been declared",
+                key.to_js_string()
+            )));
+        }
+    }
+    for (key, _) in &functions {
+        if !can_declare_function(global, key)? {
+            return Err(cannot_declare(key));
+        }
+    }
+    for key in variables {
+        if global.get_own_property(key)?.is_none() && !global.is_extensible()? {
+            return Err(cannot_declare(key));
+        }
+    }
+    for (key, function) in functions {
+        // `CreateGlobalFunctionBinding`
+        let own = global.get_own_property(&key)?;
+        let is_new = own.is_none_or(|it| it.attributes.configurable);
+        let descriptor = PropertyDescriptor {
+            value: Some(function.clone()),
+            writable: is_new.then_some(true),
+            enumerable: is_new.then_some(true),
+            configurable: is_new.then_some(false),
+            ..PropertyDescriptor::default()
+        };
+        define_property_or_throw(global, &key, descriptor)?;
+        put_value(&global.into(), &key, function)?;
+    }
+    for key in variables {
+        // `CreateGlobalVarBinding`
+        if global.get_own_property(key)?.is_none() {
+            let attributes = Attributes {
+                configurable: false,
+                ..Attributes::ALL
+            };
+            let descriptor = PropertyDescriptor::data(Value::Undefined, attributes);
+            define_property_or_throw(global, key, descriptor)?;
+        }
+    }
+    Ok(())
+}
+
+/// `CanDeclareGlobalFunction`
+fn can_declare_function(global: &Object, key: &PropertyKey) -> Completion<bool> {
+    let Some(own) = global.get_own_property(key)? else {
+        return global.is_extensible();
+    };
+    let is_plain = matches!(own.value, PropertyValue::Data(_))
+        && own.attributes.writable
+        && own.attributes.enumerable;
+    Ok(is_plain || own.attributes.configurable)
+}
+
+fn cannot_declare(key: &PropertyKey) -> crate::Throw {
+    error::type_error(&format!(
+        "Identifier '{}' cannot be declared as a global",
+        key.to_js_string()
+    ))
 }

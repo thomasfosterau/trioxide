@@ -45,7 +45,7 @@ use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, AssignmentTargetPropertyIdentifier,
     AssignmentTargetPropertyProperty, BinaryExpression, BindingPattern, BindingProperty,
     CallExpression, ChainElement, Class, ClassElement, ComputedMemberExpression,
-    ConditionalExpression, Declaration, DoWhileStatement, ExportDefaultDeclarationKind,
+    ConditionalExpression, Declaration, Decorator, DoWhileStatement, ExportDefaultDeclarationKind,
     ExportSpecifier, Expression, ExpressionStatement, ForInStatement, ForOfStatement, ForStatement,
     ForStatementLeft, Function, IdentifierReference, IfStatement, LogicalExpression,
     MethodDefinition, NewExpression, NewTarget, ObjectExpression, ObjectPropertyKind,
@@ -88,7 +88,9 @@ use crate::{
     bigints::Width,
     bound_methods::own_method,
     class_variables::had_no_dead_zone,
-    declared::{Declared, DeclaredPrimitive, DeclaredShape, declared_primitive, json_parse},
+    declared::{
+        Declared, DeclaredPrimitive, DeclaredShape, declared_class, declared_primitive, json_parse,
+    },
     globals::Pattern,
     integers::Range,
     intrinsics::{Changes, native_error},
@@ -4150,13 +4152,32 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
     /// The type of what a slot holds, if values of a type go there. Any that isn't what the program
     /// declares throws.
     fn held(&self, slot: Slot, ty: Ty) -> Ty {
-        let Slot::Variable((module, symbol)) = slot else {
-            return ty;
-        };
-        if ty.others != Kinds::ANY || ty.class.is_some() {
+        if ty.others != Kinds::ANY {
             return ty;
         }
-        let name = self.context.modules[module].scoping.symbol_name(symbol);
+        let name = match slot {
+            Slot::Variable((module, symbol)) => {
+                self.context.modules[module].scoping.symbol_name(symbol)
+            }
+            // The passes keep the names of private ones only.
+            Slot::Field(root, field) if root < self.context.candidates.len() => {
+                match self.context.families.fields(root).get(field) {
+                    Some((Key::Private(_), name)) => *name,
+                    _ => return ty,
+                }
+            }
+            _ => return ty,
+        };
+        if let Some(class) = self.declared_class(name) {
+            return Ty {
+                undefined: true,
+                null: true,
+                ..Ty::instance(class)
+            };
+        }
+        if ty.class.is_some() || !matches!(slot, Slot::Variable(_)) {
+            return ty;
+        }
         let declared = match declared_primitive(name) {
             Some(Primitive::Number) => Ty::NUMBER,
             Some(Primitive::Boolean) => Ty::BOOLEAN,
@@ -4164,6 +4185,22 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
             None => return ty,
         };
         declared.join(Ty::UNDEFINED)
+    }
+
+    /// The class whose instances what has a name is declared to hold, if they are structs. One in any
+    /// value is its object then.
+    fn declared_class(&self, name: &str) -> Option<usize> {
+        let (class, original) = declared_class(name)?;
+        let named = |name: &str| {
+            let mut candidates = self.context.candidates.iter();
+            candidates.position(|it| {
+                let id = it.class.and_then(|it| it.id.as_ref());
+                id.is_some_and(|it| it.name == name)
+            })
+        };
+        let class = named(class).or_else(|| named(original?))?;
+        let is_struct = !self.dropped[class] && !self.is_boxable(class);
+        is_struct.then_some(class)
     }
 
     /// Something of type `ty` goes to a slot.
@@ -7036,6 +7073,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, 'a> {
     fn visit_private_in_expression(&mut self, it: &PrivateInExpression<'a>) {
         self.checks_private(&it.left);
         walk::walk_private_in_expression(self, it);
+    }
+
+    fn visit_decorator(&mut self, it: &Decorator<'a>) {
+        self.uses_receiver(&it.expression);
+        walk::walk_decorator(self, it);
     }
 
     fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
