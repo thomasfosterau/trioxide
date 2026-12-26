@@ -1,0 +1,97 @@
+name: Test262
+
+# Compiles and runs all of Test262 (see tests/test262/README.md), in parts. The CI workflow runs a
+# sample of it for every pull request.
+
+on:
+  schedule:
+    - cron: '17 14 * * *'
+  pull_request:
+    paths:
+      - .github/workflows/test262.yml
+      - crates/trioxide_test262/**
+      - tests/test262/REVISION
+      - tests/test262/unimplemented.txt
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  run:
+    name: Part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test262
+          workspaces: |
+            .
+            target/test262/runtime -> target
+      - run: cargo build --release -p trioxide_test262
+      # It ends with 1 if tests fail that should pass, which the report is for.
+      - name: Run a part of the tests
+        env:
+          PART: ${{ matrix.part }}
+        run: target/release/trioxide_test262 run --shard "$PART/10" --results "results-$PART.tsv" || [ $? -eq 1 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-${{ matrix.part }}
+          path: results-*.tsv
+          if-no-files-found: error
+
+  report:
+    name: Compare with the recorded failures
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test262
+          workspaces: |
+            .
+            target/test262/runtime -> target
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - run: sort parts/*.tsv > results.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test262-results
+          path: results.tsv
+      - run: cargo build --release -p trioxide_test262
+      - name: Report
+        run: |
+          target/release/trioxide_test262 report results.tsv > report.txt || status=$?
+          cat report.txt
+          head -c 900000 report.txt >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"

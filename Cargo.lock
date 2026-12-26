@@ -4436,6 +4436,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "trioxide_test262"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_syntax",
+ "serde_json",
+ "trioxide",
+ "trioxide_common",
+]
+
+[[package]]
 name = "trioxide_translate"
 version = "0.0.0"
 dependencies = [
