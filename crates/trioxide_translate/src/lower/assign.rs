@@ -617,6 +617,10 @@ impl<'a> Lowerer<'_, 'a> {
             out.push_str("}\n");
             return;
         };
+        if self.is_called(&it.right) {
+            self.typed_function(&it.right, "");
+            return;
+        }
         if it.operator.is_logical() {
             let _ = writeln!(out, "{}", self.logical_assignment(it, target, false).code);
             return;

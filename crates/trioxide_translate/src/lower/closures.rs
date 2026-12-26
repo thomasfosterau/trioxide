@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     analysis::{Capture, Type, Variable},
+    declared::untyped_name,
     structs::{Field, Form, InstanceType, StructId, THIS, parameter_field},
 };
 
@@ -22,7 +23,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn function_structs(&self) -> String {
         let mut out = String::new();
         for (index, it) in self.module.analysis.structs.all.iter().enumerate() {
-            if it.module != self.place || it.form != Form::Function {
+            if it.module != self.place || it.form != Form::Function || it.is_called {
                 continue;
             }
             let (name, public) = (self.type_name(StructId(index)), public(it));
@@ -173,7 +174,15 @@ impl<'a> Lowerer<'_, 'a> {
         format!("{reference}{}", self.representation(ty))
     }
 
-    /// A function expression that has no object.
+    /// Whether a function is the one in a field that the program only calls.
+    pub(super) fn is_called(&self, it: &Expression<'a>) -> bool {
+        let structs = &self.module.analysis.structs;
+        let ty = structs.types.get(&it.node_id());
+        Code::of(it).is_some() && ty.is_some_and(|ty| structs.all[ty.of.0].is_called)
+    }
+
+    /// A function expression that has no object. One that is [called](Self::is_called) becomes a
+    /// Rust function, and nothing is its value.
     /// `key` is code for its name.
     pub(super) fn typed_function(&mut self, it: &Expression<'a>, key: &str) -> Option<Ex> {
         let code = Code::of(it)?;
@@ -181,7 +190,10 @@ impl<'a> Lowerer<'_, 'a> {
         let (id, scoping) = (it.node_id(), &self.module.scoping);
         let ty = *analysis.structs.types.get(&id)?;
         let function = analysis.direct.get(&id)?;
-        let (structure, _) = self.structure(ty.of);
+        let (structure, names) = self.structure(ty.of);
+        let called = structure
+            .is_called
+            .then(|| (names.new.clone(), public(structure)));
         let (is_cyclic, is_opened) = (structure.is_cyclic, structure.is_opened);
         let receiver = Self::receiver_type(&structure.fields[THIS]);
         let uses_this = analysis.structs.receivers.contains_key(&id);
@@ -202,7 +214,7 @@ impl<'a> Lowerer<'_, 'a> {
             is_async,
             is_started: is_async,
             passes_on,
-            is_passed: is_on_stack,
+            is_passed: is_on_stack || called.is_some(),
             returns: fields[0],
             receiver: receiver.filter(|_| uses_this),
             ..Body::PLAIN
@@ -275,6 +287,19 @@ impl<'a> Lowerer<'_, 'a> {
                 is_closure: true,
                 ..Ex::instance(code, ty)
             });
+        }
+        if let Some((name, public)) = called {
+            let this = self.receiver_of(self.own_frame())?;
+            let this = self.type_name(this.of);
+            let returns = self.representation(fields[0]);
+            let item = format!(
+                "\n{public}fn {name}(this: &js::Instance<{this}>, {}) -> js::Completion<{returns}> {{
+                    let _depth = js::Depth::enter()?; {code}
+                }}\n",
+                signature.join(", ")
+            );
+            self.items.push_str(&item);
+            return None;
         }
         let captures = &analysis.frames[frame.0].captures;
         let code = if is_async {
@@ -356,9 +381,16 @@ impl<'a> Lowerer<'_, 'a> {
         let arguments = it.arguments.iter().map(argument_expression);
         let arguments: Vec<&Expression<'a>> = arguments.collect();
         let source = quote(&self.describe(&it.callee));
+        let (structure, names) = self.structure(ty.of);
+        let method = structure
+            .is_called
+            .then(|| self.item(structure.module, &names.new));
 
         let mut code = String::from("{ ");
-        let (this, mut callee) = if has_this {
+        let (this, mut callee) = if method.is_some() {
+            let (this, _) = self.receiver(it, &arguments, &mut code)?;
+            (Some(this), Ex::reference(String::new()))
+        } else if has_this {
             let (this, callee) = self.receiver_and_function(it, &arguments, &mut code)?;
             (Some(this), callee)
         } else {
@@ -411,6 +443,10 @@ impl<'a> Lowerer<'_, 'a> {
             if is_closure {
                 return format!("{function}({})?", passed.join(", "));
             }
+            if let Some(method) = &method {
+                let passed = this.iter().chain(passed).map(String::as_str);
+                return format!("{method}({})?", passed.collect::<Vec<_>>().join(", "));
+            }
             let captures = format!("&{function}.captures");
             let passed = std::iter::once(&captures).chain(&this).chain(passed);
             let passed = passed.map(String::as_str);
@@ -459,7 +495,31 @@ impl<'a> Lowerer<'_, 'a> {
             return None;
         };
         let mut field = self.instance_field(&member.object, &member.property.name)?;
-        let mut object = self.object_of(&member.object, member.optional);
+        let (name, ty) = self.receiver(it, arguments, code)?;
+        field.object = ty;
+        let function = field.get(&name);
+        Some((name, self.narrowed(function, member.node_id.get())))
+    }
+
+    /// Evaluates the object of `object.method(…)` in `code`, and returns the variable with it.
+    fn receiver(
+        &mut self,
+        it: &CallExpression<'a>,
+        arguments: &[&Expression<'a>],
+        code: &mut String,
+    ) -> Option<(String, InstanceType)> {
+        let (object, is_optional, property) = match &it.callee {
+            Expression::StaticMemberExpression(it) => {
+                (&it.object, it.optional, it.property.name.to_string())
+            }
+            Expression::PrivateFieldExpression(it) => (
+                &it.object,
+                it.optional,
+                format!("#{}", untyped_name(&it.field.name)),
+            ),
+            _ => return None,
+        };
+        let mut object = self.object_of(object, is_optional);
         self.keep(&mut object, arguments);
         let Type::Instance(ty) = object.ty else {
             return None;
@@ -474,15 +534,14 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let _ = write!(code, "let {name} = {value};");
         if ty.is_nullable {
-            let property = quote(&member.property.name);
+            let property = quote(&property);
             let _ = write!(code, "let {name} = {name}.reading({property})?;");
         }
-        field.object = InstanceType {
+        let ty = InstanceType {
             is_nullable: false,
             ..ty
         };
-        let function = field.get(&name);
-        Some((name, self.narrowed(function, member.node_id.get())))
+        Some((name, ty))
     }
 }
 

@@ -112,6 +112,14 @@ impl<'a> Walker<'_, '_, 'a> {
     /// Goes through a call of a kind of function.
     pub(super) fn walk_function_call(&mut self, it: &CallExpression<'a>, kind: usize) {
         self.walk(&it.callee);
+        let is_optional = match &it.callee {
+            Expression::StaticMemberExpression(it) => it.optional,
+            Expression::PrivateFieldExpression(it) => it.optional,
+            _ => true,
+        };
+        if !it.optional && !is_optional {
+            self.callees.insert((self.module, it.callee.node_id()));
+        }
         self.note_known_kind(kind);
         self.give_this(&it.callee, kind);
         for (index, argument) in it.arguments.iter().enumerate() {
