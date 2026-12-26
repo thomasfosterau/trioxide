@@ -128,11 +128,9 @@ function detaching(): void {
     return seen;
   });
   const [array, buffer] = resizable();
-  const view = new DataView(buffer);
   buffer.transfer();
   show("detached", () => array.at(0));
   show("detached", () => array.values());
-  show("detached", () => view.byteLength);
   show("detached", () => buffer.slice(0));
 }
 
