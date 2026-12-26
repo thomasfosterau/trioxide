@@ -4192,7 +4192,9 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 numbers: None,
                 declared: self
                     .declared_field(root, *key)
-                    .and_then(|(_, name)| declared_primitive(name)),
+                    .and_then(|(_, name)| declared_primitive(name))
+                    // The program could be known to give it something else too.
+                    .filter(|it| ty.and_then(Ty::primitive) == Some(*it)),
                 place: if matches!(key, Key::Bound(_)) {
                     Place::Bound
                 } else {
