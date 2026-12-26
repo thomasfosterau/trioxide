@@ -136,6 +136,7 @@ impl<'a> Candidate<'a> {
             is_declared: false,
             initializer: None,
             is_definite: true,
+            is_present: false,
         }
     }
 
