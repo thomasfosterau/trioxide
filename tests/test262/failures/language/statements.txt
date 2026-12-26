@@ -138,7 +138,6 @@ class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js | wrong
 class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js | wrong
 class/subclass/class-definition-null-proto-this.js strict | wrong
 class/subclass/private-class-field-on-nonextensible-return-override.js | wrong
-class/super/in-constructor-superproperty-evaluation.js | wrong
 const/cptn-value.js | unsupported: eval can't be compiled ahead of time
 continue/S12.7_A7.js | unsupported: eval can't be compiled ahead of time
 do-while/S12.6.1_A3.js | unsupported: eval can't be compiled ahead of time
@@ -340,10 +339,7 @@ variable/12.2.1-6-s.js | wrong
 variable/12.2.1-7-s.js | unsupported: eval can't be compiled ahead of time
 variable/12.2.1-8-s.js | unsupported: eval can't be compiled ahead of time
 variable/12.2.1-9-s.js | wrong
-variable/S12.2_A11.js | wrong
-variable/S12.2_A2.js | wrong
 variable/S12.2_A5.js | unsupported: eval can't be compiled ahead of time
-variable/S12.2_A9.js | wrong
 variable/cptn-value.js | unsupported: eval can't be compiled ahead of time
 while/S12.6.2_A3.js | unsupported: eval can't be compiled ahead of time
 while/S12.6.2_A5.js | unsupported: eval can't be compiled ahead of time

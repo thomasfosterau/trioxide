@@ -1,8 +1,6 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 S15.4_A1.1_T10.js sloppy | crash
-from/elements-deleted-after.js | wrong
 from/proto-from-ctor-realm.js | wrong
-from/source-array-boundary.js | wrong
 fromAsync/asyncitems-asynciterator-exists.js | wrong
 fromAsync/asyncitems-asynciterator-sync.js | wrong
 fromAsync/asyncitems-iterator-exists.js | wrong

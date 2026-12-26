@@ -34,7 +34,7 @@ use oxc_ast::{
 };
 use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_semantic::{AstNodes, Scoping, SemanticBuilder};
-use oxc_span::SPAN;
+use oxc_span::{GetSpan as _, SPAN};
 use oxc_str::Ident;
 use oxc_syntax::{node::NodeId, operator::AssignmentOperator, scope::ScopeId};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -212,7 +212,9 @@ fn assignment<'a>(
     value: Expression<'a>,
     ast: &AstBuilder<'a>,
 ) -> Expression<'a> {
-    Expression::new_assignment_expression(SPAN, AssignmentOperator::Assign, target, value, ast)
+    // It starts where the target does, unlike `(name) = …`, so that functions get the name.
+    let span = target.span();
+    Expression::new_assignment_expression(span, AssignmentOperator::Assign, target, value, ast)
 }
 
 /// How a name is used, and the objects it is looked up in.

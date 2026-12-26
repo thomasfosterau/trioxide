@@ -22,8 +22,8 @@ use super::{
     structs::{self, FieldAccess, numbers, tag_as},
 };
 use crate::analysis::{
-    Capture, Direct, FrameKind, MathFunction, PROGRAM, Storage, Type, ViewRead, applied,
-    binary_type, math_constant,
+    Capture, Direct, FrameKind, MathFunction, Storage, Type, ViewRead, applied, binary_type,
+    math_constant,
 };
 use crate::{
     keys::is_name,
@@ -471,7 +471,7 @@ impl<'a> Lowerer<'_, 'a> {
             "undefined" => Ex::undefined(),
             "NaN" => Ex::number("f64::NAN").simple().pure(),
             "Infinity" => Ex::number("f64::INFINITY").simple().pure(),
-            "arguments" if self.own_frame() != PROGRAM => {
+            "arguments" if self.has_arguments() => {
                 if self.is_shared(Capture::Arguments) {
                     Ex::value("arguments.value()")
                 } else {
@@ -1815,7 +1815,7 @@ impl<'a> Lowerer<'_, 'a> {
     pub(super) fn delete_variable(&self, id: &IdentifierReference<'a>) -> String {
         match self.symbol(id) {
             Some(_) => "false".to_owned(),
-            None if id.name == "arguments" && self.own_frame() != PROGRAM => "false".to_owned(),
+            None if id.name == "arguments" && self.has_arguments() => "false".to_owned(),
             None => format!("js::sloppy::delete_global(&js::key!({}))?", quote(&id.name)),
         }
     }
@@ -2022,7 +2022,7 @@ impl<'a> Lowerer<'_, 'a> {
     fn typeof_operand(&mut self, argument: &Expression<'a>) -> Option<Ex> {
         if let Expression::Identifier(id) = argument
             && self.symbol(id).is_none()
-            && !matches!(&*id.name, "undefined" | "NaN" | "Infinity" | "arguments")
+            && self.may_be_missing(&id.name)
         {
             return None;
         }

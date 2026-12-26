@@ -514,8 +514,8 @@ statements/for-in/nonstrict-initializer.js | wrong
 statements/for-of/iterator-close-return-emulates-undefined-throws-when-called.js | wrong
 statements/function/default-parameters-emulates-undefined.js | wrong
 statements/switch/emulates-undefined.js | wrong
-statements/try/catch-redeclared-for-in-var.js | wrong
-statements/try/catch-redeclared-for-of-var.js | wrong
-statements/try/catch-redeclared-for-var.js | wrong
+statements/try/catch-redeclared-for-in-var.js strict | wrong
+statements/try/catch-redeclared-for-of-var.js strict | wrong
+statements/try/catch-redeclared-for-var.js strict | wrong
 statements/try/catch-redeclared-var-statement-captured.js strict | wrong
 statements/try/catch-redeclared-var-statement.js strict | wrong

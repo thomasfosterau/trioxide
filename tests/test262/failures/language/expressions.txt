@@ -198,9 +198,6 @@ conditional/S11.12_A1.js | unsupported: eval can't be compiled ahead of time
 conditional/tco-cond.js | wrong
 conditional/tco-pos.js | wrong
 delete/11.4.1-4.a-7.js | unsupported: eval can't be compiled ahead of time
-delete/S11.4.1_A3.1.js | wrong
-delete/super-property-topropertykey.js | unsupported: this syntax can't be compiled to Rust
-delete/super-property-uninitialized-this.js | unsupported: this syntax can't be compiled to Rust
 division/S11.5.2_A1.js | unsupported: eval can't be compiled ahead of time
 division/no-magic-asi-from-block-eval.js | unsupported: eval can't be compiled ahead of time
 does-not-equals/S11.9.2_A1.js | unsupported: eval can't be compiled ahead of time
@@ -227,7 +224,6 @@ dynamic-import/assignment-expression/object-literal.js | wrong
 dynamic-import/assignment-expression/tagged-function-call.js | wrong
 dynamic-import/assignment-expression/ternary.js sloppy | wrong
 dynamic-import/assignment-expression/this.js | wrong
-dynamic-import/assignment-expression/unary-expr.js | wrong
 dynamic-import/assignment-expression/yield-assign-expr.js | wrong
 dynamic-import/assignment-expression/yield-expr.js | wrong
 dynamic-import/assignment-expression/yield-identifier.js | wrong

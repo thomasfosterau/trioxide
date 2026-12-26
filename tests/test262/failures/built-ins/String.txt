@@ -1,6 +1,5 @@
 # Written by `trioxide_test262 --update`: tests that fail, how they are run if only that way fails, and why.
 S15.5.1.1_A1_T6.js | unsupported: eval can't be compiled ahead of time
-S15.5.1.1_A1_T9.js | wrong
 S9.8_A1_T1.js | unsupported: eval can't be compiled ahead of time
 proto-from-ctor-realm.js | wrong
 prototype/charAt/S15.5.4.4_A1.1.js | unsupported: eval can't be compiled ahead of time

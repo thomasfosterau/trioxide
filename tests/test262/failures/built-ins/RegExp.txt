@@ -12,7 +12,6 @@ buffer-boundaries/syntax/u-mode.js | wrong
 escape/cross-realm.js | wrong
 named-groups/duplicate-names-exec.js | wrong
 named-groups/duplicate-names-match.js | wrong
-named-groups/duplicate-names-matchall.js sloppy | wrong
 named-groups/duplicate-names-test.js | wrong
 named-groups/non-unicode-property-names-valid.js | wrong
 proto-from-ctor-realm.js | wrong

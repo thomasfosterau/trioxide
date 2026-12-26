@@ -122,6 +122,8 @@ pub struct Frame {
     reads_arguments: bool,
     /// Whether its code isn't strict.
     pub is_sloppy: bool,
+    /// Whether its code is a script, where `arguments` is a global variable.
+    pub is_script: bool,
     /// Whether something else may change its `arguments`, or see changes of its parameters there.
     shares_arguments: bool,
     /// The parameters that sloppy code ties to the elements of `arguments`. Empty if that makes
@@ -644,6 +646,8 @@ pub(crate) struct Collector<'s, 'a> {
     pub(crate) scoping: &'s Scoping,
     pub(crate) nodes: &'s AstNodes<'a>,
     pub(crate) frames: Vec<Frame>,
+    /// The scopes of the functions that hold scripts.
+    scripts: FxHashSet<ScopeId>,
     frame_of: FxHashMap<NodeId, FrameId>,
     current: FrameId,
     ordinal: u32,
@@ -752,6 +756,7 @@ impl<'a> Collector<'_, 'a> {
             uses_argument_count: false,
             reads_arguments: false,
             is_sloppy: false,
+            is_script: false,
             shares_arguments: false,
             mapped: Vec::new(),
             uses_this: false,
@@ -771,7 +776,10 @@ impl<'a> Collector<'_, 'a> {
 
     fn note_strictness(&mut self, scope: Option<ScopeId>) {
         let is_strict = scope.is_none_or(|it| self.scoping.scope_flags(it).is_strict_mode());
-        self.frames[self.current.0].is_sloppy = !is_strict;
+        let is_script = scope.is_some_and(|it| self.scripts.contains(&it));
+        let frame = &mut self.frames[self.current.0];
+        frame.is_sloppy = !is_strict;
+        frame.is_script = is_script;
     }
 
     /// Notes a use of the `this`, `arguments` and so on of the function this is in.
@@ -899,6 +907,7 @@ impl<'a> Collector<'_, 'a> {
             && matches!(&it.object, Expression::Identifier(id)
                 if id.name == "arguments" && self.symbol(id).is_none())
             && !matches!(kind, FrameKind::Arrow | FrameKind::Program)
+            && self.has_arguments()
     }
 
     /// Notes that what uses this member needs its object too.
@@ -934,6 +943,12 @@ impl<'a> Collector<'_, 'a> {
         matches!(it, Expression::Identifier(id)
             if id.name == "arguments" && self.symbol(id).is_none())
             && !matches!(kind, FrameKind::Arrow | FrameKind::Program)
+            && self.has_arguments()
+    }
+
+    /// Whether `arguments` is a function's here, if no variable has the name.
+    fn has_arguments(&self) -> bool {
+        !self.frames[self.owner().0].is_script
     }
 
     /// Notes a use of `arguments` that only needs what was passed.
@@ -1112,7 +1127,7 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
         let ordinal = self.tick();
         let Some(symbol) = self.symbol(it) else {
             match &*it.name {
-                "arguments" => {
+                "arguments" if self.has_arguments() => {
                     self.use_own(Capture::Arguments);
                     if !self.only_reads_arguments(it) {
                         let owner = self.owner();
@@ -1985,6 +2000,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             uses_argument_count: false,
             reads_arguments: false,
             is_sloppy: false,
+            is_script: false,
             shares_arguments: false,
             mapped: Vec::new(),
             uses_this: false,
@@ -1997,6 +2013,7 @@ fn collect<'s, 'a>(module: &'s Module<'a>) -> Collector<'s, 'a> {
             used: Names::default(),
         }],
         frame_of: FxHashMap::default(),
+        scripts: crate::scripts::scopes(nodes),
         current: PROGRAM,
         ordinal: 0,
         scopes: Vec::new(),
