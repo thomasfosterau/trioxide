@@ -40,6 +40,8 @@ pub(super) struct StructNames {
     pub fields: Vec<String>,
     /// The function that makes an instance.
     pub new: String,
+    /// The variable that says whether its only class is declared, if that is checked.
+    declared: Option<String>,
     /// Those of the classes, if there are several.
     pub classes: Vec<ClassNames>,
     /// That of the enum with some of the fields.
@@ -64,6 +66,15 @@ pub(super) struct ClassNames {
     init: String,
     /// Runs only the fields' initialisers.
     fields: String,
+    /// The variable that says whether the class is declared, if that is checked.
+    declared: Option<String>,
+}
+
+/// Chooses the name of the variable that says whether a class is declared, if that is checked.
+fn declared_name(class: &StructClass, items: &mut Names) -> Option<String> {
+    let snake = crate::names::snake_case(&class.name);
+    let name = || items.unique(format!("{}_DECLARED", snake.to_uppercase()));
+    class.is_checked.then(name)
 }
 
 impl ClassNames {
@@ -74,6 +85,7 @@ impl ClassNames {
             new: name("new"),
             init: name("init"),
             fields: name("fields"),
+            declared: declared_name(class, items),
         }
     }
 }
@@ -130,6 +142,10 @@ impl StructNames {
                 String::new()
             } else {
                 items.variable(&format!("{}_new", structure.name))
+            },
+            declared: match &*structure.classes {
+                [class] => declared_name(class, items),
+                _ => None,
             },
             classes: Vec::new(),
         }
@@ -1065,6 +1081,15 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// The path of the variable that says whether one of a struct's classes is declared, if making
+    /// an instance checks that.
+    pub(super) fn declared(&self, id: StructId, class: usize) -> Option<String> {
+        let (structure, names) = self.structure(id);
+        let own = names.classes.get(class).map(|it| &it.declared);
+        let name = own.unwrap_or(&names.declared).as_ref()?;
+        Some(self.item(structure.classes.get(class)?.module, name))
+    }
+
     /// Declares the top-level variables that hold instances and functions use.
     pub(super) fn instance_variables(&self) -> String {
         let analysis = &self.module.analysis;
@@ -1819,7 +1844,23 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers a class to a struct with functions for what the program calls of it. Nothing needs
     /// an object for the class. `class` is its number among those of the struct.
-    pub(super) fn struct_class(&mut self, it: &Class<'a>, id: StructId, class: usize) {
+    pub(super) fn struct_class(
+        &mut self,
+        it: &Class<'a>,
+        id: StructId,
+        class: usize,
+        out: &mut String,
+    ) {
+        if let Some(declared) = self.declared(id, class) {
+            let _ = writeln!(out, "{declared}.set(true);");
+            let name = declared.rsplit("::").next().unwrap_or(&declared);
+            let _ = write!(
+                self.items,
+                "\n::std::thread_local! {{
+                    pub static {name}: ::std::cell::Cell<bool> = const {{ ::std::cell::Cell::new(false) }};
+                }}\n",
+            );
+        }
         let structure = &self.module.analysis.structs.all[id.0];
         let class = &structure.classes[class];
         if structure.is_family() {

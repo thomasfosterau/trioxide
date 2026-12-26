@@ -186,6 +186,9 @@ pub struct StructClass {
     /// The fields that are public in the order that its instances get them, by their numbers, if
     /// that is always the same.
     pub properties: Option<Vec<usize>>,
+    /// Whether making an instance checks that the class is declared: another module in a cycle of
+    /// imports could do it before.
+    pub is_checked: bool,
     /// The function of its constructor, if it has one.
     pub constructor: Option<NodeId>,
     /// That of the closest class it extends otherwise.
@@ -786,6 +789,8 @@ pub struct Candidate<'a> {
     fields: Vec<FieldSource<'a>>,
     pub constructor: Option<&'a Function<'a>>,
     methods: Vec<(Key<'a>, &'a Function<'a>)>,
+    /// Whether another module in a cycle of imports could use the class before it is declared.
+    pub is_checked: bool,
 }
 
 /// The name of a property, or the number of a private name, which is unique in the program.
@@ -1216,6 +1221,7 @@ impl<'a> Candidate<'a> {
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
+            is_checked: false,
         };
         for element in &class.body.body {
             match element {
@@ -1265,6 +1271,7 @@ impl<'a> Candidate<'a> {
             fields: Vec::new(),
             constructor: None,
             methods: Vec::new(),
+            is_checked: false,
             ..*it
         }
     }
@@ -3327,6 +3334,7 @@ impl<'w, 'c, 'a> Walker<'w, 'c, 'a> {
                 is_used: self.used.contains(&class),
                 is_constructed: self.constructed.contains(&class),
                 properties: self.properties(class),
+                is_checked: candidate.is_checked,
                 constructor: candidate.constructor.map(|it| it.node_id.get()),
                 runs: runs.map(|(owner, function)| self.place(owner, function)),
                 methods: methods.map(|(_, method)| method.node_id.get()).collect(),
