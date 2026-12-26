@@ -1025,6 +1025,9 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(assigned) = self.assigned(it) {
             return assigned;
         }
+        if let Some(array) = self.array_of_generated(it) {
+            return array;
+        }
         if let Some(test) = self.array_test(it) {
             return test;
         }
@@ -1820,9 +1823,11 @@ impl<'a> Lowerer<'_, 'a> {
                     write!(code, "{list}.extend({slice}.iter().cloned(){map});")
                 }
                 ArrayExpressionElement::SpreadElement(spread) => {
-                    let iterable = self.iterable(&spread.argument, false).by_ref();
-                    let name = quote(&self.describe(&spread.argument));
-                    let values = format!("js::iterable_to_list({iterable}, {name})?");
+                    let values = self.generated(&spread.argument).unwrap_or_else(|| {
+                        let iterable = self.iterable(&spread.argument, false).by_ref();
+                        let name = quote(&self.describe(&spread.argument));
+                        format!("js::iterable_to_list({iterable}, {name})?")
+                    });
                     if has_hole {
                         write!(code, "{list}.extend({values}.into_iter().map(Some));")
                     } else {
@@ -2063,14 +2068,14 @@ impl<'a> Lowerer<'_, 'a> {
                             negated
                         }
                     }
-                    _ => Ex::value(format!("js::unary_minus({})?", value.by_ref())),
+                    _ => Ex::value(format!("js::unary_minus({})?", value.passing())),
                 }
             }
             UnaryOperator::BitwiseNot => {
                 let value = self.primitive(&it.argument).defined();
                 match value.ty {
                     Type::Number => Ex::integer(Integer::Signed(format!("!{}", value.to_int32()))),
-                    _ => Ex::value(format!("js::bitwise_not({})?", value.by_ref())),
+                    _ => Ex::value(format!("js::bitwise_not({})?", value.passing())),
                 }
             }
             UnaryOperator::Typeof => match (self.typeof_operand(&it.argument), &it.argument) {
@@ -2410,7 +2415,7 @@ impl<'a> Lowerer<'_, 'a> {
         let both_strings = left.ty == Type::String && right.ty == Type::String;
         let both_numbers = left.ty == Type::Number && right.ty == Type::Number;
         let native = |symbol: &str| format!("{} {symbol} {}", left.operand(), right.operand());
-        let runtime = |name: &str| format!("js::{name}({}, {})?", left.by_ref(), right.by_ref());
+        let runtime = |name: &str| format!("js::{name}({}, {})?", left.passing(), right.passing());
         let generic =
             |name: &str| format!("js::{name}({}, {})?", left.as_operand(), right.as_operand());
         let compare = |symbol: &str, name: &str| {
@@ -2454,7 +2459,7 @@ impl<'a> Lowerer<'_, 'a> {
                 {
                     let test = match value.stored_path() {
                         Some(path) => format!("{not}{path}.is_text({text})"),
-                        None => format!("{not}js::is_text({}, {text})", value.by_ref()),
+                        None => format!("{not}js::is_text({}, {text})", value.passing()),
                     };
                     return Ex::boolean(test);
                 }
@@ -2494,7 +2499,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ));
             }
             Op::Instanceof => {
-                let (left, right) = (left.by_ref(), right.by_ref());
+                let (left, right) = (left.passing(), right.passing());
                 let test = format!("js::instanceof_at({left}, {right}, js::instance_site!())?");
                 return Ex::boolean(test).simple();
             }
@@ -2540,7 +2545,7 @@ impl<'a> Lowerer<'_, 'a> {
         // The other operand can't be a BigInt either.
         let convert = |operand: &Ex| match operand.ty {
             Type::Number => operand.clone(),
-            _ => Ex::number(format!("js::number_operand({})?", operand.by_ref())).simple(),
+            _ => Ex::number(format!("js::number_operand({})?", operand.passing())).simple(),
         };
         if left.ty == Type::Number || right.is_pure || matches!(right.kind, Kind::Variable(_)) {
             return number_operator(operator, &convert(left), &convert(right));
@@ -2710,6 +2715,14 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn yield_expression(&mut self, it: &YieldExpression<'a>) -> Ex {
+        let delegated = it
+            .argument
+            .as_ref()
+            .filter(|_| it.delegate && !self.body.is_async);
+        let body = delegated.and_then(|it| self.generating(it, None));
+        if let Some(body) = body {
+            return self.resumed(format!("coroutine.delegate_to({body}).await"));
+        }
         let value = match &it.argument {
             Some(argument) if it.delegate => self.iterable(argument, self.body.is_async).owned(),
             Some(argument) => self.expression(argument).owned(),
@@ -2721,7 +2734,11 @@ impl<'a> Lowerer<'_, 'a> {
             (true, false) => "async_yield_value",
             (true, true) => "async_yield_delegate",
         };
-        let mut resumed = format!("coroutine.{method}({value}).await");
+        self.resumed(format!("coroutine.{method}({value}).await"))
+    }
+
+    /// The value that a generator goes on with, given how it was resumed.
+    fn resumed(&self, mut resumed: String) -> Ex {
         // `return` goes through the patterns around this, and what it closes there can throw.
         for iterator in self.patterns.iter().rev() {
             resumed = format!("{iterator}.close_on_return({resumed})");

@@ -30,6 +30,8 @@ pub struct Changes {
     pub strings: bool,
     /// The same of `Map.prototype` and `Set.prototype`.
     pub collections: bool,
+    /// Whether a module can change what the objects of generators inherit.
+    pub generators: bool,
     /// Whether a module can change `JSON`.
     pub json: bool,
     /// The same of `console`.
@@ -109,6 +111,7 @@ impl Changes {
             arrays: finder.found,
             strings: finder.found || strings,
             collections: finder.found || collections,
+            generators: finder.found || finder.prototype,
             json: finder.found || finder.json,
             console: finder.found || finder.console,
             globals: finder.found || finder.globals,
@@ -130,6 +133,7 @@ impl Changes {
             arrays: self.arrays || other.arrays,
             strings: self.strings || other.strings,
             collections: self.collections || other.collections,
+            generators: self.generators || other.generators,
             json: self.json || other.json,
             console: self.console || other.console,
             globals: self.globals || other.globals,

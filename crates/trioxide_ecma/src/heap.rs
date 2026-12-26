@@ -32,7 +32,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     Binding, Object, Value,
-    instance::{self, Cyclic},
+    instance::{self, Counted, Cyclic},
     object::{Contents, Special},
     trace::{Reference, Tracer},
 };
@@ -47,6 +47,9 @@ const MOST_YOUNG_LIMIT: usize = 10_000;
 
 /// At least how many nodes collections look at between two full ones.
 const LEAST_UNTIL_FULL: usize = 20_000;
+
+/// For how many nodes a collection leaves room to the next one: 2 MiB.
+const MOST_ROOM: usize = 1 << 16;
 
 /// How far apart the numbers of nodes are that are created one after another, which leaves room for
 /// those of [`Header::predate`]. There are enough for 2^52 nodes.
@@ -79,9 +82,20 @@ pub struct Header {
     pub(crate) special: Cell<Special>,
     /// Whether an access found something by way of the object, as one in a prototype chain.
     pub(crate) is_watched: Cell<bool>,
-    /// Its place in the list of candidates, or during a collection among the nodes, from 1.
+    /// Its place in the list of candidates, from 1. During a collection, what that knows of the node:
+    /// how many of the references to it no other node accounts for, plus one, with [`LIVE`] and
+    /// [`LEADS_ON`], or 0 as long as the collection hasn't come across it.
     place: Cell<u32>,
 }
+
+/// Something that is in use leads to the node.
+const LIVE: u32 = 1 << 31;
+
+/// The node refers to any that the collection looks at.
+const LEADS_ON: u32 = 1 << 30;
+
+/// The most references to a node that are told apart. One with more is always taken to be in use.
+const MOST_REFERENCES: usize = LEADS_ON as usize / 2;
 
 impl Default for Header {
     fn default() -> Self {
@@ -249,9 +263,9 @@ impl Uncounted {
     }
 }
 
-impl Reference<'_> {
+impl<'a> Reference<'a> {
     #[inline]
-    fn header(&self) -> &Header {
+    pub(crate) fn header(self) -> &'a Header {
         match self {
             Self::Object(object) => object.header(),
             Self::Binding(binding) => binding.header(),
@@ -303,6 +317,8 @@ struct Heap {
     young: RefCell<Vec<Uncounted>>,
     /// Those that have.
     old: RefCell<Vec<Uncounted>>,
+    /// Room for the nodes that a collection looks at, empty between two.
+    members: RefCell<Vec<Uncounted>>,
     young_limit: Cell<usize>,
     most_young_limit: Cell<usize>,
     /// How many candidates make the next collection a full one.
@@ -340,6 +356,7 @@ thread_local! {
         Heap {
             young: RefCell::new(Vec::new()),
             old: RefCell::new(Vec::new()),
+            members: RefCell::new(Vec::new()),
             young_limit: Cell::new(YOUNG_LIMIT),
             most_young_limit: Cell::new(MOST_YOUNG_LIMIT),
             full_limit: Cell::new(YOUNG_LIMIT * 2),
@@ -509,52 +526,55 @@ pub(crate) fn free_later(contents: Freed) {
     }
 }
 
-struct Member {
-    node: Uncounted,
-    /// References to it that no other member accounts for.
-    unexplained: usize,
-    is_live: bool,
-    /// Whether it refers to any member.
+/// The nodes that a collection looks at. Nothing is freed until all that is live is known, so
+/// nothing needs counting till then.
+pub(crate) struct Members {
+    all: Vec<Uncounted>,
+    full: bool,
+    /// Whether the node that is looked at refers to any member.
     leads_on: bool,
 }
 
-/// The nodes that a collection looks at. Nothing is freed until all that is live is known, so
-/// nothing needs counting till then.
-struct Members {
-    all: Vec<Member>,
-    full: bool,
-}
-
 impl Members {
-    fn push(&mut self, node: Uncounted, count: usize) {
-        self.all.push(Member {
-            node,
-            unexplained: count,
-            is_live: false,
-            leads_on: false,
-        });
-        let place = place(self.all.len());
-        self.all[place as usize - 1].node.header().place.set(place);
+    #[inline]
+    fn push(&mut self, node: Uncounted, unexplained: usize) {
+        let unexplained = if unexplained < MOST_REFERENCES {
+            place(unexplained)
+        } else {
+            LIVE
+        };
+        node.header().place.set(unexplained + 1);
+        self.all.push(node);
     }
 
-    /// Accounts for one reference to a node, which it makes a member. Returns whether the collection
-    /// looks at the node.
+    /// Makes a node a member that one of the others refers to.
     #[inline]
-    fn explain(&mut self, reference: Reference<'_>) -> bool {
-        let header = reference.header();
+    pub(crate) fn add(&mut self, reference: Reference<'_>) {
+        let (node, count) = Uncounted::of(reference);
+        self.push(node, count - 1);
+    }
+
+    /// The same for an instance, apart from what goes through one's fields so that this stays short.
+    #[inline(never)]
+    pub(crate) fn add_instance(&mut self, instance: &impl Counted) {
+        self.add(Reference::instance(instance));
+    }
+
+    /// Accounts for one reference to the node with this header, and calls `add` if it isn't a member
+    /// yet.
+    #[inline]
+    pub(crate) fn explain(&mut self, header: &Header, add: impl FnOnce(&mut Self)) {
         if header.is_outside(self.full) {
-            return false;
+            return;
         }
-        let place = header.place.get();
-        if let Some(member) = self.all.get_mut((place as usize).wrapping_sub(1)) {
-            debug_assert!(member.unexplained > 0, "each reference is reported once");
-            // One too many would keep the node.
-            member.unexplained = member.unexplained.wrapping_sub(1);
-        } else {
-            let (node, count) = Uncounted::of(reference);
-            self.push(node, count - 1);
+        self.leads_on = true;
+        let known = header.place.get();
+        if known == 0 {
+            add(self);
+        } else if known & LIVE == 0 {
+            debug_assert!(known & !LEADS_ON > 1, "each reference is reported once");
+            header.place.set(known - 1);
         }
-        true
     }
 }
 
@@ -573,8 +593,9 @@ pub(crate) fn collect(full: bool) {
         candidates
     });
     let mut members = Members {
-        all: Vec::with_capacity(candidates.len() * 2),
+        all: HEAP.with(|heap| heap.members.take()),
         full,
+        leads_on: false,
     };
     for candidate in candidates {
         let count = candidate.strong_count();
@@ -589,40 +610,38 @@ pub(crate) fn collect(full: bool) {
 
     let mut next = 0;
     while next < members.all.len() {
-        let node = members.all[next].node.copy();
-        let mut leads_on = false;
-        node.trace_contents(&mut Tracer::Visit(&mut |reference| {
-            leads_on |= members.explain(reference);
-        }));
-        members.all[next].leads_on = leads_on;
+        let node = members.all[next].copy();
+        members.leads_on = false;
+        node.trace_contents(&mut Tracer::Count(&mut members));
+        if members.leads_on {
+            let known = &node.header().place;
+            known.set(known.get() | LEADS_ON);
+        }
         next += 1;
     }
     let mut members = members.all;
 
     // Those that are live and lead on.
-    let mut reached: Vec<usize> = Vec::new();
-    for (index, member) in members.iter_mut().enumerate() {
-        if member.unexplained > 0 {
-            member.is_live = true;
-            if member.leads_on {
-                reached.push(index);
+    let mut reached: Vec<Uncounted> = Vec::new();
+    for member in &members {
+        let known = member.header().place.get();
+        if known & !LEADS_ON > 1 {
+            member.header().place.set(known | LIVE);
+            if known & LEADS_ON != 0 {
+                reached.push(member.copy());
             }
         }
     }
-    while let Some(index) = reached.pop() {
-        let node = members[index].node.copy();
+    while let Some(node) = reached.pop() {
         node.trace_contents(&mut Tracer::Visit(&mut |reference| {
             let header = reference.header();
-            if header.is_outside(full) {
+            let known = header.place.get();
+            if header.is_outside(full) || known & LIVE != 0 {
                 return;
             }
-            let index = header.place.get() as usize - 1;
-            let member = &mut members[index];
-            if !member.is_live {
-                member.is_live = true;
-                if member.leads_on {
-                    reached.push(index);
-                }
+            header.place.set(known | LIVE);
+            if known & LEADS_ON != 0 {
+                reached.push(Uncounted::of(reference).0);
             }
         }));
     }
@@ -632,21 +651,21 @@ pub(crate) fn collect(full: bool) {
         let mut old = heap.old.borrow_mut();
         let (mut young, mut young_live, mut live) = (0, 0, 0);
         for member in &members {
-            let header = member.node.header();
-            live += usize::from(member.is_live);
+            let header = member.header();
+            let is_live = header.place.replace(0) & LIVE != 0;
+            live += usize::from(is_live);
             if !header.old.get() {
                 young += 1;
-                young_live += usize::from(member.is_live);
+                young_live += usize::from(is_live);
             }
-            header.place.set(0);
-            if !member.is_live {
+            if !is_live {
                 header.candidate.set(false);
-                garbage.push(Node::clone(&member.node));
+                garbage.push(Node::clone(member));
                 continue;
             }
             header.old.set(true);
             if header.candidate.get() {
-                old.push(member.node.copy());
+                old.push(member.copy());
                 header.place.set(place(old.len()));
             }
         }
@@ -659,6 +678,10 @@ pub(crate) fn collect(full: bool) {
         } else {
             let left = heap.until_full.get().saturating_sub(young);
             heap.until_full.set(left);
+        }
+        members.clear();
+        if members.capacity() <= MOST_ROOM {
+            heap.members.replace(members);
         }
         garbage
     });

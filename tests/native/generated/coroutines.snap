@@ -38,13 +38,19 @@ async fn count_direct(
             {
                 let skip = coroutine.yield_value(index.value()).await?;
                 index = js::OptionalNumber::declared(
-                    &js::add(
-                        &index.value(),
-                        &{
-                            let left = skip.clone();
-                            if left.is_nullish() { js::Value::number(0.0) } else { left }
-                        },
-                    )?,
+                    &*js::passing(
+                        js::add(
+                            &index.value(),
+                            &*js::passing({
+                                let left = skip.clone();
+                                if left.is_nullish() {
+                                    js::Value::number(0.0)
+                                } else {
+                                    left
+                                }
+                            }),
+                        )?,
+                    ),
                 )?;
             }
             index = js::OptionalNumber::from(index.number() + 1.0);

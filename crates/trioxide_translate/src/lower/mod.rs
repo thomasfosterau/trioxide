@@ -605,6 +605,23 @@ impl Ex {
         }
     }
 
+    /// [`by_ref`](Self::by_ref) for an operation that only looks at the value, which often is a
+    /// Number: nothing has to be called to drop that then.
+    fn passing(&self) -> String {
+        let is_made = self.boxed.is_none()
+            && self.kind == Kind::Owned
+            && matches!(self.ty, Type::Any | Type::Unknown)
+            && self.code.ends_with([')', '?', '}'])
+            && !["js::Value::", "js::passed("]
+                .iter()
+                .any(|it| self.code.starts_with(it));
+        if is_made {
+            format!("&*js::passing({})", self.code)
+        } else {
+            self.by_ref()
+        }
+    }
+
     /// As a `js::Operand`: a Number, Boolean or String as it is, for a function that is generic
     /// over them.
     fn as_operand(&self) -> String {
@@ -614,7 +631,7 @@ impl Ex {
                 Kind::Reference => self.code.clone(),
                 _ => format!("&{}", self.operand()),
             },
-            _ => self.by_ref(),
+            _ => self.passing(),
         }
     }
 
@@ -649,7 +666,7 @@ impl Ex {
             Type::Instance(_) => format!("({{ let _ = {}; true }})", self.code),
             _ => match self.stored_path() {
                 Some(path) => format!("{path}.is_true()"),
-                None => format!("js::to_boolean({})", self.by_ref()),
+                None => format!("js::to_boolean({})", self.passing()),
             },
         }
     }
@@ -729,13 +746,13 @@ impl Ex {
                 format!("js::OptionalNumber::from({})", self.code)
             }
             (Type::OptionalNumber, _) => {
-                format!("js::OptionalNumber::declared({})?", self.by_ref())
+                format!("js::OptionalNumber::declared({})?", self.passing())
             }
             (Type::OptionalBoolean, Type::Boolean) => {
                 format!("js::OptionalBoolean::from({})", self.code)
             }
             (Type::OptionalBoolean, _) => {
-                format!("js::OptionalBoolean::declared({})?", self.by_ref())
+                format!("js::OptionalBoolean::declared({})?", self.passing())
             }
             (Type::OptionalString, Type::String) => {
                 format!("js::OptionalString::from({})", self.string_owned())
@@ -878,8 +895,11 @@ struct ProgramNames {
     direct: Vec<FxHashMap<NodeId, String>>,
     /// Those that other modules call.
     shared: FxHashSet<FunctionPlace>,
-    /// The async functions that can await a call of themselves.
+    /// The functions that can await a call of themselves, or go through what their own code
+    /// yields.
     recursive: FxHashSet<FunctionPlace>,
+    /// The generators that loops go through without an object.
+    looped: FxHashSet<FunctionPlace>,
     /// The kinds of functions without objects that can be async.
     async_kinds: FxHashSet<crate::structs::StructId>,
     structs: Vec<structs::StructNames>,
@@ -908,6 +928,9 @@ struct Lowerer<'g, 'a> {
     disposables: Vec<String>,
     /// The calls that an `await` is of, which are lowered as a part of that.
     awaited: FxHashSet<NodeId>,
+    /// The calls of generators that need no object, until they are lowered, with the coroutine
+    /// that each gets, unless its code runs as part of the caller's.
+    generating: RefCell<FxHashMap<NodeId, Option<String>>>,
     /// The expression being lowered whose value goes where any can be, though it is an instance.
     own: Option<NodeId>,
     next_id: u32,
@@ -1128,6 +1151,7 @@ pub fn program(
         direct: Vec::new(),
         shared: calls.map(|it| (it.module, it.function)).collect(),
         recursive: awaits::recursive(graph),
+        looped: awaits::looped(graph),
         async_kinds: awaits::async_kinds(graph),
         structs: Vec::new(),
     };
@@ -1174,6 +1198,7 @@ pub fn program(
             chains: Vec::new(),
             disposables: Vec::new(),
             awaited: FxHashSet::default(),
+            generating: RefCell::default(),
             own: None,
             next_id: 0,
             items: String::new(),
@@ -1884,6 +1909,11 @@ impl<'g, 'a> Lowerer<'g, 'a> {
                     if let Some(slice) = self.slice(&spread.argument) =>
                 {
                     write!(code, "{list}.extend({slice}.iter().cloned());")
+                }
+                Argument::SpreadElement(spread)
+                    if let Some(values) = self.generated(&spread.argument) =>
+                {
+                    write!(code, "{list}.extend({values});")
                 }
                 Argument::SpreadElement(spread) => {
                     let iterable = self.iterable(&spread.argument, false).by_ref();

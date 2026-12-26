@@ -36,10 +36,20 @@ pub struct Coroutine(Rc<Channel>);
 struct Channel {
     suspended_with: RefCell<Option<Suspension>>,
     resumed_with: RefCell<Option<StatementCompletion<Value>>>,
+    /// Whether the last time it was resumed was to return.
+    is_returning: Cell<bool>,
     /// The body of an async function that the one that suspended called and awaits.
     called: Cell<Option<Body>>,
     /// Once it awaited one. Bodies have the channel, so these are dropped with [`Suspended`].
     calls: Cell<Option<Box<Calls>>>,
+}
+
+impl Channel {
+    fn resume_with(&self, with: StatementCompletion<Value>) {
+        let is_returning = matches!(with, Err(Abrupt::Return(_)));
+        self.is_returning.set(is_returning);
+        *self.resumed_with.borrow_mut() = Some(with);
+    }
 }
 
 impl fmt::Debug for Channel {
@@ -198,6 +208,19 @@ impl Coroutine {
         self.delegate(&iterator, false).await
     }
 
+    /// `yield*` of a call of a generator function, whose code runs as part of the generator that
+    /// this is of.
+    pub fn delegate_to<F>(&self, body: F) -> impl Future<Output = StatementCompletion<Value>>
+    where
+        F: Future<Output = StatementCompletion<Value>>,
+    {
+        Delegated {
+            caller: self,
+            body,
+            is_started: false,
+        }
+    }
+
     /// `yield* iterable` in an async generator.
     pub async fn async_yield_delegate(&self, iterable: Value) -> StatementCompletion<Value> {
         let iterator = crate::get_async_iterator(&iterable, "")?;
@@ -342,6 +365,163 @@ impl<F> Running<F> {
         };
         let context = context.get_or_insert_with(context::async_context);
         polled.map(|result| (result, std::mem::take(context)))
+    }
+}
+
+/// [`Coroutine::delegate_to`].
+struct Delegated<'c, F> {
+    caller: &'c Coroutine,
+    body: F,
+    is_started: bool,
+}
+
+impl<F: Future<Output = StatementCompletion<Value>>> Future for Delegated<'_, F> {
+    type Output = StatementCompletion<Value>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: nothing moves the body, which stays pinned with this.
+        let (caller, body, is_started) = unsafe {
+            let this = self.get_unchecked_mut();
+            (
+                this.caller,
+                Pin::new_unchecked(&mut this.body),
+                &mut this.is_started,
+            )
+        };
+        let was_resumed = std::mem::replace(is_started, true);
+        let _depth = Nested::enter()?;
+        let result = task::ready!(body.poll(cx));
+        // What ends because it was told to return ends its caller too.
+        Poll::Ready(match result {
+            Ok(value) if was_resumed && caller.0.is_returning.get() => Err(Abrupt::Return(value)),
+            result => result,
+        })
+    }
+}
+
+/// The code of a generator that a loop goes through and nothing else sees, so that it needs no
+/// object. It has the methods of [`Iterator`](crate::Iterator) that loops use.
+#[derive(Debug)]
+pub struct Generation<'c, F: Future<Output = StatementCompletion<Value>>> {
+    coroutine: &'c Coroutine,
+    body: Pin<&'c mut F>,
+    is_done: bool,
+    /// Whether an error that leaves the loop closes this by dropping it.
+    closes: bool,
+}
+
+impl<'c, F: Future<Output = StatementCompletion<Value>>> Generation<'c, F> {
+    /// One for a loop that closes it itself, also when an error leaves the loop.
+    pub fn new(coroutine: &'c Coroutine, body: Pin<&'c mut F>) -> Self {
+        Self {
+            coroutine,
+            body,
+            is_done: false,
+            closes: true,
+        }
+    }
+
+    /// One for a loop with `await` or `yield`, which may never go on. It uses
+    /// [`close_after`](Self::close_after).
+    pub fn suspending(coroutine: &'c Coroutine, body: Pin<&'c mut F>) -> Self {
+        let mut generation = Self::new(coroutine, body);
+        generation.closes = false;
+        generation
+    }
+
+    /// The next value, or `None` when it is done.
+    pub fn step_value(&mut self) -> Completion<Option<Value>> {
+        match self.resume(Ok(Value::Undefined))? {
+            None => Ok(None),
+            Some(Suspension::Yield(value)) => Ok(Some(value)),
+            Some(Suspension::YieldResult(result)) => {
+                let is_done =
+                    get_v_at(&result, site!("done")).inspect_err(|_| self.is_done = true)?;
+                self.is_done = to_boolean(&is_done);
+                if self.is_done {
+                    return Ok(None);
+                }
+                let value = get_v_at(&result, site!("value"));
+                self.is_done = value.is_err();
+                value.map(Some)
+            }
+            Some(Suspension::Await(_) | Suspension::Turn) => {
+                unreachable!("generators can't await")
+            }
+        }
+    }
+
+    /// The same, for a value that is only taken apart, as
+    /// [`Iterator::step_elements`](crate::Iterator::step_elements) does.
+    pub fn step_elements<const N: usize>(&mut self) -> Completion<Option<[Value; N]>> {
+        let value = self.step_value()?;
+        value.map(|it| crate::take_elements(&it)).transpose()
+    }
+
+    fn resume(&mut self, with: StatementCompletion<Value>) -> Completion<Option<Suspension>> {
+        if self.is_done {
+            return Ok(None);
+        }
+        let _depth = Depth::enter()?;
+        let channel = &*self.coroutine.0;
+        channel.resume_with(with);
+        // Until it suspends, for an error to leave it done.
+        self.is_done = true;
+        let polled = self
+            .body
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        if let Poll::Ready(ended) = polled {
+            function_result(ended)?;
+            return Ok(None);
+        }
+        self.is_done = false;
+        Ok(channel.suspended_with.take())
+    }
+
+    /// `IteratorClose` with a normal, `break` or `return` completion; nothing once it is done.
+    pub fn close(&mut self) -> Completion<()> {
+        let result = self.resume(Err(Abrupt::Return(Value::Undefined)));
+        self.is_done = true;
+        result.map(drop)
+    }
+
+    /// Ends one iteration whose body completed with `completion`, and closes this if the loop is
+    /// left.
+    pub fn close_after(&mut self, completion: StatementCompletion) -> StatementCompletion {
+        match completion {
+            Ok(()) => Ok(()),
+            Err(Abrupt::Throw(value)) => {
+                let _ = self.close();
+                Err(Abrupt::Throw(value))
+            }
+            Err(abrupt) => {
+                self.close()?;
+                Err(abrupt)
+            }
+        }
+    }
+}
+
+/// All that the code of a generator yields, for a use of it like that of a [`Generation`].
+pub fn generated(
+    coroutine: &Coroutine,
+    body: impl Future<Output = StatementCompletion<Value>>,
+) -> Completion<Vec<Value>> {
+    let body = pin!(body);
+    let mut generation = Generation::new(coroutine, body);
+    let mut values = Vec::new();
+    while let Some(value) = generation.step_value()? {
+        values.push(value);
+    }
+    Ok(values)
+}
+
+impl<F: Future<Output = StatementCompletion<Value>>> Drop for Generation<'_, F> {
+    fn drop(&mut self) {
+        if self.closes {
+            let _ = self.close();
+        }
     }
 }
 
@@ -629,7 +809,7 @@ impl Suspended {
     ) -> Step {
         let result = calls.as_mut().and_then(|it| it.result.take());
         let with = result.map_or(with, |it| it.map_err(Into::into));
-        *channel.resumed_with.borrow_mut() = Some(with);
+        channel.resume_with(with);
         let _entered = Entered::first();
         let cx = &mut Context::from_waker(Waker::noop());
         loop {

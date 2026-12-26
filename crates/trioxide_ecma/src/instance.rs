@@ -650,8 +650,9 @@ impl<'a, 't> Links<'a, 't> {
     }
 
     /// Whether this reports what the instance refers to, and doesn't clear it.
+    #[inline]
     pub(crate) fn is_visiting(&self) -> bool {
-        matches!(self.0, Tracer::Visit(_))
+        !self.0.is_clearing()
     }
 
     pub(crate) fn tracer(&mut self) -> &mut Tracer<'t> {
@@ -660,15 +661,15 @@ impl<'a, 't> Links<'a, 't> {
 
     /// Reports an instance that a table refers to.
     pub fn instance<T: Cyclic>(&mut self, value: &Nullable<T>) {
-        if let (Tracer::Visit(visit), Some(instance)) = (&mut *self.0, value.object()) {
-            visit(Reference::instance(instance));
+        if let Some(instance) = value.object() {
+            self.0.instance(instance);
         }
     }
 
     /// Reports a union that a table refers to.
     pub fn mixed<T: Cyclic>(&mut self, value: &Mixed<T>) {
-        if let (Tracer::Visit(visit), Mixed::Object(instance)) = (&mut *self.0, value) {
-            visit(Reference::instance(instance));
+        if let Mixed::Object(instance) = value {
+            self.0.instance(instance);
         }
     }
 
@@ -705,12 +706,24 @@ impl<'a, 't> Links<'a, 't> {
     }
 
     /// Reports what a field refers to, or clears it.
+    #[inline]
     pub fn link<T: Cyclic>(&mut self, link: &Link<T>) {
-        if let Tracer::Visit(visit) = &mut *self.0 {
-            // SAFETY: visiting changes no fields.
-            if let Some(instance) = unsafe { &*link.0.as_ptr() }.object() {
-                visit(Reference::instance(instance));
-            }
+        // SAFETY: visiting changes no fields, and clearing starts after the last use of this.
+        let Some(instance) = unsafe { &*link.0.as_ptr() }.object() else {
+            return;
+        };
+        if let Tracer::Count(members) = &mut *self.0 {
+            members.explain(instance.header(), |members| members.add_instance(instance));
+        } else {
+            self.other_link(link);
+        }
+    }
+
+    #[inline(never)]
+    fn other_link<T: Cyclic>(&mut self, link: &Link<T>) {
+        if self.is_visiting() {
+            // SAFETY: as in `link`.
+            self.instance(unsafe { &*link.0.as_ptr() });
         } else {
             drop(link.0.take());
         }
@@ -718,10 +731,10 @@ impl<'a, 't> Links<'a, 't> {
 
     /// Reports what a list refers to, or clears it.
     pub fn elements<T: Cyclic>(&mut self, elements: &Elements<Nullable<T>>) {
-        if let Tracer::Visit(visit) = &mut *self.0 {
+        if self.is_visiting() {
             for value in elements.borrow().values() {
                 if let Some(instance) = value.object() {
-                    visit(Reference::instance(instance));
+                    self.0.instance(instance);
                 }
             }
         } else {
@@ -732,7 +745,7 @@ impl<'a, 't> Links<'a, 't> {
 
     /// Reports what a list of values refers to, or clears it.
     pub fn values(&mut self, elements: &Elements<Value>) {
-        if let Tracer::Visit(_) = &*self.0 {
+        if self.is_visiting() {
             for value in elements.borrow().values() {
                 value.trace(self.0);
             }

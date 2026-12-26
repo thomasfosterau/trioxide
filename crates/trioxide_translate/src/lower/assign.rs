@@ -670,6 +670,10 @@ impl<'a> Lowerer<'_, 'a> {
             let _ = writeln!(out, "if {test} {{ {consequent} }} else {{ {alternate} }}");
             return;
         }
+        if let Some(added) = self.addition_in_place(it, target, &place) {
+            let _ = writeln!(out, "{{ {code} {added} }}");
+            return;
+        }
         let value = self.assigned_value(it, target, &place);
         let put = self.put(&place, &value);
         let _ = if code.is_empty() && !put.starts_with("let ") {
@@ -677,6 +681,48 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             writeln!(out, "{{ {code} {put} }}")
         };
+    }
+
+    /// `object.key += constant` where nothing is known of what the property holds. A String that
+    /// nothing else has can then grow where it is.
+    fn addition_in_place(
+        &mut self,
+        it: &AssignmentExpression<'a>,
+        target: &SimpleAssignmentTarget<'a>,
+        place: &Place,
+    ) -> Option<String> {
+        let is_constant = match it.right.without_parentheses() {
+            Expression::Identifier(id) => self
+                .symbol(id)
+                .is_some_and(|it| !self.module.scoping.symbol_is_mutated(it)),
+            Expression::StringLiteral(_) | Expression::NumericLiteral(_) => true,
+            _ => false,
+        };
+        if it.operator != AssignmentOperator::Addition
+            || !is_constant
+            || self.is_sloppy()
+            || self.before(target) == Type::Number
+            || !matches!(place, Place::Property(..) | Place::Element(_, _, None))
+        {
+            return None;
+        }
+        let added = self.expression(&it.right);
+        if !added.is_pure {
+            return None;
+        }
+        let added = added.as_operand();
+        match place {
+            Place::Property(object, site) => Some(format!(
+                "js::add_to_property({object}, {site}, {site}, {added})?;"
+            )),
+            Place::Element(object, property, _) if property.ty != Type::Number => {
+                let property = property.as_operand();
+                Some(format!(
+                    "js::add_to_element({object}, {property}, {added})?;"
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// The value an assignment that isn't logical assigns.
